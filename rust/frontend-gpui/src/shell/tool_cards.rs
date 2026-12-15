@@ -49,6 +49,8 @@ pub(super) struct Asks {
     /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
     /// ask_user call's ask shown under it (inboxview.AskInChat).
     pub inbox: std::rc::Rc<InChat>,
+    /// The chat's model thinks in long traces (Gemini's): each folded under "› N Thoughts" (history::elides_thinking).
+    pub elide_thinking: bool,
 }
 
 /// What an ask_user or revise_ask call's card draws its ask from (Shell::chat_asks).

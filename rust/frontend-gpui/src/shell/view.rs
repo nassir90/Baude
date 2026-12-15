@@ -2556,7 +2556,7 @@ impl Shell {
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
                     .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
                     .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
-                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate"}).build(w,cx))
+                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
                     .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
                     .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                     .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
@@ -2721,6 +2721,8 @@ impl Shell {
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
+                            // (let go of out of the chat (dragged past its edge): the drag over, its scrolling stopped)
+                            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(transcript)
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
@@ -2787,6 +2789,7 @@ impl Shell {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
                         .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))
+                        .children(self.reply_bar(cx))
                         .child(composer)
                         .children(at_list)
                     })
@@ -3127,6 +3130,22 @@ pub(super) fn transcript_item_beside(
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
+        // (Gemini's long reasoning traces folded, › N Thoughts, opened to the dimmed trace (toolcards.ThoughtGroup))
+        ChatBlock::Thinking(text) if cards.asks.elide_thinking => column().opacity(0.62).child(fold(
+            client_core::history::thoughts_said(text),
+            None,
+            true,
+            // (by the block, not its words: a trace still coming in stays open as it grows)
+            format!("thoughts:{key}"),
+            text,
+            disclosed,
+            shell,
+            index,
+            metrics,
+            &markdown_any,
+            window,
+            cx,
+        )),
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
@@ -3169,7 +3188,7 @@ pub(super) fn transcript_item_beside(
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
                 .child(line)
                 .when_some(summary, |el, summary| {
-                    let tools = compaction.tools.join(", ");
+                    let tools = client_core::history::tools_said(&compaction.tools);
                     el.child(fold(
                         say("compaction.summary", &[]),
                         (!tools.is_empty()).then_some(tools),

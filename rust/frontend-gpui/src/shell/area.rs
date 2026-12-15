@@ -311,6 +311,9 @@ pub struct Area {
     pub access: Vec<AccessHost>,
     /// The access field being typed in: (host key, rule), and its text.
     pub access_typing: Option<(String, String)>,
+    /// Each Access field's fold as last measured (by its host and rule): the width it was measured at, and how many
+    /// of its pills go on its one line before "<n> more" (accessview's place), of how many it had.
+    pub access_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, (f32, usize, usize)>>>,
     pub access_text: Option<Entity<InputState>>,
     /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
     pub access_pick: Option<usize>,
@@ -353,6 +356,7 @@ impl Default for Area {
             telemetry_host: None,
             access: vec![],
             access_typing: None,
+            access_fold: Default::default(),
             access_text: None,
             access_pick: None,
             access_typed: String::new(),

@@ -186,7 +186,7 @@ impl Shell {
         mic.set_tooltip_text(Some(if here || gesture {
             "Turn microphone off"
         } else {
-            "Start voice · Hold to choose · Hold Space to dictate"
+            "Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"
         }));
         mic.remove_css_class(if listening {
             "voice-idle"
@@ -302,10 +302,12 @@ impl Shell {
         self.refresh_voice_button(false);
     }
 
-    fn hold_space(self: &Rc<Self>, meta: bool) -> bool {
+    /// Space (or Shift+Space, `hands_free`) pressed in a box: while dictating, sends what's in the box; else
+    /// starts a hold (Dictate, Call, Configure as it's let go; Shift: dictation that sends by itself after a pause).
+    fn hold_space(self: &Rc<Self>, meta: bool, hands_free: bool) -> bool {
         let v = &self.chat().voice;
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
-            if d.recording() { d.release(); }
+            if d.recording() { d.send(); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
@@ -329,7 +331,8 @@ impl Shell {
         let buffer = input.buffer();
         let draft = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         v.dictation_owner.replace(owner);
-        let gesture = baude_voice::Dictation::gesture(&draft);
+        let gesture = if hands_free { baude_voice::Dictation::hands_free(&draft) }
+            else { baude_voice::Dictation::gesture(&draft) };
         let started = gesture.started();
         *v.dictation.borrow_mut() = Some(gesture);
         let input = input.clone();
@@ -477,13 +480,13 @@ impl Shell {
             }
             if key == gdk::Key::space
                 && (shell.chat().input.has_focus() || shell.meta.input.has_focus() || shell.chat().voice.dictating.get())
-                && !state.intersects(gtk::accelerator_get_default_mod_mask())
+                && !state.difference(gdk::ModifierType::SHIFT_MASK).intersects(gtk::accelerator_get_default_mod_mask())
             {
                 let meta = shell.meta.input.has_focus();
                 // Let the editor insert the first space. Only a hold reclaims it.
                 let voice = &shell.chat().voice;
                 let consume = voice.dictation.borrow().is_some() || voice.active();
-                if shell.hold_space(meta) {
+                if shell.hold_space(meta, state.contains(gdk::ModifierType::SHIFT_MASK)) {
                     down.set(true);
                     if consume { return glib::Propagation::Stop; }
                 }

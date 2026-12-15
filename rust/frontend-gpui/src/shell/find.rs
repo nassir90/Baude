@@ -121,15 +121,11 @@ impl Shell {
         let theme = cx.theme().clone();
         let words = f.input.read(cx).value().to_string();
         let count = find::count(f.at, f.matches.len(), &words);
-        let button = |id: &'static str, glyph: &'static str, tip: String| {
-            div()
-                .id(id)
-                .px(px(6.))
-                .cursor_pointer()
-                .rounded(px(4.))
-                .hover(|s| s.bg(gpui::black().opacity(0.08)))
-                .child(glyph)
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        // (↑ ↓ and × alike, as GTK's find bar has them: flat buttons of one size, each an icon, in line; they were three
+        // characters, each its own size and height (BaudeInternal#683))
+        let fg = theme.foreground;
+        let button = |id: &'static str, icon: &'static str, tip: String| {
+            super::view::flat(id).tooltip(tip).child(super::view::icon(icon).text_color(fg))
         };
         Some(
             div()
@@ -143,9 +139,9 @@ impl Shell {
                 .border_color(theme.border)
                 .child(div().flex_1().child(Input::new(&f.input)))
                 .child(div().text_color(theme.muted_foreground).text_size(px(12.)).child(count))
-                .child(button("find-prev", "⌃", say("find.previous", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
-                .child(button("find-next", "⌄", say("find.next", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
-                .child(button("find-close", "×", say("common.close", &[])).on_click(cx.listener(|this, _, _, cx| this.find_close(cx))))
+                .child(button("find-prev", "adwaita/go-up-symbolic.svg", say("find.previous", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
+                .child(button("find-next", "adwaita/go-down-symbolic.svg", say("find.next", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
+                .child(button("find-close", "adwaita/window-close-symbolic.svg", say("common.close", &[])).on_click(cx.listener(|this, _, _, cx| this.find_close(cx))))
                 .when(f.matches.is_empty() && !words.trim().is_empty(), |el| el)
                 .into_any_element(),
         )

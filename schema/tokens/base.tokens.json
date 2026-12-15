@@ -583,5 +583,23 @@
     "arrow-inset": {"$type": "dimension", "$description": "A step button, in from the stage's edge.", "$value": {"value": 10, "unit": "px"}},
     "most-pixels": {"$type": "number", "$description": "Zoomed in, a picture's pixel at most this many of the screen's.", "$value": 8},
     "zoom-key": {"$type": "number", "$description": "A zoom key's step.", "$value": 1.5}
+  },
+  "dictation": {
+    "$description": "Dictation's timings, the same on every head (GTK and GPUI read them through voice/src/dictation.rs, the phone through Tokens.Dictation). Held Space (the phone: held ↵) dictates and never sends by itself: Space (a tap on ↵) sends. Shift+Space dictates hands-free, sending after a pause whose length depends on how the words end.",
+    "$type": "duration",
+    "hold": {
+      "$description": "How long Space is held before letting go picks each choice.",
+      "dictate": {"$description": "Dictate (the keyboard's: a held key).", "$value": {"value": 190, "unit": "ms"}},
+      "dictate-touch": {"$description": "Dictate on the phone's ↵ (a finger's tap runs longer than a key's: Android's long-press time).", "$value": {"value": 400, "unit": "ms"}},
+      "call": {"$description": "Call.", "$value": {"value": 850, "unit": "ms"}},
+      "configure": {"$description": "Configure (the voice options).", "$value": {"value": 1650, "unit": "ms"}}
+    },
+    "pause": {"$description": "Silence that ends a phrase: its words are written into the box (the voice activity detector's least silence).", "$value": {"value": 0.72, "unit": "s"}},
+    "send": {
+      "$description": "Hands-free only: silence after a phrase before what's in the box is sent, by how the words end. Speaking again starts the wait over.",
+      "finished": {"$description": "Ends a sentence (. ? or !).", "$value": {"value": 1.5, "unit": "s"}},
+      "unsure": {"$description": "Ends with no punctuation, on a word a sentence can end with (the streaming model never punctuates).", "$value": {"value": 6, "unit": "s"}},
+      "unfinished": {"$description": "Ends mid-sentence: a comma, a dash, an ellipsis, or a word that needs one after it (and, the, to…).", "$value": {"value": 15, "unit": "s"}}
+    }
   }
 }

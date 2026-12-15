@@ -249,6 +249,11 @@ impl TranscriptView {
     }
 
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
+    /// Whether its chat's thinking is folded under › N Thoughts (its model's: history::elides_thinking).
+    pub fn set_elide_thinking(&self, elide: bool) {
+        self.scope.borrow_mut().elide_thinking = elide;
+    }
+
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
         self.scope.borrow_mut().link_base = folder;
     }
@@ -815,6 +820,23 @@ fn render_linked_with(
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
             view.add_css_class("thinking");
+            // (a long-trace model's: folded under › N Thoughts, the dimmed trace under it once opened)
+            if with_scope(|s| s.elide_thinking) {
+                // (kept open or shut as it's drawn again, by its trace's start: one still coming in stays open as it grows)
+                let key = (format!("thoughts:{}", text.chars().take(48).collect::<String>()), true);
+                let open = disclosed.borrow().contains(&key);
+                let fold = gtk::Expander::builder().label(client_core::history::thoughts_said(text)).expanded(open).css_classes(["thoughts-fold", "dim-label"]).build();
+                fold.set_child(Some(&view));
+                let disclosed = Rc::clone(disclosed);
+                fold.connect_expanded_notify(move |f| {
+                    if f.is_expanded() {
+                        disclosed.borrow_mut().insert(key.clone());
+                    } else {
+                        disclosed.borrow_mut().remove(&key);
+                    }
+                });
+                return fold.upcast();
+            }
             view.upcast()
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
@@ -957,7 +979,7 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
     if let Some(summary) = compaction.summary.clone().filter(|s| !s.is_empty()) {
         let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
         if !compaction.tools.is_empty() {
-            head.set_tooltip_text(Some(&compaction.tools.join(", ")));
+            head.set_tooltip_text(Some(&client_core::history::tools_said(&compaction.tools)));
         }
         let fold = gtk::Expander::builder().label_widget(&head).build();
         // (its body made the first time it's opened: a summary runs to many screens)
@@ -987,6 +1009,8 @@ pub struct RenderScope {
     revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
     /// The message a revert not sent yet takes back: it and every row after it hidden.
     hidden_from: Option<Arc<ChatBlock>>,
+    /// Its chat's model thinks in long traces (Gemini's): each folded under › N Thoughts (toolcards.ThinkingView).
+    elide_thinking: bool,
 }
 
 /// What ⟳ on a message of yours does, given its block.
@@ -2228,7 +2252,24 @@ pub(crate) mod asks_in_chat {
                 line.set_visible(live.is_none());
             }
             match live {
-                Some(ask) => holder.append(&shell.inbox.ask_card(shell, &ask, false)),
+                Some(ask) => {
+                    holder.append(&shell.inbox.ask_card(shell, &ask, false));
+                    // (answered in words from the chat's own box: Reply, the bar over it (BaudeInternal#680))
+                    let reply = gtk::Button::builder()
+                        .label(say("inbox.reply", &[]))
+                        .tooltip_text(say("inbox.reply_tip", &[]))
+                        .halign(gtk::Align::Start)
+                        .css_classes(["flat"])
+                        .margin_top(4)
+                        .build();
+                    let (weak, ask) = (Rc::downgrade(shell), ask.clone());
+                    reply.connect_clicked(move |_| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.reply_to(Some(ask.clone()));
+                        }
+                    });
+                    holder.append(&reply);
+                }
                 None => holder.append(
                     &gtk::Label::builder()
                         .label(say("inbox.answered_in_chat", &[]))

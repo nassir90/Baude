@@ -40,6 +40,8 @@ pub(crate) fn open(shell: &Rc<Shell>) {
     column.append(&entry);
     // (the pills under it (BaudeInternal#629): which hosts, how far back, Bots only; each change searched again)
     let filters: Rc<RefCell<client_core::transcript_search::Filters>> = Rc::default();
+    // (how far back the picked period reaches: its start worked out as each search goes)
+    let back: Rc<Cell<Option<f64>>> = Rc::default();
     let pills = gtk::Box::builder().spacing(6).build();
     let hosts_menu = gtk::MenuButton::builder().label(say("subscriptions.all_hosts", &[])).css_classes(["flat", "caption"]).build();
     pills.append(&hosts_menu);
@@ -76,7 +78,7 @@ pub(crate) fn open(shell: &Rc<Shell>) {
     let answered = Rc::new(Cell::new(0u64));
     let pick_slot: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::default();
     let run = {
-        let filters = Rc::clone(&filters);
+        let (filters, back) = (Rc::clone(&filters), Rc::clone(&back));
         let (shell, list, count, shown, asked) = (Rc::clone(shell), list.downgrade(), count.downgrade(), Rc::clone(&shown), Rc::clone(&asked));
         let (answered, pick_first, pick_slot) = (Rc::clone(&answered), Rc::clone(&pick_first), Rc::clone(&pick_slot));
         Rc::new(move |query: String| {
@@ -97,7 +99,8 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             // in their place once it's in. The whole search's answer always wins: the quick one's dropped if it's
             // later)
             let whole_in = Rc::new(Cell::new(false));
-            let picked = filters.borrow().clone();
+            let mut picked = filters.borrow().clone();
+            picked.since = back.get().map(|b| client_core::rt::now() - b);
             let quick = {
                 let network = shell.network.clone();
                 let query = query.clone();
@@ -175,11 +178,11 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             }
         })
     };
-    for (b, (_, back)) in period_buttons.iter().zip(client_core::transcript_search::PERIODS) {
-        let (filters, again) = (Rc::clone(&filters), Rc::clone(&again));
+    for (b, (_, reach)) in period_buttons.iter().zip(client_core::transcript_search::PERIODS) {
+        let (period, again) = (Rc::clone(&back), Rc::clone(&again));
         b.connect_toggled(move |b| {
             if b.is_active() {
-                filters.borrow_mut().since = back.map(|s| client_core::rt::now() - s);
+                period.set(reach);
                 again();
             }
         });
@@ -191,12 +194,11 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             again();
         });
     }
-    // (the hosts: the one host list, as the left bar's filter: a click picks one, Shift/⌘-click adds, none is all)
-    let fill_hosts: Rc<dyn Fn()> = {
-        let (shell, filters, again, menu) = (Rc::clone(shell), Rc::clone(&filters), Rc::clone(&again), hosts_menu.downgrade());
-        let me: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
-        let me2 = Rc::clone(&me);
-        let f: Rc<dyn Fn()> = Rc::new(move || {
+    // (the hosts: the one host list, as the left bar's filter: a click picks one, Shift/⌘-click adds, none is all;
+    // made as it opens, so a host come since is in it, and never replaced while it's open)
+    let host_label: Rc<dyn Fn()> = {
+        let (shell, filters, menu) = (Rc::clone(shell), Rc::clone(&filters), hosts_menu.downgrade());
+        Rc::new(move || {
             let Some(menu) = menu.upgrade() else { return };
             let hosts = shell.network.read(|app| client_core::transcript_search::hosts(app));
             let picked = filters.borrow().hosts.clone();
@@ -205,8 +207,16 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             } else {
                 picked.iter().map(|k| hosts.iter().find(|(h, _)| h == k).map_or_else(|| k.clone(), |(_, n)| n.clone())).collect::<Vec<_>>().join(", ")
             });
+        })
+    };
+    let pop = gtk::Popover::new();
+    {
+        let (shell, filters, again, label, menu) = (Rc::clone(shell), Rc::clone(&filters), Rc::clone(&again), Rc::clone(&host_label), hosts_menu.downgrade());
+        pop.connect_show(move |pop| {
+            let hosts = shell.network.read(|app| client_core::transcript_search::hosts(app));
+            let picked = filters.borrow().hosts.clone();
             let items = hosts.into_iter().map(|(key, name)| crate::host_list::Item { key, name, icon: "network-server-symbolic".into() }).collect();
-            let (filters, again, menu_w, me) = (Rc::clone(&filters), Rc::clone(&again), menu.downgrade(), Rc::clone(&me2));
+            let (filters, again, label, menu) = (Rc::clone(&filters), Rc::clone(&again), Rc::clone(&label), menu.clone());
             let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, additive| {
                 {
                     let mut f = filters.borrow_mut();
@@ -214,22 +224,17 @@ pub(crate) fn open(shell: &Rc<Shell>) {
                     client_core::desktop::pick_filter(&mut set, &key, additive);
                     f.hosts = set.into_iter().collect();
                 }
-                if !additive && let Some(m) = menu_w.upgrade() {
+                label();
+                if !additive && let Some(m) = menu.upgrade() {
                     m.popdown();
                 }
                 again();
-                if let Some(refill) = me.borrow().clone() {
-                    refill();
-                }
             });
-            let pop = gtk::Popover::new();
             pop.set_child(Some(&crate::host_list::list(items, &picked, &say("subscriptions.search_hosts", &[]), true, on_pick)));
-            menu.set_popover(Some(&pop));
         });
-        *me.borrow_mut() = Some(Rc::clone(&f));
-        f
-    };
-    fill_hosts();
+    }
+    hosts_menu.set_popover(Some(&pop));
+    host_label();
     // (searched once typing pauses, not at each letter)
     {
         let (run, waiting) = (Rc::clone(&run), Rc::clone(&waiting));

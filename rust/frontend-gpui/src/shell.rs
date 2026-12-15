@@ -618,6 +618,8 @@ struct Shell {
     scene_ask_tints: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
+    scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
@@ -984,6 +986,7 @@ impl Shell {
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
+            scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
                     serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))

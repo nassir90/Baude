@@ -16,7 +16,7 @@ use client_core::{
         self as subs, AddWords, Card, CardAction, Group, Heading, HostSubs, Lines, SignIn,
         SignInCard, SignInEvent, Source, View,
     },
-    wire::types::{AccountKind, AccountProvider, Accounts, AccountsMethod, AccountsReply},
+    wire::types::{AccountKind, AccountProvider, Accounts, AccountsMethod, AccountsReply, EndpointsReply},
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
@@ -590,6 +590,33 @@ impl Page {
                 })
                 .collect(),
         );
+        // (OpenRouter, BaudeInternal#655: an OpenAI-compatible endpoint added with its key, its models pi's)
+        let openrouter = adw::ActionRow::builder()
+            .title(say("subscriptions.openrouter", &[]))
+            .activatable(true)
+            .build();
+        openrouter.add_prefix(&gtk::Image::from_icon_name("web-browser-symbolic"));
+        openrouter.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        rows.append(&openrouter);
+        let openrouter_for = {
+            let (weak, hosts, row) = (Rc::downgrade(self), hosts.clone(), openrouter.downgrade());
+            move |at: u32| {
+                let (Some(page), Some(row)) = (weak.upgrade(), row.upgrade()) else { return };
+                let Some(host) = hosts.get(at as usize) else {
+                    row.set_visible(false);
+                    return;
+                };
+                let (takes, on) = page.openrouter_state(host);
+                row.set_visible(takes);
+                row.set_subtitle(&glib::markup_escape_text(&if on {
+                    say("subscriptions.openrouter_added", &[("host", host.name.clone().into())])
+                } else {
+                    say("subscriptions.openrouter_tip", &[])
+                }));
+            }
+        };
+        let openrouter_for = Rc::new(openrouter_for);
+        openrouter_for(host_row.selected());
         let section_for = {
             let (weak, hosts) = (Rc::downgrade(self), hosts.clone());
             move |at: u32| -> Option<HostSubs> {
@@ -631,7 +658,9 @@ impl Page {
                 Rc::clone(&section_for),
                 Rc::downgrade(self),
             );
+            let openrouter_for = Rc::clone(&openrouter_for);
             host_row.connect_selected_notify(move |row| {
+                openrouter_for(row.selected());
                 let Some(section) = section_for(row.selected()) else {
                     return;
                 };
@@ -640,10 +669,16 @@ impl Page {
                     return;
                 };
                 let client = page.client(&host);
-                let (grey, section_for, at) =
-                    (Rc::clone(&grey), Rc::clone(&section_for), row.selected());
+                let (grey, section_for, at, openrouter_for) = (
+                    Rc::clone(&grey),
+                    Rc::clone(&section_for),
+                    row.selected(),
+                    Rc::clone(&openrouter_for),
+                );
                 glib::spawn_future_local(async move {
                     let reply = tokio_call::<_, AccountsReply>(client, subs::list_msg()).await;
+                    // (its hello may have come meanwhile: OpenRouter's row read again)
+                    openrouter_for(at);
                     if let Some(mut section) = section_for(at) {
                         section.took(reply.as_ref().map_err(String::as_str));
                         grey(&section);
@@ -659,7 +694,19 @@ impl Page {
                 Rc::clone(&section_for),
             );
             let host_row = host_row.downgrade();
+            let (openrouter, hosts) = (openrouter.downgrade(), hosts.clone());
             rows.connect_row_activated(move |_, row| {
+                if openrouter.upgrade().is_some_and(|o| o.upcast_ref::<gtk::ListBoxRow>() == row) {
+                    if let Some(dialog) = dialog_ref.upgrade() {
+                        dialog.close();
+                    }
+                    if let (Some(page), Some(host_row)) = (weak.upgrade(), host_row.upgrade())
+                        && let Some(host) = hosts.get(host_row.selected() as usize)
+                    {
+                        page.add_openrouter(host);
+                    }
+                    return;
+                }
                 let Some((provider, ..)) = kinds
                     .iter()
                     .find(|(_, r, _)| r.upcast_ref::<gtk::ListBoxRow>() == row)
@@ -934,6 +981,125 @@ impl Page {
             dialog.present(Some(&shell.window));
         }
         name.grab_focus();
+    }
+
+    /// Whether host takes Add OpenRouter, and whether it has it (its models listed).
+    fn openrouter_state(&self, host: &HostChoice) -> (bool, bool) {
+        let Some(shell) = self.shell() else { return (false, false) };
+        shell
+            .network
+            .read(|app| {
+                let info = app.hosts.remotes.get(&host.remote)?.info.clone()?;
+                Some((subs::takes_openrouter(&info), subs::openrouter_on(&info)))
+            })
+            .unwrap_or((false, false))
+    }
+
+    /// Add OpenRouter on host (BaudeInternal#655): its API key, or $NAME for one in the host's environment, sent as
+    /// endpoint_add; where it's there already, its key replaced, or it removed (endpoint_remove). The host lists its
+    /// models again at once.
+    fn add_openrouter(self: &Rc<Self>, host: &HostChoice) {
+        let (_, on) = self.openrouter_state(host);
+        let (dialog, form, status, submit) = self.form(
+            &say("subscriptions.openrouter_heading", &[("host", host.name.clone().into())]),
+            &say(
+                if on {
+                    "subscriptions.openrouter_replace"
+                } else {
+                    "subscriptions.openrouter_add"
+                },
+                &[],
+            ),
+        );
+        let key = gtk::PasswordEntry::builder()
+            .placeholder_text(say("subscriptions.openrouter_key_hint", &[]))
+            .show_peek_icon(true)
+            .build();
+        form.append(&key);
+        form.append(&status);
+        form.append(&submit);
+        submit.set_sensitive(false);
+        let remove = gtk::Button::builder()
+            .label(say("subscriptions.openrouter_remove", &[]))
+            .css_classes(["destructive-action"])
+            .visible(on)
+            .build();
+        form.append(&remove);
+        {
+            let submit = submit.clone();
+            key.connect_changed(move |k| submit.set_sensitive(!k.text().trim().is_empty()));
+        }
+        // (sent: the dialog closed once the host has it, else its refusal said in it)
+        let ask = {
+            let (weak, host, dialog, status) =
+                (Rc::downgrade(self), host.clone(), dialog.downgrade(), status.downgrade());
+            // (weak: the widgets hold this closure, which mustn't hold them back)
+            let inputs: Vec<glib::WeakRef<gtk::Widget>> = [
+                key.clone().upcast::<gtk::Widget>(),
+                submit.clone().upcast(),
+                remove.clone().upcast(),
+            ]
+            .iter()
+            .map(|w| w.downgrade())
+            .collect();
+            move |add: Option<String>| {
+                let Some(page) = weak.upgrade() else { return };
+                for w in inputs.iter().filter_map(|w| w.upgrade()) {
+                    w.set_sensitive(false);
+                }
+                let client = page.client(&host);
+                let (dialog, status, inputs) = (dialog.clone(), status.clone(), inputs.clone());
+                glib::spawn_future_local(async move {
+                    let reply = match add {
+                        Some(key) => {
+                            tokio_call::<_, EndpointsReply>(client, subs::openrouter_add(&key)).await
+                        }
+                        None => tokio_call::<_, EndpointsReply>(client, subs::openrouter_remove()).await,
+                    };
+                    match reply {
+                        Ok(_) => {
+                            if let Some(dialog) = dialog.upgrade() {
+                                dialog.close();
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(status) = status.upgrade() {
+                                status.set_text(&error);
+                                status.set_visible(true);
+                            }
+                            for w in inputs.iter().filter_map(|w| w.upgrade()) {
+                                w.set_sensitive(true);
+                            }
+                        }
+                    }
+                });
+            }
+        };
+        let ask = Rc::new(ask);
+        let send = {
+            let (ask, key) = (Rc::clone(&ask), key.downgrade());
+            move || {
+                let Some(key) = key.upgrade() else { return };
+                let text = key.text().trim().to_owned();
+                if !text.is_empty() {
+                    ask(Some(text));
+                }
+            }
+        };
+        let send = Rc::new(send);
+        {
+            let send = Rc::clone(&send);
+            submit.connect_clicked(move |_| send());
+        }
+        {
+            let send = Rc::clone(&send);
+            key.connect_activate(move |_| send());
+        }
+        remove.connect_clicked(move |_| ask(None));
+        if let Some(shell) = self.shell() {
+            dialog.present(Some(&shell.window));
+        }
+        key.grab_focus();
     }
 
     fn rename(self: &Rc<Self>, host: &HostChoice, card: &Card) {

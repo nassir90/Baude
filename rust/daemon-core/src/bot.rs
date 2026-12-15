@@ -389,8 +389,6 @@ pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
     listing_snapshot(server, session).into_session(&server.dir)
 }
 
-/// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
-/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
 /// A memory's first `most` bytes, trimmed and cut at a line's end; and whether it was cut.
 fn memory_cut(memory: &str, most: usize) -> (String, bool) {
     let told = str::trim(memory);
@@ -405,6 +403,8 @@ fn memory_cut(memory: &str, most: usize) -> (String, bool) {
     (cut.rfind('\n').map_or(cut, |at| &cut[..at]).to_owned(), true)
 }
 
+/// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
+/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
 pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String {
     let (told, cut) = memory_cut(memory, MEMORY_TOLD);
     let mut rest = String::new();
@@ -526,7 +526,7 @@ const FOREBEAR_TOLD: usize = 8 << 10;
 
 /// The Bots above bot, nearest first: its parent Bot, that one's, and on, as far as they're here (a Bot on another host
 /// ends the line: its own parent isn't known here), at most FOREBEARS_MOST.
-fn forebears(server: &Server, bot: &BotOf) -> Vec<(BotOf, Option<String>)> {
+fn forebears(server: &Server, bot: &BotOf) -> Vec<(BotOf, Result<String, String>)> {
     let mut seen = std::collections::BTreeSet::from([bot.id.clone()]);
     let mut out = Vec::new();
     let mut cur = server.sessions.get(&bot.id).filter(|s| s.meta.bot.is_some());
@@ -535,8 +535,15 @@ fn forebears(server: &Server, bot: &BotOf) -> Vec<(BotOf, Option<String>)> {
     {
         let Some(up) = parent_bot(server, session).filter(|up| seen.insert(up.id.clone())) else { break };
         let home = server.sessions.get(&up.id).filter(|s| s.meta.bot.is_some());
-        // (None: a Bot on another host, its memory not read here)
-        let memory = home.map(|h| memory_of(server, &h.meta).map(|(_, text)| text).unwrap_or_default());
+        // (Err: why its memory isn't told: on another host, gone from here, or not readable)
+        let elsewhere = up.host.clone().flatten().is_some_and(|h| h != server.id());
+        let memory = match home {
+            Some(h) => memory_of(server, &h.meta)
+                .map(|(_, text)| text)
+                .map_err(|e| format!("its memory couldn't be read here ({e})")),
+            None if elsewhere => Err("on another host; bot_docs reads its memory there".to_owned()),
+            None => Err("no longer a Bot on this host".to_owned()),
+        };
         out.push((up, memory));
         cur = home;
     }
@@ -556,9 +563,12 @@ fn forebears_told(server: &Server, bot: &BotOf) -> String {
     );
     for (up, memory) in line {
         let name = up.name.clone().flatten().unwrap_or_default();
-        let Some(memory) = memory else {
-            told.push_str(&format!("\n\n{name} ({}): on another host; bot_docs reads its memory there.", up.id));
-            continue;
+        let memory = match memory {
+            Ok(memory) => memory,
+            Err(why) => {
+                told.push_str(&format!("\n\n{name} ({}): {why}.", up.id));
+                continue;
+            }
         };
         let (kept, cut) = memory_cut(&memory, FOREBEAR_TOLD);
         if kept.is_empty() {

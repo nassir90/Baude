@@ -27,6 +27,46 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
     })
 }
 
+/// The passages a page's box marks as a change waits on them (an edit proposed to the page: what it'd replace, struck
+/// through in red), set by its page as its edits come and go.
+pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// A page's box (new_input's) that marks marks' passages, each where it's first found.
+pub fn new_input_marked<T>(
+    text: &str,
+    scroll: &gpui::ScrollHandle,
+    marks: Marks,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<InputState> {
+    let shown = client_core::markdown_box::with_bullets(text);
+    let base = crate::markdown_style::page_styler();
+    let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
+        let mut out = base(text, cx);
+        let danger = gpui_kit::ActiveTheme::theme(cx).danger;
+        for passage in marks.borrow().iter() {
+            let shown = client_core::markdown_box::with_bullets(passage);
+            if let Some(at) = text.find(shown.as_str()).filter(|_| !shown.is_empty()) {
+                let style = gpui::HighlightStyle {
+                    background_color: Some(danger.opacity(0.18)),
+                    strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
+                    ..Default::default()
+                };
+                out.push((at..at + shown.len(), style));
+            }
+        }
+        out
+    });
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .auto_grow(1, 1_000_000)
+            .searchable(true)
+            .outer_scroll(scroll)
+            .styled(styler)
+            .default_value(shown)
+    })
+}
+
 /// A page's box's text as Markdown (its bullets "-" again).
 pub fn text_of(input: &Entity<InputState>, cx: &App) -> String {
     client_core::markdown_box::to_markdown(&input.read(cx).value())

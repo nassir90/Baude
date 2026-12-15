@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -569,7 +570,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .filter { it.isNotBlank() }.distinct().sorted()
     val hostsOn = HostPicks.shown(runPicks, runHosts, null, every = true).toSet()
     val botsOn = HostPicks.shown(botPicks, bots, null, every = true).toSet()
-    val allBots = botPicks == null || "all" in botPicks!!
+    val allBots = botPicks.let { p -> p == null || "all" in p || bots.none { it in p } } // (those picked gone: all)
     fun wanted(host: String, bot: String?, vararg words: String?) = host in hostsOn &&
         (allBots || bot != null && bot in botsOn) &&
         (query.isBlank() || words.any { it != null && it.contains(query.trim(), ignoreCase = true) })
@@ -577,14 +578,48 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val shownAsks = asks.filter { (h, a) -> val v = a.versions?.lastOrNull()
         wanted(h, if (a.bot != null || a.run != null) Inbox.asker(h, a) else null, v?.let { askTitle(it) }, v?.body, Inbox.asker(h, a)) }
     val running = atWork.filter { wantedChat(it) }
+    // (several dismissed at once, BaudeInternal#665: the asks waiting on you that are shown, those picked of them)
+    val waiting = shownAsks.filter { Inbox.open(it.second) && it.second.status != "stopped" }
+    val waitingKeys = waiting.map { Inbox.key(it.first, it.second.id) }.toSet()
+    var sent by remember { mutableStateOf(setOf<String>()) } // (dismissed here, until the host says they're gone)
+    var pickedAll by remember { mutableStateOf(setOf<String>()) }
+    val picked = pickedAll.filter { it in waitingKeys && it !in sent }.toSet() // (one gone, or dismissed: not picked)
+    var confirm by remember { mutableStateOf<Pair<List<Pair<String, Msg.InboxAsk>>, Boolean>?>(null) } // (which, quiet)
+    fun dismissMany(asked: List<Pair<String, Msg.InboxAsk>>, quiet: Boolean) {
+        // (only those still waiting, and not already sent: one answered or moved on while it was asked isn't)
+        val list = asked.filter { Inbox.key(it.first, it.second.id).let { k -> k in waitingKeys && k !in sent } }
+        sent = sent.filter { it in waitingKeys } .toSet() + list.map { Inbox.key(it.first, it.second.id) }
+        var left = list.size
+        var failed = 0
+        var why = ""
+        for ((h, a) in list) Mesh.ask(h, JSONObject().put("op", "inbox_dismiss").put("ask", a.id.orEmpty())
+            .apply { if (quiet) put("quiet", true) }) { r ->
+            refused(r)?.let { failed++; why = it }
+            if (--left == 0 && failed > 0) toast(Wording.Inbox.dismissManyFailed(n = failed, why = why))
+        }
+        pickedAll = emptySet()
+    }
     val skin = sceneSkin
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null),
         LocalSearched provides query.trim()) { // (what's searched for shaded in the titles, as the home list's)
     Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .sceneTouches()) {
+        confirm?.let { (list, quiet) -> // (asked first, as the desktop's: how many, and whether they're told)
+            androidx.compose.material3.AlertDialog(onDismissRequest = { confirm = null },
+                title = { Text(Wording.Inbox.dismissAllHeading(n = list.count { Inbox.key(it.first, it.second.id).let { k -> k in waitingKeys && k !in sent } })) },
+                text = { Text(if (quiet) Wording.Inbox.dismissAllQuietlyBody else Wording.Inbox.dismissAllBody) },
+                confirmButton = { androidx.compose.material3.TextButton({ confirm = null; dismissMany(list, quiet) }) {
+                    Text(if (quiet) Wording.Inbox.dismissQuietly else Wording.CodeApart.dismiss, color = c.destructive) } },
+                dismissButton = { androidx.compose.material3.TextButton({ confirm = null }) { Text(Wording.Common.cancel) } })
+        }
         Column(Modifier.fillMaxSize()) {
-            Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+            Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) }, end = {
+                if (waiting.size > 1) MainMenu(listOf(listOf( // (all the asks waiting that are shown, asked first)
+                    MenuItem(Wording.Inbox.dismissAll) { confirm = waiting to false },
+                    MenuItem(Wording.Inbox.dismissQuietly) { confirm = waiting to true },
+                )))
+            })
             // (the search, its filters and Asks · Pictures: over a theme's scene, on a panel as Home's top is)
             OnPanel(skin, "search") {
             Column(if (skin != null) Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp).panel(skin, "search")
@@ -592,11 +627,28 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
-                HostsFilter("inbox_bots", bots, null, every = true, label = { it }, hosts = false, allWord = Wording.Inbox.allBots,
-                    noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
+                if (bots.isNotEmpty()) // (no Bots: no Bots filter, as the desktop's)
+                    HostsFilter("inbox_bots", bots, null, every = true, label = { it }, hosts = false, allWord = Wording.Inbox.allBots,
+                        noneWord = Wording.Inbox.noBots, bare = true, hint = Wording.Inbox.searchBots) { botPicks = it }
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
             }
             ViewSwitch(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) // (Asks · Pictures, BaudeInternal#491)
+            if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val these = waiting.filter { Inbox.key(it.first, it.second.id) in picked }
+                Text(Wording.Inbox.pickedCount(n = these.size), style = Type.body, color = c.fg, modifier = Modifier.weight(1f))
+                var quietly by remember { mutableStateOf(false) }
+                Box {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(Wording.Inbox.dismissPicked, destructive = true) { confirm = these to false }
+                        IconButton(Adwaita.PanDown, Wording.Inbox.dismissQuietly, side = 28.dp) { quietly = true }
+                    }
+                    Popover(quietly, { quietly = false }) {
+                        MenuChoice(Wording.Inbox.dismissQuietly, false) { quietly = false; confirm = these to true }
+                    }
+                }
+                Button(Wording.Common.cancel) { pickedAll = emptySet() }
+            }
             }
             }
             val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
@@ -614,7 +666,12 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     val unsent = shownAsks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
                     val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        OnCard(skin, a) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
+                        val k = Inbox.key(h, a.id)
+                        val canPick = k in waitingKeys && k !in sent
+                        OnCard(skin, a) {
+                            AskCard(h, a, picked = k in picked, picking = picked.isNotEmpty(),
+                                pick = if (canPick) ({ pickedAll = if (k in picked) picked - k else picked + k }) else null) { ask(h, a.id.orEmpty()) }
+                        }
                     }
                     if (unsent.isNotEmpty()) {
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
@@ -904,14 +961,21 @@ internal fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = f
  * (title, when, the waiting dot; a stopped one's title struck through), then the ask as it's opened, its body cut a
  * few lines down. */
 @Composable
-internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal fun AskCard(host: String, a: Msg.InboxAsk, picked: Boolean = false, picking: Boolean = false, pick: (() -> Unit)? = null,
+                     open: () -> Unit) {
     val c = LocalBaude.current
     val stopped = a.status == "stopped"
     val v = a.versions?.lastOrNull() ?: return
-    Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)) { Panel {
+    // (a tap on it anywhere opens it (its buttons and links their own: #675); a long-press picks it, several to
+    // dismiss at once, and while some are picked a tap picks too (the desktop's Shift/⌘-click, BaudeInternal#665))
+    Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)
+        .then(if (picked) Modifier.border(2.dp, c.accentBg, RoundedCornerShape(Gap.cardRadius)) else Modifier)
+        .clip(RoundedCornerShape(Gap.cardRadius))
+        .combinedClickable(onClick = { if (picking && pick != null) pick() else open() }, onLongClick = pick)) { Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f).clickable(onClick = open))
+                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f)) // (its taps the card's: open, or pick)
             if (!stopped) { // (a stopped one's "Not answered" is on its from line: the phone's too narrow for it beside the title)
                 Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
                 StatusDot("", true)

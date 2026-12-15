@@ -29,6 +29,8 @@ pub(crate) fn handles(request: &Request) -> bool {
             | Request::VoiceSettings(_)
             | Request::VoiceCall(_)
             | Request::VoiceSpeak(_)
+            | Request::EndpointAdd(_)
+            | Request::EndpointRemove(_)
             | Request::McpServers(_)
             | Request::McpCall(_)
     )
@@ -73,6 +75,9 @@ fn rule(request: &Request) -> Option<&'static str> {
         Request::VoiceSettings(s) if s.voice.is_some() => "subscriptions_write",
         Request::VoiceSettings(_) => "subscriptions_read",
         Request::VoiceCall(_) | Request::VoiceSpeak(_) => "providers",
+        // (shell, not providers: a key may name any of the host's environment variables ($NAME), sent to the URL
+        // given as the models are listed, and the URL may be any service the host reaches)
+        Request::EndpointAdd(_) | Request::EndpointRemove(_) => "shell",
         // (the host's MCP servers are commands run here, and what they reach is its user's: BaudeInternal#577)
         Request::McpServers(_) | Request::McpCall(_) => "shell",
         _ => return None,
@@ -207,6 +212,12 @@ pub(crate) fn handle(
             }
             Request::McpCall(asked) => {
                 crate::mcpcall::call(&asked).map(|r| wire::McpCallReply { req: asked.req.clone(), ..r }.into())
+            }
+            Request::EndpointAdd(asked) => {
+                crate::endpoints::add(&asked).map(|r| wire::EndpointsReply { req: asked.req.clone(), ..r }.into())
+            }
+            Request::EndpointRemove(asked) => {
+                crate::endpoints::remove(&asked).map(|r| wire::EndpointsReply { req: asked.req.clone(), ..r }.into())
             }
             other => Err(Failure(format!("{} isn't one of these", other.op()))),
         };

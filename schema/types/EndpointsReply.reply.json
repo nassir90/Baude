@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "endpoint_add's and endpoint_remove's answer: the host's endpoints as they are now (their keys never given).",
+  "properties": {
+    "op": {
+      "const": "endpoints_reply",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "EndpointListed.json"
+      },
+      "description": "Its endpoints, as settings.json has them."
+    }
+  },
+  "required": [
+    "op",
+    "endpoints"
+  ],
+  "additionalProperties": false
+}

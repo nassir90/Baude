@@ -29,7 +29,8 @@ use crate::{app::Shell, host_ask, widgets::themed_icon};
 
 struct Inner {
     view: RefCell<GitView>,
-    shell: RefCell<Option<std::rc::Weak<Shell>>>,
+    /// What it's shown in: Baude's window, or Record's (GitHost).
+    host: RefCell<Option<Rc<dyn GitHost>>>,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     where_: gtk::Label,
@@ -923,7 +924,7 @@ impl View {
         stack.add_named(&missing, Some("missing"));
         let inner = Rc::new(Inner {
             view: RefCell::default(),
-            shell: RefCell::default(),
+            host: RefCell::default(),
             toasts,
             stack,
             where_,
@@ -1105,19 +1106,43 @@ fn tick(list: &gtk::ListBox) {
     }
 }
 
+/// What the Git page needs of the window it's in (Baude's, Record's: BaudeInternal#674): the hosts' network, the chat
+/// it's of (its autofix), and a chat's call jumped to (None: not in this window).
+pub trait GitHost {
+    fn network(&self) -> client_core::network::Network;
+    fn current_chat(&self) -> Option<client_core::wire::types::Session>;
+    fn jump_to_tool(&self, id: &str) -> bool;
+}
+
+/// Baude's window as the Git page's host.
+struct ShellHost(std::rc::Weak<Shell>);
+
+impl GitHost for ShellHost {
+    fn network(&self) -> client_core::network::Network {
+        self.0.upgrade().map(|s| s.network.clone()).unwrap_or_else(|| client_core::network::Network::in_browser(Default::default()))
+    }
+    fn current_chat(&self) -> Option<client_core::wire::types::Session> {
+        self.0.upgrade()?.current_chat()
+    }
+    fn jump_to_tool(&self, id: &str) -> bool {
+        self.0.upgrade().is_some_and(|s| s.jump_to_tool(id))
+    }
+}
+
 impl Inner {
-    fn shell(&self) -> Option<Rc<Shell>> {
-        self.shell.borrow().as_ref()?.upgrade()
+    fn host(&self) -> Option<Rc<dyn GitHost>> {
+        self.host.borrow().clone()
     }
 
     fn send(self: &Rc<Self>, asks: Vec<Ask>) {
-        let Some(shell) = self.shell() else { return };
+        let Some(host) = self.host() else { return };
+        let network = host.network();
         for ask in asks {
             let weak = Rc::downgrade(self);
             let token = ask.token;
             let request = ask.request;
             host_ask::send(
-                &shell.network,
+                &network,
                 &ask.host,
                 move |client| async move { request.send(&client).await },
                 move |reply| {
@@ -1189,11 +1214,9 @@ impl Inner {
 
     /// Everything drawn again from the view, each part only if what it shows changed.
     fn draw(self: &Rc<Self>) {
-        let Some(shell) = self.shell() else { return };
+        let Some(host) = self.host() else { return };
         let home = self.view.borrow().target().and_then(|t| {
-            shell
-                .network
-                .read(|app| app.hosts.remotes.get(&t.host)?.info.as_ref()?.home.clone())
+            host.network().read(|app| app.hosts.remotes.get(&t.host)?.info.as_ref()?.home.clone())
         });
         for text in std::mem::take(&mut self.view.borrow_mut().toasts) {
             self.toasts.add_toast(adw::Toast::new(&text));
@@ -1218,7 +1241,7 @@ impl Inner {
         let info: Vec<String> = view.info().iter().map(line_markup).collect();
         self.info.set_markup(&info.join("\n"));
         self.info.set_visible(!info.is_empty());
-        let chat = shell.current_chat();
+        let chat = host.current_chat();
         let on = chat
             .as_ref()
             .is_some_and(|c| matches!(c.autofix, Some(Some(_))));
@@ -1654,11 +1677,11 @@ impl Inner {
             let weak = Rc::downgrade(self);
             jump.connect_clicked(move |_| {
                 if let Some(inner) = weak.upgrade()
-                    && let Some(shell) = inner.shell()
+                    && let Some(host) = inner.host()
                     && !made
                         .tool_use_id
                         .as_deref()
-                        .is_some_and(|id| shell.jump_to_tool(id))
+                        .is_some_and(|id| host.jump_to_tool(id))
                 {
                     inner
                         .toasts
@@ -1795,7 +1818,7 @@ impl PanelPage for View {
     }
 
     fn connect(&self, shell: &Rc<Shell>) {
-        *self.inner.shell.borrow_mut() = Some(Rc::downgrade(shell));
+        *self.inner.host.borrow_mut() = Some(Rc::new(ShellHost(Rc::downgrade(shell))));
         *self.inner.scene.borrow_mut() = shell
             .scene
             .iter()
@@ -1805,7 +1828,6 @@ impl PanelPage for View {
     }
 
     fn refresh(&self, shell: &Rc<Shell>) {
-        let inner = &self.inner;
         let item = shell.view.borrow().selected_chat.clone();
         let chat = shell.current_chat();
         let target = item.map(|item| Target {
@@ -1813,12 +1835,26 @@ impl PanelPage for View {
             session: Some(item.id),
             folder: chat.as_ref().and_then(|c| c.cwd.clone().flatten()),
         });
+        self.show_target(target, chat.as_ref());
+    }
+}
+
+impl View {
+    /// Shown in a window that isn't Baude's (Record: BaudeInternal#674), what it asks of it.
+    pub fn connect_host(&self, host: Rc<dyn GitHost>) {
+        *self.inner.host.borrow_mut() = Some(host);
+    }
+
+    /// The repository of target (a chat's folder on its host) shown, asked for as it changes; chat (its state) moves
+    /// it on as the chat does.
+    pub fn show_target(&self, target: Option<Target>, chat: Option<&client_core::wire::types::Session>) {
+        let inner = &self.inner;
         let mut asks = if inner.view.borrow().target() != target.as_ref() {
             inner.view.borrow_mut().show(target)
         } else {
             Vec::new()
         };
-        if let Some(chat) = &chat {
+        if let Some(chat) = chat {
             let stamp = hash((
                 chat.state.map(|s| s as u8),
                 chat.prompts.as_ref().and_then(|n| n.as_i64()),

@@ -132,6 +132,10 @@ pub struct Win {
     reading: Cell<bool>,
     read_once: Cell<bool>,
     open_first: Cell<bool>,
+    /// The right panel (pre-Sayonara Record's side panel, BaudeInternal#674): the chat read's Files and Git, on Baude's
+    /// own pages.
+    panel_files: frontend_gtk::side_panel::files::View,
+    panel_git: Rc<frontend_gtk::side_panel::git::View>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list).
     network: client_core::network::Network,
     /// The bar's host dropdown, and the hosts it lists (key, name, reachable); set from here, not picked.
@@ -518,9 +522,32 @@ impl Win {
             .tooltip_text(say("chat_header.menu", &[]))
             .build();
         head.pack_end(&menu_button);
+        // (the right panel: Files and Git of the chat read, Baude's own pages, shown as its toggle says)
+        let panel_files = frontend_gtk::side_panel::files::View::new();
+        let panel_git = Rc::new(frontend_gtk::side_panel::git::View::new());
+        let pages = adw::ViewStack::new();
+        pages.add_titled_with_icon(&panel_files.widget(), Some("files"), &client_core::side_panel::Page::Files.title(), "folder-symbolic");
+        pages.add_titled_with_icon(&frontend_gtk::side_panel::PanelPage::root(panel_git.as_ref()), Some("git"), &client_core::side_panel::Page::Git.title(), "git-symbolic");
+        let switcher = adw::ViewSwitcher::builder().stack(&pages).policy(adw::ViewSwitcherPolicy::Wide).build();
+        let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(340).visible(false).css_classes(["record-panel"]).build();
+        right.append(&switcher);
+        pages.set_vexpand(true);
+        right.append(&pages);
+        let panel_toggle = gtk::ToggleButton::builder().icon_name("sidebar-show-right-symbolic").tooltip_text(say("side_panel.toggle_tip", &[])).build();
+        head.pack_end(&panel_toggle);
+        {
+            let right = right.downgrade();
+            panel_toggle.connect_toggled(move |t| {
+                if let Some(r) = right.upgrade() {
+                    r.set_visible(t.is_active());
+                }
+            });
+        }
         let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         split.append(&side);
         split.append(&main);
+        split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        split.append(&right);
         let framed = adw::ToolbarView::builder().content(&split).build();
         framed.add_css_class("baude-frame");
         framed.add_top_bar(&head);
@@ -590,6 +617,8 @@ impl Win {
             reading: Cell::new(false),
             read_once: Cell::new(false),
             open_first: Cell::new(false),
+            panel_files: panel_files.clone(),
+            panel_git: Rc::clone(&panel_git),
             network: {
                 let _inside = runtime().enter();
                 client_core::network::Network::start(client_core::network::NetworkOptions {
@@ -604,6 +633,7 @@ impl Win {
             host_setting: Cell::new(false),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
+        me.panel_git.connect_host(Rc::new(RecordGit(Rc::downgrade(&me))));
         me.sync_arrows();
         // ---- what's clicked
         let weak = Rc::downgrade(&me);
@@ -1872,6 +1902,23 @@ impl Win {
             .collect()
     }
 
+    /// The right panel following the tab shown: a chat read, its folder's files and its repository (on this machine's
+    /// host, where Record reads it).
+    fn panel_follow(&self) {
+        let Some(page) = self.tabs.selected_page() else { return };
+        let chat = self.open.borrow().iter().find(|(p, _)| *p == page).and_then(|(_, t)| match t {
+            Tab::Chat(r) => Some(r.chat.borrow().clone()),
+            _ => None,
+        });
+        let Some(chat) = chat.filter(|c| !c.cwd.is_empty()) else { return };
+        self.panel_files.show_folder(&chat.cwd);
+        let host = self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()));
+        let session = std::path::Path::new(&chat.path).file_stem().map(|s| s.to_string_lossy().into_owned());
+        if let Some(host) = host {
+            self.panel_git.show_target(Some(client_core::side_panel::git::Target { host, session, folder: Some(chat.cwd.clone()) }), None);
+        }
+    }
+
     fn shown_editor(&self) -> Option<Rc<Editor>> {
         let page = self.tabs.selected_page()?;
         self.open
@@ -2089,6 +2136,7 @@ impl Win {
         if self.switching.get() {
             return;
         }
+        self.panel_follow();
         if let Some(e) = self.shown_editor() {
             let page = e.page.borrow().clone();
             let id = self.current.borrow().clone();
@@ -2376,4 +2424,19 @@ fn popup_menu(menu: &gio::Menu, on: &impl IsA<gtk::Widget>, x: f64, y: f64) {
         glib::idle_add_local_once(move || p.unparent());
     });
     pop.popup();
+}
+
+/// Record as the Git page's host: its network; no chat of Baude's here to follow or jump in.
+struct RecordGit(Weak<Win>);
+
+impl frontend_gtk::side_panel::git::GitHost for RecordGit {
+    fn network(&self) -> client_core::network::Network {
+        self.0.upgrade().map(|w| w.network.clone()).unwrap_or_else(|| client_core::network::Network::in_browser(Default::default()))
+    }
+    fn current_chat(&self) -> Option<client_core::wire::types::Session> {
+        None
+    }
+    fn jump_to_tool(&self, _id: &str) -> bool {
+        false
+    }
 }

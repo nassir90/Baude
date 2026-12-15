@@ -145,9 +145,16 @@ pub fn page_name(raw: &str) -> String {
 
 /// The page of the notebook a name means (any case; or its own name past its parents', if just one has it).
 pub fn named_page(notebook: &Notebook, raw: &str) -> Result<String, String> {
+    // (as it's named, exactly; then any case, if just one page has it; then its own name past its parents')
+    for exact in [raw.trim().to_owned(), page_name(raw)] {
+        if notebook.pages.contains_key(&exact) {
+            return Ok(exact);
+        }
+    }
     let name = page_name(raw);
-    if let Some(p) = notebook.pages.keys().find(|p| p.to_lowercase() == name.to_lowercase()) {
-        return Ok(p.clone());
+    let any_case: Vec<&String> = notebook.pages.keys().filter(|p| p.to_lowercase() == name.to_lowercase()).collect();
+    if let [one] = any_case.as_slice() {
+        return Ok((*one).clone());
     }
     let short: Vec<&String> = notebook
         .pages
@@ -225,10 +232,10 @@ pub fn place(text: &str, old: &str) -> Result<(usize, String), String> {
 
 /// edit_page: a page's text changed at once (part of the turn's change: undone with it).
 pub fn edit_page(notebook: &mut Notebook, page: &str, old: &str, new: &str) -> Result<PagesChange, String> {
+    let name = named_page(notebook, page)?;
     if old == new {
         return Err("new_text is old_text: that changes nothing.".into());
     }
-    let name = named_page(notebook, page)?;
     let text = notebook.pages.get(&name).cloned().unwrap_or_default();
     let (at, found) = place(&text, old)?;
     let now = format!("{}{new}{}", &text[..at], &text[at + found.len()..]);
@@ -262,8 +269,9 @@ pub fn move_pages(notebook: &mut Notebook, pages: &[String], under: &str) -> Res
         }
     }
     moved.retain(|k, v| k != v);
+    // (nothing to move: said, not a failure; nothing changed)
     if moved.is_empty() {
-        return Err("They're there already.".into());
+        return Ok(PagesChange { label: "They're there already.".into(), ..Default::default() });
     }
     if let Some(clash) = moved.values().find(|to| notebook.pages.contains_key(*to) && !moved.contains_key(*to)) {
         return Err(format!("There's a page {clash} in {} already.", notebook.full_name()));
@@ -453,6 +461,15 @@ mod tests {
         between.undo(&mut n);
         between.undo(&mut other);
         assert!(n.pages.contains_key("Plans:Q1") && !other.pages.contains_key("Plans"));
+    }
+
+    #[test]
+    fn a_page_named_exactly_first() {
+        let n = book(&[("Plans", ""), ("plans", ""), ("Work:Q1", "")]);
+        assert_eq!(named_page(&n, "plans").unwrap(), "plans");
+        assert_eq!(named_page(&n, "Plans").unwrap(), "Plans");
+        assert!(named_page(&n, "PLANS").is_err());
+        assert_eq!(named_page(&n, "q1").unwrap(), "Work:Q1");
     }
 
     #[test]

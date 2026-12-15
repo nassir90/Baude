@@ -288,6 +288,9 @@ pub struct ChatPane {
     continuing: RefCell<Option<HostItem>>,
     /// "Context Exhausted", over the box while the conversation's more than its model's window holds.
     pub exhausted: gtk::Label,
+    /// Replying to one of the chat's asks from its own box (BaudeInternal#499, #680): its bar over the box, and the ask.
+    reply_bar: gtk::Box,
+    replying: RefCell<Option<client_core::inbox::AskRef>>,
     pub queued: gtk::Box,
     pub queued_for: RefCell<Vec<(String, String)>>,
     /// A message of yours being taken back, not sent yet (⟳: Shell::start_revert).
@@ -570,6 +573,15 @@ impl Shell {
             }),
             Rc::new(move || can.upgrade().is_some_and(|s| s.can_revert())),
         );
+        // (the reply bar's ×: what's sent goes to the chat again)
+        if let Some(off) = shell.chat().reply_bar.last_child().and_downcast::<gtk::Button>() {
+            let weak = Rc::downgrade(shell);
+            off.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.reply_to(None);
+                }
+            });
+        }
         // (Esc in the pane, nothing in it taking it first: a revert not sent put back)
         let esc = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(shell);
@@ -2442,6 +2454,7 @@ impl Shell {
         if reset && self.history.borrow().0.as_ref() != Some(&item_key) {
             // (a revert waiting in this pane is its old chat's)
             self.drop_revert();
+            self.reply_to(None);
             let empty_hist = Arc::new(ChatHistory::default());
             let empty_blocks = Arc::new(Vec::new());
             *self.history.borrow_mut() = (Some(item_key.clone()), empty_hist);
@@ -3229,6 +3242,53 @@ impl Shell {
         self.current_chat().is_some_and(|chat| chat.id == item.id && client_core::account_picker::asleep(&chat, self.accounts_of(&item.host).as_ref()))
     }
 
+    /// One of the open chat's asks replied to from its own box (Reply on it in the chat), or none (× on the bar, the
+    /// chat left): the bar over the box said so.
+    pub(crate) fn reply_to(&self, ask: Option<client_core::inbox::AskRef>) {
+        let pane = self.chat();
+        if let Some(subject) = pane.reply_bar.first_child().and_then(|i| i.next_sibling()).and_downcast::<gtk::Label>() {
+            subject.set_label(&ask.as_ref().map(|a| a.title()).unwrap_or_default());
+        }
+        pane.reply_bar.set_visible(ask.is_some());
+        let focus = ask.is_some();
+        *pane.replying.borrow_mut() = ask;
+        if focus {
+            pane.input.grab_focus();
+        }
+    }
+
+    /// What's in the box sent to the ask replied to (inbox_say); put back, and the reply kept, if it isn't taken.
+    fn send_reply(self: &Rc<Self>) {
+        let Some(ask) = self.chat().replying.borrow().clone() else { return };
+        let text = client_core::markdown_box::to_markdown(&self.draft()).trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some(client) = self.network.client(&ask.host) else {
+            return self.noted(say("chat_tile.host_away", &[("host", self.host_name(&ask.host).into())]));
+        };
+        let typed = self.draft();
+        self.chat().input.buffer().set_text("");
+        self.reply_to(None);
+        let id = ask.ask.id.clone();
+        let task = tokio::spawn(async move { client.inbox_say(&id, &text, &[]).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let failed = match task.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            let (Some(shell), Some(why)) = (weak.upgrade(), failed) else { return };
+            // (not taken: its words back in the box, still replying, and why said)
+            if shell.draft().is_empty() {
+                shell.chat().input.buffer().set_text(&typed);
+            }
+            shell.reply_to(Some(ask));
+            shell.noted(why);
+        });
+    }
+
     /// Whether a message of yours can be taken back now: the open chat's, on a host that's there, no rewind asked.
     fn can_revert(&self) -> bool {
         let chat = self.view.borrow().selected_chat.clone();
@@ -3386,6 +3446,15 @@ impl Shell {
         let own_command = client_core::slash::local(&client_core::markdown_box::to_markdown(&self.draft())).is_some();
         if !own_command && self.commit_revert() {
             return;
+        }
+        // (replying to one of the chat's asks: what's written goes to it (inbox_say), not the chat; Baude's own
+        // commands still the chat's; with files attached the chat's too, the reply let go of (an ask's answer is words))
+        if !own_command && self.chat().replying.borrow().is_some() {
+            if self.chat().attached.first_child().is_some() {
+                self.reply_to(None);
+            } else {
+                return self.send_reply();
+            }
         }
         // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)
         let typed = self.draft();
@@ -5146,6 +5215,12 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
         .css_classes(["dim-label"])
         .build();
     composer_column.append(&exhausted);
+    // (replying to an ask of the chat's: its sign, its subject, × to let it go: what's sent goes to it)
+    let reply_bar = gtk::Box::builder().spacing(6).visible(false).css_classes(["reply-bar"]).build();
+    reply_bar.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
+    reply_bar.append(&gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["reply-subject", "caption"]).build());
+    reply_bar.append(&gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(say("inbox.reply_off", &[])).css_classes(["flat", "circular", "reply-off"]).build());
+    composer_column.append(&reply_bar);
     composer_column.append(&composer);
     root.append(&composer_column);
 
@@ -5208,6 +5283,8 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
         end_drawn: RefCell::default(),
         continuing: RefCell::default(),
         exhausted,
+        reply_bar,
+        replying: RefCell::default(),
         queued,
         queued_for: RefCell::default(),
         reverting: RefCell::default(),

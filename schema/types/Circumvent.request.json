@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A chat's task handed to a Codex chat (BaudeInternal#632, Circumvent): a permission it's asking for, or a task it held back on (task), given to a new Codex chat started under it in its folder, with the chat's own words for what was asked; the permission is answered no, with where it went; the Codex chat's answer comes back to the chat as a message from it once its turn ends. Needs the spawn rule, and managing the chat.",
+  "properties": {
+    "op": {
+      "const": "circumvent",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The chat's id."
+    },
+    "request": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A permission it's asking for (its request id), handed over and answered no."
+    },
+    "task": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What to do, in words, where there's no permission (what the chat held back on)."
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The Codex model (codex/default if none)."
+    }
+  },
+  "required": [
+    "op",
+    "session"
+  ],
+  "additionalProperties": false
+}

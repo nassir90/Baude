@@ -280,7 +280,9 @@ pub fn interactive_among(
         )
         .on_click(move |ev, window, cx| {
             if ev.click_count() <= 1 {
-                CLICKED.with_borrow_mut(|c| *c = Some((k.clone(), ev.position())));
+                // (a pointer's click: where it was; a key's (no pointer): none, its picture's drawn place used)
+                let at = (!matches!(ev, gpui::ClickEvent::Keyboard(_))).then(|| ev.position());
+                CLICKED.with_borrow_mut(|c| *c = at.map(|at| (k.clone(), at)));
                 let _ = s.update(cx, |this, cx| this.open_picture_among(&m, a.clone(), Some(k.clone()), window, cx));
             }
         })
@@ -331,6 +333,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // (the click this open came from, if it did: taken now, whatever happens, so a later open never reads it)
+        let clicked = CLICKED.with_borrow_mut(Option::take);
         if self.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) {
             return;
         }
@@ -345,8 +349,9 @@ impl Shell {
         let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
         // (where it flies out of: its picture as drawn, if the click was in it; else a small square at the click; else
         // (opened from a menu, a key) its picture as drawn)
-        let clicked = CLICKED.with_borrow_mut(Option::take).filter(|(k, _)| Some(k) == key.as_ref()).map(|(_, at)| at);
-        let drawn = key.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()).or_else(|| PLACES.with_borrow(|p| p.get(k).copied())));
+        let clicked = clicked.filter(|(k, _)| Some(k) == key.as_ref()).map(|(_, at)| at);
+        // (the frame just drawn first, the one before if it wasn't in it)
+        let drawn = key.as_ref().and_then(|k| PLACES.with_borrow(|p| p.get(k).copied()).or_else(|| LAST.with_borrow(|p| p.get(k).copied())));
         let from = match (drawn, clicked) {
             (Some(b), Some(at)) if b.contains(&at) => Some(b),
             (_, Some(at)) => Some(Bounds { origin: Point { x: at.x - px(24.), y: at.y - px(24.) }, size: gpui::size(px(48.), px(48.)) }),
@@ -467,10 +472,14 @@ impl Shell {
         // (where it flies from: its picture in the chat, if it was drawn; else out of the middle, a little smaller)
         // (opening: where it was clicked (from, checked); closing: where its picture is now, if that's still near there)
         let now = source.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()));
+        // (only while it's the picture it was opened on: paged to another, that one fades as before)
+        let opened_on = l.from.filter(|_| l.at == l.first);
         let from = if l.closing.is_none() {
-            l.from.or(now)
+            opened_on.or(now)
+        } else if opened_on.is_none() {
+            now
         } else {
-            match (now, l.from) {
+            match (now, opened_on) {
                 (Some(now), Some(was)) if now.intersects(&was) || was.size.width <= px(48.) => Some(now),
                 (Some(_), Some(was)) => Some(was),
                 (now, was) => now.or(was),

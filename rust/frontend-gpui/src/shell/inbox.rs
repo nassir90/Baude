@@ -409,7 +409,8 @@ impl Shell {
                             let mut known = heights.borrow_mut();
                             if known.get(&key).is_none_or(|was| (was - h).abs() > 0.5) {
                                 known.insert(key.clone(), h);
-                                window.refresh();
+                                // (drawn again after this frame: a refresh asked for while it's drawn does nothing)
+                                window.on_next_frame(|window, _| window.refresh());
                             }
                         }
                     })

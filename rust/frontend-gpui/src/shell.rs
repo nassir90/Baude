@@ -1999,16 +1999,19 @@ impl Shell {
 
     /// What's written in the box sent to the ask being replied to (inbox_say), not the chat; put back, and said, if
     /// its host won't take it.
-    fn send_ask_reply(&mut self, ask: client_core::inbox::AskRef, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_ask_reply(&mut self, chat: HostItem, ask: client_core::inbox::AskRef, typed: String, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| input.set_value("", window, cx));
         self.replying = None;
         cx.notify();
         let Some(client) = self.network.client(&ask.host) else {
+            // (put back, still replying: sent again, it goes to the ask, not the chat)
             composer.update(cx, |input, cx| input.set_value(typed, window, cx));
+            self.replying = Some((chat, ask));
             self.failure = Some(say("sidebar.no_connection", &[]));
             return;
         };
+        let back = (chat, ask.clone());
         let (id, text) = (ask.ask.id.clone(), client_core::markdown_box::to_markdown(&typed));
         let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &[]).await.map_err(|e| e.to_string()) });
         let handle = self.window;
@@ -2024,6 +2027,10 @@ impl Shell {
                     if this.composer.read(cx).value().trim().is_empty() {
                         let composer = this.composer.clone();
                         composer.update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+                        // (still replying, while it's the same chat: sent again, it goes to the ask)
+                        if this.view.selected_chat.as_ref() == Some(&back.0) && this.replying.is_none() {
+                            this.replying = Some(back.clone());
+                        }
                     }
                     this.failure = Some(failed);
                     cx.notify();
@@ -2789,13 +2796,18 @@ impl Shell {
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let typed = self.composer.read(cx).value();
         let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
-        // (replying to one of the chat's asks: what's written goes to it; Baude's own /commands still the chat's)
+        // (replying to one of the chat's asks: what's written goes to it; Baude's own /commands still the chat's; with
+        // files attached, the chat's, as its ask's words are words alone: the reply let go of, not shown as if it were)
+        let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if let Some((chat, ask)) = self.replying.clone()
             && self.view.selected_chat.as_ref() == Some(&chat)
-            && !text.trim().is_empty()
             && !text.trim_start().starts_with('/')
         {
-            return self.send_ask_reply(ask, typed.to_string(), window, cx);
+            if attached {
+                self.replying = None;
+            } else if !text.trim().is_empty() {
+                return self.send_ask_reply(chat, ask, typed.to_string(), window, cx);
+            }
         }
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {

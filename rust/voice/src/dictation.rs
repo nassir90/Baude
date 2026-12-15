@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 pub enum SpaceAction {
     Draft(String),
     Send(String),
+    /// Sent at once: queued and sent now if the chat's busy (Space held while dictating).
+    SendNow(String),
     Call,
     Configure,
 }
@@ -24,6 +26,7 @@ struct Timings {
     dictate: u128,
     call: u128,
     configure: u128,
+    send_now: Duration,
     pause: Duration,
     finished: Duration,
     unsure: Duration,
@@ -41,6 +44,7 @@ fn timings() -> &'static Timings {
             dictate: token("hold.dictate", 190).as_millis(),
             call: token("hold.call", 850).as_millis(),
             configure: token("hold.configure", 1650).as_millis(),
+            send_now: token("hold.send-now", 500),
             pause: token("pause", 720),
             finished: token("send.finished", 5000),
             unsure: token("send.unsure", 8000),
@@ -126,10 +130,14 @@ fn send_after(text: &str) -> Duration {
 pub struct Dictation {
     input: picker::Input,
     input_only: bool,
-    /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Enter sends.
+    /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Space or Enter sends.
     hands_free: bool,
-    /// Enter pressed while dictating: send once the last words are in.
+    /// Space or Enter pressed while dictating: send once the last words are in.
     sending: bool,
+    /// Sending at once (Space held), not queued behind the turn going.
+    now: bool,
+    /// Space down while dictating, since when: let go, it sends; held past hold.send-now, it sends at once.
+    pressed: Option<Instant>,
     /// Hands-free: when what's in the box goes, unless speech starts again first.
     due: Option<Instant>,
     /// Hands-free: a phrase went into the box since the last send (a noise blip then re-arms `due`).
@@ -156,6 +164,8 @@ impl Dictation {
             input_only: false,
             hands_free: false,
             sending: false,
+            now: false,
+            pressed: None,
             due: None,
             spoke: false,
             edited_chars: 0,
@@ -213,6 +223,10 @@ impl Dictation {
         let Some(d) = slot else {
             return false;
         };
+        if d.pressed.take().is_some() {
+            d.send();
+            return true;
+        }
         if !d.recording() {
             d.release();
             if !d.visible() {
@@ -223,11 +237,18 @@ impl Dictation {
         true
     }
 
-    /// Enter while dictating: stop listening and send what's in the box once the last words are in
+    /// Space or Enter while dictating: stop listening and send what's in the box once the last words are in
     /// (Inbox and Feedback boxes have nothing to send to: there it only stops).
     pub fn send(&mut self) {
         self.sending = self.recording() && !self.input_only;
         self.release();
+    }
+
+    /// Space down while dictating: a tap sends (Dictation::key_up), a hold past hold.send-now sends at once (poll).
+    pub fn press_send(&mut self) {
+        if self.recording() && self.pressed.is_none() {
+            self.pressed = Some(Instant::now());
+        }
     }
 
     /// Stop listening, keeping the words in the box (the mic button, a key-up, focus moving).
@@ -283,6 +304,8 @@ impl Dictation {
         self.rendered.clear();
         Some(Ok(if text.trim().is_empty() {
             SpaceAction::Draft(String::new())
+        } else if std::mem::take(&mut self.now) {
+            SpaceAction::SendNow(text)
         } else {
             SpaceAction::Send(text)
         }))
@@ -432,6 +455,12 @@ impl Dictation {
                 Tier::Dictate => self.begin().err().map(|e| Err(e.to_string())),
             };
         };
+        // (Space held while dictating: sent at once, without waiting to be let go)
+        if self.pressed.is_some_and(|at| at.elapsed() >= timings().send_now) {
+            self.pressed = None;
+            self.now = !self.input_only;
+            self.send();
+        }
         loop {
             match self.events.as_mut().unwrap().try_recv() {
                 Ok(Event::Partial(s)) => {
@@ -459,7 +488,7 @@ impl Dictation {
                         self.prefix = text;
                         continue;
                     }
-                    // A phrase goes into the box. Only Enter sends it, or, hands-free, a long
+                    // A phrase goes into the box. Only Space or Enter sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
                     if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
                         self.due = Some(Instant::now() + send_after(&text));
@@ -708,7 +737,7 @@ fn waited(d: &mut Dictation) {
 }
 
 #[test]
-fn a_pause_never_sends_and_enter_does() {
+fn a_pause_never_sends_and_space_does() {
     let (mut d, tx) = recording(Dictation::gesture("Typed"));
     assert!(!d.receiving());
     d.received.store(true, Ordering::Relaxed);
@@ -719,7 +748,7 @@ fn a_pause_never_sends_and_enter_does() {
     assert!(d.due.is_none());
     tx.send(Event::Said("more".into())).unwrap();
     assert_eq!(d.poll_editor("Typed spoken words."), None);
-    // Enter: the last words, then everything in the box, sent.
+    // Space or Enter: the last words, then everything in the box, sent.
     d.send();
     assert!(!d.receiving());
     // (phrases still decoding, a noise blip among them, all go in before it's sent)
@@ -815,6 +844,34 @@ fn hands_free_sends_after_a_pause_and_speaking_again_waits() {
     d.send();
     drop(tx);
     assert_eq!(d.poll_editor("/compact"), Some(Ok(SpaceAction::Send("/compact".into()))));
+}
+
+#[test]
+fn space_tapped_sends_and_held_sends_now() {
+    // A tap: sent (queued behind the turn going) once let go.
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::Said("tapped".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.press_send();
+    assert_eq!(d.poll_editor("tapped"), None);
+    let mut slot = Some(d);
+    assert!(Dictation::key_up(&mut slot));
+    let mut d = slot.unwrap();
+    drop(tx);
+    assert_eq!(d.poll_editor("tapped"), Some(Ok(SpaceAction::Send("tapped".into()))));
+
+    // Held past hold.send-now: sent at once, without waiting to be let go.
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::Said("held".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.press_send();
+    d.pressed = d.pressed.map(|at| at - timings().send_now);
+    drop(tx);
+    assert_eq!(d.poll_editor("held"), Some(Ok(SpaceAction::SendNow("held".into()))));
+    // (let go after: nothing more)
+    let mut slot = Some(d);
+    Dictation::key_up(&mut slot);
+    assert_eq!(slot.as_mut().unwrap().poll_editor(""), Some(Ok(SpaceAction::Draft(String::new()))));
 }
 
 #[test]

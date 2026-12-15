@@ -54,6 +54,8 @@ pub(super) struct Voice {
     /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's scrolled
     /// to, as a call's turns do (Shell::send).
     pub(super) dictated: bool,
+    /// That send at once (Space held): queued and sent now if the chat's busy (Shell::send).
+    pub(super) dictated_now: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -278,8 +280,9 @@ impl Shell {
             d.send();
         } else if key.key == "space" && !ev.is_held && plain
             && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
-            // (Space while dictating stops, keeping the words; Escape drops them)
-            d.release();
+            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
+            // sent at once; the mic button stops, keeping it; Escape drops it)
+            d.press_send();
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
@@ -390,18 +393,21 @@ impl Shell {
                             }
                             return true;
                         };
-                        if !matches!(result, Ok(SpaceAction::Send(_))) {
+                        if !matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_))) {
                             this.voice.dictation = None;
                         }
+                        let now = matches!(result, Ok(SpaceAction::SendNow(_)));
                         match result {
                             Ok(SpaceAction::Call) => this.start_voice(meta, cx),
                             Ok(SpaceAction::Configure) if editor => this.voice.draft_menu = Some(composer.entity_id()),
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
-                            Ok(SpaceAction::Send(text)) if !text.is_empty() => {
+                            Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) if !text.is_empty() => {
                                 composer.update(cx, |i, cx| i.set_value(text, window, cx));
                                 this.voice.dictated = true;
+                                this.voice.dictated_now = now;
                                 if meta { this.meta_send(window, cx); } else { this.send(window, cx); }
                                 this.voice.dictated = false;
+                                this.voice.dictated_now = false;
                                 return true;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
@@ -802,7 +808,7 @@ impl Shell {
             if blocked || decision(&text).is_some() {
                 self.failure = Some("Review the request in the voice chat".into());
             } else if busy {
-                self.queue_change(owner, QueueChange::Add(text), cx);
+                self.queue_change(owner, QueueChange::Add(client_core::queue::message(&text)), cx);
             } else {
                 if let Some(call) = self.voice.call.as_mut() {
                     call.resume();
@@ -835,7 +841,7 @@ impl Shell {
         if let Some(chat) = self.voice.owner.clone()
             && self.chat_busy()
         {
-            self.queue_change(chat, QueueChange::Add(text), cx);
+            self.queue_change(chat, QueueChange::Add(client_core::queue::message(&text)), cx);
             return;
         }
         if !self.chat_asks().list.is_empty() {

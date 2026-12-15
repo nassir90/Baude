@@ -46,6 +46,16 @@ pub fn key_bytes(name: &str) -> Result<String, String> {
         return Err(format!("no key in {name:?}"));
     }
     let low = base.to_lowercase();
+    // (a key a terminal says by an escape (an arrow, Home, Page Up, an F key) with Shift, Alt or Ctrl held: xterm's
+    // parameter for them in it, as VTE and iTerm send (Ctrl+← \e[1;5D, a shell's word back))
+    let held = u8::from(has(&["shift"])) + 2 * u8::from(has(&["alt", "meta", "option"])) + 4 * u8::from(has(&["ctrl", "control"]));
+    if held > 0
+        && low != "tab"
+        && let Some((_, bytes)) = KEYS.iter().find(|(k, _)| *k == low)
+        && let Some(with) = modified(bytes, 1 + held)
+    {
+        return Ok(with);
+    }
     let mut out = if let Some((_, bytes)) = KEYS.iter().find(|(k, _)| *k == low) {
         if has(&["shift"]) && low == "tab" {
             "\x1b[Z".to_string()
@@ -86,6 +96,20 @@ pub fn key_bytes(name: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// An escape-sent key's bytes with xterm's modifier parameter m (1 + Shift 1, Alt 2, Ctrl 4): \e[A → \e[1;mA,
+/// \e[5~ → \e[5;m~, \eOP → \e[1;mP. None: not such a key (Enter, Backspace, a character).
+fn modified(bytes: &str, m: u8) -> Option<String> {
+    if let Some(last) = bytes.strip_prefix("\x1bO") {
+        return Some(format!("\x1b[1;{m}{last}"));
+    }
+    let rest = bytes.strip_prefix("\x1b[")?;
+    match rest.strip_suffix('~') {
+        Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => Some(format!("\x1b[{n};{m}~")),
+        _ if rest.len() == 1 && rest.chars().all(|c| c.is_ascii_uppercase()) => Some(format!("\x1b[1;{m}{rest}")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::key_bytes;
@@ -100,7 +124,16 @@ mod tests {
         assert_eq!(key_bytes("shift+a").unwrap(), "A");
         assert_eq!(key_bytes("ctrl+space").unwrap(), "\0");
         assert_eq!(key_bytes("F5").unwrap(), "\x1b[15~");
-        assert!(key_bytes("ctrl+Up").is_err());
+        // (with Shift, Alt or Ctrl: xterm's parameter, as a keyboard sends them)
+        assert_eq!(key_bytes("ctrl+Left").unwrap(), "\x1b[1;5D");
+        assert_eq!(key_bytes("shift+Up").unwrap(), "\x1b[1;2A");
+        assert_eq!(key_bytes("alt+Right").unwrap(), "\x1b[1;3C");
+        assert_eq!(key_bytes("ctrl+shift+End").unwrap(), "\x1b[1;6F");
+        assert_eq!(key_bytes("ctrl+PageUp").unwrap(), "\x1b[5;5~");
+        assert_eq!(key_bytes("shift+Delete").unwrap(), "\x1b[3;2~");
+        assert_eq!(key_bytes("ctrl+F1").unwrap(), "\x1b[1;5P");
+        assert_eq!(key_bytes("ctrl+F5").unwrap(), "\x1b[15;5~");
+        assert_eq!(key_bytes("alt+Enter").unwrap(), "\x1b\r");
         assert!(key_bytes("Banana").is_err());
         assert!(key_bytes("ctrl+").is_err());
     }

@@ -1342,7 +1342,30 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typing = self.area.access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
+        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest (accessview's place);
+        // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
+        // drawn whole once, then folded)
+        let fold_key = format!("{}\u{0}{rule}", host.key);
+        let folding = !typing && keys.len() > 1;
+        let shown = if folding {
+            self.area
+                .access_fold
+                .borrow()
+                .get(&fold_key)
+                .filter(|(_, _, of)| *of == keys.len())
+                .map_or(keys.len(), |(_, n, _)| (*n).min(keys.len()))
+        } else {
+            keys.len()
+        };
+        let hidden = keys.len() - shown;
+        // (what this draw's pills came to: on the first line, of all drawn)
+        let line_one = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let seen = std::rc::Rc::clone(&line_one);
         let mut field = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                let first = bounds.first().map(|b| b.origin.y);
+                seen.set(bounds.iter().take_while(|b| Some(b.origin.y) == first).count());
+            })
             .id(SharedString::from(format!("field-{}-{rule}", host.key)))
             .flex()
             .flex_row()
@@ -1363,7 +1386,7 @@ impl Shell {
                 look.border.opacity(0.0)
             })
             .when(!state.editable, |f| f.opacity(0.55));
-        for key in keys {
+        for key in keys.iter().take(shown) {
             let name = ar::pill_name(key, &state.members);
             let everybody = key == ar::EVERYBODY;
             // (.access-pill; Everybody and Same as Host .access-all: accent_bg_color's tint under accent_color's
@@ -1427,6 +1450,18 @@ impl Shell {
                 );
             }
             field = field.child(pill);
+        }
+        if hidden > 0 {
+            field = field.child(
+                kit::row()
+                    .px(px(8.))
+                    .py(px(1.))
+                    .min_h(px(22.))
+                    .rounded_full()
+                    .bg(look.fg.opacity(0.06))
+                    .text_color(look.fg.opacity(0.75))
+                    .child(ar::n_more(hidden)),
+            );
         }
         if keys.is_empty() && !typing {
             field = field.child(kit::dim(say("access.nobody", &[]), look));
@@ -1571,7 +1606,34 @@ impl Shell {
             )
             .with_priority(2)
         });
+        let (folds, total) = (std::rc::Rc::clone(&self.area.access_fold), keys.len());
         div()
+            // (the field's width, and its first line, against what was kept: measured again as either changes)
+            .on_children_prepainted(move |bounds, window, _| {
+                if !folding {
+                    return;
+                }
+                let Some(width) = bounds.first().map(|b| f32::from(b.size.width)) else { return };
+                let on_line = line_one.get();
+                let mut all = folds.borrow_mut();
+                let kept = all.get(&fold_key).copied();
+                let next = match kept {
+                    // (another width, or pills added or taken off: drawn whole again, to be measured)
+                    Some((w, _, of)) if (w - width).abs() > 1. || of != total => None,
+                    // (drawn whole: as many as the line held, less one for "<n> more" if they didn't all fit)
+                    None => Some(if on_line >= total { total } else { on_line.saturating_sub(1).max(1) }),
+                    // (folded: "<n> more" pushed to a line of its own, one fewer)
+                    Some((_, n, _)) if n < total && on_line < n + 1 && n > 1 => Some(n - 1),
+                    Some((_, n, _)) => Some(n),
+                };
+                let changed = match next {
+                    None => all.remove(&fold_key).is_some(),
+                    Some(n) => all.insert(fold_key.clone(), (width, n, total)) != Some((width, n, total)),
+                };
+                if changed {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
             .relative()
             .flex_1()
             .child(field)

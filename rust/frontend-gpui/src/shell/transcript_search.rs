@@ -38,6 +38,10 @@ pub(super) struct TranscriptSearch {
     /// Enter pressed before what's typed has been searched: the first of its hits opened once they come.
     pick_first: bool,
     scroll: ScrollHandle,
+    /// What it's narrowed to (its pills, BaudeInternal#629): hosts and Bots only (since set from period as it's
+    /// asked), the time period (PERIODS' place).
+    filter: client_core::transcript_search::Filters,
+    period: usize,
     _changes: gpui::Subscription,
 }
 
@@ -65,6 +69,8 @@ impl Shell {
             pick: 0,
             pick_first: false,
             scroll: ScrollHandle::new(),
+            filter: Default::default(),
+            period: 0,
             _changes: changes,
         });
         self.area.overlays.push(Overlay::TranscriptSearch);
@@ -116,10 +122,15 @@ impl Shell {
         }
         // (the open and lately written chats searched too, quickly: their hits shown at once, still Searching…, till
         // the whole search's come in their place, BaudeInternal#670)
+        // (its period from now, as GTK's: the quick pass no further back than RECENT_S)
+        use client_core::transcript_search::{Filters, PERIODS, RECENT_S, search_filtered};
+        let now = client_core::rt::now();
+        let picked = Filters { since: PERIODS[ts.period.min(PERIODS.len() - 1)].1.map(|reach| now - reach), ..ts.filter.clone() };
+        let quick_filters = Filters { since: Some(picked.since.map_or(now - RECENT_S, |s| s.max(now - RECENT_S))), ..picked.clone() };
         let (network, words) = (self.network.clone(), query.clone());
-        let quick = self.runtime.spawn(async move { client_core::transcript_search::search_recent(&network, &words, LIMIT).await });
+        let quick = self.runtime.spawn(async move { search_filtered(&network, &words, LIMIT, &quick_filters).await });
         let network = self.network.clone();
-        let task = self.runtime.spawn(async move { client_core::transcript_search::search(&network, &query, LIMIT).await });
+        let task = self.runtime.spawn(async move { search_filtered(&network, &query, LIMIT, &picked).await });
         cx.notify();
         cx.spawn(async move |weak, cx| {
             let Ok(found) = quick.await else { return };
@@ -165,6 +176,66 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Its filter changed (a pill clicked): searched again at once.
+    fn ts_filter(&mut self, change: impl FnOnce(&mut TranscriptSearch), cx: &mut Context<Self>) {
+        let Some(ts) = self.transcript_search.as_mut() else { return };
+        change(ts);
+        ts.typed += 1;
+        self.ts_run(cx);
+    }
+
+    /// Its pills: each connected host (click: only it, again: all; ⌘/Shift-click: added or taken away, as the Git
+    /// branch list picks; none picked: every host), the time period, Bots only.
+    fn ts_pills(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        use client_core::transcript_search::PERIODS;
+        let Some(ts) = self.transcript_search.as_ref() else { return div().into_any_element() };
+        let theme = cx.theme().clone();
+        let pill = move |id: gpui::ElementId, label: String, on: bool| {
+            div()
+                .id(id)
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .text_size(px(12.))
+                .cursor_pointer()
+                .when(on, |p| p.bg(theme.primary).text_color(theme.primary_foreground).border_color(theme.primary))
+                .when(!on, |p| p.border_color(theme.border).text_color(look.dim).hover(|s| s.bg(theme.foreground.opacity(0.06))))
+                .child(label)
+        };
+        let mut hosts = self.network.read(|app| client_core::transcript_search::hosts(app));
+        hosts.sort_by_key(|(k, n)| (k != "local", n.to_lowercase()));
+        let (filter, period) = (ts.filter.clone(), ts.period);
+        let mut row = kit::row().gap(px(6.)).flex_wrap();
+        // (only with more than one host to pick from)
+        if hosts.len() > 1 {
+            for (key, name) in hosts {
+                let name = if key == "local" { say("senders.local", &[]) } else { name };
+                let on = filter.hosts.contains(&key);
+                row = row.child(pill(gpui::ElementId::Name(format!("ts-host-{key}").into()), name, on).on_click(cx.listener(
+                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let m = ev.modifiers();
+                        let adding = m.shift || m.control || m.platform;
+                        this.ts_filter(|ts| pick_host(&mut ts.filter.hosts, &key, adding), cx);
+                    },
+                )));
+            }
+            row = row.child(div().w(px(8.)));
+        }
+        for (i, (key, _)) in PERIODS.iter().enumerate() {
+            row = row.child(pill(("ts-period", i).into(), say(key, &[]), period == i).on_click(
+                cx.listener(move |this, _, _, cx| this.ts_filter(|ts| ts.period = i, cx)),
+            ));
+        }
+        row = row.child(div().w(px(8.))).child(
+            pill("ts-bots".into(), say("transcript_search.bots", &[]), filter.bots)
+                .on_click(cx.listener(|this, _, _, cx| this.ts_filter(|ts| ts.filter.bots = !ts.filter.bots, cx))),
+        );
+        row.into_any_element()
     }
 
     fn ts_step(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -243,6 +314,7 @@ impl Shell {
     /// ⌘⇧F's dialog: its search, its hits (each its chat, host, whose and when, and the text around the match shaded),
     /// how many.
     pub(super) fn transcript_search_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let pills = self.ts_pills(look, cx);
         let Some(ts) = self.transcript_search.as_ref() else { return div().into_any_element() };
         let theme = cx.theme().clone();
         let shade = frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx);
@@ -326,6 +398,7 @@ impl Shell {
                 cx.stop_propagation();
             }))
             .child(Input::new(&ts.query))
+            .child(pills)
             .child(
                 kit::column()
                     .id("ts-hits")
@@ -339,5 +412,22 @@ impl Shell {
             .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(look.dim).font_weight(FontWeight::NORMAL).child(count));
         // (shaped as ⌘K's: no title over it, the search its top)
         kit::dialog("transcript-search", 820., Some(560.), div(), body.into_any_element(), look).into_any_element()
+    }
+}
+
+/// A host picked as the Git branch list picks: alone (alone already: none, so every host), or (adding) added to
+/// those picked or taken from them.
+fn pick_host(hosts: &mut Vec<String>, key: &str, adding: bool) {
+    if adding {
+        match hosts.iter().position(|h| h == key) {
+            Some(at) => {
+                hosts.remove(at);
+            }
+            None => hosts.push(key.to_owned()),
+        }
+    } else if hosts.len() == 1 && hosts[0] == key {
+        hosts.clear();
+    } else {
+        *hosts = vec![key.to_owned()];
     }
 }

@@ -58,6 +58,7 @@ use gpui_kit::{
 
 use crate::Launch;
 
+mod edits;
 mod meta_panel;
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -182,6 +183,8 @@ struct Note {
     page: String,
     title: Entity<InputState>,
     text: Entity<InputState>,
+    /// What the edits waiting on it would replace, marked on it (edits.rs).
+    marks: page_editor::Marks,
 }
 
 
@@ -284,6 +287,8 @@ pub struct Record {
     metrics: Metrics,
     /// Meta, the right panel's first page: your conversation with it (meta_panel).
     meta: meta_panel::MetaPanel,
+    /// The edits waiting on the open notebook's pages (proposed by Meta, a Bot, an agent), as its host has them.
+    edits: Vec<client_core::wire::types::Edit>,
 }
 
 /// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
@@ -406,8 +411,10 @@ impl Record {
             skin: std::rc::Rc::new(Skin::new(package, &icons)),
             metrics: Metrics::of(package),
             meta: meta_panel::MetaPanel::new(window, cx),
+            edits: Vec::new(),
         };
         me.meta_connect(cx);
+        me.watch_edits(cx);
         // (meta:TEXT: said to Meta once this machine's host is reached)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
@@ -1191,7 +1198,8 @@ impl Record {
         }
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let body = page_editor::new_input(&text, &self.note_scroll, window, cx);
+        let marks = page_editor::Marks::default();
+        let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -1229,7 +1237,8 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note { page: name, title, text: body }));
+        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks }));
+        self.mark_edits();
         if select {
             self.selected = self.tabs.len() - 1;
         }
@@ -2341,6 +2350,8 @@ impl Record {
                 let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
+                // (the edits waiting on it, over its text: what each would change, Accept and Reject)
+                let body = div().flex().flex_col().gap(px(8.)).children(self.edit_cards(&page, cx)).child(body);
                 // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
                 let title_size = 26. * self.scale;

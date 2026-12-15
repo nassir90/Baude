@@ -262,8 +262,12 @@ impl Model {
                     // (closed without OK, or answered: whichever, its page told no if it's still waiting)
                     me.answer_by_person(&PromptAnswer { id: Some(id.clone()), accept: false, ..Default::default() });
                     me.dialog.borrow_mut().take();
-                    me.frozen.borrow_mut().take();
                     me.hidden.set(was_hidden);
+                    // (still covered by something else of the window's (Send Feedback): the page's picture kept in its
+                    // place, else let go of)
+                    if !me.covered.get() {
+                        me.frozen.borrow_mut().take();
+                    }
                     if let Some(view) = me.current().and_then(|t| t.web.view()) {
                         let _ = view.set_visible(me.shows());
                     }

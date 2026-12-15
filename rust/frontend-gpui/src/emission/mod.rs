@@ -79,6 +79,30 @@ impl Model {
     fn shows(&self) -> bool {
         !self.hidden.get() && !self.unseen.get() && !self.covered.get()
     }
+
+    /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
+    /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
+    /// uncovered, let go of.
+    fn freeze(&self) {
+        let Some(tab) = self.current() else { return };
+        let Some(view) = tab.web.view() else { return };
+        let shot = tab.web.snapshot();
+        let _ = view.set_visible(false);
+        self.frozen.borrow_mut().take();
+        let (me, id) = (self.weak.clone(), tab.id.clone());
+        let Some(cx) = self.cx.borrow().clone() else { return };
+        cx.spawn(async move |_| {
+            let picture = shot.await.ok();
+            let Some(me) = me.upgrade() else { return };
+            let front = me.current().is_some_and(|t| t.id == id);
+            if !me.covered.get() || !front {
+                return;
+            }
+            *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
+            me.refresh();
+        })
+        .detach();
+    }
 }
 
 pub struct Model {
@@ -832,6 +856,10 @@ impl Browser for Model {
             if let Some(v) = t.web.view() {
                 let _ = v.set_visible(self.shows() && t.id == id);
             }
+        }
+        // (covered: the picture is the tab now in front's)
+        if self.covered.get() && self.dialog.borrow().is_none() {
+            self.freeze();
         }
         self.refresh();
     }
@@ -1708,39 +1736,23 @@ impl EmissionView {
     /// Something the window draws over it, or nothing now (BaudeInternal#573: Send Feedback, a dialog, a sheet over
     /// Baude's Browser page left the native page drawn over them, and a sliver of it over the note). Covered: a
     /// picture of the page in its place, the page out of sight; uncovered: the page itself again.
-    pub fn covered(&self, on: bool, window: &mut Window, cx: &mut App) {
+    pub fn covered(&self, on: bool) {
         let model = &self.model;
         if model.covered.replace(on) == on {
             return;
         }
-        let Some(tab) = model.current() else { return };
-        let Some(view) = tab.web.view() else { return };
-        if !on {
-            // (its own dialog's picture, if one's up, is its own to let go of)
-            if model.dialog.borrow().is_none() {
-                model.frozen.borrow_mut().take();
-            }
+        if on {
+            model.freeze();
+            return;
+        }
+        // (its own dialog's picture, if one's up, is its own to let go of)
+        if model.dialog.borrow().is_none() {
+            model.frozen.borrow_mut().take();
+        }
+        if let Some(view) = model.current().and_then(|t| t.web.view()) {
             let _ = view.set_visible(model.shows());
-            return;
         }
-        let _ = view.set_visible(false);
-        if model.frozen.borrow().is_some() {
-            return;
-        }
-        let shot = tab.web.snapshot();
-        let me = Rc::downgrade(model);
-        window
-            .spawn(cx, async move |cx| {
-                let picture = shot.await.ok();
-                let Some(me) = me.upgrade() else { return };
-                // (uncovered meanwhile: the page's back, no picture wanted)
-                if !me.covered.get() || me.frozen.borrow().is_some() {
-                    return;
-                }
-                *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
-                let _ = cx.update(|window, _| window.refresh());
-            })
-            .detach();
+        model.refresh();
     }
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.

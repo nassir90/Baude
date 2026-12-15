@@ -1,5 +1,7 @@
 package dev.baude.android
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -39,27 +41,31 @@ fun pickHost(picks: Set<String>, key: String, additive: Boolean): Set<String> = 
     else -> setOf(key)
 }
 
-/** The one host list (the desktop's host_list: its Hosts filter, New session's host, ☰'s carets), in a popover: a search
- * over the hosts (with more than a few), each row its icon and name, lit while it's picked; no ticks, no All row. A tap
- * picks one; where several may be (a filter), a long-press adds one. pick(key, additive). */
+/** The one host list (the desktop's host_list, frontend-gpui host_list.rs, its measures: its Hosts filter, New session's
+ * host, ☰'s carets, a browser's host, a subscription's), in a popover 236 wide: a search over the hosts always at its
+ * top, each row its icon and name, lit while it's picked (the accent at 0.18); no ticks, no All row. A tap picks one
+ * (and the popover's closed by its caller); where several may be (a filter), a long-press adds one (the desktop's
+ * Shift/⌘). pick(key, additive). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ColumnScope.HostList(items: List<HostItem>, picked: Set<String>, several: Boolean, hint: String = Wording.Subscriptions.searchHosts,
                          pick: (String, Boolean) -> Unit) {
     val c = LocalBaude.current
     var query by remember { mutableStateOf("") }
-    if (items.size > 5) SearchField(query, { query = it }, hint, Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp))
-    val q = query.trim().lowercase()
-    for (item in items.filter { q.isEmpty() || q in it.name.lowercase() }) {
-        val lit = item.key in picked
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(6.dp))
-            .background(if (lit) c.accentBg.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent)
-            .combinedClickable(onClick = { pick(item.key, false) }.tapping(item.name, kind = "menu"), onLongClick = if (several) ({ pick(item.key, true) }) else null)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item.icon?.let { Icon(it, null, tint = if (item.dim) c.dim else c.fg, modifier = Modifier.size(16.dp.icon)) }
-            Text(item.name, style = Type.body, color = if (item.dim) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
+    Column(Modifier.width(236.dp).padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SearchField(query, { query = it }, hint, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp))
+        val q = query.trim().lowercase()
+        for (item in items.filter { q.isEmpty() || q in it.name.lowercase() }) {
+            val lit = item.key in picked
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                .background(if (lit) c.accentBg.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)
+                .combinedClickable(onClick = { pick(item.key, false) }.tapping(item.name, kind = "menu"), onLongClick = if (several) ({ pick(item.key, true) }) else null)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item.icon?.let { Icon(it, null, tint = if (item.dim) c.dim else c.fg, modifier = Modifier.size(16.dp.icon)) }
+                Text(item.name, style = Type.body, color = if (item.dim) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+            }
         }
     }
 }

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "mcp_servers' answer.",
+  "properties": {
+    "op": {
+      "const": "mcp_servers_reply",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "$ref": "McpServer.json"
+      },
+      "description": "Its MCP servers, by name."
+    }
+  },
+  "required": [
+    "op",
+    "servers"
+  ],
+  "additionalProperties": false
+}

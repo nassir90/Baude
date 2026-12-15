@@ -50,6 +50,7 @@ mod lookup;
 mod lookupgit;
 mod lookupkube;
 mod machine;
+mod mcpcall;
 mod mcprelay;
 mod mesh;
 mod meta;

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "The MCP servers this host's Claude Code is set up with (its user settings, and each project's), that mcp_call can start: a task script's way to its host's tools (BaudeInternal#577). Needs the shell rule: they're commands run here.",
+  "properties": {
+    "op": {
+      "const": "mcp_servers",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

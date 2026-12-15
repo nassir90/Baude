@@ -39,6 +39,7 @@ object HostPicks {
         picks == null && every -> all // (nothing picked yet, where every host's the start: the Inbox's Running)
         picks == null -> listOfNotNull(default?.takeIf { it in all } ?: all.firstOrNull())
         "all" in picks -> all
+        every && all.none { it in picks } -> all // (those picked all gone: none picked, so all, not an empty list)
         else -> all.filter { it in picks }
     }
 }
@@ -63,7 +64,7 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!bare) Spacer(Modifier.weight(1f))
         Box {
-            val everyOne = picks?.contains("all") == true || picks == null && every
+            val everyOne = picks?.contains("all") == true || every && (picks == null || all.none { it in picks!! })
             // (bare, a search's filter (the Inbox's, the sidebar's): its All word, with how many are picked, and ▾, as
             // the desktop's filter_label; else the picked by name)
             if (bare) Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable { open = true }.padding(horizontal = 6.dp, vertical = 8.dp),
@@ -77,7 +78,7 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
                     .padding(horizontal = 8.dp, vertical = 8.dp))
             Popover(open, { open = false }) {
                 // (the one host list: a tap shows that host alone, a long-press adds one; none picked, all of them)
-                val lit = if (picks?.contains("all") == true || picks == null && every) emptySet() else shown.toSet()
+                val lit = if (everyOne) emptySet() else shown.toSet()
                 HostList(all.map { if (hosts) hostItem(it, label(it)) else HostItem(it, label(it)) }, lit, several = true, hint = hint) { h, more ->
                     val next = pickHost(lit, h, more)
                     pick(if (next.isEmpty() || next.containsAll(all)) setOf("all") else next)

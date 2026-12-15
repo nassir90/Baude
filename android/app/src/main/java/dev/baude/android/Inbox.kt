@@ -570,7 +570,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .filter { it.isNotBlank() }.distinct().sorted()
     val hostsOn = HostPicks.shown(runPicks, runHosts, null, every = true).toSet()
     val botsOn = HostPicks.shown(botPicks, bots, null, every = true).toSet()
-    val allBots = botPicks == null || "all" in botPicks!!
+    val allBots = botPicks.let { p -> p == null || "all" in p || bots.none { it in p } } // (those picked gone: all)
     fun wanted(host: String, bot: String?, vararg words: String?) = host in hostsOn &&
         (allBots || bot != null && bot in botsOn) &&
         (query.isBlank() || words.any { it != null && it.contains(query.trim(), ignoreCase = true) })
@@ -627,7 +627,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
-                if (bots.isNotEmpty() || !allBots) // (no Bots, none picked: no Bots filter, as the desktop's)
+                if (bots.isNotEmpty()) // (no Bots: no Bots filter, as the desktop's)
                     HostsFilter("inbox_bots", bots, null, every = true, label = { it }, hosts = false, allWord = Wording.Inbox.allBots,
                         noneWord = Wording.Inbox.noBots, bare = true, hint = Wording.Inbox.searchBots) { botPicks = it }
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }

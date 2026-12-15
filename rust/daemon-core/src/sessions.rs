@@ -1241,7 +1241,7 @@ fn session_request(
             waits.retain(|w| !same(w));
             if msg["done"] != true {
                 let notify = on["notify"] == true;
-                waits.push(crate::meta::WaitOn {
+                let wait = crate::meta::WaitOn {
                     session: on_session.to_owned(),
                     host: on_host.map(str::to_owned),
                     kind: if on["kind"] == "chat" { crate::meta::WaitKind::Chat } else { crate::meta::WaitKind::Subagent },
@@ -1253,7 +1253,12 @@ fn session_request(
                     skip: on["skip"].as_u64().filter(|s| notify && *s <= 1).map(|s| s as u8),
                     key,
                     asked,
-                });
+                };
+                // (one its chat didn't wait on: followed by the host, its answer sent the chat as its turn ends)
+                if notify {
+                    crate::waits::follow(&sid, wait.clone());
+                }
+                waits.push(wait);
             }
             session.save(&server.dir)?;
             Outgoing::from(wire::WaitsOnReply { req, session: sid, ..Default::default() })

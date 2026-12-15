@@ -404,6 +404,130 @@ pub(crate) struct Answered {
     host_name: Option<Option<String>>,
 }
 
+/// What the host's own follower of a wait (waits.rs) is given: what the chat's told, how the turn ended (None: it hasn't,
+/// it's asking), whether it's waiting on its user (said once, then followed on), and the host it's on.
+pub(crate) struct Followed {
+    pub text: String,
+    pub over: Option<wire::StoredSenderOver>,
+    pub asking: bool,
+    pub host: Option<String>,
+    pub host_name: Option<String>,
+}
+
+impl Mesh {
+    /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
+    /// chat's turn is over, or (asks) a permission or question it waits on its user for.
+    pub(crate) fn follow(&self, w: &crate::meta::WaitOn, asks: bool) -> Followed {
+        let place = match self.where_(w.host.as_deref()) {
+            Ok(place) => place,
+            Err(e) => {
+                return Followed {
+                    text: e.text,
+                    over: Some(wire::StoredSenderOver::Failed),
+                    asking: false,
+                    host: w.host.clone(),
+                    host_name: None,
+                };
+            }
+        };
+        let named = self.named(&place);
+        let left = w.until - now();
+        let (host, host_name) = (named.host.clone(), named.host_name.clone());
+        if left <= 0.0 {
+            return Followed {
+                text: crate::wording::say("held_answer.expired", &[]),
+                over: None,
+                asking: false,
+                host,
+                host_name,
+            };
+        }
+        let kind = match w.kind {
+            crate::meta::WaitKind::Chat => wire::WaitTargetKind::Chat,
+            crate::meta::WaitKind::Subagent => wire::WaitTargetKind::Subagent,
+        };
+        let got = self
+            .answer(
+                None,
+                &place,
+                &w.session,
+                true,
+                left,
+                Answer {
+                    text: w.text.clone(),
+                    kind,
+                    offset: w.offset.max(0) as u64,
+                    end: Some(Instant::now() + secs(left)),
+                    title: w.title.clone(),
+                    asks,
+                    skip_first: w.skip.map(i64::from),
+                    kept: w.notify,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| Answered { error: Some(Failed::Said(e.text)), ..Answered::of(&w.session) });
+        Followed { text: got.shown(), over: got.over(), asking: got.asking.is_some(), host, host_name }
+    }
+}
+
+impl Answered {
+    /// What a chat's told of it: the answer (an error's said so), the permission or question it waits on, or what
+    /// became of it in a line (meshtools' shown, hostreports' answer_of).
+    pub(crate) fn shown(&self) -> String {
+        use crate::wording::say;
+        if let Some(tool) = &self.asking {
+            return if tool == "AskUserQuestion" {
+                say("held_answer.question", &[])
+            } else {
+                crate::wording::say_with("held_answer.permission", &[("tool", tool.as_str().into())])
+            };
+        }
+        if let Some(answer) = self.answer.clone().flatten().filter(|a| !a.trim().is_empty()) {
+            return if matches!(self.error, Some(Failed::Ended(true))) {
+                crate::wording::say_with("held_answer.error", &[("answer", answer.as_str().into())])
+            } else {
+                answer
+            };
+        }
+        if self.interrupted.is_some() {
+            return say("held_answer.interrupted", &[]);
+        }
+        if self.still_working == Some(true) {
+            return say("held_answer.still_working", &[]);
+        }
+        if let Some(exited) = &self.exited {
+            return match exited.as_ref().and_then(Integer::as_i64) {
+                Some(code) => crate::wording::say_with("held_answer.exited", &[("code", code.into())]),
+                None => say("held_answer.exited_plain", &[]),
+            };
+        }
+        if let Some(Failed::Said(why)) = &self.error
+            && !why.trim().is_empty()
+        {
+            return why.clone();
+        }
+        if self.lost == Some(true) {
+            return say("held_answer.lost", &[]);
+        }
+        say("held_answer.nothing", &[])
+    }
+
+    /// How the turn it says ended (hostreports' over), or None if it hasn't.
+    pub(crate) fn over(&self) -> Option<wire::StoredSenderOver> {
+        use wire::StoredSenderOver as Over;
+        if matches!(self.answer, Some(Some(_))) {
+            return Some(if matches!(self.error, Some(Failed::Ended(true))) { Over::Failed } else { Over::Finished });
+        }
+        if self.interrupted.is_some() {
+            return Some(Over::Stopped);
+        }
+        if self.exited.is_some() || self.lost == Some(true) || matches!(self.error, Some(Failed::Said(_))) {
+            return Some(Over::Failed);
+        }
+        None
+    }
+}
+
 /// An answer's error: whether the turn ended in one, or what kept the answer from being read.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]

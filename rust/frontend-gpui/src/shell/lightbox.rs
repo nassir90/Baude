@@ -418,7 +418,7 @@ impl Shell {
     /// The large view, while it's open (or flying back into its picture).
     pub(super) fn lightbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (a picture clicked in Files: opened among its folder's, out of the middle)
-        if let Some((paths, at)) = self.side.files.lightbox.take() {
+        if let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
             let items = files(&paths);
             if let Some(me) = items.get(at).cloned() {
                 self.open_picture_among(&me, Some(items), None, window, cx);

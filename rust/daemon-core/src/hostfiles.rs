@@ -109,15 +109,18 @@ fn real_of(path: Option<&str>) -> Result<String, Failure> {
     }
 }
 
-/// path made real, if it's in one of the server's sessions' folders (or, checkout, its own code's).
+/// path made real, if it's in one of the server's sessions' folders, or one of the Claude Code chats' here it lists
+/// without having taken them up (plain_chats: a terminal's chat, read in Record beside its notes, or in Baude) (or,
+/// checkout, its own code's).
 fn inside(host: &Host, path: Option<&str>, checkout: bool) -> Result<String, Failure> {
     let real_path = real_of(path)?;
+    let under = |cwd: &str| !cwd.is_empty() && Path::new(&real_path).starts_with(real(Path::new(cwd)));
+    // (read before the host's lock: plain_chats' list has a lock of its own, taken off the host's)
+    let plain = crate::plain_chats::listings()
+        .iter()
+        .any(|l| l.cwd.clone().flatten().is_some_and(|cwd| under(&cwd)));
     let server = host.lock().unwrap();
-    let within = server.sessions.values().any(|s| {
-        Some(s.meta.cwd.as_str())
-            .filter(|c| !c.is_empty())
-            .is_some_and(|cwd| Path::new(&real_path).starts_with(real(Path::new(cwd))))
-    });
+    let within = plain || server.sessions.values().any(|s| under(&s.meta.cwd));
     if within || checkout && real_path == real(&server.checkout).to_string_lossy() {
         return Ok(real_path);
     }

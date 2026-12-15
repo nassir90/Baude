@@ -21,6 +21,7 @@
     "read_only": "Read-only session",
     "maximise": "Maximise",
     "sidebar_tip": "Sessions sidebar (Ctrl+B)",
-    "menu_tip": "Main menu"
+    "menu_tip": "Main menu",
+    "record_right_tip": "Files and Git (Ctrl+Alt+B)"
   }
 }

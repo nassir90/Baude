@@ -31,8 +31,15 @@ pub(crate) fn latest(host_dir: PathBuf, transcripts: Vec<TranscriptFinder>) -> O
         Some((_, disk)) => {
             if !MEASURING.swap(true, Ordering::SeqCst) {
                 std::thread::spawn(move || {
+                    // (let go of even if measuring panics: a later read measures again)
+                    struct Done;
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            MEASURING.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done;
                     keep(measure(&host_dir, transcripts));
-                    MEASURING.store(false, Ordering::SeqCst);
                 });
             }
             Some(disk)
@@ -51,11 +58,12 @@ fn keep(disk: wire::TelemetryDisk) {
 
 /// Baude's folders and its chats' transcripts measured, the largest part first.
 fn measure(host_dir: &Path, transcripts: Vec<TranscriptFinder>) -> wire::TelemetryDisk {
+    let host = crate::state::real(host_dir);
     let mut folders: Vec<PathBuf> = Vec::new();
     let data = crate::state::xdg("XDG_DATA_HOME", ".local/share").join("baude");
-    // (the data folder's entries, but the host's own folder, which is split into its own)
+    // (the data folder's entries, but one holding the host's own folder (or being it), which is split into its own)
     for entry in entries(&data) {
-        if !same(&entry, host_dir) {
+        if !host.starts_with(crate::state::real(&entry)) {
             folders.push(entry);
         }
     }
@@ -63,6 +71,16 @@ fn measure(host_dir: &Path, transcripts: Vec<TranscriptFinder>) -> wire::Telemet
     for (variable, fallback) in [("XDG_CACHE_HOME", ".cache"), ("XDG_STATE_HOME", ".local/state"), ("XDG_CONFIG_HOME", ".config")] {
         folders.push(crate::state::xdg(variable, fallback).join("baude"));
     }
+    // (none counted twice: a folder inside another counted, or the same one reached twice, left out)
+    let mut reals: Vec<PathBuf> = Vec::new();
+    folders.retain(|f| {
+        let r = crate::state::real(f);
+        let fresh = !reals.iter().any(|seen| r.starts_with(seen) || seen.starts_with(&r));
+        if fresh {
+            reals.push(r);
+        }
+        fresh
+    });
     let mut parts: Vec<wire::TelemetryDiskPart> = folders
         .iter()
         .filter(|f| f.symlink_metadata().is_ok())
@@ -76,9 +94,15 @@ fn measure(host_dir: &Path, transcripts: Vec<TranscriptFinder>) -> wire::Telemet
             }
         })
         .collect();
-    // (an agent's transcript kept in Baude's own folder is counted with it: only ones outside it here)
+    // (an agent's transcript in one of Baude's folders is counted with it: only ones outside them here, each once,
+    // however many chats share it)
     let (mut bytes, mut files) = (0u64, 0u64);
+    let mut seen = std::collections::BTreeSet::new();
     for found in transcripts.into_iter().filter_map(TranscriptFinder::find) {
+        let r = crate::state::real(&found);
+        if reals.iter().any(|f| r.starts_with(f)) || !seen.insert(r) {
+            continue;
+        }
         let (b, n) = size(&found);
         bytes += b;
         files += n;
@@ -100,17 +124,13 @@ fn measure(host_dir: &Path, transcripts: Vec<TranscriptFinder>) -> wire::Telemet
     }
     parts.sort_by_key(|p| std::cmp::Reverse(p.bytes.as_i64().unwrap_or(0)));
     let total: i64 = parts.iter().filter_map(|p| p.bytes.as_i64()).sum();
-    wire::TelemetryDisk { at: crate::state::now().into(), total: total.into(), parts }
+    wire::TelemetryDisk { at: crate::state::number(crate::state::now()), total: total.into(), parts }
 }
 
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     out.sort();
     out
-}
-
-fn same(a: &Path, b: &Path) -> bool {
-    crate::state::real(a) == crate::state::real(b)
 }
 
 /// A path as it's shown: ~ for the home folder.

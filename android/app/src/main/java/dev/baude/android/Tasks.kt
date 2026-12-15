@@ -326,6 +326,8 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
     }
     fun openRun(r: Msg.TaskRun) {
         if (st.run?.id != r.id) { st.log.clear(); st.bot = "" }
+        if (r.task == "inline") { st.task = null; st.runs.clear() } // (its own task at once, not the last one opened)
+        else if (r.task != null && st.task?.id != r.task) { st.task = st.tasks.firstOrNull { it.id == r.task }; st.runs.clear() }
         st.run = r
         st.page = "run"
         readRun()
@@ -559,8 +561,8 @@ internal object LogWrap {
 @Composable
 private fun RunRow(r: Msg.TaskRun, offset: Int, hostId: String, task: String? = null, open: () -> Unit) {
     val c = LocalBaude.current
-    val title = task?.ifBlank { null } ?: r.description?.ifBlank { null } ?: r.name.orEmpty().takeIf { it.isNotBlank() && it != "inline" }
-        ?: Wording.Tasks.inlineName
+    val title = if (r.task != "inline") task?.ifBlank { null } ?: r.name?.ifBlank { null } ?: Wording.Tasks.task
+        else r.description?.ifBlank { null } ?: r.name.orEmpty().takeIf { it.isNotBlank() && it != "inline" } ?: Wording.Tasks.inlineName
     ActionRow(title, null, onClick = open, prefix = { RunState(r.status) }, suffix = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(hostWhen(r.started?.toDouble(), r.offset?.toInt() ?: offset, short = true), style = Type.body, color = c.dim)

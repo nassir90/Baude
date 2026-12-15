@@ -54,9 +54,10 @@ impl Client {
         Ok(reply.queue)
     }
 
-    /// text queued at the chat's end: its queue as its host keeps it now.
-    pub async fn queue_add(&self, session: &str, text: &str) -> Result<ChatQueue, Error> {
-        self.queue(session, Some(vec![message(text)]), None, None).await
+    /// A message (queue::message) queued at the chat's end: its queue as its host keeps it now. Its id, the
+    /// caller's, is what Send now on it takes (queue_send_now).
+    pub async fn queue_add(&self, session: &str, queued: QueuedMessage) -> Result<ChatQueue, Error> {
+        self.queue(session, Some(vec![queued]), None, None).await
     }
 
     /// A queued message taken out (deleted, or taken back into the box to edit).

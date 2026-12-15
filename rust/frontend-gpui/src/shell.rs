@@ -393,7 +393,7 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
 /// What a window does to a chat's queue: a message queued at its end, one dropped (deleted, or taken back into the
 /// box to edit), or one sent now (the turn interrupted, it and those before it sent).
 enum QueueChange {
-    Add(String),
+    Add(client_core::wire::types::QueuedMessage),
     Drop(String),
     SendNow(String),
 }
@@ -2911,7 +2911,10 @@ impl Shell {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
-            self.queue_change(chat, QueueChange::Add(text.trim().to_owned()), cx);
+            let queued = client_core::queue::message(text.trim());
+            // (Space held while dictating: once queued, sent now by the queued message's own Send now)
+            let then = self.voice.dictated_now.then(|| QueueChange::SendNow(queued.id.clone()));
+            self.queue_then(chat, QueueChange::Add(queued), then, cx);
             return;
         }
         self.telemetry_turn_sent(cx);
@@ -2930,6 +2933,11 @@ impl Shell {
     /// kept for that chat dropped.
     /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
+        self.queue_then(chat, change, None, cx)
+    }
+
+    /// queue_change, and once its host has taken it, `then` (a message queued, then sent now by its Send now).
+    fn queue_then(&mut self, chat: HostItem, change: QueueChange, then: Option<QueueChange>, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
@@ -2947,12 +2955,13 @@ impl Shell {
         } else {
             Vec::new()
         };
+        let next_chat = chat.clone();
         let task = self.runtime.spawn(async move {
             for tool_use_id in moving {
                 let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
             }
             let queue = match &change {
-                QueueChange::Add(text) => client.queue_add(&chat.id, text).await?,
+                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await?,
                 QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,
                 QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await?,
             };
@@ -2965,7 +2974,11 @@ impl Shell {
                 match result {
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
                     Err(error) => this.failure = Some(error.to_string()),
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => {
+                        if let Some(next) = then {
+                            this.queue_change(next_chat, next, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });

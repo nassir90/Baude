@@ -552,10 +552,12 @@ impl Shell {
                 && held.replace(false)
                 && let Some(shell) = weak.upgrade()
             {
-                if !baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut())
-                    && let Some(s) = shell.chat().voice.session.borrow_mut().as_mut()
-                {
-                    s.call.release_send();
+                if !baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut()) {
+                    let hold = shell.chat().voice.session.borrow_mut().as_mut().and_then(|s| s.call.release_send());
+                    // (a Call's tap: ended, what's been said left in the box to edit)
+                    if hold == Some(baude_voice::SendHold::Edit) {
+                        shell.stop_voice();
+                    }
                 }
             }
         });
@@ -1023,6 +1025,15 @@ impl Shell {
             };
             (!asks.is_empty(), request)
         });
+        // (Space held in a Call: the chip says what letting it go does, as dictation's does)
+        if voice.dictation.borrow().is_none() {
+            let chip = if voice.meta.get() { &self.meta.hold } else { &self.chat().voice_ui.hold };
+            let hint = s.call.send_hint();
+            if hint.is_some() || chip.root.get_visible() {
+                let (label, fill, expansion) = hint.unwrap_or(("", 0., 0.));
+                chip.update(label, fill, expansion);
+            }
+        }
         loop {
             match s.call.try_event(self.pending.get(), s.request.as_deref()) {
                 Ok(Event::Status(msg)) if msg.starts_with("No microphone") => {

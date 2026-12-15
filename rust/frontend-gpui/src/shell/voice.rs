@@ -268,9 +268,16 @@ impl Shell {
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
-        } else if ev.keystroke.key == "space" && self.voice.call.as_mut().is_some_and(|c| c.release_send()) {
-            // (a Call's turn: a tap on Space sends it)
+        } else if ev.keystroke.key == "space"
+            && let Some(hold) = self.voice.call.as_mut().and_then(|c| c.release_send())
+        {
+            // (a Call's tap: ended, what's been said left in the box to edit; held, its turn sent)
+            if hold == baude_voice::SendHold::Edit {
+                self.keep_heard();
+                self.voice.stop();
+            }
             cx.stop_propagation();
+            cx.notify();
         }
     }
 
@@ -702,6 +709,10 @@ impl Shell {
             self.voice.stop();
             cx.notify();
             return;
+        }
+        // (Space held in a Call: its chip drawn as it grows)
+        if self.voice.call.as_ref().is_some_and(|c| c.send_hint().is_some()) {
+            cx.notify();
         }
         while let Some(call) = self.voice.call.as_mut() {
             let event = match call.try_event(self.pending, self.voice.ask.as_deref()) {

@@ -34,6 +34,9 @@ const ACTIONS: f32 = 128.;
 const ROW_PAD: f32 = 8.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
+/// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
+const CUT: f32 = 160.;
+const FADE: f32 = 48.;
 
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
@@ -58,6 +61,10 @@ pub(super) struct InboxInputs {
     /// press, closing it, doesn't open it again).
     pub(super) filter_open: Option<&'static str>,
     filter_closed: Option<(&'static str, std::time::Instant)>,
+    /// Each listed ask's body as tall as it lays out (measured as it's drawn): cut a few lines down when it's taller.
+    body_heights: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
+    /// The asks whose Show more's been pressed: all of it shown.
+    shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
     /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
@@ -330,13 +337,7 @@ impl Shell {
                         cx.notify();
                         return;
                     }
-                    this.inbox_inputs.picked.clear();
-                    this.inbox_inputs.open = Some(opens.clone());
-                    this.inbox_inputs.filter_open = None;
-                    this.inbox_inputs.focus_write = true;
-                    this.inbox_inputs.open_drawn = None;
-                    this.inbox_inputs.history = false;
-                    cx.notify();
+                    this.open_ask(opens.clone(), cx);
                 })))
                 .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when)))
@@ -364,7 +365,82 @@ impl Shell {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
-        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
+        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx);
+        if listed {
+            // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
+            // cut only when that hides some of it, as measured laid out)
+            let tall = self.inbox_inputs.body_heights.borrow().get(&id).copied().unwrap_or(0.);
+            let long = tall > CUT + 1.;
+            let whole = self.inbox_inputs.shown_whole.contains(&id);
+            let cut = long && !whole;
+            let card_bg = theme.background.blend(theme.foreground.opacity(0.05));
+            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), id.clone(), item.clone());
+            card = card.child(
+                div()
+                    .on_children_prepainted(move |bounds, window, _| {
+                        if let Some(b) = bounds.first() {
+                            let h = f32::from(b.size.height);
+                            let mut known = heights.borrow_mut();
+                            if known.get(&key).is_none_or(|was| (was - h).abs() > 0.5) {
+                                known.insert(key.clone(), h);
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .id(gpui::SharedString::from(format!("ask-cut-{id}")))
+                    .relative()
+                    .w_full()
+                    .when(cut, |d| d.max_h(px(CUT)).overflow_hidden())
+                    // (a click on it opens it on a page of its own, as its title does (BaudeInternal#675): not a drag
+                    // selecting its words, nor a link's own click)
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        if let gpui::ClickEvent::Mouse(m) = ev {
+                            let moved = m.up.position - m.down.position;
+                            if f32::from(moved.x).abs() > 4. || f32::from(moved.y).abs() > 4. || m.down.modifiers.modified() {
+                                return;
+                            }
+                        }
+                        this.open_ask(opens.clone(), cx);
+                    }))
+                    .child(div().w_full().child(body_view))
+                    .when(cut, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(FADE))
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(card_bg.opacity(0.), 0.),
+                                    gpui::linear_color_stop(card_bg, 1.),
+                                )),
+                        )
+                    }),
+            );
+            if long {
+                let key = id.clone();
+                card = card.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("ask-more-{id}")))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(say(if whole { "inbox.show_less" } else { "git.show_more" }, &[]))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.inbox_inputs.shown_whole.remove(&key) {
+                                this.inbox_inputs.shown_whole.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        } else {
+            card = card.child(body_view);
+        }
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
         // (Queued and Send now for the latest version's own, as the web's comments_now)
@@ -770,6 +846,17 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// An ask opened on a page of its own (inboxview.AskPage), what's selected let go of.
+    fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        self.inbox_inputs.picked.clear();
+        self.inbox_inputs.open = Some(item);
+        self.inbox_inputs.filter_open = None;
+        self.inbox_inputs.focus_write = true;
+        self.inbox_inputs.open_drawn = None;
+        self.inbox_inputs.history = false;
+        cx.notify();
     }
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.

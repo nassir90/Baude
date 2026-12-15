@@ -1458,6 +1458,13 @@ impl Shell {
         let weak = Rc::downgrade(self);
         find.connect_activate(move |_, _| {
             if let Some(shell) = weak.upgrade() {
+                // (the keys in a page (Memory, docs): that page's own find, not the chat's)
+                if let Some(focus) = gtk::prelude::GtkWindowExt::focus(&shell.window)
+                    && (focus.has_css_class("page-box") || focus.ancestor(gtk::TextView::static_type()).is_some_and(|v| v.has_css_class("page-box")))
+                    && focus.activate_action("page.find", None).is_ok()
+                {
+                    return;
+                }
                 shell.chat().find.open(&shell);
             }
         });

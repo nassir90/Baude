@@ -10,7 +10,7 @@ use std::{
 };
 
 use client_core::markdown_page::{self as page, LinkTo};
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use gtk4 as gtk;
 
 /// The page's text this far in from its column's edges.
@@ -167,10 +167,12 @@ impl PageBox {
         let buffer = self.view.buffer();
         let [r, g, b, a] = crate::widgets::token_color("found.match").unwrap_or([0xff, 0xc8, 0x00, 89]);
         let shade = |alpha: f64| gdk::RGBA::new(f32::from(r) / 255., f32::from(g) / 255., f32::from(b) / 255., (f64::from(a) / 255. * alpha) as f32);
-        let all = gtk::TextTag::builder().name("find-match").background_rgba(&shade(1.)).build();
-        let now = gtk::TextTag::builder().name("find-current").background_rgba(&shade(2.2)).build();
-        buffer.tag_table().add(&all);
-        buffer.tag_table().add(&now);
+        // (its tags once, whatever asks again)
+        let table = buffer.tag_table();
+        if table.lookup("find-match").is_none() {
+            table.add(&gtk::TextTag::builder().name("find-match").background_rgba(&shade(1.)).build());
+            table.add(&gtk::TextTag::builder().name("find-current").background_rgba(&shade(2.2)).build());
+        }
         let entry = gtk::SearchEntry::builder().hexpand(true).build();
         let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
         let row = gtk::Box::builder().spacing(8).build();
@@ -198,9 +200,10 @@ impl PageBox {
                 }
             })
         };
-        {
-            let (view, found, at, show) = (self.view.clone(), Rc::clone(&found), Rc::clone(&at), Rc::clone(&show));
-            entry.connect_search_changed(move |e| {
+        let research: Rc<dyn Fn()> = {
+            let (view, found, at, show, entry) = (self.view.clone(), Rc::clone(&found), Rc::clone(&at), Rc::clone(&show), entry.downgrade());
+            Rc::new(move || {
+                let Some(e) = entry.upgrade() else { return };
                 let buffer = view.buffer();
                 let (start, end) = buffer.bounds();
                 buffer.remove_tag_by_name("find-match", &start, &end);
@@ -218,8 +221,25 @@ impl PageBox {
                     }
                 }
                 *found.borrow_mut() = hits;
-                at.set(0);
+                let n = found.borrow().len();
+                at.set(at.get().min(n.saturating_sub(1)));
                 show();
+            })
+        };
+        {
+            let (research, at) = (Rc::clone(&research), Rc::clone(&at));
+            entry.connect_search_changed(move |_| {
+                at.set(0);
+                research();
+            });
+        }
+        // (the page changed while it's open (typed in, or written elsewhere): its matches found again)
+        {
+            let (research, bar) = (Rc::clone(&research), bar.downgrade());
+            buffer.connect_changed(move |_| {
+                if bar.upgrade().is_some_and(|b| b.is_search_mode()) {
+                    research();
+                }
             });
         }
         let step = {
@@ -289,7 +309,8 @@ impl PageBox {
             let (bar, entry, view) = (bar.downgrade(), entry.downgrade(), self.view.downgrade());
             open.connect_key_pressed(move |_, key, _, state| {
                 let primary = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
-                if !(primary && matches!(key, gdk::Key::f | gdk::Key::F)) {
+                // (⌘⇧F is every chat's search, not this page's)
+                if !(primary && !state.contains(gdk::ModifierType::SHIFT_MASK) && matches!(key, gdk::Key::f | gdk::Key::F)) {
                     return glib::Propagation::Proceed;
                 }
                 let (Some(bar), Some(entry), Some(view)) = (bar.upgrade(), entry.upgrade(), view.upgrade()) else {
@@ -304,6 +325,20 @@ impl PageBox {
             });
         }
         self.view.add_controller(open);
+        // (page.find: what the window's own ⌘F asks of the page that has the keys)
+        let actions = gio::SimpleActionGroup::new();
+        let act = gio::SimpleAction::new("find", None);
+        {
+            let (bar, entry) = (bar.downgrade(), entry.downgrade());
+            act.connect_activate(move |_, _| {
+                if let (Some(bar), Some(entry)) = (bar.upgrade(), entry.upgrade()) {
+                    bar.set_search_mode(true);
+                    entry.grab_focus();
+                }
+            });
+        }
+        actions.add_action(&act);
+        self.view.insert_action_group("page", Some(&actions));
         bar
     }
 }

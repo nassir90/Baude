@@ -36,7 +36,7 @@ use super::{
         skin::Skin,
         view::{Metrics, column, flat, icon, row},
     },
-    widgets,
+    lists, widgets,
 };
 
 /// A dialog open over the window.
@@ -90,6 +90,8 @@ pub struct State {
     menu: Option<String>,
     ticker: Option<GTask<()>>,
     scene: Option<Vec<String>>,
+    /// Finished folded (its header clicked).
+    finished_folded: bool,
 }
 
 fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
@@ -599,42 +601,66 @@ fn list(
                 })),
         );
     }
-    for r in &v.inline {
+    // (the scripts run once still running, with the tasks; those over under Finished, BaudeInternal#654)
+    for r in v.inline_going() {
         if !first {
             card = card.child(sep(&theme));
         }
         first = false;
-        let run = r.clone();
-        card = card.child(
-            list_row(SharedString::from(format!("inline:{}", r.id)), false)
-                .cursor_pointer()
-                .child(status_icon(Some(&r.status), &theme))
-                .child(
-                    div().flex_1().min_w_0().truncate().child(
-                        r.name
-                            .clone()
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| say("tasks.inline_name", &[])),
-                    ),
-                )
-                .child(div().text_color(theme.muted_foreground).child(core::ran_at(
-                    r,
-                    v.clock.as_ref(),
-                    true,
-                )))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    let asks = shell.side.tasks.view.open_run(run.clone());
-                    send(shell, asks, cx);
-                    cx.notify();
+        card = card.child(run_row(r, core::run_title(r, None), "inline", v.clock.as_ref(), &theme, cx));
+    }
+    let finished = v.finished();
+    let open = !shell.side.tasks.finished_folded;
+    let mut page = div().pt(px(10.)).pr(px(6.)).flex().flex_col().gap(px(8.)).child(card);
+    if !finished.is_empty() {
+        page = page.child(lists::finished_header("tasks-finished", open, &theme).cursor_pointer().on_click(cx.listener(
+            |shell, _, _, cx| {
+                shell.side.tasks.finished_folded = !shell.side.tasks.finished_folded;
+                cx.notify();
+            },
+        )));
+        if open {
+            let mut done = widgets::boxed_list(skin, metrics, &theme);
+            for (i, (line, r)) in finished.iter().enumerate() {
+                if i > 0 {
+                    done = done.child(sep(&theme));
+                }
+                done = done.child(run_row(r, line.clone(), "finished", v.clock.as_ref(), &theme, cx));
+            }
+            page = page.child(done);
+        }
+    }
+    div().id("tasks-list").size_full().overflow_y_scroll().child(page).into_any_element()
+}
+
+/// A run's row (a script run once, or a finished run of either kind): how it ended, its line (what it does), when, and
+/// (asked for by a chat) a button back to that chat; a click opens the run.
+fn run_row(r: &core::Run, line: String, kind: &str, clock: Option<&core::Clock>, theme: &gpui_kit::Theme, cx: &mut Context<Shell>) -> gpui::Stateful<gpui::Div> {
+    let run = r.clone();
+    let from = r.from.clone();
+    let mut row = list_row(SharedString::from(format!("{kind}:{}", r.id)), false)
+        .cursor_pointer()
+        .child(status_icon(Some(&r.status), theme))
+        .child(div().flex_1().min_w_0().truncate().child(line))
+        .child(div().text_color(theme.muted_foreground).child(if core::going(&r.status) { core::ran_at(r, clock, true) } else { core::ended_at(r, clock) }));
+    if let Some(id) = from {
+        let tip = say("tasks.open_from", &[]);
+        row = row.child(
+            flat(SharedString::from(format!("from:{kind}:{}", r.id)))
+                .tooltip(tip)
+                .child(icon("adwaita/mail-reply-sender-symbolic.svg").text_color(theme.foreground))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    let host = shell.side.tasks.view.target().map(|t| t.0.clone()).unwrap_or_default();
+                    shell.open_chat(HostItem { host, id: id.clone() }, window, cx);
                 })),
         );
     }
-    div()
-        .id("tasks-list")
-        .size_full()
-        .overflow_y_scroll()
-        .child(div().pt(px(10.)).pr(px(6.)).child(card))
-        .into_any_element()
+    row.on_click(cx.listener(move |shell, _, _, cx| {
+        let asks = shell.side.tasks.view.open_run(run.clone());
+        send(shell, asks, cx);
+        cx.notify();
+    }))
 }
 
 fn start(shell: &mut Shell, task: Task, window: &mut Window, cx: &mut Context<Shell>) {

@@ -409,6 +409,66 @@ pub fn edits_said(edits: &[wire::Edit]) -> String {
         .join("\n")
 }
 
+/// edit_decide's request: a waiting edit accepted (its new text put in the page already, by a notes write sent
+/// before it) or rejected.
+pub fn decide(notebook: &str, id: &str, accept: bool) -> wire::EditDecide {
+    wire::EditDecide { notebook: notebook.to_owned(), id: id.to_owned(), accept, ..Default::default() }
+}
+
+/// A page's waiting edits (the host's, as `edits` lists them), for its head to show on it: those whose passage is
+/// on the page here as tracked changes on its text (each placed as Accept would place it: place), their ids in the
+/// changes' order; and the ids of those whose passage isn't (the host says it's gone, or it isn't found), which can
+/// only be rejected. Another page's, or one decided, isn't among them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageEdits {
+    pub tracked: crate::markdown_page::Tracked,
+    pub ids: Vec<String>,
+    pub gone: Vec<String>,
+}
+
+pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
+    let mut out = PageEdits { tracked: crate::markdown_page::Tracked { kept: text.to_owned(), proposals: Vec::new() }, ..Default::default() };
+    for e in edits.iter().filter(|e| e.page == page && e.status == wire::EditStatus::Pending) {
+        match place(text, &e.old).ok().filter(|_| e.gone != Some(true)) {
+            Some((start, old)) => {
+                let id = out.ids.len() as u64;
+                out.tracked.proposals.push(crate::markdown_page::Proposal { id, old, new: e.new.clone(), start });
+                out.ids.push(e.id.clone());
+            }
+            None => out.gone.push(e.id.clone()),
+        }
+    }
+    out
+}
+
+/// What you said, of a message Meta was sent in Record: what it was told of the notebook with the first one taken off.
+pub fn said_of(text: &str) -> String {
+    let said = text.split("\n\n<notebook ").next().unwrap_or(text);
+    said.split("\n\n<no-notebook-open ").next().unwrap_or(said).to_owned()
+}
+
+/// The pages a change left gone (in the notebooks it changed): deleted, or moved away, by its own test of what's there.
+pub fn gone_after(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    change
+        .before
+        .iter()
+        .flat_map(|(id, pages)| pages.keys().map(move |p| (id.as_str(), p.as_str())))
+        .filter(|(id, p)| !there(id, p))
+        .map(|(_, p)| p.to_owned())
+        .collect()
+}
+
+/// The pages an undone change leaves gone again (those it added, not there now).
+pub fn added_by(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    change
+        .before
+        .iter()
+        .flat_map(|(id, pages)| pages.iter().filter(|(_, was)| was.is_none()).map(move |(p, _)| (id.as_str(), p.as_str())))
+        .filter(|(id, p)| !there(id, p))
+        .map(|(_, p)| p.to_owned())
+        .collect()
+}
+
 // ---- a call of Meta's, run on the picked host's notebooks
 
 /// A Record tool's arguments, as Meta gave them (anything missing: its default).
@@ -646,5 +706,36 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn waiting_edits_shown_as_tracked_changes() {
+        let edit = |id: &str, page: &str, old: &str, new: &str, start: i64, status: &str| wire::Edit {
+            id: id.into(),
+            notebook: "nb".into(),
+            page: page.into(),
+            old: old.into(),
+            new: new.into(),
+            start: Some(start.into()),
+            status: serde_json::from_value(serde_json::json!(status)).unwrap(),
+            ..Default::default()
+        };
+        let text = "é one two\nthree";
+        let edits = vec![
+            edit("a", "Home", "two", "2", 6, "pending"),
+            edit("b", "Home", "nowhere", "x", 0, "pending"),
+            edit("c", "Home", "one", "1", 2, "accepted"),
+            edit("d", "Plans", "one", "1", 2, "pending"),
+            edit("e", "Home", "", "four", 0, "pending"),
+        ];
+        let shown = page_edits(text, "Home", &edits);
+        assert_eq!(shown.ids, vec!["a".to_owned(), "e".to_owned()]);
+        assert_eq!(shown.gone, vec!["b".to_owned()]);
+        assert_eq!(shown.tracked.placed(0), Some(text.find("two").unwrap()));
+        let mut decided = shown.tracked.clone();
+        decided.decide(0, true);
+        assert_eq!(decided.kept, "é one 2\nthree");
+        assert_eq!(said_of("hi\n\n<notebook name=\"x\">"), "hi");
+        assert_eq!(decide("nb", "a", true).accept, true);
     }
 }

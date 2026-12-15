@@ -4,12 +4,13 @@
 //! tabs and the page one island set into the frame, as Baude's chat has its tabs. Toasts over its foot.
 
 mod dialogs;
+mod meta;
 mod notes;
 mod reader;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     process::ExitCode,
     rc::{Rc, Weak},
@@ -49,6 +50,7 @@ entry.diary-title, entry.diary-title:focus-within { outline: none; box-shadow: n
 dropdown.notes-host > button { padding: 2px 1px 2px 4px; min-height: 24px; }
 dropdown.notes-host > button > box { border-spacing: 2px; }
 .page-placeholder { font-style: italic; }
+.meta-lit { background: alpha(@accent_bg_color, 0.30); border-radius: 6px; }
 tabbar.record-tabs tab { background: none; box-shadow: none; }
 tabbar.record-tabs tab:hover { background: alpha(@window_fg_color, 0.07); }
 tabbar.record-tabs tab:selected { background: alpha(@window_fg_color, 0.10); }
@@ -142,6 +144,15 @@ pub struct Win {
     host_pick: gtk::DropDown,
     host_list: RefCell<Vec<(String, String, bool)>>,
     host_setting: Cell<bool>,
+    /// The right panel's toggle and its pages (Meta, Files, Git).
+    panel_toggle: gtk::ToggleButton,
+    panel_pages: adw::ViewStack,
+    /// Meta, the right panel's first page: your conversation with it (meta.rs).
+    meta: Rc<meta::MetaPanel>,
+    /// The edits waiting on the open notebook's pages (proposed by Meta, a Bot, an agent), as its host has them; those
+    /// accepted or rejected here, not listed again till their host no longer lists them as waiting.
+    edits: RefCell<Vec<client_core::wire::types::Edit>>,
+    decided: RefCell<HashSet<String>>,
 }
 
 /// What this machine's records.json calls this machine, as the host picked (recordstore.HERE_HOST).
@@ -251,6 +262,12 @@ impl Pages for Host {
     fn open_uri(&self, uri: &str) {
         if let Some(w) = self.0.upgrade() {
             gtk::UriLauncher::new(uri).launch(Some(&w.window), None::<&gio::Cancellable>, |_| {});
+        }
+    }
+
+    fn decide(&self, _page: &str, ids: Vec<String>, accept: bool) {
+        if let Some(w) = self.0.upgrade() {
+            w.decide_edits(ids, accept);
         }
     }
 
@@ -526,6 +543,9 @@ impl Win {
         let panel_files = frontend_gtk::side_panel::files::View::new();
         let panel_git = Rc::new(frontend_gtk::side_panel::git::View::new());
         let pages = adw::ViewStack::new();
+        // (Meta first, then Files and Git: recordwindow's right_stack)
+        let meta_panel = meta::MetaPanel::new();
+        pages.add_titled_with_icon(&meta_panel.root, Some("meta"), &say("meta_settings.title", &[]), "baude-meta-symbolic");
         pages.add_titled_with_icon(&panel_files.widget(), Some("files"), &client_core::side_panel::Page::Files.title(), "folder-symbolic");
         pages.add_titled_with_icon(&frontend_gtk::side_panel::PanelPage::root(panel_git.as_ref()), Some("git"), &client_core::side_panel::Page::Git.title(), "git-symbolic");
         let switcher = adw::ViewSwitcher::builder().stack(&pages).policy(adw::ViewSwitcherPolicy::Wide).build();
@@ -631,9 +651,20 @@ impl Win {
             host_pick: host.clone(),
             host_list: RefCell::default(),
             host_setting: Cell::new(false),
+            panel_toggle: panel_toggle.clone(),
+            panel_pages: pages.clone(),
+            meta: meta_panel,
+            edits: RefCell::default(),
+            decided: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         me.panel_git.connect_host(Rc::new(RecordGit(Rc::downgrade(&me))));
+        me.meta_connect();
+        me.watch_edits();
+        // (meta:TEXT: said to Meta once this machine's host is reached)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
+            me.meta_scene(text.to_owned());
+        }
         me.sync_arrows();
         // ---- what's clicked
         let weak = Rc::downgrade(&me);
@@ -1484,6 +1515,9 @@ impl Win {
         // (a notebook made on another host and left unnamed: let go of, never sent)
         if changed {
             self.hosted.borrow_mut().forget_unnamed(id);
+            // (another notebook's edits: its own read once its host's asked)
+            self.edits.borrow_mut().clear();
+            self.decided.borrow_mut().clear();
         }
         *self.current.borrow_mut() = id.map(String::from);
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
@@ -1534,6 +1568,7 @@ impl Win {
                 self.open_note(&name, false);
             }
             self.open_note(&shown, true);
+            self.read_edits();
         }
         self.fill_pages();
     }
@@ -1762,6 +1797,10 @@ impl Win {
                 row.add_css_class("dim-label");
                 row.add_css_class("page-placeholder");
             }
+            // (pages Meta pointed at (highlight_pages), shaded till the next message)
+            if self.meta.lit.borrow().contains(&name) {
+                row.add_css_class("meta-lit");
+            }
             tree.push(TreeRow { depth: Some(depth), drawable: true, anchor: Some(anchor) });
             if depth > 0 {
                 row.set_tooltip_text(Some(&name));
@@ -1980,6 +2019,7 @@ impl Win {
         )));
         page.set_tooltip(&name);
         self.open.borrow_mut().push((page.clone(), tab));
+        editor.show_edits(&self.edits.borrow());
         if select {
             self.tabs.set_selected_page(&page);
             editor.page_box.view.grab_focus();

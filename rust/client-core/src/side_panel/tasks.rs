@@ -1439,6 +1439,8 @@ impl TasksView {
                         stop_on: None,
                         inputs: None,
                         waited: None,
+                        description: None,
+                        from: None,
                     })
                 },
                 "run",
@@ -1468,6 +1470,8 @@ impl TasksView {
                     stop_on: None,
                     inputs: Some(inputs),
                     waited: None,
+                    description: None,
+                    from: None,
                 })
             },
             "run",

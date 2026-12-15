@@ -1922,6 +1922,7 @@ mod tests {
             counters: None,
             counted: None,
             usage: None,
+            disk: None,
             truncated: None,
         };
         t.took(

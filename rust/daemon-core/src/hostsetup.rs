@@ -169,9 +169,15 @@ pub(crate) fn handle(
             let (telemetry, read) = (telemetry(server), read.clone());
             let host_id = server.id().to_owned();
             let chats = local_chats(server);
+            // (the agents' transcripts of its chats outside the host's folder, found off the lock: diskuse)
+            let (dir, transcripts) = (
+                server.dir.clone(),
+                server.sessions.values().filter(|s| !s.keeps_transcript()).map(|s| s.transcript_finder(&server.dir)).collect(),
+            );
             later(tx, req, move || {
                 let reply = telemetry.read(&read, &host_id, || crate::providers::local_models(&chats));
-                Ok(wire::TelemetryReadReply { req: Some(read.req.clone().flatten()), ..reply }.into())
+                let disk = crate::diskuse::latest(dir, transcripts);
+                Ok(wire::TelemetryReadReply { req: Some(read.req.clone().flatten()), disk: Some(disk), ..reply }.into())
             });
             None
         }

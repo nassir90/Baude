@@ -2148,8 +2148,9 @@ impl Shell {
 
     /// The header's model palette (model_palette's, Settings → Meta's too), made as it opens from what the header
     /// last worked out: the chat's own models first, then every other the hosts offer. In a chat already going, one
-    /// that runs on another program than its own is greyed (its host won't carry the conversation on with it); in a
-    /// new session, one the host it'd start on doesn't offer moves New session's host to one that does.
+    /// that runs on another program than its own is greyed (its host won't carry the conversation on with it; not in a
+    /// Bot: its host rotates it onto the model picked, its conversation kept as a past thread); in a new session, one
+    /// the host it'd start on doesn't offer moves New session's host to one that does.
     fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
         *self.controls.model_choices.borrow_mut() = (models.to_vec(), current.to_owned());
         let weak = Rc::downgrade(self);
@@ -2161,7 +2162,8 @@ impl Shell {
 
     fn model_palette(self: &Rc<Self>) -> gtk::Popover {
         let (models, current) = self.controls.model_choices.borrow().clone();
-        let going = self.view.borrow().selected_chat.is_some();
+        let going = self.view.borrow().selected_chat.is_some()
+            && !client_core::side_panel::is_bot(self.current_chat().as_ref());
         let host = self.selection_host();
         let offered = self.network.read(|app| client_core::models::ModelChoices::offered(app, host.as_deref()));
         let mut all = models;

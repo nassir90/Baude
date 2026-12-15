@@ -70,7 +70,7 @@ mod scene;
 mod scroll_probe;
 mod settings_view;
 mod side_panel;
-mod sidebar_tree;
+pub(crate) use frontend_gpui::sidebar_tree;
 mod tool_cards;
 mod transcript_search;
 mod skin;

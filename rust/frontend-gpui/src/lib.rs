@@ -33,9 +33,17 @@ pub fn log_to_stderr() {
 pub mod emission;
 
 #[cfg(feature = "gpui")]
+pub mod faces;
+#[cfg(feature = "gpui")]
+pub mod sidebar_tree;
+#[cfg(feature = "gpui")]
 pub mod fields;
 #[cfg(feature = "gpui")]
 pub mod host_list;
+#[cfg(feature = "gpui")]
+pub mod markdown_style;
+#[cfg(feature = "gpui")]
+pub mod page_lines;
 
 /// The keys GPUI's again (macOS), a click having come to GPUI's own content: a native page (a WKWebView laid over
 /// the window: Emission's, the Browser page's) takes AppKit's first responder as it's clicked, and GPUI makes its view

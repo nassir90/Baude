@@ -248,6 +248,71 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
+/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it, as
+/// sessionsidebar.restore_group_state (a chat moved meanwhile, another group made, left as they are).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupsBefore {
+    name: String,
+    members: Vec<String>,
+    made: bool,
+}
+
+impl GroupsBefore {
+    pub fn of(s: &crate::state::Settings, name: &str) -> Self {
+        let members = s
+            .chat_groups
+            .iter()
+            .flatten()
+            .filter(|(_, g)| *g == name)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let made = s.group_names.as_ref().is_some_and(|g| g.iter().any(|g| g == name));
+        Self { name: name.to_owned(), members, made }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn restore(self, s: &mut crate::state::Settings) {
+        let groups = s.chat_groups.get_or_insert_with(Default::default);
+        for id in self.members {
+            groups.insert(id, self.name.clone());
+        }
+        if self.made {
+            let made = s.group_names.get_or_insert_with(Vec::new);
+            if !made.contains(&self.name) {
+                made.push(self.name);
+            }
+        }
+    }
+}
+
+/// A group renamed (Rename Group…, Meta's rename_group): its chats in the new one, the new one made in the old one's
+/// place.
+pub fn rename_group(s: &mut crate::state::Settings, old: &str, new: &str) {
+    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+        if g == old {
+            *g = new.to_owned();
+        }
+    }
+    let made = s.group_names.get_or_insert_with(Vec::new);
+    made.retain(|g| g != old);
+    if !made.iter().any(|g| g == new) {
+        made.push(new.to_owned());
+    }
+}
+
+/// A group deleted (Delete Group, Meta's delete_group): its chats in none, it no longer made.
+pub fn delete_group(s: &mut crate::state::Settings, name: &str) {
+    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+        if g == name {
+            g.clear();
+        }
+    }
+    s.group_names.get_or_insert_with(Vec::new).retain(|g| g != name);
+}
+
 /// A chat's new title or a Bot's new name as it's kept: its words one space apart, 80 characters at most; None if
 /// it's blank.
 pub fn new_name(typed: &str) -> Option<String> {

@@ -435,9 +435,16 @@ impl Scrollbar {
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
 
+        // (Baude) shown only as it's scrolled: its thumb alone over what it scrolls, no track, as GTK's overlay
+        // scrollbar. A track drawn on the frames whose offset moved and not between them flickered an opaque band
+        // down the chat's side all through a scroll.
+        let track = match scrollbar_show {
+            ScrollbarShow::Scrolling => gpui::transparent_black(),
+            _ => cx.theme().scrollbar,
+        };
         (
             cx.theme().scrollbar_thumb,
-            cx.theme().scrollbar,
+            track,
             gpui::transparent_black(),
             width,
             inset,
@@ -615,7 +622,9 @@ impl Element for Scrollbar {
                     } else {
                         Self::style_for_hovered_bar(cx)
                     }
-                } else if is_offset_changed {
+                // (Baude) the pointer on the bar: its hovered look on every frame (the idle branch's), not swapped
+                // for the scrolling look on each frame the offset moved (a thumb 6 and 8 wide in turn, flickering)
+                } else if is_offset_changed && !is_hovered_on_bar {
                     self.style_for_normal(cx)
                 } else if is_always_to_show {
                     if is_hovered_on_thumb {
@@ -661,6 +670,11 @@ impl Element for Scrollbar {
 
                     idle_state
                 };
+
+            // (Baude) shown only as it's scrolled, an overlay: never a track behind its thumb, hovered or dragged
+            // either (GTK's overlay scrollbar)
+            let bar_bg = if matches!(scrollbar_show, ScrollbarShow::Scrolling) { gpui::transparent_black() } else { bar_bg };
+            let bar_border = if matches!(scrollbar_show, ScrollbarShow::Scrolling) { gpui::transparent_black() } else { bar_border };
 
             // The clickable area of the thumb
             let thumb_length = thumb_end - thumb_start - inset * 2;

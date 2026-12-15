@@ -63,10 +63,13 @@ object Telemetry {
     private val queue = ArrayList<Msg.TelemetryEvent>()
     private var sending = false
     private var shown = false
-    private var opened: Pair<String, String>? = null
-    private var front: Pair<String, String>? = null
+    private var opened = setOf<Pair<String, String>>()
+    private var front = setOf<Pair<String, String>>() // (the chats on screen, in either pane)
     private var errorsDue = false
     private var counting = false
+    /** The other pane's screen, if there are two: its chat in front too. */
+    var other: List<String>? = null
+        set(v) { field = v; look() }
     var screen: List<String> = listOf("contacts") // (MainActivity's: the screen shown)
         set(v) {
             field = v
@@ -95,19 +98,17 @@ object Telemetry {
     /** The chat on screen now, and the one in front: told if they've changed. */
     private fun look() {
         if (!TelemetryStore.on) {
-            opened = null
-            front = null
+            opened = emptySet()
+            front = emptySet()
             return
         }
-        val chat = screen.takeIf { it.size >= 3 && it[0] == "chat" }?.let { hostOf(it[1]) to it[2] }
-        if (chat != null && chat != opened) event("chat_opened", chat)
-        opened = chat
-        val now = chat?.takeIf { shown }
-        if (now != front) {
-            front?.let { event("chat_left", it) }
-            now?.let { event("chat_front", it) }
-            front = now
-        }
+        val chats = listOfNotNull(screen, other).filter { it.size >= 3 && it[0] == "chat" }.map { hostOf(it[1]) to it[2] }.toSet()
+        for (c in chats - opened) event("chat_opened", c)
+        opened = chats
+        val now = if (shown) chats else emptySet()
+        for (c in front - now) event("chat_left", c)
+        for (c in now - front) event("chat_front", c)
+        front = now
     }
 
     /** Whether this app's in front (someone's at the phone): TelemetryStore samples less often while it isn't. */

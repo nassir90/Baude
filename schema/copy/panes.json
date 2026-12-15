@@ -1,0 +1,15 @@
+{
+  "description": "The phone's two panes (GPUI's panes, on a phone): any screen in either, picked with Open in Other Pane… or by Meta's panes tool; the divider between them, and what's refused.",
+  "messages": {
+    "swap": "Swap Panes",
+    "close": "Close Other Pane",
+    "only": "That isn't a screen a pane can show",
+    "none": "There's one pane: nothing to swap",
+    "open_in": "Open in Other Pane…",
+    "this_chat": "This chat",
+    "terminal_on": "Terminal on {$host}",
+    "places": "Meta, Inbox",
+    "search": "Search chats",
+    "its_browser": "Its browser"
+  }
+}

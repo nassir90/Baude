@@ -342,6 +342,10 @@ pub enum LineKind {
 pub struct LineLook {
     pub kind: LineKind,
     pub spans: Vec<(Range<usize>, Look)>,
+    /// How much of the line is its own mark (a heading's #s, a bullet item's indent and -, a numbered one's indent,
+    /// an item's text going on's indent, a quote's >): drawn as it reads while the line's written in (its size, its
+    /// bullet, its hang), never shown as typed (diaryeditor kept a bullet's - unseen on the caret's line too).
+    pub marker: usize,
 }
 
 struct Patterns {
@@ -424,6 +428,7 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             out.push(LineLook {
                 kind: LineKind::Code { fence: true },
                 spans,
+                marker: 0,
             });
             in_item = false;
             continue;
@@ -432,11 +437,13 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             out.push(LineLook {
                 kind: LineKind::Code { fence: false },
                 spans,
+                marker: 0,
             });
             continue;
         }
         let mut kind = LineKind::Plain;
         let mut body = 0;
+        let mut own = 0;
         let is_item = p.item.is_match(line).unwrap_or(false);
         if !is_item && !line.starts_with(' ') {
             in_item = false;
@@ -444,6 +451,7 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
         if let Ok(Some(m)) = p.heading.captures(line) {
             kind = LineKind::Heading(m.get(1).unwrap().as_str().len() as u8);
             body = m.get(0).unwrap().end();
+            own = body;
             spans.push((0..body, Look::Markup));
         } else if let Ok(Some(m)) = p.item.captures(line) {
             let indent = m.get(1).unwrap();
@@ -460,20 +468,25 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
                 if bullet { Look::Hidden } else { Look::Number },
             ));
             body = m.get(0).unwrap().end();
+            // (a bullet's - and the space after it drawn; a number, and a box, written as they read)
+            own = if bullet { m.get(3).unwrap().end() } else { indent.end() };
             in_item = true;
         } else if in_item && line.starts_with(' ') {
             kind = LineKind::ItemMore;
             body = line.len() - line.trim_start_matches(' ').len();
+            own = body;
             spans.push((0..body, Look::Hidden));
         } else if line.starts_with('>') {
             kind = LineKind::Quote;
             body = if line.starts_with("> ") { 2 } else { 1 };
+            own = body;
             spans.push((0..body, Look::Hidden));
         } else if p.rule.is_match(line).unwrap_or(false) {
             spans.push((0..line.len(), Look::Markup));
             out.push(LineLook {
                 kind: LineKind::Rule,
                 spans,
+                marker: 0,
             });
             continue;
         }
@@ -532,7 +545,7 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
         }
         spans.retain(|(r, _)| !r.is_empty());
         spans.sort_by_key(|(r, _)| (r.start, r.end));
-        out.push(LineLook { kind, spans });
+        out.push(LineLook { kind, spans, marker: own });
     }
     out
 }
@@ -742,6 +755,13 @@ fn normalize(path: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lines_own_mark_is_drawn_not_written() {
+        let text = "## Head\n- item\n  - [ ] box\n3. third\n   more\n> quoted\nplain\n---";
+        let marks: Vec<usize> = line_looks(text, &|_| true).iter().map(|l| l.marker).collect();
+        assert_eq!(marks, vec![3, 2, 4, 0, 3, 2, 0, 0]);
+    }
 
     #[test]
     fn changes_line_for_line_and_inserts() {

@@ -60,7 +60,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
-                Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
+                Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
                 Overlay::HostFolder { .. } => self.host_folder_view(i, look, cx),
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
@@ -148,6 +148,15 @@ impl Shell {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
+            ToastAction::RestoreGroups(before, picked) => {
+                if picked {
+                    self.view.sidebar_groups.insert(before.name().to_owned());
+                }
+                if let Some(file) = &self.area.file {
+                    let _ = file.update(|s| before.clone().restore(s));
+                }
+                self.refresh(cx);
+            }
             ToastAction::WaitingFor(host) => {
                 self.area.overlays.push(Overlay::WaitingFor {
                     host: Some(host),
@@ -493,6 +502,9 @@ impl Shell {
             Overlay::NewGroup { name, .. } => {
                 ("row-new-group", say("new_session.new_group", &[]), say("common.create", &[]), name.clone())
             }
+            Overlay::RenameGroup { name, .. } => {
+                ("rename-group", say("new_session.rename_group", &[]), say("common.rename", &[]), name.clone())
+            }
             Overlay::AddHost { name } => ("add-host", say("new_session.add_host", &[]), say("common.add", &[]), name.clone()),
             _ => return div().into_any_element(),
         };
@@ -541,6 +553,7 @@ impl Shell {
             Overlay::AddHost { .. } => self.add_host(typed.trim(), cx),
             Overlay::RowRename { item, bot, .. } => self.rename_row(item, bot, typed, cx),
             Overlay::NewGroup { chat, .. } => self.new_group(chat, typed),
+            Overlay::RenameGroup { old, .. } => self.rename_group(&old, typed, cx),
             _ => {}
         }
         cx.notify();
@@ -2084,7 +2097,7 @@ impl Shell {
         match &self.area.overlays[i] {
             Overlay::AccountForm(_) => self.form_submit(i, cx),
             Overlay::Feedback => self.save_feedback(cx),
-            Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::AddHost { name } => {
+            Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
                 self.row_entry_answered(i, &typed, cx);
             }
@@ -2146,6 +2159,7 @@ impl Shell {
             (AlertAction::KubeDelete { name, namespace, context, server, host, force }, "delete") => self.kube_delete(&name, &namespace, &context, &server, &host, force, cx),
             (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
+            (AlertAction::DismissMany { asks, quiet }, "dismiss") => self.dismiss_many(asks, quiet, cx),
             _ => {}
         }
     }
@@ -2245,9 +2259,10 @@ impl Shell {
         // (markdown formatted as it's typed, kept as markdown: the note's box as the chat's)
         let text = draft.text.clone();
         let note = cx.new(|cx| {
+            // (growing with what's written, wrapped at the card's width, as the chat's box: a fixed two-row box
+            // scrolled the earlier lines out of sight, BaudeInternal#671, #672)
             let mut state = gpui_kit::input::InputState::new(window, cx)
-                .multi_line(true)
-                .soft_wrap(true)
+                .auto_grow(5, 18)
                 .styled(super::markdown_input::styler());
             state.set_value(text, window, cx);
             state
@@ -2370,6 +2385,16 @@ impl Shell {
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 focus_note.update(cx, |s, cx| s.focus(window, cx));
             })
+            // (⌘↩, Ctrl+↩ elsewhere, saves it, as the dialog's other keys do (press_main): taken before the note's own
+            // Enter puts a new line in)
+            .capture_action(cx.listener(|this, enter: &gpui_kit::input::Enter, _, cx| {
+                if enter.secondary {
+                    cx.stop_propagation();
+                    this.save_feedback(cx);
+                }
+            }))
+            .w_full()
+            .min_w_0()
             .min_h(px(140.))
             .rounded(px(12.))
             .bg(look.card)
@@ -2377,7 +2402,7 @@ impl Shell {
             .border_color(look.border)
             .p(px(8.))
             .pb(px(38.))
-            .child(Input::new(&note).appearance(false))
+            .child(Input::new(&note).appearance(false).w_full())
             .child(kit::row().absolute().bottom(px(6.)).right(px(6.)).child(add)
                 .child(self.draft_action(&note, |this, _, cx| this.save_feedback(cx), cx)));
         let attach_on = draft.send_transcript;

@@ -58,6 +58,8 @@ use gpui_kit::{
 
 use crate::Launch;
 
+mod meta_panel;
+
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
     let package = match load_theme(launch.theme.as_deref()) {
@@ -236,6 +238,8 @@ pub struct Record {
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// The notes open to be set again from their notebook (changed elsewhere), at the next draw (it wants the window).
     reread: bool,
+    /// Meta changed the pages: the note being typed in set again too (reread_notes).
+    reread_all: bool,
     /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
     body: f32,
     scale: f32,
@@ -278,6 +282,8 @@ pub struct Record {
     git: Entity<GitPage>,
     skin: std::rc::Rc<Skin>,
     metrics: Metrics,
+    /// Meta, the right panel's first page: your conversation with it (meta_panel).
+    meta: meta_panel::MetaPanel,
 }
 
 /// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
@@ -332,7 +338,9 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let icons: Vec<&'static str> = RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon).collect();
+        let icons: Vec<&'static str> = std::iter::once(meta_panel::tab().icon)
+            .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
+            .collect();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
         let mut me = Self {
             store,
@@ -353,6 +361,7 @@ impl Record {
             _subscriptions: Vec::new(),
             terminal: None,
             reread: false,
+            reread_all: false,
             body: 12.,
             scale: 1.,
             hosted: hosted::Books::new(HERE_HOST),
@@ -385,13 +394,24 @@ impl Record {
                 .scene
                 .iter()
                 .find_map(|s| s.strip_prefix("right:"))
-                .and_then(|key| RIGHT_PAGES.iter().position(|p| p.key() == key))
+                .and_then(|key| {
+                    if key == "meta" {
+                        return Some(0);
+                    }
+                    RIGHT_PAGES.iter().position(|p| p.key() == key).map(|i| i + 1)
+                })
                 .unwrap_or(0),
             files: cx.new(|_| FilesPage::new(false)),
             git: cx.new(|_| GitPage::new(git_link(), None)),
             skin: std::rc::Rc::new(Skin::new(package, &icons)),
             metrics: Metrics::of(package),
+            meta: meta_panel::MetaPanel::new(window, cx),
         };
+        me.meta_connect(cx);
+        // (meta:TEXT: said to Meta once this machine's host is reached)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
+            me.meta_scene(text.to_owned(), window, cx);
+        }
         // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
         if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
             me.open_terminal(window, cx);
@@ -1313,10 +1333,11 @@ impl Record {
     /// Each note open set again from its notebook (changed elsewhere: another host, a Bot), but the one being typed in.
     fn reread_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reread = false;
+        let all = std::mem::take(&mut self.reread_all);
         let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
         for tab in &self.tabs {
             if let Tab::Note(n) = tab
-                && !gpui::Focusable::focus_handle(n.text.read(cx), cx).is_focused(window)
+                && (all || !gpui::Focusable::focus_handle(n.text.read(cx), cx).is_focused(window))
             {
                 let text = pages.get(&n.page).cloned().unwrap_or_default();
                 page_editor::set_text(&n.text, &text, window, cx);
@@ -2031,6 +2052,8 @@ impl Record {
             let geometry = tree::Geometry::of_depths(&depths, i, anchor, |_| tree::HALF_TEXT);
             let (inner, segments) =
                 row(("page", i).into(), short_page(name).to_string(), depths[i], picked, grey.contains(name), geometry);
+            // (a page Meta pointed at (highlight_pages): marked till the next message)
+            let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.accent.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
                 .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
@@ -2829,8 +2852,10 @@ impl Record {
     /// pull requests of the folder's checkout's branches, not a chat's (viewers.ViewerHost.has_chat).
     fn right_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (skin, metrics) = (self.skin.clone(), self.metrics);
-        let tabs: Vec<PanelTab> = RIGHT_PAGES.iter().copied().map(right_panel::tab).collect();
-        let shown = self.right_page.min(RIGHT_PAGES.len() - 1);
+        // (Meta first, then Files and Git: recordwindow's right_stack)
+        let tabs: Vec<PanelTab> =
+            std::iter::once(meta_panel::tab()).chain(RIGHT_PAGES.iter().copied().map(right_panel::tab)).collect();
+        let shown = self.right_page.min(RIGHT_PAGES.len());
         let switcher = right_panel::switcher(
             self,
             &tabs,
@@ -2864,7 +2889,11 @@ impl Record {
             None => (None, 0),
         };
         let scene = self.scene.clone();
-        let body = match RIGHT_PAGES[shown] {
+        if shown == 0 {
+            let body = self.meta_view(window, cx);
+            return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
+        }
+        let body = match RIGHT_PAGES[shown - 1] {
             client_core::side_panel::Page::Git => {
                 let target = folder.clone().map(|folder| client_core::side_panel::git::Target {
                     host: client_core::terminal::this_name(),

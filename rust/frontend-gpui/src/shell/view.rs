@@ -3212,6 +3212,21 @@ pub(super) fn transcript_item_beside(
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
+        // (Gemini's long reasoning traces folded, › N Thoughts, opened to the dimmed trace (toolcards.ThoughtGroup))
+        ChatBlock::Thinking(text) if cards.asks.elide_thinking => column().opacity(0.62).child(fold(
+            client_core::history::thoughts_said(text),
+            None,
+            true,
+            format!("thoughts:{:x}", fxhash(text)),
+            text,
+            disclosed,
+            shell,
+            index,
+            metrics,
+            &markdown_any,
+            window,
+            cx,
+        )),
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),

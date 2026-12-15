@@ -310,6 +310,15 @@ pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);
     session.meta.effort = effort;
+    if now_on == "codex" {
+        // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
+        let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
+        session.meta.effort = crate::codex::effort_of(
+            &catalog,
+            name,
+            session.meta.effort.as_deref().filter(|s| !s.is_empty()).map(str::to_owned),
+        );
+    }
     if now_on != was {
         let m = &mut session.meta;
         m.cli_id = None;

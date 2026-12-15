@@ -2481,6 +2481,12 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                     shell.reply_to(Some(ask));
                 }
             }
+            // (a Markdown file an agent left, opened: rendered, its editor on its bar (BaudeInternal#642))
+            "markdown-file" => {
+                let path = std::env::temp_dir().join("RELEASE_PLAN.md");
+                let _ = std::fs::write(&path, "# Release plan\n\nShip **0.1.44** to the site once CI is green.\n\n## Steps\n\n1. Merge the reviewed PRs into `main`\n2. Wait for the release run\n3. Deploy, then check the live feed\n\n> Never publish without the Mac daemon.\n\n- [x] GTK Inbox: bulk dismiss\n- [ ] Record: GTK half of #674\n");
+                crate::side_panel::views::open_code(&shell.window, &path.to_string_lossy(), None);
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

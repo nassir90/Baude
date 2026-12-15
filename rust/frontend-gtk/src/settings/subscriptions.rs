@@ -615,6 +615,7 @@ impl Page {
                 }));
             }
         };
+        let openrouter_for = Rc::new(openrouter_for);
         openrouter_for(host_row.selected());
         let section_for = {
             let (weak, hosts) = (Rc::downgrade(self), hosts.clone());
@@ -657,6 +658,7 @@ impl Page {
                 Rc::clone(&section_for),
                 Rc::downgrade(self),
             );
+            let openrouter_for = Rc::clone(&openrouter_for);
             host_row.connect_selected_notify(move |row| {
                 openrouter_for(row.selected());
                 let Some(section) = section_for(row.selected()) else {
@@ -667,10 +669,16 @@ impl Page {
                     return;
                 };
                 let client = page.client(&host);
-                let (grey, section_for, at) =
-                    (Rc::clone(&grey), Rc::clone(&section_for), row.selected());
+                let (grey, section_for, at, openrouter_for) = (
+                    Rc::clone(&grey),
+                    Rc::clone(&section_for),
+                    row.selected(),
+                    Rc::clone(&openrouter_for),
+                );
                 glib::spawn_future_local(async move {
                     let reply = tokio_call::<_, AccountsReply>(client, subs::list_msg()).await;
+                    // (its hello may have come meanwhile: OpenRouter's row read again)
+                    openrouter_for(at);
                     if let Some(mut section) = section_for(at) {
                         section.took(reply.as_ref().map_err(String::as_str));
                         grey(&section);
@@ -1025,11 +1033,18 @@ impl Page {
         let ask = {
             let (weak, host, dialog, status) =
                 (Rc::downgrade(self), host.clone(), dialog.downgrade(), status.downgrade());
-            let inputs: Vec<gtk::Widget> =
-                vec![key.clone().upcast(), submit.clone().upcast(), remove.clone().upcast()];
+            // (weak: the widgets hold this closure, which mustn't hold them back)
+            let inputs: Vec<glib::WeakRef<gtk::Widget>> = [
+                key.clone().upcast::<gtk::Widget>(),
+                submit.clone().upcast(),
+                remove.clone().upcast(),
+            ]
+            .iter()
+            .map(|w| w.downgrade())
+            .collect();
             move |add: Option<String>| {
                 let Some(page) = weak.upgrade() else { return };
-                for w in &inputs {
+                for w in inputs.iter().filter_map(|w| w.upgrade()) {
                     w.set_sensitive(false);
                 }
                 let client = page.client(&host);
@@ -1052,7 +1067,7 @@ impl Page {
                                 status.set_text(&error);
                                 status.set_visible(true);
                             }
-                            for w in &inputs {
+                            for w in inputs.iter().filter_map(|w| w.upgrade()) {
                                 w.set_sensitive(true);
                             }
                         }
@@ -1062,8 +1077,9 @@ impl Page {
         };
         let ask = Rc::new(ask);
         let send = {
-            let (ask, key) = (Rc::clone(&ask), key.clone());
+            let (ask, key) = (Rc::clone(&ask), key.downgrade());
             move || {
+                let Some(key) = key.upgrade() else { return };
                 let text = key.text().trim().to_owned();
                 if !text.is_empty() {
                     ask(Some(text));

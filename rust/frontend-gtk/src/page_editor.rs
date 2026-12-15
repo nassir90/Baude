@@ -311,7 +311,11 @@ impl PageEditor {
             .child(&box_clamp)
             .build();
         let root = gtk::Stack::builder().vexpand(true).build();
-        root.add_named(&boxed_scroll, Some("box"));
+        // (⌘F in the page: its find bar over it)
+        let boxed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        boxed.append(&page_box.find_bar());
+        boxed.append(&boxed_scroll);
+        root.add_named(&boxed, Some("box"));
         root.add_named(&review, Some("review"));
         root.set_visible_child_name("box");
         let editor = Rc::new(Self {

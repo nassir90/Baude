@@ -535,7 +535,7 @@ fn list(
     let theme = cx.theme().clone();
     let v = &shell.side.tasks.view;
     let mut card = widgets::boxed_list(skin, metrics, &theme);
-    if v.tasks.is_empty() && v.inline.is_empty() {
+    if v.tasks.is_empty() && v.inline_going().next().is_none() {
         card = card.child(widgets::empty(say("tasks.no_tasks", &[]), &theme));
     }
     let weak = cx.entity().downgrade();
@@ -637,7 +637,7 @@ fn list(
 /// (asked for by a chat) a button back to that chat; a click opens the run.
 fn run_row(r: &core::Run, line: String, kind: &str, clock: Option<&core::Clock>, theme: &gpui_kit::Theme, cx: &mut Context<Shell>) -> gpui::Stateful<gpui::Div> {
     let run = r.clone();
-    let from = r.from.clone();
+    let from = r.from.clone().filter(|f| !f.is_empty());
     let mut row = list_row(SharedString::from(format!("{kind}:{}", r.id)), false)
         .cursor_pointer()
         .child(status_icon(Some(&r.status), theme))
@@ -651,7 +651,7 @@ fn run_row(r: &core::Run, line: String, kind: &str, clock: Option<&core::Clock>,
                 .child(icon("adwaita/mail-reply-sender-symbolic.svg").text_color(theme.foreground))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
-                    let host = shell.side.tasks.view.target().map(|t| t.0.clone()).unwrap_or_default();
+                    let Some(host) = shell.side.tasks.view.target().map(|t| t.0.clone()) else { return };
                     shell.open_chat(HostItem { host, id: id.clone() }, window, cx);
                 })),
         );

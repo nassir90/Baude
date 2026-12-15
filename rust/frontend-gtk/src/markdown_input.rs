@@ -244,7 +244,12 @@ impl Dressed {
         let Some(view) = self.view.upgrade() else { return };
         let buffer = view.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
-        let edits = md::bullets_to_make(&text, Some(self.caret_line().max(0) as usize));
+        let caret = self.caret_line().max(0) as usize;
+        let mut edits = md::bullets_to_make(&text, Some(caret));
+        // (a page's: on the line being typed only, the rest of the page staying as it's written (a "* " item kept))
+        if self.page {
+            edits.retain(|(n, ..)| *n == caret);
+        }
         if edits.is_empty() {
             return;
         }

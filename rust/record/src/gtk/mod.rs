@@ -10,10 +10,6 @@ mod reader;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
     path::Path,
     process::ExitCode,
     rc::{Rc, Weak},
@@ -122,19 +118,13 @@ pub struct Win {
     books_tab: gtk::Button,
     bots_tab: gtk::Button,
     books_plus: gtk::Button,
-    /// The host picked's notebooks as it last gave them (client_core::record::hosted): this machine's Bots' docs, or
-    /// another host's notebooks and its Bots' docs.
-    hosted: RefCell<Vec<Notebook>>,
-    /// Each of them as its host last had it (its name and pages, read or written there): what a write says it was.
-    /// Moved on by the writes only once the host's taken them.
-    hosted_was: HostedWas,
+    /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
+    /// notebooks and its Bots' docs, with what's written in them still to send.
+    hosted: RefCell<hosted::Books>,
+    /// Hosts left with writes not yet taken there: sent on with each save, let go of once they're all in.
+    parked: RefCell<Vec<hosted::Books>>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
     bot_rows: RefCell<Vec<hosted::BotRow>>,
-    /// The notebooks a write's on its way for.
-    hosted_sending: Arc<Mutex<BTreeSet<String>>>,
-    /// Writes the host has answered, counted: a listing asked for before the last of them isn't taken (it may not
-    /// have what was written).
-    writes_done: Arc<AtomicU64>,
     /// Their pictures, by (session, stamp).
     bot_faces: RefCell<HashMap<(String, String), gdk::Texture>>,
     /// A read of the host's notebooks on its way (one at a time); read at least once since it was picked; its first
@@ -153,16 +143,6 @@ pub struct Win {
 /// What this machine's records.json calls this machine, as the host picked (recordstore.HERE_HOST).
 const HERE_HOST: &str = "here";
 
-/// Whether a notebook here is as its host last had it (name and pages), an empty page made here and never sent not
-/// counting (a page opened is made empty; it isn't sent till something's written in it).
-fn same(n: &Notebook, was: &(String, BTreeMap<String, String>)) -> bool {
-    n.name == was.0
-        && n.pages.len() >= was.1.len()
-        && n.pages.iter().filter(|(k, v)| was.1.contains_key(*k) || !v.trim().is_empty()).eq(was.1.iter())
-}
-
-/// Each of the host's notebooks as it last had it (its name and pages), by the notebook's id.
-type HostedWas = Arc<Mutex<BTreeMap<String, (String, BTreeMap<String, String>)>>>;
 
 pub fn run(launch: Launch) -> ExitCode {
     let app = adw::Application::builder()
@@ -324,6 +304,7 @@ impl Win {
             .default_height(h)
             .build();
         let store = Store::open();
+        let store_host = store.host.clone();
         // ---- the left bar: the pages, and under them the notebooks
         let books = gtk::Box::new(gtk::Orientation::Vertical, 0);
         books.add_css_class("session-sidebar");
@@ -592,11 +573,9 @@ impl Win {
             books_tab: books_tab.clone(),
             bots_tab: bots_tab.clone(),
             books_plus: books_plus.clone(),
-            hosted: RefCell::default(),
-            hosted_was: HostedWas::default(),
+            hosted: RefCell::new(hosted::Books::new(&store_host)),
+            parked: RefCell::default(),
             bot_rows: RefCell::default(),
-            hosted_sending: Arc::default(),
-            writes_done: Arc::default(),
             bot_faces: RefCell::default(),
             reading: Cell::new(false),
             read_once: Cell::new(false),
@@ -881,7 +860,7 @@ impl Win {
 
     /// A notebook by its id: records.json's, or a Bot's docs.
     fn book<T>(&self, id: &str, f: impl FnOnce(&Notebook) -> T) -> Option<T> {
-        if let Some(n) = self.hosted.borrow().iter().find(|n| n.id == id) {
+        if let Some(n) = self.hosted.borrow().find(id) {
             return Some(f(n));
         }
         if !self.here() {
@@ -891,7 +870,7 @@ impl Win {
     }
 
     fn book_mut<T>(&self, id: &str, f: impl FnOnce(&mut Notebook) -> T) -> Option<T> {
-        if let Some(n) = self.hosted.borrow_mut().iter_mut().find(|n| n.id == id) {
+        if let Some(n) = self.hosted.borrow_mut().find_mut(id) {
             return Some(f(n));
         }
         if !self.here() {
@@ -1042,7 +1021,7 @@ impl Win {
             self.notebook_list.remove(&row);
         }
         let current = self.current.borrow().clone();
-        let has_bots = self.hosted.borrow().iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
+        let has_bots = self.hosted.borrow().books.iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
         let on_bots = has_bots && self.store.borrow().books_tab == "bots";
         self.bots_tab.set_visible(has_bots);
         for (tab, on) in [(&self.books_tab, !on_bots), (&self.bots_tab, on_bots)] {
@@ -1063,7 +1042,7 @@ impl Win {
         if on_bots {
             let listed: Vec<hosted::BotRow> = {
                 let books = self.hosted.borrow();
-                self.bot_rows.borrow().iter().filter(|r| books.iter().any(|b| b.id == r.book)).cloned().collect()
+                self.bot_rows.borrow().iter().filter(|r| books.has(&r.book)).cloned().collect()
             };
             for r in listed {
                 let (row, anchor, avatar): (gtk::ListBoxRow, gtk::Widget, adw::Avatar) = if r.depth == 0 {
@@ -1087,12 +1066,13 @@ impl Win {
             } else {
                 self.hosted
                     .borrow()
+                    .books
                     .iter()
                     .filter(|n| !hosted::is_bot_book(&n.id))
                     .map(|n| (n.id.clone(), n.full_name()))
                     .collect()
             };
-            if let Some(shared) = self.hosted.borrow().iter().find(|b| b.id == hosted::SHARED_BOOK) {
+            if let Some(shared) = self.hosted.borrow().find(hosted::SHARED_BOOK) {
                 names.push((shared.id.clone(), hosted::bot_name(shared)));
             }
             for (id, name) in names {
@@ -1132,7 +1112,7 @@ impl Win {
 
     /// The foot's Notebooks or Bots tab picked (the one shown again folds the list, or unfolds it).
     fn pick_books_tab(&self, tab: &str) {
-        let has_bots = self.hosted.borrow().iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
+        let has_bots = self.hosted.borrow().books.iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
         let shown = if has_bots && self.store.borrow().books_tab == "bots" { "bots" } else { "notebooks" };
         if tab == shown {
             let folded = self.books_reveal.reveals_child();
@@ -1216,23 +1196,37 @@ impl Win {
     }
 
     /// Another host picked in the dropdown (recordhosts.pick_host): what's typed saved where it goes, its notebooks
-    /// and Bots' docs listed, its first notebook opened once they're in.
+    /// and Bots' docs listed, its first notebook opened once they're in. The host left, with anything not yet taken
+    /// there, is kept and sent on; one parked before, picked again, taken back.
     fn pick_host(&self, key: String) {
         if key == self.store.borrow().host {
             return;
         }
         self.save_now();
+        // (records.json's open notebook kept: it's this machine's to come back to)
+        let open = self.store.borrow().open.clone();
         self.show(None);
+        self.store.borrow_mut().open = open;
+        let left = self.hosted.replace(hosted::Books::new(&key));
+        if left.unsent() {
+            self.parked.borrow_mut().push(left);
+        }
+        let back = {
+            let mut parked = self.parked.borrow_mut();
+            parked.iter().position(|b| b.key == key).map(|at| parked.remove(at))
+        };
+        if let Some(back) = back {
+            *self.hosted.borrow_mut() = back;
+        }
         self.store.borrow_mut().host = key;
-        self.hosted.borrow_mut().clear();
         self.bot_rows.borrow_mut().clear();
-        self.hosted_was.lock().unwrap().clear();
         self.read_once.set(false);
         self.open_first.set(true);
         self.save_now();
         self.fill_sidebar();
         self.fill_hosts();
         if self.here() {
+            self.open_first.set(false);
             self.open_first_book();
         }
         self.read_host();
@@ -1246,7 +1240,7 @@ impl Win {
             store.open.clone().filter(|id| store.find(id).is_some()).or_else(|| store.notebooks.first().map(|n| n.id.clone()))
         } else {
             let hosted = self.hosted.borrow();
-            hosted.iter().find(|n| !hosted::is_bot_book(&n.id)).or_else(|| hosted.first()).map(|n| n.id.clone())
+            hosted.books.iter().find(|n| !hosted::is_bot_book(&n.id)).or_else(|| hosted.books.first()).map(|n| n.id.clone())
         };
         match first {
             Some(id) => self.select(&id),
@@ -1264,8 +1258,7 @@ impl Win {
         self.reading.set(true);
         let had: BTreeSet<(String, String)> = self.bot_faces.borrow().keys().cloned().collect();
         let picked = self.store.borrow().host.clone();
-        // (the writes answered as it's asked: one answered meanwhile, and its listing may not have it)
-        let asked_after = self.writes_done.load(Ordering::SeqCst);
+        let stamp = self.hosted.borrow().stamp();
         let task = runtime().spawn(async move { hosted::list(&client, &chats, had).await });
         let weak = self.weak();
         glib::spawn_future_local(async move {
@@ -1276,29 +1269,18 @@ impl Win {
             if me.store.borrow().host != picked {
                 return;
             }
-            if me.writes_done.load(Ordering::SeqCst) != asked_after {
-                // (a write answered while it was read: read again for what's there now)
-                let weak = me.weak();
-                glib::idle_add_local_once(move || {
-                    if let Some(me) = weak.upgrade() {
-                        me.read_host();
-                    }
-                });
-                return;
-            }
             match listed {
-                Ok(Ok(listing)) => me.took_host(listing),
+                Ok(Ok(listing)) => me.took_host(listing, stamp),
                 Ok(Err(why)) => eprintln!("record: the host's notebooks couldn't be read: {why}"),
                 Err(_) => {}
             }
         });
     }
 
-    /// The host's notebooks taken in (this machine's: only its Bots'). One with changes here its host hasn't taken
-    /// yet, or a write on its way, keeps what's here (a write that failed is sent again with the next save); the one
-    /// shown is kept if the host no longer lists it, so what's typed in it isn't dropped.
-    fn took_host(&self, listing: hosted::Listing) {
-        self.read_once.set(true);
+    /// The host's notebooks taken in (this machine's: only its Bots'), by hosted::Books' rules: one with changes here
+    /// its host hasn't taken yet keeps them; the one shown is kept if the host no longer lists it; a listing asked for
+    /// before a write came back is asked for again.
+    fn took_host(&self, listing: hosted::Listing, stamp: u64) {
         let mut new_faces = false;
         for (session, stamp, png) in listing.pictures {
             if let Ok(face) = gdk::Texture::from_bytes(&glib::Bytes::from(&png)) {
@@ -1307,67 +1289,47 @@ impl Win {
             }
         }
         let here = self.here();
-        let mut books = Vec::new();
+        let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
+        let summary = |books: &hosted::Books| -> Vec<(String, String, Vec<String>)> {
+            books.books.iter().map(|b| (b.id.clone(), b.name.clone(), b.pages.keys().cloned().collect())).collect()
+        };
+        let before = summary(&self.hosted.borrow());
+        // (where a notebook was open on a page, kept)
+        let places: Vec<(String, Option<String>, Vec<String>)> =
+            self.hosted.borrow().books.iter().map(|b| (b.id.clone(), b.page.clone(), b.open.clone())).collect();
+        let keep = self.current.borrow().clone();
+        if !self.hosted.borrow_mut().took(listed, stamp, keep.as_deref()) {
+            // (a write came back since it was asked for: asked for again)
+            self.read_once.set(false);
+            return;
+        }
+        self.read_once.set(true);
         {
-            let had = self.hosted.borrow();
-            let sending = self.hosted_sending.lock().unwrap().clone();
-            let mut was = self.hosted_was.lock().unwrap();
-            for b in listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)) {
-                let local = had.iter().find(|o| o.id == b.id);
-                let dirty = local.is_some_and(|o| sending.contains(&o.id) || was.get(&o.id).is_none_or(|w| !same(o, w)));
-                match local {
-                    Some(local) if dirty => {
-                        books.push(Notebook { pages: local.pages.clone(), name: local.name.clone(), ..b })
-                    }
-                    _ => {
-                        was.insert(b.id.clone(), (b.name.clone(), b.pages.clone()));
-                        books.push(b);
-                    }
-                }
-            }
+            let mut hosted = self.hosted.borrow_mut();
             // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
             for r in &listing.rows {
-                if !books.iter().any(|b| b.id == r.book) {
-                    let local = had.iter().find(|o| o.id == r.book && !o.pages.is_empty());
-                    let mut n = Notebook::new(&format!("{} (Bot)", r.name));
-                    n.id = r.book.clone();
-                    n.fresh = false;
-                    n.pages = local.map(|l| l.pages.clone()).unwrap_or_default();
-                    was.entry(n.id.clone()).or_insert_with(|| (n.name.clone(), Default::default()));
-                    books.push(n);
-                }
+                let mut n = Notebook::new(&format!("{} (Bot)", r.name));
+                n.id = r.book.clone();
+                n.fresh = false;
+                n.pages.clear();
+                hosted.known_empty(n);
             }
-            // (made here and not yet taken there, or the one shown the host no longer lists: kept)
-            let current = self.current.borrow().clone();
-            for o in had.iter() {
-                let pending = !was.contains_key(&o.id);
-                let shown = current.as_deref() == Some(o.id.as_str());
-                if (pending || shown) && !books.iter().any(|b| b.id == o.id) {
-                    books.push(o.clone());
-                }
-            }
-            // (where a notebook was open on a page, kept)
-            for b in &mut books {
-                if let Some(old) = had.iter().find(|o| o.id == b.id) {
-                    b.page = old.page.clone();
-                    b.open = old.open.clone();
+            for (id, page, open) in places {
+                if let Some(b) = hosted.find_mut(&id) {
+                    b.page = page;
+                    b.open = open;
                 }
             }
         }
-        let listed = |books: &[Notebook]| -> Vec<(String, String, Vec<String>)> {
-            books.iter().map(|b| (b.id.clone(), b.name.clone(), b.pages.keys().cloned().collect())).collect()
-        };
-        let listed_before = listed(&self.hosted.borrow());
         let rows_changed = *self.bot_rows.borrow() != listing.rows;
         *self.bot_rows.borrow_mut() = listing.rows;
-        *self.hosted.borrow_mut() = books;
-        let listed_now = listed(&self.hosted.borrow());
-        if rows_changed || new_faces || listed_before != listed_now {
+        let now = summary(&self.hosted.borrow());
+        if rows_changed || new_faces || before != now {
             self.fill_sidebar();
         }
-        // (the host's notebook shown: its pages as the host has them now, where nothing typed here waits; set_text
-        // leaves a page that already shows it as it is)
-        if let Some(id) = self.current.borrow().clone().filter(|id| self.hosted.borrow().iter().any(|n| n.id == *id)) {
+        // (the host's notebook shown: its pages as the host has them now (a page box that says that already left as
+        // it is))
+        if let Some(id) = self.current.borrow().clone().filter(|id| self.hosted.borrow().has(id)) {
             for (_, tab) in self.open.borrow().iter() {
                 if let Tab::Note(e) = tab {
                     let page = e.page.borrow().clone();
@@ -1376,7 +1338,7 @@ impl Win {
                     }
                 }
             }
-            if listed_before != listed_now {
+            if before != now {
                 self.fill_pages();
                 self.show_title();
             }
@@ -1386,90 +1348,65 @@ impl Win {
         }
     }
 
-    /// Each of the host's notebooks changed since it last had them, sent to it: a new one made, its name, its pages
-    /// changed, added, and those deleted or renamed away (null), each with its text as the host had it. The host's
-    /// copy moves on only once it's taken them, so a write that fails is sent again with the next save; one write a
-    /// notebook at a time.
+    /// What's been written in the host's notebooks (and the hosts left with some not yet taken) sent to each: a
+    /// notebook made once it's named, renamed, its pages written, added, deleted, a notebook deleted; each page with
+    /// its text as the host had it. One write a notebook at a time; one that fails is sent again with the next save.
     fn save_hosted(&self) {
-        let Some((client, _)) = self.host_link() else { return };
-        for n in self.hosted.borrow().iter() {
-            if !self.hosted_sending.lock().unwrap().insert(n.id.clone()) {
+        let mut all: Vec<(String, Vec<hosted::Outgoing>)> = vec![{
+            let mut hosted = self.hosted.borrow_mut();
+            (hosted.key.clone(), hosted.outgoing())
+        }];
+        for b in self.parked.borrow_mut().iter_mut() {
+            all.push((b.key.clone(), b.outgoing()));
+        }
+        for (key, outgoing) in all {
+            if outgoing.is_empty() {
                 continue;
             }
-            let had = self.hosted_was.lock().unwrap().get(&n.id).cloned();
-            let (was_name, was) = had.clone().unwrap_or_default();
-            let mut changed: BTreeMap<String, Option<String>> = n
-                .pages
-                .iter()
-                .filter(|(k, v)| was.get(*k).map_or(!v.trim().is_empty(), |w| w != *v))
-                .map(|(k, v)| (k.clone(), Some(v.clone())))
-                .collect();
-            changed.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
-            let renamed = had.is_some() && was_name != n.name;
-            let new = had.is_none();
-            if changed.is_empty() && !renamed && !new {
-                self.hosted_sending.lock().unwrap().remove(&n.id);
+            let Some(client) = self.client_of(&key) else {
+                // (out of reach: each given back, sent again with the next save)
+                for o in outgoing {
+                    self.wrote(&key, &o.id, None, false);
+                }
                 continue;
+            };
+            for o in outgoing {
+                let client = client.clone();
+                let change = o.change;
+                let task = runtime().spawn(async move { hosted::write(&client, change).await });
+                let (weak, key, id, now) = (self.weak(), key.clone(), o.id, o.now);
+                glib::spawn_future_local(async move {
+                    let wrote = task.await.unwrap_or_else(|_| Err("stopped".into()));
+                    if let Err(e) = &wrote {
+                        eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
+                    }
+                    if let Some(me) = weak.upgrade() {
+                        me.wrote(&key, &id, now, wrote.is_ok());
+                    }
+                });
             }
-            let before: BTreeMap<String, String> =
-                changed.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
-            let mut change = hosted::pages_change(n.id.clone(), changed, before);
-            if renamed || new {
-                change.name = Some(Some(n.name.clone()));
-            }
-            if new {
-                change.new = Some(Some(true));
-            }
-            // (what the host has once it's taken it: what was sent, the empty pages not sent left out)
-            let sent: BTreeMap<String, String> = n
-                .pages
-                .iter()
-                .filter(|(k, v)| was.contains_key(*k) || !v.trim().is_empty())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let (id, now, was_all, sending, done, client) = (
-                n.id.clone(),
-                (n.name.clone(), sent),
-                Arc::clone(&self.hosted_was),
-                Arc::clone(&self.hosted_sending),
-                Arc::clone(&self.writes_done),
-                client.clone(),
-            );
-            runtime().spawn(async move {
-                let wrote = hosted::write(&client, change).await;
-                if let Ok(()) = wrote {
-                    was_all.lock().unwrap().insert(id.clone(), now);
-                }
-                done.fetch_add(1, Ordering::SeqCst);
-                sending.lock().unwrap().remove(&id);
-                if let Err(e) = wrote {
-                    eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
-                }
-            });
         }
     }
 
-    /// One of the host's notebooks deleted there.
-    fn drop_hosted(&self, id: &str) {
-        self.hosted.borrow_mut().retain(|n| n.id != id);
-        let known = self.hosted_was.lock().unwrap().remove(id).is_some();
-        if let (true, Some((client, _))) = (known, self.host_link()) {
-            let change = client_core::wire::types::NotebookChange {
-                id: id.to_owned(),
-                name: None,
-                pages: None,
-                was: None,
-                new: None,
-                drop: Some(Some(true)),
-            };
-            let done = Arc::clone(&self.writes_done);
-            runtime().spawn(async move {
-                if let Err(e) = hosted::write(&client, change).await {
-                    eprintln!("record: a notebook couldn't be deleted on its host: {e}");
-                }
-                done.fetch_add(1, Ordering::SeqCst);
-            });
+    /// A write come back taken in (its host's copy moved on, or the change to send again); a host left with nothing
+    /// more to send let go of.
+    fn wrote(&self, key: &str, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool) {
+        if self.hosted.borrow().key == key {
+            self.hosted.borrow_mut().wrote(id, now, ok);
+        } else if let Some(b) = self.parked.borrow_mut().iter_mut().find(|b| b.key == key) {
+            b.wrote(id, now, ok);
         }
+        self.parked.borrow_mut().retain(|b| b.unsent());
+    }
+
+    /// A host's connection, by its key (this machine's own host process for HERE), from the network.
+    fn client_of(&self, key: &str) -> Option<client_core::connection::Client> {
+        let key = key.to_owned();
+        self.network.read(|app| {
+            let remote =
+                if key == HERE_HOST { app.hosts.remotes.values().find(|r| r.mine()) } else { app.hosts.remotes.get(&key) }?;
+            remote.client.clone()
+        })
     }
 
     fn select(&self, id: &str) {
@@ -1504,9 +1441,13 @@ impl Win {
                 }
             });
         }
+        // (a notebook made on another host and left unnamed: let go of, never sent)
+        if changed {
+            self.hosted.borrow_mut().forget_unnamed(id);
+        }
         *self.current.borrow_mut() = id.map(String::from);
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
-        if self.here() && !id.is_some_and(|id| self.hosted.borrow().iter().any(|n| n.id == id)) {
+        if self.here() && !id.is_some_and(|id| self.hosted.borrow().has(id)) {
             self.store.borrow_mut().open = id.map(String::from);
         }
         self.show_title();
@@ -1572,7 +1513,7 @@ impl Win {
             .borrow()
             .notebooks
             .iter()
-            .chain(self.hosted.borrow().iter())
+            .chain(self.hosted.borrow().books.iter())
             .map(|n| n.full_name().to_lowercase())
             .collect();
         let (mut name, mut n) = ("Untitled".to_string(), 2);
@@ -1589,7 +1530,7 @@ impl Win {
             // (another host's: made here, sent to it with its first save)
             let n = Notebook::new(&self.free_name());
             let id = n.id.clone();
-            self.hosted.borrow_mut().insert(0, n);
+            self.hosted.borrow_mut().books.insert(0, n);
             self.fill_sidebar();
             self.select(&id);
             self.fold_books(false);
@@ -1668,8 +1609,8 @@ impl Win {
             &say("common.delete", &[]),
             move || {
                 let Some(me) = weak.upgrade() else { return };
-                if me.hosted.borrow().iter().any(|n| n.id == id) {
-                    me.drop_hosted(&id);
+                if me.hosted.borrow().has(&id) {
+                    me.hosted.borrow_mut().delete(&id);
                 } else {
                     me.store.borrow_mut().delete(&id);
                 }

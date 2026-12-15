@@ -130,10 +130,10 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
     }
     // (as GPUI's: no card over the page, nothing greyed, no rounded corners: the foot of the screen, on the frame, the
     // page lifted above it; the keyboard's or the navigation bar's room taken here, whichever's more)
+    // (no handle: a drag up anywhere on it, as a scroll up, grows it under the finger into Meta in full; down, away)
     Column(Modifier.fillMaxWidth().background(c.frame)
-        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))) {
-        // (the handle and the echo: what's dragged; up past far, Meta in full; down past it, away)
-        Column(Modifier.fillMaxWidth().draggable(rememberDraggableState { pulled += it }, Orientation.Vertical,
+        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))
+        .draggable(rememberDraggableState { pulled += it }, Orientation.Vertical,
             onDragStopped = {
                 when {
                     pulled < -far || it < -2400f -> { close(); full() } // (or flicked up)
@@ -141,11 +141,9 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
                     else -> pulled = 0f
                 }
             })) {
-            // (dragged up: the sheet grows under the finger)
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            // (dragged up: it grows under the finger)
             Spacer(Modifier.height(with(LocalDensity.current) { (-pulled).coerceAtLeast(0f).toDp() }))
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.dim.copy(alpha = 0.4f)))
-            }
             if (pulled < 0f) Text(if (pulled < -far) Wording.MetaShell.letGoFull else Wording.MetaShell.dragFull,
                 style = Type.caption, color = c.dim, modifier = Modifier.align(Alignment.CenterHorizontally))
             if (reply != null) {

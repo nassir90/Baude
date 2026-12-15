@@ -288,9 +288,15 @@ impl Shell {
                             let pointer = window.mouse_position();
                             let by = this.past_edge(pointer);
                             let held = this.chat_sel.as_ref().is_some_and(|s| s.pressed);
-                            if !held || by == 0. {
+                            // (the window left mid-drag (another app in front): its release may never come here, so
+                            // the drag's over, not scrolled on by a pointer it no longer hears)
+                            let away = !window.is_window_active();
+                            if !held || by == 0. || away {
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.ticking = false;
+                                    if away {
+                                        sel.pressed = false;
+                                    }
                                 }
                                 return false;
                             }

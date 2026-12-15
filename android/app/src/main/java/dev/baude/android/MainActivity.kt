@@ -204,6 +204,7 @@ class MainActivity : ComponentActivity() {
             }
             "meta" -> MetaScreen(back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
             "shared" -> SharedScreen(back)
+            "search" -> TranscriptSearchScreen(now.getOrNull(1).orEmpty(), back, open = { h, s -> go(listOf("chat", h, s)) })
             "inbox" -> InboxScreen(back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
             "ask" -> androidx.compose.runtime.key(now[1], now[2]) { AskScreen(now[1], now[2], back) }
             "fixes" -> FixesScreen(back, feedback = { go(listOf("feedback") + now.drop(1) + "fixes") })

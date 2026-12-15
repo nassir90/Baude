@@ -194,6 +194,190 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
     .map(|_| ())
 }
 
+/// One host's notebooks as Record holds them while it shows them (and after, till what was written in them is sent):
+/// each as the host last had it (was), the writes on their way, those deleted here still to be deleted there, and how
+/// many writes have come back, so a listing asked for before a write came back isn't taken over what was written.
+#[derive(Debug, Default)]
+pub struct Books {
+    /// The host's key (HERE for this machine's own host process).
+    pub key: String,
+    pub books: Vec<Notebook>,
+    was: BTreeMap<String, (String, BTreeMap<String, String>)>,
+    sending: BTreeSet<String>,
+    dropping: BTreeSet<String>,
+    writes: u64,
+}
+
+/// A change to send, the notebook's id, and what it'll be once the host's taken it (its name and pages).
+pub struct Outgoing {
+    pub id: String,
+    pub change: NotebookChange,
+    pub now: Option<(String, BTreeMap<String, String>)>,
+}
+
+impl Books {
+    pub fn new(key: &str) -> Self {
+        Self { key: key.to_owned(), ..Default::default() }
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Notebook> {
+        self.books.iter().find(|n| n.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: &str) -> Option<&mut Notebook> {
+        self.books.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.find(id).is_some()
+    }
+
+    /// What a listing asked for now is stamped with (took drops it if a write came back meanwhile).
+    pub fn stamp(&self) -> u64 {
+        self.writes
+    }
+
+    /// A page made empty here only (a link's page opened): not a change, as it's never sent.
+    fn same(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> bool {
+        let kept = |p: &BTreeMap<String, String>, other: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+            p.iter().filter(|(k, v)| !v.is_empty() || other.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        kept(was, now) == kept(now, was)
+    }
+
+    /// Made here and not yet named (New, its name being asked): not sent till it is.
+    fn unnamed(n: &Notebook) -> bool {
+        n.fresh && n.pages.values().all(|t| t.trim().is_empty())
+    }
+
+    /// Whether a notebook has anything here its host hasn't taken.
+    pub fn dirty(&self, id: &str) -> bool {
+        if self.sending.contains(id) || self.dropping.contains(id) {
+            return true;
+        }
+        let Some(n) = self.find(id) else { return false };
+        match self.was.get(id) {
+            None => !Self::unnamed(n),
+            Some((name, pages)) => *name != n.name || !Self::same(pages, &n.pages),
+        }
+    }
+
+    /// Whether anything here is still to reach the host.
+    pub fn unsent(&self) -> bool {
+        !self.dropping.is_empty() || !self.sending.is_empty() || self.books.iter().any(|n| self.dirty(&n.id))
+    }
+
+    /// The host's listing taken in, unless a write came back since it was asked for (stamp: then false, and it's
+    /// to be asked for again). A notebook with changes here not yet taken there keeps them; one deleted here stays
+    /// gone; one made here, or the one shown (keep), stays though the host doesn't list it.
+    pub fn took(&mut self, listed: Vec<Notebook>, stamp: u64, keep: Option<&str>) -> bool {
+        if stamp != self.writes {
+            return false;
+        }
+        let mut books = Vec::new();
+        for b in listed.into_iter().filter(|b| !self.dropping.contains(&b.id)) {
+            if self.dirty(&b.id) {
+                if let Some(local) = self.find(&b.id) {
+                    books.push(Notebook { pages: local.pages.clone(), name: local.name.clone(), ..b });
+                    continue;
+                }
+            }
+            self.was.insert(b.id.clone(), (b.name.clone(), b.pages.clone()));
+            books.push(b);
+        }
+        for o in &self.books {
+            let mine = !self.was.contains_key(&o.id) || keep == Some(o.id.as_str());
+            if mine && !books.iter().any(|b| b.id == o.id) && !self.dropping.contains(&o.id) {
+                books.push(o.clone());
+            }
+        }
+        self.books = books;
+        true
+    }
+
+    /// A notebook its host has (as listed) with nothing in it yet: a Bot's with no docs.
+    pub fn known_empty(&mut self, n: Notebook) {
+        if !self.has(&n.id) {
+            self.was.insert(n.id.clone(), (n.name.clone(), BTreeMap::new()));
+            self.books.push(n);
+        }
+    }
+
+    /// The changes to send now, each marked on its way: a notebook deleted, made (once named), renamed, its pages
+    /// written, added and deleted, each page with its text as the host had it.
+    pub fn outgoing(&mut self) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        for id in self.dropping.clone() {
+            if self.sending.insert(id.clone()) {
+                let change =
+                    NotebookChange { id: id.clone(), name: None, pages: None, was: None, new: None, drop: Some(Some(true)) };
+                out.push(Outgoing { id, change, now: None });
+            }
+        }
+        for n in &self.books {
+            if self.sending.contains(&n.id) || !self.dirty(&n.id) {
+                continue;
+            }
+            let had = self.was.get(&n.id);
+            let (was_name, was) = had.cloned().unwrap_or_default();
+            let mut pages: BTreeMap<String, Option<String>> = n
+                .pages
+                .iter()
+                .filter(|(k, v)| was.get(*k).map_or(!v.is_empty(), |w| w != *v))
+                .map(|(k, v)| (k.clone(), Some(v.clone())))
+                .collect();
+            pages.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
+            let before: BTreeMap<String, String> =
+                pages.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
+            let mut change = pages_change(n.id.clone(), pages, before);
+            if had.is_none() || was_name != n.name {
+                change.name = Some(Some(n.name.clone()));
+            }
+            if had.is_none() {
+                change.new = Some(Some(true));
+            }
+            out.push(Outgoing { id: n.id.clone(), change, now: Some((n.name.clone(), n.pages.clone())) });
+        }
+        for o in &out {
+            self.sending.insert(o.id.clone());
+        }
+        out
+    }
+
+    /// A write's come back: taken (the host's copy is what was sent; a delete's done), or not (sent again next time).
+    pub fn wrote(&mut self, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool) {
+        self.sending.remove(id);
+        self.writes += 1;
+        if !ok {
+            return;
+        }
+        match now {
+            Some(now) => {
+                self.was.insert(id.to_owned(), now);
+            }
+            None => {
+                self.dropping.remove(id);
+                self.was.remove(id);
+            }
+        }
+    }
+
+    /// A notebook deleted here: gone from the list, and from its host once it's had it (a delete of one never sent
+    /// sends nothing; one whose first write is on its way is deleted once that's come back).
+    pub fn delete(&mut self, id: &str) {
+        self.books.retain(|n| n.id != id);
+        if self.was.contains_key(id) || self.sending.contains(id) {
+            self.dropping.insert(id.to_owned());
+        }
+    }
+
+    /// The notebooks made here and never named (New, then its name not given): let go of.
+    pub fn forget_unnamed(&mut self, except: Option<&str>) {
+        let was = &self.was;
+        self.books.retain(|n| was.contains_key(&n.id) || !Self::unnamed(n) || except == Some(n.id.as_str()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,4 +410,81 @@ mod tests {
         let got: Vec<(&str, usize)> = rows.iter().map(|r| (r.session.as_str(), r.depth)).collect();
         assert_eq!(got, vec![("a", 0), ("c", 1), ("b", 2), ("e", 1), ("d", 0)]);
     }
+
+    fn nb(id: &str, pages: &[(&str, &str)]) -> Notebook {
+        let mut n = Notebook::new(id);
+        n.id = id.into();
+        n.fresh = false;
+        n.pages = pages.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        n
+    }
+
+    #[test]
+    fn listing_alone_sends_nothing_and_an_empty_opened_page_isnt_a_change() {
+        let mut b = Books::new("h");
+        assert!(b.took(vec![nb("a", &[("Home", "hi")])], 0, None));
+        assert!(b.outgoing().is_empty());
+        b.find_mut("a").unwrap().pages.insert("Link".into(), String::new());
+        assert!(!b.dirty("a") && b.outgoing().is_empty());
+        // (the host's change taken, as nothing's waiting here)
+        assert!(b.took(vec![nb("a", &[("Home", "bye")])], 0, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "bye");
+    }
+
+    #[test]
+    fn a_listing_asked_before_a_write_came_back_isnt_taken() {
+        let mut b = Books::new("h");
+        b.took(vec![nb("a", &[("Home", "hi")])], 0, None);
+        let stamp = b.stamp();
+        b.find_mut("a").unwrap().pages.insert("Home".into(), "typed".into());
+        let out = b.outgoing();
+        assert_eq!(out.len(), 1);
+        b.wrote("a", out[0].now.clone(), true);
+        assert!(!b.took(vec![nb("a", &[("Home", "hi")])], stamp, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "typed");
+    }
+
+    #[test]
+    fn a_failed_write_is_sent_again_and_typing_kept_over_a_listing() {
+        let mut b = Books::new("h");
+        b.took(vec![nb("a", &[("Home", "hi")])], 0, None);
+        b.find_mut("a").unwrap().pages.insert("Home".into(), "typed".into());
+        let out = b.outgoing();
+        b.wrote("a", out[0].now.clone(), false);
+        let s = b.stamp();
+        assert!(b.took(vec![nb("a", &[("Home", "hi")])], s, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "typed");
+        let again = b.outgoing();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].change.was.clone().flatten().unwrap()["Home"], "hi");
+    }
+
+    #[test]
+    fn a_new_notebook_waits_for_its_name_and_a_delete_follows_its_first_write() {
+        let mut b = Books::new("h");
+        let mut n = Notebook::new("Untitled");
+        let id = n.id.clone();
+        n.pages.clear();
+        b.books.push(n);
+        assert!(b.outgoing().is_empty());
+        b.find_mut(&id).unwrap().fresh = false;
+        let out = b.outgoing();
+        assert_eq!(out[0].change.new, Some(Some(true)));
+        // (deleted while its first write's on its way: deleted there once it's come back)
+        b.delete(&id);
+        b.wrote(&id, out[0].now.clone(), true);
+        let out = b.outgoing();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].change.drop, Some(Some(true)));
+        b.wrote(&id, None, true);
+        assert!(!b.unsent());
+        // (a listing still with it doesn't bring it back while it's being deleted)
+        let mut c = Books::new("h");
+        c.took(vec![nb("x", &[])], 0, None);
+        c.delete("x");
+        let s = c.stamp();
+        c.took(vec![nb("x", &[])], s, None);
+        assert!(!c.has("x"));
+    }
 }
+

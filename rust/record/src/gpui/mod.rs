@@ -180,12 +180,6 @@ struct Note {
 /// What this machine's records.json calls this machine, as the host picked (recordstore.HERE_HOST).
 const HERE_HOST: &str = "here";
 
-/// Each of the host's notebooks as it last had it (its name and pages), by the notebook's id.
-type HostedWas = std::sync::Arc<
-    std::sync::Mutex<
-        std::collections::BTreeMap<String, (String, std::collections::BTreeMap<String, String>)>,
-    >,
->;
 
 /// A runtime for asking this machine's host process (its Bots' docs, the terminals): one thread, started once.
 fn bots_runtime() -> &'static tokio::runtime::Runtime {
@@ -230,12 +224,14 @@ pub struct Record {
     /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
     body: f32,
     scale: f32,
-    /// The host picked's notebooks as it last gave them (client_core::record::hosted): this machine's Bots' docs, or
-    /// another host's notebooks and its Bots' docs.
-    hosted: Vec<Notebook>,
-    /// Each of them as its host last had it (read, or written there): what a write says it was.
-    /// Shared with the writes, which move it on only once the host's taken them.
-    hosted_was: HostedWas,
+    /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
+    /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
+    hosted: hosted::Books,
+    /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
+    parked: Vec<hosted::Books>,
+    /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
+    wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, bool)>,
+    wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, bool)>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
     bot_rows: Vec<hosted::BotRow>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
@@ -248,8 +244,6 @@ pub struct Record {
     reading: bool,
     open_first: bool,
     want_first: bool,
-    /// The Bots' notebooks a write's on its way for.
-    hosted_sending: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Their pictures, by (session, stamp).
     bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
@@ -269,6 +263,7 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
+        let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
         let mut me = Self {
             store,
             current: None,
@@ -286,8 +281,10 @@ impl Record {
             reread: false,
             body: 12.,
             scale: 1.,
-            hosted: Vec::new(),
-            hosted_was: Default::default(),
+            hosted: hosted::Books::new(HERE_HOST),
+            parked: Vec::new(),
+            wrote_tx,
+            wrote_rx,
             bot_rows: Vec::new(),
             network: {
                 let _inside = bots_runtime().enter();
@@ -302,7 +299,6 @@ impl Record {
             reading: false,
             open_first: false,
             want_first: false,
-            hosted_sending: Default::default(),
             bot_faces: Default::default(),
             hosted_error: None,
             scene: launch.scene.clone(),
@@ -424,7 +420,12 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 tick += 1;
                 let go = this.update(cx, |this, cx| {
-                    if !this.read_once || tick % 20 == 0 {
+                    this.writes_back();
+                    // (what failed sent again; a host out of reach tried again every 5 s, not each second)
+                    if tick % 5 == 0 {
+                        this.save_hosted();
+                    }
+                    if (!this.read_once && (this.hosted_error.is_none() || tick % 5 == 0)) || tick % 20 == 0 {
                         this.read_host(cx);
                     }
                     // (the dropdown's hosts as they are now: one come or gone)
@@ -443,13 +444,13 @@ impl Record {
 
     fn notebook(&self) -> Option<&Notebook> {
         let id = self.current.as_deref()?;
-        self.hosted.iter().find(|n| n.id == id).or_else(|| self.here().then(|| self.store.find(id)).flatten())
+        self.hosted.find(id).or_else(|| self.here().then(|| self.store.find(id)).flatten())
     }
 
     fn notebook_mut(&mut self) -> Option<&mut Notebook> {
         let id = self.current.clone()?;
-        if self.hosted.iter().any(|n| n.id == id) {
-            return self.hosted.iter_mut().find(|n| n.id == id);
+        if self.hosted.has(&id) {
+            return self.hosted.find_mut(&id);
         }
         if self.here() { self.store.find_mut(&id) } else { None }
     }
@@ -459,10 +460,6 @@ impl Record {
         self.store.host == HERE_HOST
     }
 
-    /// Whether the notebook shown is its host's (written through it, not records.json).
-    fn on_hosted(&self) -> bool {
-        self.current.as_deref().is_some_and(|id| self.hosted.iter().any(|n| n.id == id))
-    }
 
     /// The host picked's connection and chats (this machine's own host process for its Bots' docs), from the network.
     fn host_link(&self) -> Option<(client_core::connection::Client, Vec<client_core::wire::types::Session>)> {
@@ -502,11 +499,21 @@ impl Record {
             return;
         }
         self.save_now();
+        // (records.json's open notebook kept: it's this machine's to come back to)
+        let open = self.store.open.clone();
         self.show(None, window, cx);
+        self.store.open = open;
+        // (the host left, with anything not yet taken there, kept and sent on; a host parked before, picked again,
+        // taken back)
+        let left = std::mem::replace(&mut self.hosted, hosted::Books::new(&key));
+        if left.unsent() {
+            self.parked.push(left);
+        }
+        if let Some(at) = self.parked.iter().position(|b| b.key == key) {
+            self.hosted = self.parked.remove(at);
+        }
         self.store.host = key;
-        self.hosted.clear();
         self.bot_rows.clear();
-        self.hosted_was.lock().unwrap().clear();
         self.read_once = false;
         self.hosted_error = None;
         self.open_first = true;
@@ -528,6 +535,7 @@ impl Record {
         };
         let had: std::collections::BTreeSet<(String, String)> = self.bot_faces.keys().cloned().collect();
         let picked = self.store.host.clone();
+        let stamp = self.hosted.stamp();
         self.reading = true;
         let task = cx.background_executor().spawn(async move {
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -545,7 +553,7 @@ impl Record {
                     return;
                 }
                 match listed {
-                    Ok(listing) => this.took_host(listing),
+                    Ok(listing) => this.took_host(listing, stamp),
                     Err(why) => this.hosted_error = Some(why),
                 }
                 cx.notify();
@@ -557,7 +565,7 @@ impl Record {
     /// The host's notebooks taken in (this machine's: only its Bots'). One with changes here its host hasn't taken
     /// yet keeps them (a write that failed is sent again with the next save); the one shown is kept if the host no
     /// longer lists it, so what's typed in it isn't dropped.
-    fn took_host(&mut self, listing: hosted::Listing) {
+    fn took_host(&mut self, listing: hosted::Listing, stamp: u64) {
         self.hosted_error = None;
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
@@ -567,116 +575,89 @@ impl Record {
         }
         self.bot_rows = listing.rows;
         let here = self.here();
-        let mut was = self.hosted_was.lock().unwrap();
-        let mut books = Vec::new();
-        for b in listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)) {
-            let local = self.hosted.iter().find(|o| o.id == b.id);
-            let dirty = local.is_some_and(|o| was.get(&o.id).is_none_or(|w| w.0 != o.name || w.1 != o.pages));
-            match local {
-                Some(local) if dirty => books.push(Notebook { pages: local.pages.clone(), name: local.name.clone(), ..b }),
-                _ => {
-                    was.insert(b.id.clone(), (b.name.clone(), b.pages.clone()));
-                    books.push(b);
-                }
-            }
+        let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
+        let keep = self.current.clone();
+        if !self.hosted.took(listed, stamp, keep.as_deref()) {
+            // (a write came back since it was asked for: asked for again)
+            self.read_once = false;
+            return;
         }
         // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
         for r in &self.bot_rows {
-            if !books.iter().any(|b| b.id == r.book) {
-                let local = self.hosted.iter().find(|o| o.id == r.book && !o.pages.is_empty());
-                let mut n = Notebook::new(&format!("{} (Bot)", r.name));
-                n.id = r.book.clone();
-                n.fresh = false;
-                n.pages = local.map(|l| l.pages.clone()).unwrap_or_default();
-                was.entry(n.id.clone()).or_insert_with(|| (n.name.clone(), Default::default()));
-                books.push(n);
-            }
+            let mut n = Notebook::new(&format!("{} (Bot)", r.name));
+            n.id = r.book.clone();
+            n.fresh = false;
+            n.pages.clear();
+            self.hosted.known_empty(n);
         }
-        // (made here and not yet taken there, or the one shown the host no longer lists: kept)
-        for o in &self.hosted {
-            let pending = !was.contains_key(&o.id);
-            let shown = self.current.as_deref() == Some(o.id.as_str());
-            if (pending || shown) && !books.iter().any(|b| b.id == o.id) {
-                books.push(o.clone());
-            }
-        }
-        drop(was);
-        self.hosted = books;
         self.reread = true;
         if std::mem::take(&mut self.open_first) {
             self.want_first = true;
         }
     }
 
-    /// Each of the host's notebooks changed since it last had them, sent to it: a new one made, its name, its pages
-    /// changed, added, and those deleted or renamed away (null), each with its text as the host had it. The host's
-    /// copy moves on only once it's taken them, so a write that fails is sent again with the next save; one write a
-    /// notebook at a time.
+    /// What's been written in the host's notebooks (and the hosts left with some not yet taken) sent to each: a
+    /// notebook made once it's named, renamed, its pages written, added, deleted, a notebook deleted; each page with
+    /// its text as the host had it. One write a notebook at a time; one that fails is sent again with the next save.
     fn save_hosted(&mut self) {
-        let Some((client, _)) = self.host_link() else { return };
-        let was_all = self.hosted_was.clone();
-        for n in &self.hosted {
-            if !self.hosted_sending.lock().unwrap().insert(n.id.clone()) {
+        let mut all: Vec<(String, Vec<hosted::Outgoing>)> = vec![(self.hosted.key.clone(), self.hosted.outgoing())];
+        for b in &mut self.parked {
+            all.push((b.key.clone(), b.outgoing()));
+        }
+        for (key, outgoing) in all {
+            if outgoing.is_empty() {
                 continue;
             }
-            let had = was_all.lock().unwrap().get(&n.id).cloned();
-            let (was_name, was) = had.clone().unwrap_or_default();
-            let mut changed: std::collections::BTreeMap<String, Option<String>> = n
-                .pages
-                .iter()
-                .filter(|(k, v)| was.get(*k).map_or(!v.trim().is_empty(), |w| w != *v))
-                .map(|(k, v)| (k.clone(), Some(v.clone())))
-                .collect();
-            changed.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
-            let renamed = had.is_some() && was_name != n.name;
-            let new = had.is_none();
-            if changed.is_empty() && !renamed && !new {
-                self.hosted_sending.lock().unwrap().remove(&n.id);
-                continue;
-            }
-            let before: std::collections::BTreeMap<String, String> =
-                changed.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
-            let mut change = hosted::pages_change(n.id.clone(), changed, before);
-            if renamed || new {
-                change.name = Some(Some(n.name.clone()));
-            }
-            if new {
-                change.new = Some(Some(true));
-            }
-            let (id, now, was_all, sending, client) =
-                (n.id.clone(), (n.name.clone(), n.pages.clone()), was_all.clone(), self.hosted_sending.clone(), client.clone());
-            bots_runtime().spawn(async move {
-                let wrote = hosted::write(&client, change).await;
-                sending.lock().unwrap().remove(&id);
-                match wrote {
-                    Ok(()) => {
-                        was_all.lock().unwrap().insert(id, now);
-                    }
-                    Err(e) => eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}"),
+            let Some(client) = self.client_of(&key) else {
+                // (out of reach: each given back, sent again with the next save)
+                for o in outgoing {
+                    self.books_of(&key).map(|b| b.wrote(&o.id, None, false));
                 }
-            });
+                continue;
+            };
+            for o in outgoing {
+                let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
+                bots_runtime().spawn(async move {
+                    let wrote = hosted::write(&client, o.change).await;
+                    if let Err(e) = &wrote {
+                        eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
+                    }
+                    let _ = back.send((key, o.id, o.now, wrote.is_ok()));
+                });
+            }
         }
     }
 
-    /// One of the host's notebooks deleted there.
-    fn drop_hosted(&mut self, id: &str) {
-        self.hosted.retain(|n| n.id != id);
-        let known = self.hosted_was.lock().unwrap().remove(id).is_some();
-        if let (true, Some((client, _))) = (known, self.host_link()) {
-            let change = client_core::wire::types::NotebookChange {
-                id: id.to_owned(),
-                name: None,
-                pages: None,
-                was: None,
-                new: None,
-                drop: Some(Some(true)),
-            };
-            bots_runtime().spawn(async move {
-                if let Err(e) = hosted::write(&client, change).await {
-                    eprintln!("record: a notebook couldn't be deleted on its host: {e}");
-                }
-            });
+    /// The writes come back taken in (each host's copy moved on, or the change to send again); the hosts left with
+    /// nothing more to send let go of.
+    fn writes_back(&mut self) {
+        while let Ok((key, id, now, ok)) = self.wrote_rx.try_recv() {
+            if let Some(b) = self.books_of(&key) {
+                b.wrote(&id, now, ok);
+            }
         }
+        self.parked.retain(|b| b.unsent());
+    }
+
+    /// A host's notebooks as held here (the one shown, or one left with writes still to go), by its key.
+    fn books_of(&mut self, key: &str) -> Option<&mut hosted::Books> {
+        if self.hosted.key == key {
+            return Some(&mut self.hosted);
+        }
+        self.parked.iter_mut().find(|b| b.key == key)
+    }
+
+    /// A host's connection, by its key (this machine's own host process for HERE), from the network.
+    fn client_of(&self, key: &str) -> Option<client_core::connection::Client> {
+        let key = key.to_owned();
+        self.network.read(|app| {
+            let remote = if key == HERE_HOST {
+                app.hosts.remotes.values().find(|r| r.mine())
+            } else {
+                app.hosts.remotes.get(&key)
+            }?;
+            remote.client.clone()
+        })
     }
 
     fn toast(&self, said: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
@@ -791,9 +772,13 @@ impl Record {
         {
             self.store.delete(was);
         }
+        // (a notebook made on another host and left unnamed: let go of, never sent)
+        if changed {
+            self.hosted.forget_unnamed(id);
+        }
         self.current = id.map(String::from);
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
-        if self.here() && !id.is_some_and(|id| self.hosted.iter().any(|n| n.id == id)) {
+        if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
             self.store.open = id.map(String::from);
         }
         if changed {
@@ -826,7 +811,7 @@ impl Record {
             .store
             .notebooks
             .iter()
-            .chain(self.hosted.iter())
+            .chain(self.hosted.books.iter())
             .map(|n| n.full_name().to_lowercase())
             .collect();
         let (mut name, mut n) = ("Untitled".to_string(), 2);
@@ -840,9 +825,18 @@ impl Record {
     fn new_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.here() {
             // (another host's: made here, sent to it with its first save)
-            let n = Notebook::new(&self.free_name());
-            let id = n.id.clone();
-            self.hosted.insert(0, n);
+            // (one made and not yet named reused, as this machine's blank one is: nothing's sent till it's named)
+            let unnamed = self.hosted.books.iter().find(|n| n.fresh && n.pages.values().all(|t| t.trim().is_empty()));
+            let id = match unnamed {
+                Some(n) => n.id.clone(),
+                None => {
+                    let mut n = Notebook::new(&self.free_name());
+                    n.pages.clear();
+                    let id = n.id.clone();
+                    self.hosted.books.insert(0, n);
+                    id
+                }
+            };
             self.show(Some(&id), window, cx);
             self.ask_rename(&format!("New {}", book(false)), &say("common.create", &[]), window, cx);
             return;
@@ -975,7 +969,7 @@ impl Record {
                     return;
                 }
                 // (records.json's, or the host's: its new name sent with the next save)
-                let n = match this.hosted.iter_mut().find(|n| n.id == id) {
+                let n = match this.hosted.find_mut(&id) {
                     Some(n) => Some(n),
                     None => this.store.find_mut(&id),
                 };
@@ -1002,9 +996,10 @@ impl Record {
             say("common.delete", &[]),
             window,
             cx,
-            move |this, window, cx| {
-                if this.hosted.iter().any(|n| n.id == id) {
-                    this.drop_hosted(&id);
+            move |this, _window, cx| {
+                if this.hosted.has(&id) {
+                    this.hosted.delete(&id);
+                    this.save_hosted();
                 } else {
                     this.store.delete(&id);
                 }
@@ -1935,7 +1930,7 @@ impl Record {
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
         // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
-        let has_bots = self.hosted.iter().any(|b| b.id != hosted::SHARED_BOOK);
+        let has_bots = self.hosted.books.iter().any(|b| b.id != hosted::SHARED_BOOK);
         let on_bots = has_bots && self.store.books_tab == "bots";
         let tab = |id: &'static str, label: String, on: bool| {
             let me = me.clone();
@@ -1971,7 +1966,7 @@ impl Record {
             // (each Bot as Baude's left bar draws it: its picture shaded into the page, a sub-Bot's smaller under the
             // Bot that started it, the tree's lines joining them)
             let listed: Vec<&hosted::BotRow> =
-                self.bot_rows.iter().filter(|r| self.hosted.iter().any(|b| b.id == r.book)).collect();
+                self.bot_rows.iter().filter(|r| self.hosted.books.iter().any(|b| b.id == r.book)).collect();
             let depths: Vec<usize> = listed.iter().map(|r| r.depth).collect();
             let anchor = |i: usize| {
                 tree::MARGIN
@@ -2027,12 +2022,13 @@ impl Record {
                 self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
             } else {
                 self.hosted
+                    .books
                     .iter()
                     .filter(|n| !hosted::is_bot_book(&n.id))
                     .map(|n| (n.id.clone(), n.full_name()))
                     .collect()
             };
-            if let Some(shared) = self.hosted.iter().find(|b| b.id == hosted::SHARED_BOOK) {
+            if let Some(shared) = self.hosted.books.iter().find(|b| b.id == hosted::SHARED_BOOK) {
                 books.push((shared.id.clone(), hosted::bot_name(shared)));
             }
             let flat = vec![0usize; books.len()];
@@ -2337,9 +2333,10 @@ impl Render for Record {
                 open.or_else(|| self.store.notebooks.first().map(|n| n.id.clone()))
             } else {
                 self.hosted
+                    .books
                     .iter()
                     .find(|n| !hosted::is_bot_book(&n.id))
-                    .or_else(|| self.hosted.first())
+                    .or_else(|| self.hosted.books.first())
                     .map(|n| n.id.clone())
             };
             self.show(first.as_deref(), window, cx);

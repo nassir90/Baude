@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What Baude takes of its machine's disk (BaudeInternal#620): its own folders, and the agents' transcripts of the host's chats kept outside them, measured at most once an hour.",
+  "properties": {
+    "at": {
+      "type": "number",
+      "description": "When it was measured, in seconds since the epoch."
+    },
+    "total": {
+      "type": "integer",
+      "description": "Its parts added up, in bytes."
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryDiskPart.json"
+      },
+      "description": "What it's made of, the largest first."
+    }
+  },
+  "required": [
+    "at",
+    "total",
+    "parts"
+  ],
+  "additionalProperties": false
+}

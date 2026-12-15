@@ -1589,9 +1589,6 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         self.chat().transcript.set_link_base(base);
-        // (a model whose thinking comes as long traces (Gemini's): each folded under › N Thoughts)
-        let elide = self.current_chat().and_then(|c| c.model.flatten()).is_some_and(|m| client_core::history::elides_thinking(&m));
-        self.chat().transcript.set_elide_thinking(elide);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
@@ -2380,6 +2377,9 @@ impl Shell {
             .set_text(&client_core::chat::cost_text(history.cost, model.as_deref()));
         let drawn_at = std::time::Instant::now();
         let block_count = blocks.len();
+        // (this chat's model, read as its rows are drawn (every pane's, cached or not): a long-trace model's (Gemini's)
+        // thinking folded under › N Thoughts)
+        self.chat().transcript.set_elide_thinking(model.as_deref().is_some_and(client_core::history::elides_thinking));
         *self.history.borrow_mut() = (item, history);
         *self.parts.borrow_mut() = Arc::clone(&blocks);
         self.chat()

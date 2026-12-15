@@ -822,8 +822,19 @@ fn render_linked_with(
             view.add_css_class("thinking");
             // (a long-trace model's: folded under › N Thoughts, the dimmed trace under it once opened)
             if with_scope(|s| s.elide_thinking) {
-                let fold = gtk::Expander::builder().label(client_core::history::thoughts_said(text)).css_classes(["thoughts-fold", "dim-label"]).build();
+                // (kept open or shut as it's drawn again, by its trace's start: one still coming in stays open as it grows)
+                let key = (format!("thoughts:{}", text.chars().take(48).collect::<String>()), true);
+                let open = disclosed.borrow().contains(&key);
+                let fold = gtk::Expander::builder().label(client_core::history::thoughts_said(text)).expanded(open).css_classes(["thoughts-fold", "dim-label"]).build();
                 fold.set_child(Some(&view));
+                let disclosed = Rc::clone(disclosed);
+                fold.connect_expanded_notify(move |f| {
+                    if f.is_expanded() {
+                        disclosed.borrow_mut().insert(key.clone());
+                    } else {
+                        disclosed.borrow_mut().remove(&key);
+                    }
+                });
                 return fold.upcast();
             }
             view.upcast()

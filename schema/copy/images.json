@@ -2,6 +2,7 @@
   "description": "Images in a chat or a page, their menu, the large view (lightbox) and what's said when one can't be shown.",
   "messages": {
     "open_in_browser": "Open in browser",
+    "not_a_picture": "{$url} didn't send a picture",
     "open_with_default_app": "Open with default app",
     "copied": "Image copied",
     "cannot_copy": "This image can't be copied",

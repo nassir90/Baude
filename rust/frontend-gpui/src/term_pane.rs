@@ -94,6 +94,7 @@ impl Pane {
         // (Bots' terminal tools reach it: after this update, as a Bot's own open comes here from inside theirs)
         let reached = term.clone();
         cx.defer(move |cx| crate::term_bots::bots(cx).update(cx, |b, cx| b.add(reached, cx)));
+        self.hide_current(cx);
         self.selected = self.terms.len() - 1;
         self.focus_current(cx);
         cx.emit(PaneEvent::Changed);
@@ -122,6 +123,14 @@ impl Pane {
         cx.notify();
     }
 
+    /// The tab shown going out of sight (another picked, a new one opened): no longer drawn, its program told it's
+    /// lost the focus, if it had it and asked (its draw would have told it, were it drawn).
+    fn hide_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(term) = self.terms.get(self.selected).cloned() {
+            term.update(cx, |t, _| t.hidden());
+        }
+    }
+
     /// Every tab's program stopped.
     pub fn stop_all(&mut self, cx: &mut Context<Self>) {
         for term in &self.terms {
@@ -132,6 +141,9 @@ impl Pane {
     /// The tab at picked and focused.
     pub fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
         if at < self.terms.len() {
+            if at != self.selected {
+                self.hide_current(cx);
+            }
             self.selected = at;
             self.focus_current(cx);
             cx.emit(PaneEvent::Changed);

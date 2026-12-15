@@ -125,6 +125,19 @@ pub fn desktop_font() -> Option<(String, f32)> {
 /// The size GTK draws the app's text at on this desktop, read once (px): GNOME's font-name's on Linux
 /// (desktop_font); on macOS GTK's own default there, ".AppleSystemUIFont 12" at 72 dpi (gdk's macOS settings), the
 /// size the Python app's and the GTK app's text is in on a Mac. None: the tokens' sizes as they are.
+/// The text's size as Baude's window draws it: the desktop's (12 on a Mac), else the theme's font.body (15); every
+/// other size in proportion (shell's Metrics). Record and the side panel's pages draw their text at it too.
+pub fn body_size(theme: &baude_theme::Theme) -> f32 {
+    let body = theme.number(baude_theme::Mode::Light, "font.body").unwrap_or(15.);
+    desktop_size().unwrap_or(body)
+}
+
+/// The ratio of the text's size here to the theme's font.body: the other sizes scaled by it.
+pub fn text_scale(theme: &baude_theme::Theme) -> f32 {
+    let body = theme.number(baude_theme::Mode::Light, "font.body").unwrap_or(15.);
+    body_size(theme) / body
+}
+
 pub fn desktop_size() -> Option<f32> {
     static SIZE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {

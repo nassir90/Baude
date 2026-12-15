@@ -30,7 +30,8 @@ use client_core::{
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
     assets::Assets,
-    page_lines::{self, PageHost, PageLines},
+    page_editor,
+    sidebar_tree as tree,
     theme as gpui_theme,
 };
 use gpui::{
@@ -74,6 +75,8 @@ pub fn run(launch: Launch) -> ExitCode {
             }
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
+            // (text at Baude's size: the desktop's, every other size in proportion)
+            let (body, scale) = (frontend_gpui::theme::body_size(&package), frontend_gpui::theme::text_scale(&package));
             let package = std::rc::Rc::new(package);
             if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
                 eprintln!("record: the theme {}: {error}", package.name);
@@ -106,7 +109,9 @@ pub fn run(launch: Launch) -> ExitCode {
                         window.set_window_title("Record");
                         let follow = (!launch.dark).then(|| package.clone());
                         let view = cx.new(|cx| {
-                            let me = Record::new(launch.clone(), dress.clone(), window, cx);
+                            let mut me = Record::new(launch.clone(), dress.clone(), window, cx);
+                            me.body = body;
+                            me.scale = scale;
                             // (the system's light or dark changed while it's open: the theme's other half drawn)
                             if let Some(package) = follow {
                                 cx.observe_window_appearance(window, move |_, window, cx| {
@@ -162,16 +167,14 @@ fn load_theme(path: Option<&Path>) -> Result<Theme, baude_theme::Error> {
 /// The left bar's width (the pages and the notebooks).
 const SIDE_WIDTH: f32 = 200.;
 
-/// A page of notes in a tab: its title, and its lines, each drawn as it reads and written in a line at a time
-/// (frontend_gpui::page_lines, as the side panel's Memory page writes in a Bot's docs).
+/// A page of notes in a tab: its title, and its text in one box formatted as it's typed (frontend_gpui::page_editor,
+/// as Baude's message boxes and the side panel's Memory page).
 struct Note {
     page: String,
     title: Entity<InputState>,
-    lines: PageLines,
+    text: Entity<InputState>,
 }
 
-/// The notes' text size.
-const BODY: f32 = 15.;
 
 /// Each Bot's notebook's pages as its host has them, by the notebook's id.
 type BotsWas = std::sync::Arc<
@@ -216,10 +219,11 @@ pub struct Record {
     _subscriptions: Vec<Subscription>,
     /// ☰ → Terminal (frontend_gpui::term_view, Baude's): terminals run by this machine's host process.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
-    /// The lines answered for while no note's in front (PageHost wants some).
-    blank: PageLines,
-    /// A page a link's asked for, opened at the next draw (opening one wants the window).
-    want_open: Option<String>,
+    /// The notes open to be set again from their notebook (changed elsewhere), at the next draw (it wants the window).
+    reread: bool,
+    /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
+    body: f32,
+    scale: f32,
     /// This machine's Bots' docs, each a notebook (client_core::record::bots), as its host process last gave them.
     bots: Vec<Notebook>,
     /// Each Bot's notebook's pages as its host last had them (read, or written there): what a write says they were.
@@ -262,8 +266,9 @@ impl Record {
             titled: String::new(),
             _subscriptions: Vec::new(),
             terminal: None,
-            blank: PageLines::new(BODY),
-            want_open: None,
+            reread: false,
+            body: 12.,
+            scale: 1.,
             bots: Vec::new(),
             bots_was: Default::default(),
             bot_rows: Vec::new(),
@@ -486,7 +491,7 @@ impl Record {
         }
         drop(was);
         self.bots = books;
-        self.reread_notes();
+        self.reread = true;
     }
 
     /// Each Bot's notebook's pages written since its host last had them, sent to it: those changed, added, and those
@@ -576,10 +581,9 @@ impl Record {
             }
             Request::Notes { changes, taken } => {
                 // (what's typed here first, so a page changed both ways keeps both)
-                self.take_typed(cx);
                 self.save_now();
                 let ok = self.store.take_changes(&changes);
-                self.reread_notes();
+                self.reread_notes(window, cx);
                 let open = self
                     .store
                     .open
@@ -631,7 +635,6 @@ impl Record {
     // ---- notebooks
 
     fn show(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_typed(cx);
         self.save_now();
         let was = self.current.clone();
         let changed = was.as_deref() != id;
@@ -912,7 +915,6 @@ impl Record {
             .position(|t| matches!(t, Tab::Note(x) if x.page == name))
         {
             if select && at != self.selected {
-                self.take_typed(cx);
                 self.selected = at;
             }
             cx.notify();
@@ -920,8 +922,22 @@ impl Record {
         }
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let mut lines = PageLines::new(BODY);
-        lines.set_text(&text);
+        let body = page_editor::new_input(&text, window, cx);
+        // (each change kept in its notebook as it's typed, saved a moment after)
+        let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
+            let page = this.tabs.iter().find_map(|t| match t {
+                Tab::Note(n) if n.text == *input => Some(n.page.clone()),
+                _ => None,
+            });
+            if let (Some(page), Some(n)) = (page, this.notebook_mut())
+                && n.pages.get(&page) != Some(&text)
+            {
+                n.fresh = n.fresh && text.trim().is_empty();
+                n.pages.insert(page, text);
+                this.save_soon(cx);
+            }
+        });
+        self._subscriptions.push(typed);
         let renamed = cx.subscribe_in(
             &title,
             window,
@@ -944,8 +960,7 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.take_typed(cx);
-        self.tabs.push(Tab::Note(Note { page: name, title, lines }));
+        self.tabs.push(Tab::Note(Note { page: name, title, text: body }));
         if select {
             self.selected = self.tabs.len() - 1;
         }
@@ -985,9 +1000,7 @@ impl Record {
                     n.page = now.clone();
                 }
                 let text = pages.get(&n.page).cloned().unwrap_or_default();
-                if n.lines.text() != text {
-                    n.lines.set_text(&text);
-                }
+                page_editor::set_text(&n.text, &text, window, cx);
             }
         }
         self.save_now();
@@ -1048,31 +1061,36 @@ impl Record {
         );
     }
 
-    /// What's typed in the line being written in (the note in front's), kept; written in nowhere after.
-    fn take_typed(&mut self, cx: &mut Context<Self>) {
-        if let Some(Tab::Note(n)) = self.tabs.get(self.selected)
-            && n.lines.editing_line().is_some()
-        {
-            page_lines::take_typed(self, cx);
-            if let Some(Tab::Note(n)) = self.tabs.get_mut(self.selected) {
-                n.lines.stop();
+    /// Each note open set again from its notebook (changed elsewhere: another host, a Bot), but the one being typed in.
+    fn reread_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reread = false;
+        let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
+        for tab in &self.tabs {
+            if let Tab::Note(n) = tab
+                && !gpui::Focusable::focus_handle(n.text.read(cx), cx).is_focused(window)
+            {
+                let text = pages.get(&n.page).cloned().unwrap_or_default();
+                page_editor::set_text(&n.text, &text, window, cx);
             }
         }
     }
 
-    /// Each note open as its notebook has it now (changed elsewhere: another host, a Bot), but the line written in.
-    fn reread_notes(&mut self) {
-        let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
-        for tab in &mut self.tabs {
-            if let Tab::Note(n) = tab
-                && n.lines.editing_line().is_none()
-            {
-                let text = pages.get(&n.page).cloned().unwrap_or_default();
-                if n.lines.text() != text {
-                    n.lines.set_text(&text);
+    /// A link in a note followed: a [[page]] opens it (made if it isn't yet); a web address in the browser.
+    fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::markdown_page::LinkTo;
+        let page = match to {
+            LinkTo::Page(name) => match self.tabs.get(self.selected) {
+                Some(Tab::Note(n)) => {
+                    let all = self.notebook().map(|b| b.page_names()).unwrap_or_default();
+                    page_target(&n.page, &name, &all)
                 }
-            }
-        }
+                _ => name,
+            },
+            LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => return cx.open_url(&uri),
+            LinkTo::Uri(uri) => uri.trim_end_matches(".md").replace("%20", " "),
+            LinkTo::Ref(_) => return,
+        };
+        self.open_note(&page, true, window, cx);
     }
 
     // ---- chats
@@ -1087,7 +1105,6 @@ impl Record {
             .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
         {
             if select && at != self.selected {
-                self.take_typed(cx);
                 self.selected = at;
             }
             cx.notify();
@@ -1331,7 +1348,6 @@ impl Record {
     }
 
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.take_typed(cx);
         if at < self.tabs.len() {
             self.tabs.remove(at);
         }
@@ -1356,7 +1372,6 @@ impl Record {
     }
 
     fn copy_link(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_typed(cx);
         match self.link_of(at) {
             Some(link) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
@@ -1384,7 +1399,6 @@ impl Record {
     }
 
     fn ask_export(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_typed(cx);
         let (notebooks, name) = if all {
             (self.store.notebooks.clone(), book(true))
         } else {
@@ -1632,126 +1646,137 @@ impl Record {
 
     // ---- drawing
 
+    /// The left bar, drawn as Baude's left bar is (frontend_gpui::sidebar_tree's measures, its group headings, its
+    /// rows and tree lines): the notebook's pages, each sub-page under its parent; at the foot Notebooks and, while
+    /// this machine has any, Bots (pre-Sayonara's books tabs).
     fn side_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let me = cx.entity();
+        let body = self.body;
         let (order, grey) = self.page_rows();
         let shown = match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => Some(n.page.clone()),
             _ => None,
         };
-        let header =
-            |label: SharedString, id: &'static str, on_plus: Box<dyn Fn(&mut Window, &mut App)>| {
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .pt(px(10.))
-                    .pb(px(2.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .small()
-                            .icon(
-                                gpui_kit::Icon::empty()
-                                    .path("adwaita/list-add-symbolic.svg")
-                                    .size(px(16.)),
-                            )
-                            .on_click(move |_, window, cx| on_plus(window, cx)),
-                    )
-            };
-        let m = me.clone();
-        let pages_head = header(
-            "Pages".into(),
-            "new-page",
-            Box::new(move |window, cx| {
-                m.update(cx, |this, cx| this.ask_new_page(None, window, cx))
-            }),
-        );
-        let guide_ink = theme.foreground.opacity(0.3);
-        let rows = order.iter().cloned().enumerate().map(|(i, name)| {
-            let depth = name.matches(':').count() as f32;
-            // (Baude's tree lines: down from each page to its last sub-page, then across to each)
-            let guides = page_lines::page_guides(&order, i, 14., guide_ink);
-            let picked = shown.as_deref() == Some(name.as_str());
-            let (open, menu_page, me2) = (name.clone(), name.clone(), me.clone());
-            let m = me.clone();
+        let ink = theme.foreground;
+        // (a group's heading, as Baude's: its name small, bold and faint; its + at the end)
+        let heading = |label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
             div()
-                .id(("page", i))
-                .mx(px(6.))
-                .relative()
-                .pl(px(8.) + px(page_lines::INDENT * depth))
-                .pr(px(8.))
-                .py(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .mt(px(6. + tree::SPACE))
+                .mx(px(tree::MARGIN))
+                .pl(px(tree::PAD_H + 4.))
+                .pr(px(tree::PAD_H))
+                .min_h(px(tree::ROW))
+                .child(label)
+                .child(div().flex_1())
+                .children(plus)
+        };
+        let title = |text: String, on: bool| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(body * 0.85))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(ink)
+                .opacity(if on { 0.6 } else { 0.35 })
+                .child(text)
+        };
+        let plus = |id: &'static str, on_click: Box<dyn Fn(&mut Window, &mut App)>| {
+            div()
+                .id(id)
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .opacity(0.75)
+                .cursor_pointer()
+                .hover(|s| s.bg(ink.opacity(0.08)))
+                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)).text_color(ink))
+                .on_click(move |_, window, cx| on_click(window, cx))
+                .into_any_element()
+        };
+        // (a row, as a chat's in Baude's left bar: in from its padding by its depth, its tree's lines over the gap)
+        let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, geometry: tree::Geometry| {
+            let inner = div()
+                .id(id)
+                .h(px(tree::ROW))
+                .px(px(tree::PAD_H))
+                .flex()
+                .items_center()
                 .rounded(px(6.))
-                .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
-                .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                .when(grey.contains(&name), |el| {
-                    el.text_color(theme.muted_foreground).italic()
-                })
-                .children(guides)
-                .child(div().truncate().child(short_page(&name).to_string()))
-                .cursor_pointer().on_click(move |_, window, cx| {
-                    m.update(cx, |this, cx| this.open_note(&open, true, window, cx))
-                })
+                .when(picked, |el| el.bg(ink.opacity(0.1)))
+                .hover(|el| el.bg(ink.opacity(0.05)))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pl(px(tree::START + depth as f32 * tree::INDENT))
+                        .pr(px(tree::END))
+                        .truncate()
+                        .when(faint, |el| el.text_color(theme.muted_foreground))
+                        .child(label),
+                );
+            let segments = geometry.segments(tree::ROW, ink.opacity(0.35));
+            (inner, segments)
+        };
+        let wrap = |inner: gpui::AnyElement, segments: Vec<gpui::Div>| {
+            div().relative().pt(px(tree::SPACE)).px(px(tree::MARGIN)).child(inner).children(segments).into_any_element()
+        };
+        let m = me.clone();
+        let pages_head = heading(
+            title("Pages".into(), true).into_any_element(),
+            Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
+        );
+        let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
+        let anchor = |i: usize| tree::MARGIN + tree::PAD_H + tree::START + depths[i] as f32 * tree::INDENT;
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for (i, name) in order.iter().enumerate() {
+            let picked = shown.as_deref() == Some(name.as_str());
+            let geometry = tree::Geometry::of_depths(&depths, i, anchor, |_| tree::HALF_TEXT);
+            let (inner, segments) =
+                row(("page", i).into(), short_page(name).to_string(), depths[i], picked, grey.contains(name), geometry);
+            let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
+            let inner = inner
+                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
                 .context_menu(move |menu, _, _| {
                     let (a, b, c) = (me2.clone(), me2.clone(), me2.clone());
                     let (p1, p2, p3) = (menu_page.clone(), menu_page.clone(), menu_page.clone());
-                    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(
-                        move |_, window, cx| {
-                            a.update(cx, |this, cx| {
-                                this.ask_new_page(Some(p1.clone()), window, cx)
-                            })
-                        },
-                    ));
+                    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(move |_, window, cx| {
+                        a.update(cx, |this, cx| this.ask_new_page(Some(p1.clone()), window, cx))
+                    }));
                     if menu_page == HOME {
                         return menu;
                     }
                     menu.separator()
-                        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(
-                            move |_, window, cx| {
-                                b.update(cx, |this, cx| {
-                                    this.open_note(&p2, true, window, cx);
-                                    if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
-                                        n.title.update(cx, |t, cx| t.focus(window, cx));
-                                    }
-                                })
-                            },
-                        ))
-                        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(
-                            move |_, window, cx| {
-                                c.update(cx, |this, cx| {
-                                    this.ask_delete_page(p3.clone(), window, cx)
-                                })
-                            },
-                        ))
-                })
-        });
+                        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+                            b.update(cx, |this, cx| {
+                                this.open_note(&p2, true, window, cx);
+                                if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
+                                    n.title.update(cx, |t, cx| t.focus(window, cx));
+                                }
+                            })
+                        }))
+                        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
+                            c.update(cx, |this, cx| this.ask_delete_page(p3.clone(), window, cx))
+                        }))
+                });
+            rows.push(wrap(inner.into_any_element(), segments));
+        }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
         // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
         let has_bots = self.bots.iter().any(|b| b.id != bots::SHARED_BOOK);
         let on_bots = has_bots && self.store.books_tab == "bots";
-        let tab = |id: &'static str, label: String, on: bool, me: Entity<Self>| {
+        let tab = |id: &'static str, label: String, on: bool| {
+            let me = me.clone();
             div()
                 .id(id)
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(6.))
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if on { theme.foreground } else { theme.muted_foreground })
-                .when(on && has_bots, |el| el.bg(theme.foreground.opacity(0.08)))
-                .hover(|el| el.bg(theme.foreground.opacity(0.06)))
                 .cursor_pointer()
-                .child(label)
+                .child(title(label, on))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
                         this.store.books_tab = if id == "bots-tab" { "bots" } else { "notebooks" }.into();
@@ -1764,48 +1789,21 @@ impl Record {
                 })
         };
         let m = me.clone();
-        let books_head = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px(px(6.))
-            .pt(px(8.))
-            .pb(px(2.))
-            .child(tab("books-tab", book(true), !on_bots, me.clone()))
-            .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots, me.clone())))
-            .child(div().flex_1())
-            .when(!on_bots, |el| {
-                el.child(
-                    Button::new("new-book")
-                        .ghost()
-                        .small()
-                        .icon(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)))
-                        .on_click(move |_, window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))),
-                )
-            });
-        let current = self.current.clone();
-        let row = |i: usize, id: String, label: String, picked: bool| {
-            let m = me.clone();
+        let books_head = heading(
             div()
-                .id(("book", i))
-                .mx(px(6.))
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
-                .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
-        };
+                .gap(px(12.))
+                .child(tab("books-tab", book(true), !on_bots))
+                .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots)))
+                .into_any_element(),
+            (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
+        );
+        let current = self.current.clone();
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         if on_bots {
-            // (each Bot as Baude's left bar draws it (frontend_gpui::sidebar_tree's measures): its picture shaded into
-            // the page, a sub-Bot's smaller under the Bot that started it, the tree's lines joining them)
-            use frontend_gpui::sidebar_tree as tree;
+            // (each Bot as Baude's left bar draws it: its picture shaded into the page, a sub-Bot's smaller under the
+            // Bot that started it, the tree's lines joining them)
             let listed: Vec<&bots::BotRow> =
                 self.bot_rows.iter().filter(|r| self.bots.iter().any(|b| b.id == r.book)).collect();
             let depths: Vec<usize> = listed.iter().map(|r| r.depth).collect();
@@ -1818,7 +1816,8 @@ impl Record {
             for (i, r) in listed.iter().enumerate() {
                 let top = r.depth == 0;
                 let height = if top { tree::BOT_ROW } else { tree::ROW };
-                let face = r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
+                let face =
+                    r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
                 let picked = current.as_deref() == Some(r.book.as_str());
                 let geometry = tree::Geometry::of_depths(&depths, i, anchor, half);
                 let (id, m) = (r.book.clone(), me.clone());
@@ -1842,35 +1841,38 @@ impl Record {
                             .when(!top, |el| el.opacity(0.85))
                             .child(r.name.clone()),
                     );
-                list.push(
-                    div()
-                        .relative()
-                        .pt(px(tree::SPACE))
-                        .px(px(tree::MARGIN))
-                        .child(
-                            div()
-                                .id(("bot", i))
-                                .h(px(height))
-                                .px(px(tree::PAD_H))
-                                .flex()
-                                .items_center()
-                                .rounded(px(if top { 10. } else { 6. }))
-                                .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
-                                .hover(|el| el.bg(theme.foreground.opacity(0.05)))
-                                .cursor_pointer()
-                                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
-                                .child(line),
-                        )
-                        .children(geometry.segments(height, theme.foreground.opacity(0.35)))
-                        .into_any_element(),
-                );
+                let inner = div()
+                    .id(("bot", i))
+                    .h(px(height))
+                    .px(px(tree::PAD_H))
+                    .flex()
+                    .items_center()
+                    .rounded(px(if top { 10. } else { 6. }))
+                    .when(picked, |el| el.bg(ink.opacity(0.1)))
+                    .hover(|el| el.bg(ink.opacity(0.05)))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
+                    .child(line);
+                list.push(wrap(inner.into_any_element(), geometry.segments(height, ink.opacity(0.35))));
             }
         } else {
-            for (i, n) in self.store.notebooks.iter().enumerate() {
-                let picked = current.as_deref() == Some(n.id.as_str());
-                let (me2, menu_id) = (me.clone(), n.id.clone());
-                list.push(
-                    row(i, n.id.clone(), n.full_name(), picked)
+            let mut books: Vec<(String, String)> =
+                self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect();
+            if let Some(shared) = self.bots.iter().find(|b| b.id == bots::SHARED_BOOK) {
+                books.push((shared.id.clone(), bots::bot_name(shared)));
+            }
+            let flat = vec![0usize; books.len()];
+            for (i, (id, name)) in books.into_iter().enumerate() {
+                let picked = current.as_deref() == Some(id.as_str());
+                let geometry = tree::Geometry::of_depths(&flat, i, |_| 0., |_| 0.);
+                let (inner, segments) = row(("book", i).into(), name, 0, picked, false, geometry);
+                let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
+                let mine = !bots::is_bot_book(&id);
+                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));
+                let inner: gpui::AnyElement = if !mine {
+                    inner.into_any_element()
+                } else {
+                    inner
                         .context_menu(move |menu, _, _| {
                             let (a, b) = (me2.clone(), me2.clone());
                             let (i1, i2) = (menu_id.clone(), menu_id.clone());
@@ -1887,37 +1889,20 @@ impl Record {
                                 })
                             }))
                         })
-                        .into_any_element(),
-                );
-            }
-            if let Some(shared) = self.bots.iter().find(|b| b.id == bots::SHARED_BOOK) {
-                let picked = current.as_deref() == Some(shared.id.as_str());
-                list.push(row(999, shared.id.clone(), bots::bot_name(shared), picked).into_any_element());
+                        .into_any_element()
+                };
+                list.push(wrap(inner, segments));
             }
         }
-        let books = list;
         div()
             .w(px(SIDE_WIDTH))
             .h_full()
             .flex()
             .flex_col()
-            .text_size(theme.font_size)
             .child(pages_head)
-            .child(
-                div()
-                    .id("pages")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border.opacity(0.5))
-                    .child(books_head),
-            )
-            .child(div().id("books").pb(px(6.)).max_h(px(260.)).overflow_y_scroll().children(books))
+            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
+            .child(div().id("books").pb(px(6.)).max_h(px(320.)).overflow_y_scroll().children(list))
             .into_any_element()
     }
 
@@ -1981,7 +1966,6 @@ impl Record {
                     .on_click(move |_, _, cx| {
                         pick.update(cx, |this, cx| {
                             // (the line being written in, in the tab left, taken in and let go of)
-                            this.take_typed(cx);
                             this.selected = i;
                             this.keep_open(cx);
                         })
@@ -2018,31 +2002,32 @@ impl Record {
         };
         match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => {
-                let (title, page) = (n.title.clone(), n.page.clone());
+                let (title, page, text) = (n.title.clone(), n.page.clone(), n.text.clone());
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("edit:")) {
-                    // (edit:LINE: the note in front written in at that line's end)
+                    // (edit:LINE: the note written in, its caret at that line's end)
                     let ask = self.scene.remove(at);
                     let line: usize = ask["edit:".len()..].parse().unwrap_or(0);
-                    if let Some(Tab::Note(n)) = self.tabs.get_mut(self.selected) {
-                        let len = n.lines.lines.get(line).map_or(0, String::len);
-                        n.lines.want_edit = Some((line, len));
-                    }
+                    text.update(cx, |t, cx| {
+                        let value = t.value().to_string();
+                        let end = value.split('\n').take(line + 1).map(|l| l.len() + 1).sum::<usize>().saturating_sub(1);
+                        t.set_cursor(end.min(value.len()), window, cx);
+                        t.focus(window, cx);
+                    });
                 }
-                let rows = match self.tabs.get(self.selected) {
-                    Some(Tab::Note(n)) => n.lines.plain_rows(),
-                    _ => Vec::new(),
-                };
-                let lines = page_lines::rows_view(self, rows, window, cx);
-                // (the page's name, as the gtk-rs page's .diary-title: 26px, heavy; its line as tall as its letters, so
-                // nothing under them is cut off)
-                let title_size = 26.;
+                let me = cx.entity().downgrade();
+                let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
+                    let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
+                });
+                // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
+                // letters so nothing under them is cut off)
+                let title_size = 26. * self.scale;
                 div()
                     .id("note")
                     .size_full()
                     .overflow_y_scroll()
                     .child(
                         width(div(), 820.)
-                            .px(px(page_lines::MARGIN))
+                            .px(px(22.))
                             .pt(px(8.))
                             .pb(px(40.))
                             .min_h_full()
@@ -2060,7 +2045,20 @@ impl Record {
                                     .py(px(4.))
                                     .px_0(),
                             )
-                            .children(lines),
+                            .child(body)
+                            // (the rest of the page: a click there writes at the end)
+                            .child(
+                                div().id("page-end").flex_1().min_h(px(40.)).cursor_text().on_click({
+                                    let text = text.clone();
+                                    move |_, window, cx| {
+                                        text.update(cx, |t, cx| {
+                                            let end = t.value().len();
+                                            t.set_cursor(end, window, cx);
+                                            t.focus(window, cx);
+                                        })
+                                    }
+                                }),
+                            ),
                     )
                     .into_any_element()
             }
@@ -2146,8 +2144,8 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(page) = self.want_open.take() {
-            self.open_note(&page, true, window, cx);
+        if self.reread {
+            self.reread_notes(window, cx);
         }
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
@@ -2292,7 +2290,7 @@ impl Render for Record {
             // (not bold: Record's title is a plain label, as Python's)
             None => div()
                 .text_color(head_ink)
-                .text_size(theme.font_size)
+                .text_size(px(self.body))
                 .child(name.clone()),
         };
         let bar = frontend_gpui::header::Header::new()
@@ -2368,6 +2366,9 @@ impl Render for Record {
             .flex_col()
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
+            // (Baude's window's font at its size: frontend_gpui::theme::body_size)
+            .font_family(theme.font_family.clone())
+            .text_size(px(self.body))
             .children(self.frame.clone().map(|f| {
                 gpui::img(gpui::ImageSource::Render(f))
                     .absolute()
@@ -2446,70 +2447,6 @@ impl Record {
         let me = window.window_handle();
         view.update(cx, |v, cx| v.open(empty.then(|| HERE.to_owned()), me, cx));
         cx.notify();
-    }
-}
-
-impl PageHost for Record {
-    fn page_lines(&self) -> &PageLines {
-        match self.tabs.get(self.selected) {
-            Some(Tab::Note(n)) => &n.lines,
-            _ => &self.blank,
-        }
-    }
-
-    fn page_lines_mut(&mut self) -> &mut PageLines {
-        match self.tabs.get_mut(self.selected) {
-            Some(Tab::Note(n)) => &mut n.lines,
-            _ => &mut self.blank,
-        }
-    }
-
-    fn written(&self, name: &str) -> bool {
-        self.notebook().is_some_and(|n| {
-            let page = resolve_page(name, &n.page_names());
-            n.pages.get(&page).is_some_and(|t| !t.trim().is_empty())
-        })
-    }
-
-    fn can_write(&self) -> bool {
-        matches!(self.tabs.get(self.selected), Some(Tab::Note(_)))
-    }
-
-    /// The note in front's text kept in its notebook, saved a moment after.
-    fn lines_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(Tab::Note(n)) = self.tabs.get(self.selected) else { return };
-        let (page, text) = (n.page.clone(), n.lines.text());
-        if let Some(book) = self.notebook_mut()
-            && book.pages.get(&page) != Some(&text)
-        {
-            book.fresh = book.fresh && text.trim().is_empty();
-            book.pages.insert(page, text);
-            self.save_soon(cx);
-        }
-    }
-
-    /// A [[page]] opens it (made if it isn't yet); a web address opens in the browser.
-    fn follow(&mut self, to: client_core::markdown_page::LinkTo, cx: &mut Context<Self>) {
-        use client_core::markdown_page::LinkTo;
-        match to {
-            LinkTo::Page(name) => {
-                let page = match self.tabs.get(self.selected) {
-                    Some(Tab::Note(n)) => {
-                        let all = self.notebook().map(|b| b.page_names()).unwrap_or_default();
-                        page_target(&n.page, &name, &all)
-                    }
-                    _ => name,
-                };
-                self.want_open = Some(page);
-                cx.notify();
-            }
-            LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => cx.open_url(&uri),
-            LinkTo::Uri(uri) => {
-                self.want_open = Some(uri.trim_end_matches(".md").replace("%20", " "));
-                cx.notify();
-            }
-            LinkTo::Ref(_) => {}
-        }
     }
 }
 

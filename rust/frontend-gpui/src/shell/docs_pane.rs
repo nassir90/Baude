@@ -59,8 +59,13 @@ pub struct DocsPane {
     core: DocsView,
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
-    /// The page's lines, the one written in (page_lines: Record's notes write in theirs so too).
+    /// The page's lines, drawn row by row while an agent's changes are over it to accept or reject (page_lines).
     page: PageLines,
+    /// The page written in, one box formatted as it's typed (page_editor, as Record's notes), while no changes wait.
+    editor: Option<gpui::Entity<gpui_kit::input::InputState>>,
+    _editor_sub: Option<gpui::Subscription>,
+    /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
+    editor_stale: bool,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -119,6 +124,9 @@ impl DocsPane {
             runtime,
             // (its text at the chat's size, at its zoom: set_body)
             page: PageLines::new(15. * 1.05),
+            editor: None,
+            _editor_sub: None,
+            editor_stale: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -242,6 +250,7 @@ impl DocsPane {
         if self.core.take_reload() {
             let kept = self.core.tracked().kept.clone();
             self.page.set_text(&kept);
+            self.editor_stale = true;
         }
         if let Some(toast) = self.core.take_toasts().pop() {
             self.say(toast, cx);
@@ -465,8 +474,45 @@ impl DocsPane {
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let rows = self.rows();
-        let lines = page_lines::rows_view(self, rows, window, cx);
+        // (written in as one box while nothing waits to be decided and it may be written in; an agent's changes over
+        // it, row by row, to accept or reject)
+        let deciding = !self.core.tracked().proposals.is_empty();
+        let lines = if !deciding && self.can_write() {
+            let kept = self.core.tracked().kept.clone();
+            let editor = match self.editor.clone() {
+                Some(editor) => {
+                    // (read again from its host: given to the box unless it's being typed in, so nothing typed since
+                    // the last save is lost; given once it's left)
+                    let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+                    if self.editor_stale && !typing {
+                        self.editor_stale = false;
+                        frontend_gpui::page_editor::set_text(&editor, &kept, window, cx);
+                    }
+                    editor
+                }
+                None => {
+                    let editor = frontend_gpui::page_editor::new_input(&kept, window, cx);
+                    self._editor_sub = Some(frontend_gpui::page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
+                        if text != this.core.tracked().kept {
+                            this.page.set_text(&text);
+                            this.core.typed(&text, Instant::now());
+                            this.arm(cx);
+                        }
+                    }));
+                    self.editor_stale = false;
+                    self.editor = Some(editor.clone());
+                    editor
+                }
+            };
+            let me = cx.entity().downgrade();
+            vec![frontend_gpui::page_editor::view("docs-text", &editor, self.page.body, move |to, _, cx| {
+                let _ = me.update(cx, |this, cx| this.follow(to, cx));
+            })]
+        } else {
+            self.editor_stale = true;
+            let rows = self.rows();
+            page_lines::rows_view(self, rows, window, cx)
+        };
         let width = if self.full_width { 100_000. } else { WIDTH };
         div()
             .id("docs-page")

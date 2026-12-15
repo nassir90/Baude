@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An endpoint as the host has it, its key left out.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Its id."
+    },
+    "url": {
+      "type": "string",
+      "description": "Its base URL."
+    },
+    "name": {
+      "type": "string",
+      "description": "Its name as it's shown."
+    },
+    "key": {
+      "type": "string",
+      "enum": [
+        "none",
+        "given",
+        "environment"
+      ],
+      "description": "Its key: none, one given (kept, not shown), or one from the host's environment ($NAME)."
+    }
+  },
+  "required": [
+    "id",
+    "url",
+    "name",
+    "key"
+  ],
+  "additionalProperties": false
+}

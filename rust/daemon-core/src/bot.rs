@@ -391,19 +391,24 @@ pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
 
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
 /// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
+/// A memory's first `most` bytes, trimmed and cut at a line's end; and whether it was cut.
+fn memory_cut(memory: &str, most: usize) -> (String, bool) {
+    let told = str::trim(memory);
+    if told.len() <= most {
+        return (told.to_owned(), false);
+    }
+    let mut end = most;
+    while !told.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = &told[..end];
+    (cut.rfind('\n').map_or(cut, |at| &cut[..at]).to_owned(), true)
+}
+
 pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String {
-    let mut told = str::trim(memory).to_owned();
+    let (told, cut) = memory_cut(memory, MEMORY_TOLD);
     let mut rest = String::new();
-    if told.len() > MEMORY_TOLD {
-        let mut end = MEMORY_TOLD;
-        while !told.is_char_boundary(end) {
-            end -= 1;
-        }
-        let cut = told[..end].to_owned();
-        told = match cut.rfind('\n') {
-            Some(at) => cut[..at].to_owned(),
-            None => cut,
-        };
+    if cut {
         rest = format!(
             "\n\nThat's the first {} KB of your memory: the rest is in the file. Read it before you rely on what's \
              there, and make the memory shorter.",
@@ -509,6 +514,59 @@ pub(crate) fn child_told(server: &Server, bot: &BotOf, memory: Option<&str>) -> 
         told.push_str(&format!(
             "\n\nThe Bot's memory as this run starts:\n<memory>\n{kept}\n</memory>"
         ));
+    }
+    told.push_str(&forebears_told(server, bot));
+    told
+}
+
+/// How many Bots up a line are told of (a Bot's parent's parent and on: BaudeInternal#638).
+const FOREBEARS_MOST: usize = 4;
+/// How much of each forebear's memory is told (the rest: bot_docs reads it).
+const FOREBEAR_TOLD: usize = 8 << 10;
+
+/// The Bots above bot, nearest first: its parent Bot, that one's, and on, as far as they're here (a Bot on another host
+/// ends the line: its own parent isn't known here), at most FOREBEARS_MOST.
+fn forebears(server: &Server, bot: &BotOf) -> Vec<(BotOf, Option<String>)> {
+    let mut seen = std::collections::BTreeSet::from([bot.id.clone()]);
+    let mut out = Vec::new();
+    let mut cur = server.sessions.get(&bot.id).filter(|s| s.meta.bot.is_some());
+    while let Some(session) = cur
+        && out.len() < FOREBEARS_MOST
+    {
+        let Some(up) = parent_bot(server, session).filter(|up| seen.insert(up.id.clone())) else { break };
+        let home = server.sessions.get(&up.id).filter(|s| s.meta.bot.is_some());
+        // (None: a Bot on another host, its memory not read here)
+        let memory = home.map(|h| memory_of(server, &h.meta).map(|(_, text)| text).unwrap_or_default());
+        out.push((up, memory));
+        cur = home;
+    }
+    out
+}
+
+/// What a Bot's child (or a sub-Bot) is told of the Bots its own Bot came from: each one's name, id and memory (its
+/// first FOREBEAR_TOLD bytes), nearest first, so what they learned reaches it (BaudeInternal#638). "" for none.
+fn forebears_told(server: &Server, bot: &BotOf) -> String {
+    let line = forebears(server, bot);
+    if line.is_empty() {
+        return String::new();
+    }
+    let mut told = String::from(
+        "\n\nThat Bot came from other Bots, nearest first. What they learned holds for you too unless the Bot's own \
+         memory says otherwise; mcp__mesh__bot_docs with a Bot's session reads its docs.",
+    );
+    for (up, memory) in line {
+        let name = up.name.clone().flatten().unwrap_or_default();
+        let Some(memory) = memory else {
+            told.push_str(&format!("\n\n{name} ({}): on another host; bot_docs reads its memory there.", up.id));
+            continue;
+        };
+        let (kept, cut) = memory_cut(&memory, FOREBEAR_TOLD);
+        if kept.is_empty() {
+            told.push_str(&format!("\n\n{name} ({}): its memory is empty.", up.id));
+            continue;
+        }
+        let more = if cut { "\n(its memory goes on: bot_docs reads the rest)" } else { "" };
+        told.push_str(&format!("\n\n{name} ({})'s memory:\n<memory>\n{kept}\n</memory>{more}", up.id));
     }
     told
 }
@@ -755,5 +813,16 @@ pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, request: &Re
         && let Some(s) = host.lock().unwrap().sessions.get_mut(sid)
     {
         s.remote_bot_memory = Some(text);
+    }
+}
+
+#[cfg(test)]
+mod memory_cut_tests {
+    #[test]
+    fn cuts_at_a_line_end_within_the_limit() {
+        assert_eq!(super::memory_cut("  short  ", 100), ("short".to_owned(), false));
+        assert_eq!(super::memory_cut("one\ntwo\nthree", 9), ("one\ntwo".to_owned(), true));
+        // (no line end within it: cut at a character's edge, never inside one)
+        assert_eq!(super::memory_cut("ééé", 3), ("é".to_owned(), true));
     }
 }

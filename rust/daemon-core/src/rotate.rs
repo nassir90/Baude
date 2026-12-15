@@ -302,6 +302,27 @@ fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static 
     (p, mode, effort.filter(|_| efforts))
 }
 
+/// A session moved onto model (of whatever program), at effort if its program has one: a new program starts a new
+/// native conversation, so what ties it to the old one is dropped.
+pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String>) {
+    let was = program(session.meta.model.as_deref());
+    let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
+    session.meta.model = Some(name.to_owned());
+    session.meta.mode = Some(mode);
+    session.meta.effort = effort;
+    if now_on != was {
+        let m = &mut session.meta;
+        m.cli_id = None;
+        m.path = None;
+        m.codex_started = false;
+        m.context_usage = None;
+        m.init = None;
+        if !matches!(now_on, "codex" | "antigravity") {
+            m.cli_id = Some(uuid::Uuid::new_v4().to_string());
+        }
+    }
+}
+
 /// The Bot moved onto model: rotated if anything's been said in it, and carried on afresh on it. Its past thread.
 fn rotate_to(
     server: &mut Server,
@@ -329,23 +350,8 @@ fn rotate_to(
     } else {
         None
     };
-    let was = program(session.meta.model.as_deref());
     let effort = effort.filter(|e| !e.is_empty()).map(str::to_owned).or_else(|| session.meta.effort.clone());
-    let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
-    session.meta.model = Some(name.to_owned());
-    session.meta.mode = Some(mode);
-    session.meta.effort = effort;
-    if now_on != was {
-        let m = &mut session.meta;
-        m.cli_id = None;
-        m.path = None;
-        m.codex_started = false;
-        m.context_usage = None;
-        m.init = None;
-        if !matches!(now_on, "codex" | "antigravity") {
-            m.cli_id = Some(uuid::Uuid::new_v4().to_string());
-        }
-    }
+    move_onto(session, name, effort);
     session
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;

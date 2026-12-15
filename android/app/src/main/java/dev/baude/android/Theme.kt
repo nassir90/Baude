@@ -244,6 +244,14 @@ fun initials(name: String): String {
 object UiFont {
     const val SCALE = 13f / 15f
 
+    /** Inter for what's drawn on a canvas (a theme scene's initials, the Git graph's measures), bold if asked: the
+     * system's face never, where a skin names none. */
+    fun typeface(ctx: android.content.Context, bold: Boolean = false): android.graphics.Typeface {
+        val base = try { androidx.core.content.res.ResourcesCompat.getFont(ctx, R.font.inter) } catch (_: Exception) { null }
+            ?: android.graphics.Typeface.DEFAULT
+        return if (bold) android.graphics.Typeface.create(base, android.graphics.Typeface.BOLD) else base
+    }
+
     @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
     val family: FontFamily by lazy {
         fun font(res: Int, weight: Int, style: androidx.compose.ui.text.font.FontStyle) =

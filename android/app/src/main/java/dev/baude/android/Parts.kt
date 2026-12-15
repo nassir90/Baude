@@ -77,7 +77,7 @@ fun Avatar(name: String, picture: ImageBitmap?, size: Dp = Gap.avatar) {
         val two = said.length > 1  // (two letters a little smaller: clear of the circle's edge)
         val px = with(androidx.compose.ui.platform.LocalDensity.current) { (size * if (two) 0.36f else 0.4f).toSp() }
         Text(said, color = fg, maxLines = 1, softWrap = false, style = androidx.compose.ui.text.TextStyle(
-            fontWeight = FontWeight.Bold, fontSize = px, lineHeight = px,
+            fontFamily = Type.body.fontFamily, fontWeight = FontWeight.Bold, fontSize = px, lineHeight = px,
             platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                 androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,

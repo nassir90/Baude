@@ -93,6 +93,19 @@ fn found(path: &std::path::Path) -> Result<Vec<Found>, Failure> {
     Ok(out)
 }
 
+/// A server's URL as it's shown: its query and any user or password in it left out (a token may be there).
+fn shown_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if path.is_empty() { format!("{scheme}://{host}") } else { format!("{scheme}://{host}/{path}") }
+        }
+        None => url.to_owned(),
+    }
+}
+
 /// mcp_servers: the servers, by name.
 pub(crate) fn servers() -> Result<wire::McpServersReply, Failure> {
     let servers = found(&config_path())?
@@ -101,7 +114,7 @@ pub(crate) fn servers() -> Result<wire::McpServersReply, Failure> {
             name: f.name,
             project: Some(f.project),
             command: Some(f.config.command),
-            url: Some(f.config.url),
+            url: Some(f.config.url.as_deref().map(shown_url)),
         })
         .collect();
     Ok(wire::McpServersReply { servers, ..Default::default() })
@@ -134,7 +147,9 @@ fn expanded(text: &str) -> String {
 fn pick(asked: &wire::McpCall, config: &std::path::Path) -> Result<Found, Failure> {
     let project = asked.project.clone().flatten().filter(|p| !p.is_empty());
     let mut named: Vec<Found> = found(config)?.into_iter().filter(|f| f.name == asked.server).collect();
-    if let Some(project) = &project {
+    if let Some(project) = &project
+        && named.iter().any(|f| f.project.as_deref() == Some(project.as_str()))
+    {
         named.retain(|f| f.project.as_deref() == Some(project.as_str()));
     } else if named.iter().any(|f| f.project.is_none()) {
         named.retain(|f| f.project.is_none());
@@ -154,6 +169,9 @@ fn pick(asked: &wire::McpCall, config: &std::path::Path) -> Result<Found, Failur
 struct Answer {
     #[serde(default)]
     id: Value,
+    /// A request or notification of the server's own (not an answer).
+    #[serde(default)]
+    method: Option<String>,
     #[serde(default)]
     result: Option<Value>,
     #[serde(default)]
@@ -177,23 +195,37 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
         return Err(Failure::value(format!(
             "{} is reached by URL ({}), which needs a sign-in Baude doesn't do: only servers run as a command",
             found.name,
-            found.config.url.as_deref().unwrap_or("no URL either")
+            found.config.url.as_deref().map_or_else(|| "no URL either".to_owned(), shown_url)
         )));
     };
     let wait = asked.timeout.clone().flatten().and_then(|t| t.as_f64()).filter(|t| *t > 0.0).map_or(WAIT_S, |t| t.min(MOST_S));
     let end = Instant::now() + Duration::from_secs_f64(wait);
     let folder = found.project.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(crate::state::home);
-    let mut child = Command::new(expanded(command))
+    let mut command = Command::new(expanded(command));
+    command
         .args(found.config.args.iter().map(|a| expanded(a)))
         .envs(found.config.env.iter().map(|(k, v)| (k.clone(), expanded(v))))
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    // (a group of its own: an npx or uvx wrapper's server stopped with it)
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
         .spawn()
         .map_err(|e| Failure::value(format!("{} didn't start: {}", found.name, crate::state::os_text(&e, None))))?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
+    // (written on a thread of its own: a server that stops reading can't hold the call past its time)
+    let (to_server, outbox) = mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for msg in outbox {
+            if writeln!(stdin, "{msg}").and_then(|()| stdin.flush()).is_err() {
+                break;
+            }
+        }
+    });
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -203,10 +235,8 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
         }
     });
     let name = found.name.clone();
-    let mut send = |msg: Value| -> Result<(), Failure> {
-        writeln!(stdin, "{msg}")
-            .and_then(|()| stdin.flush())
-            .map_err(|e| Failure::value(format!("{name} stopped taking requests: {e}")))
+    let send = |msg: Value| -> Result<(), Failure> {
+        to_server.send(msg).map_err(|_| Failure::value(format!("{name} stopped taking requests")))
     };
     // (the answer to request id, the server's other lines (notifications, logs) passed over)
     let answer = |id: i64| -> Result<Value, Failure> {
@@ -222,6 +252,18 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
                 }
             };
             let Ok(got) = serde_json::from_str::<Answer>(&line) else { continue };
+            // (a request of the server's own: ping answered, any other refused, so it never waits on us)
+            if let Some(method) = &got.method {
+                if !got.id.is_null() {
+                    let reply = if method == "ping" {
+                        json!({"jsonrpc": "2.0", "id": got.id, "result": {}})
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": got.id, "error": {"code": -32601, "message": "not supported"}})
+                    };
+                    let _ = to_server.send(reply);
+                }
+                continue;
+            }
             if got.id.as_i64() != Some(id) {
                 continue;
             }
@@ -247,14 +289,24 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
             None => {
                 // (every page of them: tools/list's nextCursor)
                 let (mut tools, mut cursor, mut id) = (Vec::new(), None::<Value>, 2);
+                let mut cursor_seen: Vec<Value> = Vec::new();
                 loop {
                     let params = cursor.take().map_or(json!({}), |c| json!({"cursor": c}));
                     send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params}))?;
                     let page = answer(id)?;
                     tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
                     match page.get("nextCursor").filter(|c| !c.is_null()) {
-                        Some(next) if id < 50 => cursor = Some(next.clone()),
-                        _ => break,
+                        None => break,
+                        Some(_) if id >= 50 => {
+                            return Err(Failure::value(format!("{} lists more than 50 pages of tools", found.name)));
+                        }
+                        Some(next) if cursor_seen.contains(next) => {
+                            return Err(Failure::value(format!("{} lists the same page of tools again", found.name)));
+                        }
+                        Some(next) => {
+                            cursor_seen.push(next.clone());
+                            cursor = Some(next.clone());
+                        }
                     }
                     id += 1;
                 }
@@ -262,6 +314,12 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
             }
         }
     })();
+    drop(to_server);
+    #[cfg(unix)]
+    // SAFETY: killpg on the group the child leads (process_group(0) above).
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
     done
@@ -277,6 +335,12 @@ mod tests {
         assert_eq!(super::expanded("${BAUDE_MCPCALL_UNSET:-fallback}"), "fallback");
         assert_eq!(super::expanded("${BAUDE_MCPCALL_UNSET}"), "${BAUDE_MCPCALL_UNSET}");
         assert_eq!(super::expanded("no ${ end"), "no ${ end");
+    }
+
+    #[test]
+    fn a_url_is_shown_without_its_secrets() {
+        assert_eq!(super::shown_url("https://u:p@mcp.example.com/sse?token=x#a"), "https://mcp.example.com/sse");
+        assert_eq!(super::shown_url("https://mcp.example.com"), "https://mcp.example.com");
     }
 
     #[test]
@@ -336,9 +400,10 @@ import json, sys
 for line in sys.stdin:
     msg = json.loads(line)
     mid, method = msg.get("id"), msg.get("method")
-    if mid is None:
+    if mid is None or method is None:
         continue
     if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}), flush=True)
         res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
     elif method == "tools/list":
         if not msg.get("params", {}).get("cursor"):

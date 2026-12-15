@@ -26,6 +26,7 @@ mod docs;
 mod drafts;
 mod edits;
 mod emission;
+mod endpoints;
 mod fileuri;
 pub mod fixes;
 mod forms;

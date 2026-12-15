@@ -48,13 +48,38 @@ pub async fn search_recent(network: &crate::network::Network, query: &str, limit
     search_since(network, query, limit, Some(crate::rt::now() - RECENT_S)).await
 }
 
+/// What the search's pills narrow it to (BaudeInternal#629): which hosts (none: every one), from when (None: any
+/// time), Bots' chats only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filters {
+    pub hosts: Vec<String>,
+    pub since: Option<f64>,
+    pub bots: bool,
+}
+
+/// The time periods the search offers: (its words' key, how far back in seconds; None: any time).
+pub const PERIODS: [(&str, Option<f64>); 3] =
+    [("transcript_search.any_time", None), ("transcript_search.week", Some(7.0 * 86400.0)), ("transcript_search.month", Some(30.0 * 86400.0))];
+
 /// query searched on every connected host at once, only messages from since on (None: all of them).
 pub async fn search_since(network: &crate::network::Network, query: &str, limit: usize, since: Option<f64>) -> Vec<Found> {
+    search_filtered(network, query, limit, &Filters { since, ..Default::default() }).await
+}
+
+/// query searched on the hosts filters pick (every connected one if none), from its since on, Bots' chats only if
+/// its bots says.
+pub async fn search_filtered(network: &crate::network::Network, query: &str, limit: usize, filters: &Filters) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
-    let targets: Vec<_> = network.read(|app| hosts(app)).into_iter().filter_map(|(key, name)| Some((network.client(&key)?, key, name))).collect();
+    let since = filters.since;
+    let targets: Vec<_> = network
+        .read(|app| hosts(app))
+        .into_iter()
+        .filter(|(key, _)| filters.hosts.is_empty() || filters.hosts.contains(key))
+        .filter_map(|(key, name)| Some((network.client(&key)?, key, name)))
+        .collect();
     let asks = targets.into_iter().map(|(client, key, name)| {
         let request = wire::SearchChats {
             op: Default::default(),
@@ -62,7 +87,7 @@ pub async fn search_since(network: &crate::network::Network, query: &str, limit:
             trace: None,
             query: query.to_owned(),
             regex: None,
-            bots: None,
+            bots: filters.bots.then_some(true),
             since: since.and_then(serde_json::Number::from_f64),
             limit: Some((limit as i64).into()),
             fuzzy: Some(Some(true)),

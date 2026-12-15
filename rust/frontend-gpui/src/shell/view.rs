@@ -2869,6 +2869,7 @@ impl Shell {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
                         .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))
+                        .children(self.reply_bar(cx))
                         .child(composer)
                         .children(at_list)
                     })
@@ -3251,7 +3252,7 @@ pub(super) fn transcript_item_beside(
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
                 .child(line)
                 .when_some(summary, |el, summary| {
-                    let tools = compaction.tools.join(", ");
+                    let tools = client_core::history::tools_said(&compaction.tools);
                     el.child(fold(
                         say("compaction.summary", &[]),
                         (!tools.is_empty()).then_some(tools),

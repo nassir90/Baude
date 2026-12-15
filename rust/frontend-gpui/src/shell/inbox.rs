@@ -14,7 +14,7 @@ use client_core::{
     inboxask,
     side_panel::tasks::{self as forms, Field, FormValue},
     state::HostItem,
-    wire::types::{InboxAskStatus, InboxButtonStyle},
+    wire::types::{InboxAskStatus, InboxButtonStyle, InboxProposalStatus},
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -34,6 +34,9 @@ const ACTIONS: f32 = 128.;
 const ROW_PAD: f32 = 8.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
+/// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
+const CUT: f32 = 160.;
+const FADE: f32 = 48.;
 
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
@@ -58,8 +61,19 @@ pub(super) struct InboxInputs {
     /// press, closing it, doesn't open it again).
     pub(super) filter_open: Option<&'static str>,
     filter_closed: Option<(&'static str, std::time::Instant)>,
+    /// Each listed ask's body as tall as it lays out (measured as it's drawn): cut a few lines down when it's taller.
+    body_heights: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
+    /// The asks whose Show more's been pressed: all of it shown.
+    shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
+    /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
+    forward_open: Option<HostItem>,
+    /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
+    forward_closed: Option<(HostItem, std::time::Instant)>,
+    forward_note: Option<Entity<InputState>>,
+    /// The proposal each ask's form was last filled from: filled once as it comes, what's typed after it kept.
+    filled_from: BTreeMap<String, String>,
 }
 
 impl Shell {
@@ -79,7 +93,7 @@ impl Shell {
             self.network.read(|app| inbox::inbox(app, &filters, now))
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
-        let inbox = if self.scene_ask_tints { sample_inbox(inbox) } else { inbox };
+        let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
         if self.inbox_inputs.open_first {
             if let Some(first) = inbox.asks.first() {
                 self.inbox_inputs.open_first = false;
@@ -323,16 +337,36 @@ impl Shell {
                         cx.notify();
                         return;
                     }
-                    this.inbox_inputs.picked.clear();
-                    this.inbox_inputs.open = Some(opens.clone());
-                    this.inbox_inputs.filter_open = None;
-                    this.inbox_inputs.focus_write = true;
-                    this.inbox_inputs.open_drawn = None;
-                    this.inbox_inputs.history = false;
-                    cx.notify();
+                    this.open_ask(opens.clone(), cx);
                 })))
                 .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
-                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when)))
+                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
+                // (in its chat, waiting: Reply, answered in words from the chat's own box (BaudeInternal#499, #680))
+                .when(in_chat && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting), |d| {
+                    let (chat, asked) = (chat.clone(), ask.clone());
+                    d.child(
+                        div()
+                            .id(gpui::SharedString::from(format!("ask-reply-{id}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                            .child(gpui::svg().path("adwaita/mail-reply-sender-symbolic.svg").size(px(14.)).text_color(theme.foreground))
+                            .child(say("inbox.reply", &[]))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.reply_tip", &[])).build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.replying = Some((chat.clone(), asked.clone()));
+                                let focus = gpui::Focusable::focus_handle(this.composer.read(cx), cx);
+                                window.focus(&focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                }))
             .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
                 .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx))));
@@ -357,7 +391,83 @@ impl Shell {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
-        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
+        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx);
+        if listed {
+            // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
+            // cut only when that hides some of it, as measured laid out)
+            let tall = self.inbox_inputs.body_heights.borrow().get(&id).copied().unwrap_or(0.);
+            let long = tall > CUT + 1.;
+            let whole = self.inbox_inputs.shown_whole.contains(&id);
+            let cut = long && !whole;
+            let card_bg = theme.background.blend(theme.foreground.opacity(0.05));
+            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), id.clone(), item.clone());
+            card = card.child(
+                div()
+                    .on_children_prepainted(move |bounds, window, _| {
+                        if let Some(b) = bounds.first() {
+                            let h = f32::from(b.size.height);
+                            let mut known = heights.borrow_mut();
+                            if known.get(&key).is_none_or(|was| (was - h).abs() > 0.5) {
+                                known.insert(key.clone(), h);
+                                // (drawn again after this frame: a refresh asked for while it's drawn does nothing)
+                                window.on_next_frame(|window, _| window.refresh());
+                            }
+                        }
+                    })
+                    .id(gpui::SharedString::from(format!("ask-cut-{id}")))
+                    .relative()
+                    .w_full()
+                    .when(cut, |d| d.max_h(px(CUT)).overflow_hidden())
+                    // (a click on it opens it on a page of its own, as its title does (BaudeInternal#675): not a drag
+                    // selecting its words, nor a link's own click)
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        if let gpui::ClickEvent::Mouse(m) = ev {
+                            let moved = m.up.position - m.down.position;
+                            if f32::from(moved.x).abs() > 4. || f32::from(moved.y).abs() > 4. || m.down.modifiers.modified() {
+                                return;
+                            }
+                        }
+                        this.open_ask(opens.clone(), cx);
+                    }))
+                    .child(div().w_full().child(body_view))
+                    .when(cut, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(FADE))
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(card_bg.opacity(0.), 0.),
+                                    gpui::linear_color_stop(card_bg, 1.),
+                                )),
+                        )
+                    }),
+            );
+            if long {
+                let key = id.clone();
+                card = card.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("ask-more-{id}")))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(say(if whole { "inbox.show_less" } else { "git.show_more" }, &[]))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.inbox_inputs.shown_whole.remove(&key) {
+                                this.inbox_inputs.shown_whole.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        } else {
+            card = card.child(body_view);
+        }
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
         // (Queued and Send now for the latest version's own, as the web's comments_now)
@@ -392,6 +502,27 @@ impl Shell {
         }
         let fields: Vec<Field> = version.form.iter().map(Field::from_wire).collect();
         let start = forms::form_start(&fields);
+        // (a model's answer here to confirm: the form filled as it would fill it, once)
+        if let Some(p) = inboxask::proposal(ask).filter(|p| p.status == InboxProposalStatus::Ready) {
+            let from = format!("{}\u{0}{:?}\u{0}{:?}", p.model, p.button, p.values);
+            if self.inbox_inputs.filled_from.get(&id) != Some(&from) {
+                self.inbox_inputs.filled_from.insert(id.clone(), from);
+                for (i, value) in inboxask::proposed_values(&fields, p).into_iter().enumerate() {
+                    match value {
+                        Some(FormValue::Text(text)) => {
+                            let input = self.inbox_inputs.texts.entry((id.clone(), i))
+                                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
+                                .clone();
+                            input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                        Some(value) => {
+                            self.inbox_inputs.picks.insert((id.clone(), i), value);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
         for (i, field) in fields.iter().enumerate() {
             let key = (id.clone(), i);
             let label = div().text_size(px(12.)).text_color(theme.muted_foreground).child(field.title().to_owned());
@@ -423,6 +554,32 @@ impl Shell {
                 }
             }
         }
+        if let Some((head, why)) = inboxask::proposal_said(ask) {
+            let status = inboxask::proposal(ask).map(|p| p.status);
+            let mut said = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme.primary.opacity(0.1));
+            if status == Some(InboxProposalStatus::Answering) {
+                said = said
+                    .child(gpui_kit::Sizable::small(gpui_kit::spinner::Spinner::new()).color(theme.muted_foreground))
+                    .child(div().flex_1().child(head));
+            } else {
+                let (host, id6) = (ask.host.clone(), id.clone());
+                said = said.items_start()
+                    .child(div().flex_1().flex().flex_col().gap(px(2.))
+                        .child(div().when(status == Some(InboxProposalStatus::Ready), |d| d.font_weight(FontWeight::BOLD)).child(head))
+                        .children(why))
+                    // (put away: the ask sent to nobody, answered by the person as it was)
+                    .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).cursor_pointer()
+                        .px(px(10.)).py(px(4.)).rounded(px(6.)).font_weight(FontWeight::BOLD)
+                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .child(say("code_apart.dismiss", &[]))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id6.clone();
+                            this.inbox_act(&host, move |c| async move { c.inbox_route_off(&id).await }, cx);
+                        })));
+            }
+            card = card.child(said);
+        }
+        let suggested = inboxask::proposed_button(ask);
         let n = version.n.as_ref().and_then(|n| n.as_i64());
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         for (i, b) in version.buttons.iter().enumerate() {
@@ -438,8 +595,15 @@ impl Shell {
                     frontend_gpui::theme::token(&format!("accent.{name}"), cx).map(|bg| (bg, words))
                 });
             let (host, id2, fields2) = (ask.host.clone(), id.clone(), fields.clone());
+            // (the one a model's answer would press: ringed in the accent colour, as GTK's ask-suggested)
+            let ringed = suggested == Some(i);
             buttons = buttons.child(div().id(gpui::SharedString::from(format!("press-{id}-{i}"))).cursor_pointer()
-                .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
+                .rounded(px(8.)).font_weight(FontWeight::BOLD)
+                .map(|d| if ringed {
+                    d.px(px(12.)).py(px(4.)).border_2().border_color(theme.primary.opacity(0.8))
+                } else {
+                    d.px(px(14.)).py(px(6.))
+                })
                 .map(|d| match tint {
                     Some((bg, words)) => d
                         .bg(bg)
@@ -488,6 +652,7 @@ impl Shell {
                     }),
             );
         }
+        buttons = buttons.child(self.forward_button(ask, window, cx));
         }
         // (stopped (its task or chat gone): Remove takes it off, as inboxview's ⋯ Remove when it's gone)
         if ask.stopped() {
@@ -587,6 +752,180 @@ impl Shell {
         .detach();
     }
 
+    /// Forward… (inboxview.forward_popover, BaudeInternal#436): every Bot in the mesh, by name with its host after
+    /// it, narrowed as it's searched; a message to go with it; a Bot clicked (or the first one left, Forward) is sent
+    /// the ask.
+    fn forward_button(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let item = ask.item();
+        let id = ask.ask.id.clone();
+        let open = self.inbox_inputs.forward_open.as_ref() == Some(&item);
+        let face = div().id(gpui::SharedString::from(format!("forward-{id}"))).cursor_pointer()
+            .flex().items_center().gap(px(4.)).px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
+            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+            .child(say("inbox.forward_menu", &[]))
+            .child(gpui::svg().path("adwaita/pan-down-symbolic.svg").size(px(14.)).text_color(theme.foreground))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.forward_tip", &[])).build(window, cx))
+            .on_click({
+                let item = item.clone();
+                cx.listener(move |this, _, window, cx| {
+                    let just_closed = this.inbox_inputs.forward_closed.take()
+                        .is_some_and(|(i, at)| i == item && at.elapsed() < std::time::Duration::from_millis(250));
+                    if this.inbox_inputs.forward_open.as_ref() == Some(&item) {
+                        this.inbox_inputs.forward_open = None;
+                        this.host_list_closed(window, cx);
+                    } else if !just_closed {
+                        this.menu = None;
+                        this.inbox_inputs.filter_open = None;
+                        this.inbox_inputs.forward_open = Some(item.clone());
+                        if let Some(note) = &this.inbox_inputs.forward_note {
+                            note.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                        this.list_opened(&say("inbox.search_bots", &[]), window, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        let list = open.then(|| {
+            let note = self.inbox_inputs.forward_note.get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(say("inbox.forward_note_hint", &[])))
+            }).clone();
+            let words: Vec<String> = self.host_search.read(cx).value().to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let bots: Vec<inboxask::ForwardBot> = self.network.read(inboxask::forward_bots)
+                .into_iter()
+                .filter(|b| { let said = b.words(); words.iter().all(|w| said.contains(w.as_str())) })
+                .collect();
+            let first = bots.first().cloned();
+            let mut rows = div().flex().flex_col().gap(px(2.)).text_size(px(13.))
+                .child(div().pb(px(4.)).child(frontend_gpui::fields::search_field(Input::new(&self.host_search), cx)));
+            let mut list = div().id(gpui::SharedString::from(format!("forward-bots-{id}"))).flex().flex_col().gap(px(2.)).max_h(px(320.)).overflow_y_scroll();
+            for (k, bot) in bots.into_iter().enumerate() {
+                let (host, ask_id) = (ask.host.clone(), id.clone());
+                list = list.child(div().id(gpui::SharedString::from(format!("forward-{id}-{k}"))).cursor_pointer()
+                    .flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.))
+                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .child(div().flex_1().min_w_0().truncate().child(bot.name.clone()))
+                    .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(bot.host_label.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.forward_ask(&host, &ask_id, bot.clone(), window, cx))));
+            }
+            rows = rows.child(list).child(div().pt(px(4.)).child(Input::new(&note)));
+            let (host, ask_id) = (ask.host.clone(), id.clone());
+            rows = rows.child(div().flex().justify_end().pt(px(4.)).child(
+                div().id(gpui::SharedString::from(format!("forward-go-{id}")))
+                    .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
+                    .map(|d| match first.clone() {
+                        Some(bot) => d.cursor_pointer().bg(theme.primary).text_color(theme.primary_foreground)
+                            .on_click(cx.listener(move |this, _, window, cx| this.forward_ask(&host, &ask_id, bot.clone(), window, cx))),
+                        None => d.bg(theme.foreground.opacity(0.06)).text_color(theme.muted_foreground),
+                    })
+                    .child(say("browser.forward", &[])),
+            ));
+            gpui::deferred(
+                gpui::anchored().snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        // (a press outside it, or Esc, closes it)
+                        .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                            if let Some(item) = this.inbox_inputs.forward_open.take() {
+                                this.inbox_inputs.forward_closed = Some((item, std::time::Instant::now()));
+                                this.host_list_closed(window, cx);
+                                cx.notify();
+                            }
+                        }))
+                        .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.inbox_inputs.forward_open = None;
+                                this.host_list_closed(window, cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .child(super::prefs_kit::drop_list(vec![rows.into_any_element()], super::prefs_kit::Look::of(cx), 320.)),
+                ),
+            )
+            .with_priority(2)
+        });
+        div().relative().child(face).children(list).into_any_element()
+    }
+
+    /// The ask sent to a Bot with the message typed (inbox_forward): one on another host told by this app, through
+    /// that host's connection; said if it couldn't be.
+    fn forward_ask(&mut self, host: &str, ask: &str, bot: inboxask::ForwardBot, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.inbox_inputs.forward_note.as_ref().map(|n| n.read(cx).value().to_string()).unwrap_or_default();
+        self.inbox_inputs.forward_open = None;
+        self.host_list_closed(window, cx);
+        cx.notify();
+        let client = self.network.client(host);
+        let elsewhere = bot.host != host;
+        let to = elsewhere.then(|| self.network.client(&bot.host)).flatten();
+        let ask = ask.to_owned();
+        let (name, label) = (bot.name.clone(), bot.host_label.clone());
+        let task = self.runtime.spawn(async move {
+            match (client, elsewhere && to.is_none()) {
+                (Some(c), false) => c.inbox_forward(&ask, &bot, &note, to.as_ref()).await.map_err(|e| e.to_string()),
+                _ => Err(say("sidebar.no_connection", &[])),
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Err(why) = task.await.unwrap_or_else(|e| Err(e.to_string())) {
+                let _ = weak.update(cx, |this, cx| {
+                    this.toast(say("inbox.forward_failed", &[("bot", name.into()), ("host", label.into()), ("why", why.into())]), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Over the chat's box while what's written there answers one of its asks (inboxview.ReplyBar): the reply sign and
+    /// the ask's subject, quiet, as Discord's and Slack's say what's replied to; × and what's sent goes to the chat again.
+    pub(super) fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (chat, ask) = self.replying.as_ref()?;
+        if self.view.selected_chat.as_ref() != Some(chat) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(gpui::svg().path("adwaita/mail-reply-sender-symbolic.svg").size(px(14.)).text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().child(ask.tab_title()))
+                .child(
+                    div()
+                        .id("reply-off")
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .child(gpui::svg().path("adwaita/window-close-symbolic.svg").size(px(12.)).text_color(theme.muted_foreground))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.reply_off", &[])).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.replying = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// An ask opened on a page of its own (inboxview.AskPage), what's selected let go of.
+    fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        self.inbox_inputs.picked.clear();
+        self.inbox_inputs.open = Some(item);
+        self.inbox_inputs.filter_open = None;
+        self.inbox_inputs.focus_write = true;
+        self.inbox_inputs.open_drawn = None;
+        self.inbox_inputs.history = false;
+        cx.notify();
+    }
+
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
     fn ask_write(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let item = ask.item();
@@ -594,16 +933,17 @@ impl Shell {
             Some(w) => w.clone(),
             None => {
                 let w = cx.new(|cx| {
+                    // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
+                    // ran on out of sight (BaudeInternal#679, #681))
                     InputState::new(window, cx)
+                        .auto_grow(1, 10)
                         .placeholder(say("inbox.reply_tip", &[]))
                         .styled(super::markdown_input::styler())
                 });
-                let target = item.clone();
-                cx.subscribe_in(&w, window, move |this, input, event, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { .. } => this.send_reply(&input, target.clone(), window, cx),
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
+                // (Enter's sending is the box's: reply_box)
+                cx.subscribe_in(&w, window, move |_, _, event, _, cx| {
+                    if let InputEvent::Change = event {
+                        cx.notify();
                     }
                 }).detach();
                 self.inbox_inputs.writes.insert(item, w.clone());
@@ -761,7 +1101,7 @@ fn heading(title: String, theme: &gpui_kit::Theme) -> impl IntoElement {
 
 /// The ask-tints scene's Inbox: one ask, its buttons in every style an ask's button can take (primary, secondary and
 /// the accent palette's), none of what's really asked.
-fn sample_inbox(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inbox {
+fn sample_inbox(mut inbox: client_core::inbox::Inbox, proposal: bool) -> client_core::inbox::Inbox {
     let styles = ["primary", "secondary", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"];
     let buttons: Vec<serde_json::Value> =
         styles.iter().map(|s| serde_json::json!({"label": s[..1].to_uppercase() + &s[1..], "style": s})).collect();
@@ -770,16 +1110,25 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inb
         "versions": [{"at": client_core::rt::now(), "title": "Which colour should the build badge be?",
                       "body": "Each button is drawn in its own colour.", "pictures": [], "buttons": buttons, "form": []}]
     });
-    if let Ok(ask) = serde_json::from_value(ask) {
-        inbox.asks = vec![AskRef {
-            host: String::new(),
-            ask,
-            asker: "Sample".into(),
-            host_label: String::new(),
-            alive: true,
-            bot_face: None,
-        }];
-    }
+    // (and one a model's answered: its form filled as it would, the button it would press ringed)
+    let answered = serde_json::json!({
+        "id": "sample-proposal", "session": "sample", "at": client_core::rt::now(), "status": "waiting",
+        "versions": [{"at": client_core::rt::now(), "title": "Ship the Android build tonight?",
+                      "body": "The release notes are ready; two tests are flaky on CI.", "pictures": [],
+                      "buttons": [{"label": "Ship it", "style": "primary"}, {"label": "Wait for a green run"}],
+                      "form": [{"name": "channel", "label": "Channel", "type": "choice", "choices": ["Beta", "Stable"]},
+                               {"name": "note", "label": "Note to testers", "type": "text"}]}],
+        "proposal": {"model": "sonnet", "name": "Sonnet", "status": "ready", "button": 1,
+                     "values": {"channel": "Beta", "note": "Flaky tests: wait for a green run."},
+                     "text": "Two flaky tests could hide a real failure; a green run first is cheap."}
+    });
+    let made = |ask| AskRef { host: String::new(), ask, asker: "Sample".into(), host_label: String::new(), alive: true, bot_face: None };
+    inbox.asks = [Some(ask), proposal.then_some(answered)]
+        .into_iter()
+        .flatten()
+        .filter_map(|a| serde_json::from_value(a).ok())
+        .map(made)
+        .collect();
     inbox.replied.clear();
     inbox.warnings.clear();
     inbox.dismissed.clear();
@@ -832,7 +1181,29 @@ impl Shell {
             .border_1()
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
             .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
-            .child(div().flex_1().min_w_0().child(Input::new(write).appearance(false)))
+            .items_end()
+            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line, as
+            // Meta's box: the box's own Enter, a new line in several lines' box, caught before it)
+            .child(div().flex_1().min_w_0()
+                .capture_action({
+                    let (input, item) = (write.clone(), item.clone());
+                    cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
+                        if !input.read(cx).is_composing() {
+                            this.send_reply(&input, item.clone(), window, cx);
+                        }
+                        cx.stop_propagation();
+                    })
+                })
+                .capture_key_down({
+                    let input = write.clone();
+                    cx.listener(move |_, ev: &gpui::KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !input.read(cx).is_composing() {
+                            input.update(cx, |i, cx| i.paste_text("\n", window, cx));
+                            cx.stop_propagation();
+                        }
+                    })
+                })
+                .child(Input::new(write).appearance(false)))
             .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx))
     }
 }

@@ -604,8 +604,13 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
-    /// Permission asks answered here, by request id, till they're gone from the chat (both buttons let go of).
-    answered_asks: BTreeSet<String>,
+    /// Permission asks answered here, by their chat and request id, till they're gone from it (both buttons let go
+    /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
+    /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
+    answered_asks: BTreeSet<(HostItem, String)>,
+    /// One of the open chat's asks answered in words from the chat's own box (its card's Reply, BaudeInternal#499,
+    /// #680): the chat, the ask. What's sent next goes to it (inbox_say), not the chat.
+    pub(super) replying: Option<(HostItem, client_core::inbox::AskRef)>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
@@ -616,6 +621,8 @@ struct Shell {
     scene_ask_tints: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
+    scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
@@ -979,9 +986,11 @@ impl Shell {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
             }),
             answered_asks: BTreeSet::new(),
+            replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
+            scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
                     serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
@@ -1365,6 +1374,8 @@ impl Shell {
             .and_then(|c| c.cwd.clone().flatten())
             .map(PathBuf::from);
         md_links::set_base(folder);
+        self.forget_answered_asks();
+        self.forget_reply();
         self.open_asked_runs();
         self.keep_attached(cx);
         self.keep_draft(cx);
@@ -1923,8 +1934,13 @@ impl Shell {
             }
         }
         // (let go of once answered: another chat opened and this one again keeps what was picked)
+        // (kept only while asked and not answered: an id asked again later (Codex's start over) is a new form, not the
+        // old one's picks)
+        let here = self.view.selected_chat.clone();
         let answered = &self.answered_asks;
-        self.questions.retain(|id, _| !answered.contains(id));
+        self.questions.retain(|id, _| {
+            wanted.iter().any(|(w, _)| w == id) && !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone())))
+        });
         for (id, n) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
@@ -1945,6 +1961,85 @@ impl Shell {
         }
     }
 
+    /// Answers let go of once their asks are gone from their chats (any chat's, shown or not): an id asked again later
+    /// (Codex's start over) is a new ask, its buttons live.
+    fn forget_answered_asks(&mut self) {
+        if self.answered_asks.is_empty() {
+            return;
+        }
+        let still: BTreeSet<(HostItem, String)> = self.network.read(|app| {
+            self.answered_asks
+                .iter()
+                .filter(|(chat, id)| {
+                    app.hosts
+                        .remotes
+                        .get(&chat.host)
+                        .and_then(|r| r.chats.iter().find(|s| s.id == chat.id))
+                        .and_then(|s| s.asks.as_ref())
+                        // (a listing without its asks (read from the cache as a host comes back): not known to be gone)
+                        .is_none_or(|asks| asks.iter().any(|a| &a.request_id == id))
+                })
+                .cloned()
+                .collect()
+        });
+        self.answered_asks = still;
+    }
+
+    /// A reply to an ask let go of once another chat's open, or the ask's no longer waiting (answered elsewhere).
+    fn forget_reply(&mut self) {
+        let Some((chat, ask)) = &self.replying else { return };
+        let waiting = self.network.read(|app| {
+            client_core::inboxask::live_ask(app, &ask.host, &ask.ask.id)
+                .is_some_and(|a| a.ask.status == client_core::wire::types::InboxAskStatus::Waiting)
+        });
+        if self.view.selected_chat.as_ref() != Some(chat) || !waiting {
+            self.replying = None;
+        }
+    }
+
+    /// What's written in the box sent to the ask being replied to (inbox_say), not the chat; put back, and said, if
+    /// its host won't take it.
+    fn send_ask_reply(&mut self, chat: HostItem, ask: client_core::inbox::AskRef, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        composer.update(cx, |input, cx| input.set_value("", window, cx));
+        self.replying = None;
+        cx.notify();
+        let Some(client) = self.network.client(&ask.host) else {
+            // (put back, still replying: sent again, it goes to the ask, not the chat)
+            composer.update(cx, |input, cx| input.set_value(typed, window, cx));
+            self.replying = Some((chat, ask));
+            self.failure = Some(say("sidebar.no_connection", &[]));
+            return;
+        };
+        let back = (chat, ask.clone());
+        let (id, text) = (ask.ask.id.clone(), client_core::markdown_box::to_markdown(&typed));
+        let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &[]).await.map_err(|e| e.to_string()) });
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            let failed = match task.await {
+                Ok(Ok(())) => return,
+                Ok(Err(why)) => why,
+                Err(e) => e.to_string(),
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    // (what's been written since kept)
+                    if this.composer.read(cx).value().trim().is_empty() {
+                        let composer = this.composer.clone();
+                        composer.update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+                        // (still replying, while it's the same chat: sent again, it goes to the ask)
+                        if this.view.selected_chat.as_ref() == Some(&back.0) && this.replying.is_none() {
+                            this.replying = Some(back.clone());
+                        }
+                    }
+                    this.failure = Some(failed);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -1953,7 +2048,13 @@ impl Shell {
             self.scene_asks.clone()
         };
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
-        let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
+        let here = self.view.selected_chat.as_ref();
+        let answered = self
+            .answered_asks
+            .iter()
+            .filter(|(chat, id)| Some(chat) == here && list.iter().any(|a| &a.request_id == id))
+            .map(|(_, id)| id.clone())
+            .collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
@@ -2097,8 +2198,8 @@ impl Shell {
     fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
         use client_core::inbox::PermissionAnswer;
         let Some(client) = self.network.client(&chat.host) else { return };
-        self.answered_asks.insert(request.clone());
-        let asked = request.clone();
+        self.answered_asks.insert((chat.clone(), request.clone()));
+        let (asked, asked_chat) = (request.clone(), chat.clone());
         let (answer, always) = match how {
             tool_cards::AskHow::Allow => (PermissionAnswer::Allow, None),
             tool_cards::AskHow::Always(tool) => (PermissionAnswer::Allow, Some(tool)),
@@ -2118,7 +2219,7 @@ impl Shell {
                     Err(e) => e.to_string(),
                 };
                 let _ = weak.update(cx, |this, cx| {
-                    this.failure = Some(say("asks.not_always_allowed", &[("tool", tool.as_str().into()), ("why", why.as_str().into())]));
+                    this.failure = Some(say("asks.not_always_allowed", &[("tool", client_core::history::tool_label(&tool).into()), ("why", why.as_str().into())]));
                     cx.notify();
                 });
             })
@@ -2135,7 +2236,7 @@ impl Shell {
                 };
                 // (not answered after all: its buttons live again, what went wrong said)
                 if let Some(why) = failed {
-                    this.answered_asks.remove(&asked);
+                    this.answered_asks.remove(&(asked_chat, asked));
                     this.failure = Some(why);
                 }
                 this.refresh(cx);
@@ -2695,6 +2796,19 @@ impl Shell {
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let typed = self.composer.read(cx).value();
         let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
+        // (replying to one of the chat's asks: what's written goes to it; Baude's own /commands still the chat's; with
+        // files attached, the chat's, as its ask's words are words alone: the reply let go of, not shown as if it were)
+        let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
+        if let Some((chat, ask)) = self.replying.clone()
+            && self.view.selected_chat.as_ref() == Some(&chat)
+            && !text.trim_start().starts_with('/')
+        {
+            if attached {
+                self.replying = None;
+            } else if !text.trim().is_empty() {
+                return self.send_ask_reply(chat, ask, typed.to_string(), window, cx);
+            }
+        }
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question

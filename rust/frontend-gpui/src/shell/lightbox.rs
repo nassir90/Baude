@@ -542,9 +542,10 @@ impl Shell {
         let info = format!("{}×{} · {}", iw as u32, ih as u32, size_said(shown.data.len()));
         let focus = l.focus.clone();
         let button = |id: &'static str, label: String, tip: String| {
+            // (as tall as Close beside them, 34, as Adwaita's buttons are: in line (BaudeInternal#683))
             div()
                 .id(id)
-                .h(px(30.))
+                .h(px(34.))
                 .px(px(12.))
                 .flex()
                 .items_center()

@@ -372,8 +372,9 @@ impl InboxPage {
             self.list.remove(&child);
         }
         // (the picks of asks no longer listed let go of; a bar over them to dismiss them, all or those picked)
-        self.picked.borrow_mut().retain(|p| inbox.asks.iter().any(|a| a.item() == *p));
-        if !inbox.asks.is_empty() {
+        self.picked.borrow_mut().retain(|p| inbox.asks.iter().any(|a| a.item() == *p && !a.stopped() && a.ask.status == InboxAskStatus::Waiting));
+        let dismissable = inbox.asks.iter().filter(|a| !a.stopped()).count();
+        if dismissable > 1 || !self.picked.borrow().is_empty() {
             self.list.append(&self.dismiss_bar(shell, inbox));
         }
         for ask in &inbox.asks {
@@ -535,11 +536,16 @@ impl InboxPage {
             head.set_cursor_from_name(Some("pointer"));
             let click = gtk::GestureClick::new();
             let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
+            // (only one still waiting can be dismissed, so picked)
+            let pickable = !ask.stopped() && ask.ask.status == InboxAskStatus::Waiting;
             click.connect_released(move |g, _, _, _| {
                 let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
                 // (Shift/⌘/Ctrl-click: picked, or not, to be dismissed with others; a plain click opens it)
                 let picking = g.current_event_state().intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::META_MASK | gdk::ModifierType::CONTROL_MASK);
                 if picking {
+                    if !pickable {
+                        return;
+                    }
                     {
                         let mut picked = page.picked.borrow_mut();
                         match picked.iter().position(|p| *p == item) {

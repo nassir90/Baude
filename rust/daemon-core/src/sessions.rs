@@ -1823,6 +1823,20 @@ fn input(
                 }
                 return Ok(());
             }
+            // (a session with nothing said in it, a Bot just rotated or demoted say, is carried on by any program)
+            if kind == "set_model"
+                && let Some(model) = text(&req["model"])
+                && program(Some(model)) != program(session.meta.model.as_deref())
+                && session.transcript(&server.dir).is_none()
+                && session.process.as_ref().is_none_or(|p| !p.initializing)
+            {
+                crate::rotate::move_onto(session, model, session.meta.effort.clone());
+                if let Some(mut proc) = session.process.take() {
+                    proc.stop(false, false);
+                    session.track.forget();
+                    session.routes.clear();
+                }
+            }
             if kind == "set_model"
                 && text(&req["model"]).is_some()
                 && program(req["model"].as_str()) != program(session.meta.model.as_deref())

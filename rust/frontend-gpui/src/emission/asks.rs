@@ -184,14 +184,7 @@ impl Model {
                         me.dialog.borrow_mut().take();
                         return me.show_next(); // (answered meanwhile)
                     }
-                    *me.frozen.borrow_mut() = picture.and_then(|p| {
-                        image::RgbaImage::from_raw(p.width, p.height, p.rgba).map(|mut rgba| {
-                            for pixel in rgba.pixels_mut() {
-                                pixel.0.swap(0, 2);
-                            }
-                            Arc::new(RenderImage::new([image::Frame::new(rgba)]))
-                        })
-                    });
+                    *me.frozen.borrow_mut() = picture.and_then(render_picture);
                     let _ = cx.update(|window, cx| me.ask_dialog(about, window, cx));
                 })
                 .detach();
@@ -269,10 +262,14 @@ impl Model {
                     // (closed without OK, or answered: whichever, its page told no if it's still waiting)
                     me.answer_by_person(&PromptAnswer { id: Some(id.clone()), accept: false, ..Default::default() });
                     me.dialog.borrow_mut().take();
-                    me.frozen.borrow_mut().take();
                     me.hidden.set(was_hidden);
+                    // (still covered by something else of the window's (Send Feedback): the page's picture kept in its
+                    // place, else let go of)
+                    if !me.covered.get() {
+                        me.frozen.borrow_mut().take();
+                    }
                     if let Some(view) = me.current().and_then(|t| t.web.view()) {
-                        let _ = view.set_visible(!was_hidden);
+                        let _ = view.set_visible(me.shows());
                     }
                     let _ = cx;
                     // (the next one shown once this dialog's update is done)
@@ -302,6 +299,16 @@ impl Model {
 /// An address's host (example.com), or "".
 fn url_host(url: &str) -> String {
     url.split_once("://").map_or("", |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_owned()
+}
+
+/// A page's snapshot as gpui draws it (its BGRA made RGBA).
+pub(super) fn render_picture(p: client_core::emission::control::Picture) -> Option<Arc<RenderImage>> {
+    image::RgbaImage::from_raw(p.width, p.height, p.rgba).map(|mut rgba| {
+        for pixel in rgba.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Arc::new(RenderImage::new([image::Frame::new(rgba)]))
+    })
 }
 
 /// A picture of the page while a dialog's over it, in the page's place (the page itself out of sight).

@@ -261,6 +261,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     });
     refresh_providers(host);
     crate::codex::start(host);
+    crate::waits::start(host);
     crate::antigravity::start(host);
     crate::hostresume::watch(host);
 }
@@ -404,6 +405,11 @@ pub(crate) fn turn_ended(
             session.meta.effort.as_deref(),
             None,
         );
+    }
+    // (its agent's own waits over with its turn: let go of, but those followed or to be sent: waits::drop_waits)
+    let sid = session.session_id().to_owned();
+    if crate::waits::drop_waits(&sid, &mut session.meta.waits_on) {
+        let _ = session.save(&server.dir);
     }
     // (a usage limit stopped it: resumed as it resets, if it's to be; the reset its agent said, this turn's only)
     let reset = server.setup.limit_resets.remove(session.session_id());

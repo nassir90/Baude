@@ -265,16 +265,19 @@ impl Shell {
 
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &ev.keystroke;
+        // (Space, or Shift+Space: a hold that dictates and sends by itself after a pause)
+        let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
         if key.key == "escape" && self.voice.draft_menu.take().is_some() {
             cx.notify();
-        } else if key.key == "space" && !ev.is_held && key.modifiers == gpui::Modifiers::default()
+        } else if key.key == "space" && !ev.is_held && plain
             && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
-            d.release();
+            // (Space while dictating sends what's in the box; Escape stops)
+            d.send();
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
-        } else if key.key != "space" || key.modifiers != gpui::Modifiers::default()
+        } else if key.key != "space" || !plain
             || !(self.voice.dictation.is_some() || (ev.is_held && self.voice.menu)
-                || (!ev.is_held && self.hold_space(None, window, cx))) {
+                || (!ev.is_held && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
         window.prevent_default();
@@ -282,7 +285,7 @@ impl Shell {
         true
     }
 
-    fn hold_space(&mut self, clicked: Option<Entity<InputState>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn hold_space(&mut self, clicked: Option<Entity<InputState>>, hands_free: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let meta = gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).is_focused(window);
         let click = clicked.is_some();
         let target = clicked.or_else(|| self.inbox_inputs.writes.values().chain(self.area.feedback_note.iter())
@@ -310,6 +313,7 @@ impl Shell {
         self.voice.draft_target = editor.then(|| composer.entity_id());
         self.voice.draft_menu = None;
         let gesture = if editor { baude_voice::Dictation::input_only(&draft, click) }
+            else if hands_free { baude_voice::Dictation::hands_free(&draft) }
             else { baude_voice::Dictation::gesture(&draft) };
         let mut ready = false;
         let started = gesture.started();
@@ -1448,7 +1452,7 @@ impl Shell {
             if let Some(d) = this.voice.dictation.as_mut() {
                 if this.voice.draft_target == Some(id) { d.release(); }
             } else {
-                this.hold_space(Some(input.clone()),window,cx);
+                this.hold_space(Some(input.clone()),false,window,cx);
             }
         })).into_any_element()
     }

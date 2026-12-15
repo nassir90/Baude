@@ -770,50 +770,7 @@ impl Render for DocsPane {
                 let file = self.core.has_file(name);
                 let mark = self.core.mark(name).map(str::to_owned);
                 let picked = *name == shown_page;
-                // (tree lines: one down from each parent to its last child, then across)
-                let later_sibling = |d: usize| {
-                    names[i + 1..]
-                        .iter()
-                        .take_while(|n| n.matches(':').count() >= d)
-                        .any(|n| n.matches(':').count() == d)
-                };
-                let mut guides = Vec::new();
-                for d in 1..=depth {
-                    let x = 6. + (d - 1) as f32 * INDENT + 5.;
-                    let last_here = d == depth;
-                    let through = later_sibling(d);
-                    if last_here {
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x))
-                                .top_0()
-                                .when(through, |el| el.bottom_0())
-                                .when(!through, |el| el.h(relative(0.5)))
-                                .w(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x + 1.))
-                                .top(relative(0.5))
-                                .w(px(INDENT - 9.))
-                                .h(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                    } else if through {
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x))
-                                .top_0()
-                                .bottom_0()
-                                .w(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                    }
-                }
+                let guides = page_lines::page_guides(&names, i, 6. + 5., theme.foreground.opacity(0.3));
                 let mut label = div().truncate().child(short_page(name).to_owned());
                 if !file {
                     label = label.text_color(theme.muted_foreground);

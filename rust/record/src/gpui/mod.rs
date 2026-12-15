@@ -15,7 +15,7 @@ use baude_theme::Theme;
 use client_core::{
     copy::say,
     record::{
-        BACKUP_EVERY_S, HOME, SAVE_MS, backup_zip, book,
+        BACKUP_EVERY_S, HOME, SAVE_MS, backup_zip, book, bots,
         export::{export_zip, size_text, zip_sizes},
         pages::{LINK_RE, page_target, resolve_page, short_page},
         short_dir,
@@ -30,6 +30,7 @@ use client_core::{
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
     assets::Assets,
+    page_lines::{self, PageHost, PageLines},
     theme as gpui_theme,
 };
 use gpui::{
@@ -71,11 +72,9 @@ pub fn run(launch: Launch) -> ExitCode {
             if let Err(error) = cx.text_system().add_fonts(fonts) {
                 eprintln!("record: the bundled fonts: {error}");
             }
-            let mode = if launch.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
+            // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
+            let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
+            let package = std::rc::Rc::new(package);
             if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
                 eprintln!("record: the theme {}: {error}", package.name);
             }
@@ -105,8 +104,27 @@ pub fn run(launch: Launch) -> ExitCode {
                     },
                     move |window, cx| {
                         window.set_window_title("Record");
-                        let view =
-                            cx.new(|cx| Record::new(launch.clone(), dress.clone(), window, cx));
+                        let follow = (!launch.dark).then(|| package.clone());
+                        let view = cx.new(|cx| {
+                            let me = Record::new(launch.clone(), dress.clone(), window, cx);
+                            // (the system's light or dark changed while it's open: the theme's other half drawn)
+                            if let Some(package) = follow {
+                                cx.observe_window_appearance(window, move |_, window, cx| {
+                                    let mode = match window.appearance() {
+                                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+                                            ThemeMode::Dark
+                                        }
+                                        _ => ThemeMode::Light,
+                                    };
+                                    if cx.theme().mode != mode {
+                                        let _ = gpui_theme::apply(&package, mode, Some(window), cx);
+                                        cx.notify();
+                                    }
+                                })
+                                .detach();
+                            }
+                            me
+                        });
                         cx.new(|cx| Root::new(view, window, cx))
                     },
                 );
@@ -144,12 +162,27 @@ fn load_theme(path: Option<&Path>) -> Result<Theme, baude_theme::Error> {
 /// The left bar's width (the pages and the notebooks).
 const SIDE_WIDTH: f32 = 200.;
 
-/// A page of notes in a tab: its title, its text (an editor, shown while it's typed in).
+/// A page of notes in a tab: its title, and its lines, each drawn as it reads and written in a line at a time
+/// (frontend_gpui::page_lines, as the side panel's Memory page writes in a Bot's docs).
 struct Note {
     page: String,
     title: Entity<InputState>,
-    text: Entity<InputState>,
-    editing: bool,
+    lines: PageLines,
+}
+
+/// The notes' text size.
+const BODY: f32 = 15.;
+
+/// A runtime for asking this machine's host process (its Bots' docs, the terminals): one thread, started once.
+fn bots_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime for the host's connections")
+    })
 }
 
 /// A chat read in a tab: its records read on as they're written.
@@ -178,6 +211,21 @@ pub struct Record {
     _subscriptions: Vec<Subscription>,
     /// ☰ → Terminal (frontend_gpui::term_view, Baude's): terminals run by this machine's host process.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
+    /// The lines answered for while no note's in front (PageHost wants some).
+    blank: PageLines,
+    /// A page a link's asked for, opened at the next draw (opening one wants the window).
+    want_open: Option<String>,
+    /// This machine's Bots' docs, each a notebook (client_core::record::bots), as its host process last gave them.
+    bots: Vec<Notebook>,
+    /// Each Bot's notebook's pages as last read from or written to its host: what a write says they were.
+    bots_was: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Why the Bots' docs couldn't be read, if they couldn't.
+    bots_error: Option<String>,
+    /// What the scenes ask (edit:LINE: the note in front written in at that line).
+    scene: Vec<String>,
+    /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
+    /// to it only along the focused element's path.
+    focus: gpui::FocusHandle,
 }
 
 impl Record {
@@ -202,6 +250,13 @@ impl Record {
             titled: String::new(),
             _subscriptions: Vec::new(),
             terminal: None,
+            blank: PageLines::new(BODY),
+            want_open: None,
+            bots: Vec::new(),
+            bots_was: Default::default(),
+            bots_error: None,
+            scene: launch.scene.clone(),
+            focus: cx.focus_handle(),
         };
         // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
         if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
@@ -310,16 +365,101 @@ impl Record {
             }
         })
         .detach();
+        // (this machine's Bots' docs, from its host process: now, and again every so often, as Bots write them)
+        me.read_bots(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(20)).await;
+                if this.update(cx, |this, cx| this.read_bots(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         me
     }
 
     fn notebook(&self) -> Option<&Notebook> {
-        self.store.find(self.current.as_deref()?)
+        let id = self.current.as_deref()?;
+        self.store.find(id).or_else(|| self.bots.iter().find(|n| n.id == id))
     }
 
     fn notebook_mut(&mut self) -> Option<&mut Notebook> {
         let id = self.current.clone()?;
+        if bots::is_bot_book(&id) {
+            return self.bots.iter_mut().find(|n| n.id == id);
+        }
         self.store.find_mut(&id)
+    }
+
+    /// Whether the notebook shown is a Bot's docs (written through its host, not records.json).
+    fn on_bot(&self) -> bool {
+        self.current.as_deref().is_some_and(bots::is_bot_book)
+    }
+
+    /// This machine's Bots' docs read again from its host process (the left bar's Bots tab).
+    fn read_bots(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            bots_runtime().spawn(async move {
+                let _ = tx.send(bots::list().await);
+            });
+            rx.await.unwrap_or_else(|_| Err("stopped".into()))
+        });
+        cx.spawn(async move |this, cx| {
+            let listed = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match listed {
+                    Ok(books) => {
+                        this.bots_error = None;
+                        for b in &books {
+                            // (a page being written in here kept as it's written: the rest as the host has it)
+                            let open = this.on_bot() && this.current.as_deref() == Some(b.id.as_str());
+                            if !open {
+                                this.bots_was.insert(b.id.clone(), b.pages.clone());
+                            }
+                        }
+                        let current = this.current.clone();
+                        let kept: Vec<Notebook> = books
+                            .into_iter()
+                            .map(|b| match this.bots.iter().find(|o| o.id == b.id && Some(&o.id) == current.as_ref()) {
+                                Some(open) => Notebook { pages: open.pages.clone(), ..b },
+                                None => b,
+                            })
+                            .collect();
+                        this.bots = kept;
+                    }
+                    Err(why) => this.bots_error = Some(why),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Bot's notebook shown's pages written since they were read, sent to its host.
+    fn save_bot(&mut self) {
+        let Some(n) = self.notebook().filter(|n| bots::is_bot_book(&n.id)).cloned() else { return };
+        let was = self.bots_was.get(&n.id).cloned().unwrap_or_default();
+        let changed: std::collections::BTreeMap<String, String> = n
+            .pages
+            .iter()
+            .filter(|(k, v)| was.get(*k).map_or(!v.trim().is_empty(), |w| w != *v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let before: std::collections::BTreeMap<String, String> =
+            changed.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
+        let entry = self.bots_was.entry(n.id.clone()).or_default();
+        entry.extend(changed.clone());
+        let id = n.id.clone();
+        bots_runtime().spawn(async move {
+            if let Err(e) = bots::write(id, changed, before).await {
+                eprintln!("record: a Bot's docs couldn't be written: {e}");
+            }
+        });
     }
 
     fn toast(&self, said: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
@@ -374,6 +514,7 @@ impl Record {
                 self.take_typed(cx);
                 self.save_now();
                 let ok = self.store.take_changes(&changes);
+                self.reread_notes();
                 let open = self
                     .store
                     .open
@@ -388,6 +529,7 @@ impl Record {
 
     fn save_now(&mut self) {
         self.saving = false;
+        self.save_bot();
         if let Err(e) = self.store.save() {
             eprintln!("record: couldn't save the notes: {e}");
         }
@@ -709,47 +851,8 @@ impl Record {
         }
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let body = cx.new(|cx| {
-            InputState::new(window, cx)
-                .multi_line(true)
-                .soft_wrap(true)
-                .default_value(text)
-        });
-        let sub = cx.subscribe_in(
-            &body,
-            window,
-            move |this, input, event: &InputEvent, _window, cx| match event {
-                InputEvent::Change => {
-                    let text = input.read(cx).value().to_string();
-                    let page = this.tabs.iter().find_map(|t| {
-                        if let Tab::Note(n) = t
-                            && n.text == *input
-                        {
-                            Some(n.page.clone())
-                        } else {
-                            None
-                        }
-                    });
-                    if let (Some(page), Some(n)) = (page, this.notebook_mut()) {
-                        n.pages.insert(page, text.clone());
-                        n.fresh = n.fresh && text.trim().is_empty();
-                    }
-                    this.save_soon(cx);
-                }
-                InputEvent::Blur => {
-                    if let Some(Tab::Note(n)) = this
-                        .tabs
-                        .iter_mut()
-                        .find(|t| matches!(t, Tab::Note(n) if n.text == *input))
-                    {
-                        n.editing = false;
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        self._subscriptions.push(sub);
+        let mut lines = PageLines::new(BODY);
+        lines.set_text(&text);
         let renamed = cx.subscribe_in(
             &title,
             window,
@@ -772,12 +875,8 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note {
-            page: name,
-            title,
-            text: body,
-            editing: false,
-        }));
+        self.take_typed(cx);
+        self.tabs.push(Tab::Note(Note { page: name, title, lines }));
         if select {
             self.selected = self.tabs.len() - 1;
         }
@@ -817,8 +916,8 @@ impl Record {
                     n.page = now.clone();
                 }
                 let text = pages.get(&n.page).cloned().unwrap_or_default();
-                if n.text.read(cx).value().as_ref() != text {
-                    n.text.update(cx, |t, cx| t.set_value(text, window, cx));
+                if n.lines.text() != text {
+                    n.lines.set_text(&text);
                 }
             }
         }
@@ -880,22 +979,29 @@ impl Record {
         );
     }
 
-    /// What's typed in each page's editor, kept.
+    /// What's typed in the line being written in (the note in front's), kept; written in nowhere after.
     fn take_typed(&mut self, cx: &mut Context<Self>) {
-        let typed: Vec<(String, String)> = self
-            .tabs
-            .iter()
-            .filter_map(|t| {
-                if let Tab::Note(n) = t {
-                    Some((n.page.clone(), n.text.read(cx).value().to_string()))
-                } else {
-                    None
+        if let Some(Tab::Note(n)) = self.tabs.get(self.selected)
+            && n.lines.editing_line().is_some()
+        {
+            page_lines::take_typed(self, cx);
+            if let Some(Tab::Note(n)) = self.tabs.get_mut(self.selected) {
+                n.lines.stop();
+            }
+        }
+    }
+
+    /// Each note open as its notebook has it now (changed elsewhere: another host, a Bot), but the line written in.
+    fn reread_notes(&mut self) {
+        let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
+        for tab in &mut self.tabs {
+            if let Tab::Note(n) = tab
+                && n.lines.editing_line().is_none()
+            {
+                let text = pages.get(&n.page).cloned().unwrap_or_default();
+                if n.lines.text() != text {
+                    n.lines.set_text(&text);
                 }
-            })
-            .collect();
-        if let Some(n) = self.notebook_mut() {
-            for (page, text) in typed {
-                n.pages.insert(page, text);
             }
         }
     }
@@ -1500,15 +1606,20 @@ impl Record {
                 m.update(cx, |this, cx| this.ask_new_page(None, window, cx))
             }),
         );
-        let rows = order.into_iter().enumerate().map(|(i, name)| {
+        let guide_ink = theme.foreground.opacity(0.3);
+        let rows = order.iter().cloned().enumerate().map(|(i, name)| {
             let depth = name.matches(':').count() as f32;
+            // (Baude's tree lines: down from each page to its last sub-page, then across to each)
+            let guides = page_lines::page_guides(&order, i, 14., guide_ink);
             let picked = shown.as_deref() == Some(name.as_str());
             let (open, menu_page, me2) = (name.clone(), name.clone(), me.clone());
             let m = me.clone();
             div()
                 .id(("page", i))
                 .mx(px(6.))
-                .px(px(8.) + px(14. * depth))
+                .relative()
+                .pl(px(8.) + px(page_lines::INDENT * depth))
+                .pr(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
@@ -1516,6 +1627,7 @@ impl Record {
                 .when(grey.contains(&name), |el| {
                     el.text_color(theme.muted_foreground).italic()
                 })
+                .children(guides)
                 .child(div().truncate().child(short_page(&name).to_string()))
                 .cursor_pointer().on_click(move |_, window, cx| {
                     m.update(cx, |this, cx| this.open_note(&open, true, window, cx))
@@ -1553,57 +1665,126 @@ impl Record {
                         ))
                 })
         });
+        // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
+        // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
+        let has_bots = self.bots.iter().any(|b| b.id != bots::SHARED_BOOK);
+        let on_bots = has_bots && self.store.books_tab == "bots";
+        let tab = |id: &'static str, label: String, on: bool, me: Entity<Self>| {
+            div()
+                .id(id)
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .text_xs()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(if on { theme.foreground } else { theme.muted_foreground })
+                .when(on && has_bots, |el| el.bg(theme.foreground.opacity(0.08)))
+                .hover(|el| el.bg(theme.foreground.opacity(0.06)))
+                .cursor_pointer()
+                .child(label)
+                .on_click(move |_, _, cx| {
+                    me.update(cx, |this, cx| {
+                        this.store.books_tab = if id == "bots-tab" { "bots" } else { "notebooks" }.into();
+                        if id == "bots-tab" {
+                            this.read_bots(cx);
+                        }
+                        this.save_soon(cx);
+                        cx.notify();
+                    })
+                })
+        };
         let m = me.clone();
-        let books_head = header(
-            book(true).into(),
-            "new-book",
-            Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))),
-        );
+        let books_head = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(6.))
+            .pt(px(8.))
+            .pb(px(2.))
+            .child(tab("books-tab", book(true), !on_bots, me.clone()))
+            .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots, me.clone())))
+            .child(div().flex_1())
+            .when(!on_bots, |el| {
+                el.child(
+                    Button::new("new-book")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)))
+                        .on_click(move |_, window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))),
+                )
+            });
         let current = self.current.clone();
-        let books = self.store.notebooks.iter().enumerate().map(|(i, n)| {
-            let (id, me2, m) = (n.id.clone(), me.clone(), me.clone());
-            let picked = current.as_deref() == Some(n.id.as_str());
-            let menu_id = n.id.clone();
+        let row = |i: usize, id: String, label: String, picture: Option<char>, picked: bool| {
+            let m = me.clone();
             div()
                 .id(("book", i))
                 .mx(px(6.))
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                .child(div().truncate().child(n.full_name()))
-                .cursor_pointer().on_click(move |_, window, cx| {
-                    m.update(cx, |this, cx| this.show(Some(&id), window, cx))
-                })
-                .context_menu(move |menu, _, _| {
-                    let (a, b) = (me2.clone(), me2.clone());
-                    let (i1, i2) = (menu_id.clone(), menu_id.clone());
-                    menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(
-                        move |_, window, cx| {
-                            a.update(cx, |this, cx| {
-                                this.show(Some(&i1), window, cx);
-                                this.ask_rename(
-                                    &say("common.rename", &[]),
-                                    &say("common.rename", &[]),
-                                    window,
-                                    cx,
-                                );
-                            })
-                        },
-                    ))
-                    .item(
-                        PopupMenuItem::new(say("common.delete", &[])).on_click(
-                            move |_, window, cx| {
+                // (a Bot's row: its letter in a round, as Baude's left bar has a Bot without a picture)
+                .children(picture.map(|c| {
+                    div()
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.primary.opacity(0.85))
+                        .text_color(gpui::white())
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(c.to_string())
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
+        };
+        let mut list: Vec<gpui::AnyElement> = Vec::new();
+        if on_bots {
+            for (i, b) in self.bots.iter().filter(|b| b.id != bots::SHARED_BOOK).enumerate() {
+                let name = bots::bot_name(b);
+                let letter = name.chars().next().map(|c| c.to_ascii_uppercase());
+                let picked = current.as_deref() == Some(b.id.as_str());
+                list.push(row(1000 + i, b.id.clone(), name, letter, picked).into_any_element());
+            }
+        } else {
+            for (i, n) in self.store.notebooks.iter().enumerate() {
+                let picked = current.as_deref() == Some(n.id.as_str());
+                let (me2, menu_id) = (me.clone(), n.id.clone());
+                list.push(
+                    row(i, n.id.clone(), n.full_name(), None, picked)
+                        .context_menu(move |menu, _, _| {
+                            let (a, b) = (me2.clone(), me2.clone());
+                            let (i1, i2) = (menu_id.clone(), menu_id.clone());
+                            menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+                                a.update(cx, |this, cx| {
+                                    this.show(Some(&i1), window, cx);
+                                    this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
+                                })
+                            }))
+                            .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
                                 b.update(cx, |this, cx| {
                                     this.show(Some(&i2), window, cx);
                                     this.ask_delete(window, cx);
                                 })
-                            },
-                        ),
-                    )
-                })
-        });
+                            }))
+                        })
+                        .into_any_element(),
+                );
+            }
+            if let Some(shared) = self.bots.iter().find(|b| b.id == bots::SHARED_BOOK) {
+                let picked = current.as_deref() == Some(shared.id.as_str());
+                list.push(row(999, shared.id.clone(), bots::bot_name(shared), None, picked).into_any_element());
+            }
+        }
+        let books = list;
         div()
             .w(px(SIDE_WIDTH))
             .h_full()
@@ -1625,7 +1806,7 @@ impl Record {
                     .border_color(theme.border.opacity(0.5))
                     .child(books_head),
             )
-            .child(div().id("books").pb(px(6.)).children(books))
+            .child(div().id("books").pb(px(6.)).max_h(px(260.)).overflow_y_scroll().children(books))
             .into_any_element()
     }
 
@@ -1637,9 +1818,9 @@ impl Record {
             .flex()
             .flex_row()
             .w_full()
-            .h(px(36.))
+            .h(px(34.))
             .gap(px(2.))
-            .p(px(3.));
+            .pb(px(3.));
         for (i, tab) in self.tabs.iter().enumerate() {
             let (label, icon): (String, &'static str) = match tab {
                 Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg"),
@@ -1662,8 +1843,9 @@ impl Record {
                     .rounded(px(6.))
                     .px(px(28.))
                     .text_color(ink)
-                    .when(picked, |el| el.bg(ink.opacity(0.08)))
-                    .hover(|el| el.bg(ink.opacity(0.06)))
+                    // (as embedded Emission's tabs: on the bar's colour, the one in front a shade darker)
+                    .when(picked, |el| el.bg(ink.opacity(0.1)))
+                    .hover(|el| el.bg(ink.opacity(0.07)))
                     .child(gpui_kit::Icon::empty().path(icon).size(px(14.)))
                     .child(div().truncate().child(label))
                     .when(picked, |el| {
@@ -1714,7 +1896,6 @@ impl Record {
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let full = self.store.full_width;
-        let me = cx.entity();
         let width = |el: gpui::Div, max: f32| {
             if full {
                 el.w_full()
@@ -1724,71 +1905,49 @@ impl Record {
         };
         match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => {
-                let (title, text, editing, page) =
-                    (n.title.clone(), n.text.clone(), n.editing, n.page.clone());
-                let body: gpui::AnyElement = if editing {
-                    Input::new(&text)
-                        .appearance(false)
-                        .text_size(px(15.))
-                        .px_0()
-                        .h_full()
-                        .into_any_element()
-                } else {
-                    let source = text.read(cx).value().to_string();
-                    // ([[Page]] as a link to it, read as Markdown: a click on one opens it)
-                    let shown = LINK_RE.replace_all(&source, |m: &regex::Captures| {
-                        let name = m.get(2).map_or(&m[1], |l| l.as_str()).trim().to_string();
-                        format!("[{name}](record-page:{})", m[1].trim().replace(' ', "%20"))
-                    });
-                    let editor = me.clone();
-                    let t2 = text.clone();
-                    div()
-                        .id("read")
-                        .size_full()
-                        .cursor_text()
-                        .text_size(px(15.))
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("page-{page}")),
-                                shown.into_owned(),
-                                window,
-                                cx,
-                            )
-                            .selectable(true),
-                        )
-                        .cursor_pointer().on_click(move |_, window, cx| {
-                            editor.update(cx, |this, cx| {
-                                if let Some(Tab::Note(n)) = this.tabs.get_mut(this.selected) {
-                                    n.editing = true;
-                                }
-                                cx.notify();
-                            });
-                            t2.update(cx, |t, cx| t.focus(window, cx));
-                        })
-                        .into_any_element()
+                let (title, page) = (n.title.clone(), n.page.clone());
+                if let Some(at) = self.scene.iter().position(|s| s.starts_with("edit:")) {
+                    // (edit:LINE: the note in front written in at that line's end)
+                    let ask = self.scene.remove(at);
+                    let line: usize = ask["edit:".len()..].parse().unwrap_or(0);
+                    if let Some(Tab::Note(n)) = self.tabs.get_mut(self.selected) {
+                        let len = n.lines.lines.get(line).map_or(0, String::len);
+                        n.lines.want_edit = Some((line, len));
+                    }
+                }
+                let rows = match self.tabs.get(self.selected) {
+                    Some(Tab::Note(n)) => n.lines.plain_rows(),
+                    _ => Vec::new(),
                 };
+                let lines = page_lines::rows_view(self, rows, window, cx);
+                // (the page's name, as the gtk-rs page's .diary-title: 26px, heavy; its line as tall as its letters, so
+                // nothing under them is cut off)
+                let title_size = 26.;
                 div()
                     .id("note")
                     .size_full()
                     .overflow_y_scroll()
                     .child(
                         width(div(), 820.)
-                            .px(px(22.))
+                            .px(px(page_lines::MARGIN))
                             .pt(px(8.))
+                            .pb(px(40.))
+                            .min_h_full()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .text_color(theme.foreground)
                             .child(
-                                // (the page's name, as the gtk-rs page's .diary-title: 26px, heavy)
                                 Input::new(&title)
                                     .appearance(false)
                                     .disabled(page == HOME)
-                                    .text_size(px(26.))
+                                    .text_size(px(title_size))
+                                    .line_height(px(title_size * 1.35))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                    .h(px(40.))
+                                    .h_auto()
+                                    .py(px(4.))
                                     .px_0(),
                             )
-                            .child(div().min_h(px(400.)).child(body)),
+                            .children(lines),
                     )
                     .into_any_element()
             }
@@ -1874,6 +2033,13 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(page) = self.want_open.take() {
+            self.open_note(&page, true, window, cx);
+        }
+        if window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
         let bar_h = frontend_gpui::header::HEIGHT;
@@ -2041,6 +2207,7 @@ impl Render for Record {
         div()
             .size_full()
             .relative()
+            .track_focus(&self.focus)
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
@@ -2111,12 +2278,18 @@ impl Render for Record {
                             .flex_col()
                             .mr(px(6.))
                             .mb(px(6.))
-                            .border_1()
-                            .border_color(edge)
-                            .bg(inside)
-                            .overflow_hidden()
+                            // (the tabs over the page, on the window's colour as embedded Emission's are, not the page's)
                             .child(strip)
-                            .child(div().flex_1().min_h_0().child(page)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .border_1()
+                                    .border_color(edge)
+                                    .bg(inside)
+                                    .overflow_hidden()
+                                    .child(page),
+                            ),
                     ),
             )
             // (☰ → Terminal over the window, while it's shown there)
@@ -2135,17 +2308,7 @@ impl Record {
             Some(view) => view,
             None => {
                 frontend_gpui::term_bots::bots(cx).update(cx, |b, _| b.set_app("record", None));
-                static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-                let runtime = RUNTIME
-                    .get_or_init(|| {
-                        tokio::runtime::Builder::new_multi_thread()
-                            .worker_threads(1)
-                            .enable_all()
-                            .build()
-                            .expect("a runtime for the terminals' connections")
-                    })
-                    .handle()
-                    .clone();
+                let runtime = bots_runtime().handle().clone();
                 let runs: frontend_gpui::term_view::Runs = std::rc::Rc::new(move |key, _| {
                     (key == HERE).then(|| {
                         frontend_gpui::term::Run::Hosted(frontend_gpui::term::Hosted {
@@ -2170,6 +2333,70 @@ impl Record {
         let me = window.window_handle();
         view.update(cx, |v, cx| v.open(empty.then(|| HERE.to_owned()), me, cx));
         cx.notify();
+    }
+}
+
+impl PageHost for Record {
+    fn page_lines(&self) -> &PageLines {
+        match self.tabs.get(self.selected) {
+            Some(Tab::Note(n)) => &n.lines,
+            _ => &self.blank,
+        }
+    }
+
+    fn page_lines_mut(&mut self) -> &mut PageLines {
+        match self.tabs.get_mut(self.selected) {
+            Some(Tab::Note(n)) => &mut n.lines,
+            _ => &mut self.blank,
+        }
+    }
+
+    fn written(&self, name: &str) -> bool {
+        self.notebook().is_some_and(|n| {
+            let page = resolve_page(name, &n.page_names());
+            n.pages.get(&page).is_some_and(|t| !t.trim().is_empty())
+        })
+    }
+
+    fn can_write(&self) -> bool {
+        matches!(self.tabs.get(self.selected), Some(Tab::Note(_)))
+    }
+
+    /// The note in front's text kept in its notebook, saved a moment after.
+    fn lines_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(Tab::Note(n)) = self.tabs.get(self.selected) else { return };
+        let (page, text) = (n.page.clone(), n.lines.text());
+        if let Some(book) = self.notebook_mut()
+            && book.pages.get(&page) != Some(&text)
+        {
+            book.fresh = book.fresh && text.trim().is_empty();
+            book.pages.insert(page, text);
+            self.save_soon(cx);
+        }
+    }
+
+    /// A [[page]] opens it (made if it isn't yet); a web address opens in the browser.
+    fn follow(&mut self, to: client_core::markdown_page::LinkTo, cx: &mut Context<Self>) {
+        use client_core::markdown_page::LinkTo;
+        match to {
+            LinkTo::Page(name) => {
+                let page = match self.tabs.get(self.selected) {
+                    Some(Tab::Note(n)) => {
+                        let all = self.notebook().map(|b| b.page_names()).unwrap_or_default();
+                        page_target(&n.page, &name, &all)
+                    }
+                    _ => name,
+                };
+                self.want_open = Some(page);
+                cx.notify();
+            }
+            LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => cx.open_url(&uri),
+            LinkTo::Uri(uri) => {
+                self.want_open = Some(uri.trim_end_matches(".md").replace("%20", " "));
+                cx.notify();
+            }
+            LinkTo::Ref(_) => {}
+        }
     }
 }
 

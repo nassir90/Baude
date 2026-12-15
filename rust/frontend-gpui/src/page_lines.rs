@@ -8,6 +8,7 @@
 use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use client_core::markdown_page::{self as page, LineKind, LinkTo, Look};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     InteractiveText, IntoElement, KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement,
@@ -500,8 +501,8 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
     let kept_text = this.page_lines().text();
     let looks = page::line_looks(&kept_text, &|name| this.written(name));
     let editing = this.page_lines().editing.as_ref().map(|e| (e.line, e.input.clone()));
-    // (the caret's line, its markup shown: the one written in, else the first, where the caret starts)
-    let caret_at = editing.as_ref().map_or(0, |(l, _)| *l);
+    // (the caret's line, its markup shown: the one written in; none while none is, so a page read is drawn whole)
+    let caret_at = editing.as_ref().map(|(l, _)| *l);
     let body = this.page_lines().body;
     let mut out = Vec::new();
     let mut after_heading: Option<f32> = None;
@@ -520,10 +521,11 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
                         LineKind::Heading(n) => body * HEADINGS[n as usize - 1].0,
                         _ => body,
                     };
-                    // (its lines as far apart as the page's drawn ones: the box's own 1.25rem, whatever the words' size,
-                    // put a wrapped paragraph's lines over each other)
+                    // (its lines as far apart as the page's drawn ones, in proportion to its words' size: the body's
+                    // line height on a heading's bigger letters cut them off at the bottom)
+                    let spacing = line_height.to_pixels(px(body).into(), window.rem_size()) * (size / body);
                     let writing =
-                        Input::new(input).appearance(false).text_size(px(size)).line_height(line_height).h_auto().into_any_element();
+                        Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(spacing).h_auto().into_any_element();
                     // (drawn as the line reads: its bullet, its hang, a heading's size; only the box in its words' place)
                     let drawn = render_line(this, i, &text, look.kind, &look.spans, (struck, false, current), true, Some(writing), cx);
                     let el = div()
@@ -543,7 +545,7 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
                         .into_any_element();
                     (el, look.kind)
                 } else {
-                    let el = render_line(this, i, &text, look.kind, &look.spans, (struck, false, current), line == caret_at, None, cx);
+                    let el = render_line(this, i, &text, look.kind, &look.spans, (struck, false, current), caret_at == Some(line), None, cx);
                     let len = text.len();
                     let el = div()
                         .id(("kept", line))
@@ -634,4 +636,47 @@ fn numbered(text: &str) -> Option<(u64, char, usize)> {
     let delim = text[digits..].chars().next().filter(|c| *c == '.' || *c == ')')?;
     let spaces = text[digits + 1..].bytes().take_while(|b| *b == b' ').count();
     (digits > 0 && spaces > 0).then(|| (text[..digits].parse().ok(), delim, digits + 1 + spaces)).and_then(|(n, d, r)| Some((n?, d, r)))
+}
+
+/// The tree lines of a list of pages (a sub-page's name its parent's, a colon, then its own) at row i, drawn over the
+/// row from its left edge: one down from each parent to its last child, then across to the child (Baude's tree line,
+/// as Record's and a Bot's docs' page lists have them). start: where the first level's line is, in from the row's edge.
+pub fn page_guides(names: &[String], i: usize, start: f32, color: Hsla) -> Vec<AnyElement> {
+    let depth_of = |n: &String| n.matches(':').count();
+    let depth = names.get(i).map_or(0, depth_of);
+    // (whether a later row at this depth comes before the list climbs out of it: the line goes on past this row)
+    let later_sibling = |d: usize| {
+        names[i + 1..].iter().take_while(|n| depth_of(n) >= d).any(|n| depth_of(n) == d)
+    };
+    let mut guides = Vec::new();
+    for d in 1..=depth {
+        let x = start + (d - 1) as f32 * INDENT;
+        let through = later_sibling(d);
+        if d == depth {
+            guides.push(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .when(through, |el| el.bottom_0())
+                    .when(!through, |el| el.h(gpui::relative(0.5)))
+                    .w(px(1.))
+                    .bg(color)
+                    .into_any_element(),
+            );
+            guides.push(
+                div()
+                    .absolute()
+                    .left(px(x + 1.))
+                    .top(gpui::relative(0.5))
+                    .w(px(INDENT - 9.))
+                    .h(px(1.))
+                    .bg(color)
+                    .into_any_element(),
+            );
+        } else if through {
+            guides.push(div().absolute().left(px(x)).top_0().bottom_0().w(px(1.)).bg(color).into_any_element());
+        }
+    }
+    guides
 }

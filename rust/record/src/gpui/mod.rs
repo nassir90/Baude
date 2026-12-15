@@ -289,6 +289,8 @@ pub struct Record {
     meta: meta_panel::MetaPanel,
     /// The edits waiting on the open notebook's pages (proposed by Meta, a Bot, an agent), as its host has them.
     edits: Vec<client_core::wire::types::Edit>,
+    /// The edits accepted or rejected here, not listed again till their host no longer lists them as waiting.
+    decided: std::collections::HashSet<String>,
 }
 
 /// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
@@ -412,6 +414,7 @@ impl Record {
             metrics: Metrics::of(package),
             meta: meta_panel::MetaPanel::new(window, cx),
             edits: Vec::new(),
+            decided: Default::default(),
         };
         me.meta_connect(cx);
         me.watch_edits(cx);
@@ -892,6 +895,10 @@ impl Record {
             self.hosted.forget_unnamed(id);
         }
         self.current = id.map(String::from);
+        // (another notebook's edits: its own read once its host's asked)
+        if changed {
+            self.edits.clear();
+        }
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
         if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
             self.store.open = id.map(String::from);
@@ -1281,6 +1288,7 @@ impl Record {
                 page_editor::set_text(&n.text, &text, window, cx);
             }
         }
+        self.mark_edits();
         self.save_now();
         self.keep_open(cx);
     }

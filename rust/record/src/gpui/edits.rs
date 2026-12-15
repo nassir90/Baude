@@ -41,8 +41,11 @@ impl Record {
                             if this.current.as_deref() != Some(id.as_str()) {
                                 return;
                             }
-                            let pending: Vec<Edit> =
+                            let waiting: Vec<Edit> =
                                 reply.edits.into_iter().filter(|e| e.status == EditStatus::Pending && e.notebook == id).collect();
+                            // (one decided here that the host still lists: its answer's on its way, not shown again)
+                            this.decided.retain(|d| waiting.iter().any(|e| e.id == *d));
+                            let pending: Vec<Edit> = waiting.into_iter().filter(|e| !this.decided.contains(&e.id)).collect();
                             if pending != this.edits {
                                 this.edits = pending;
                                 this.mark_edits();
@@ -66,7 +69,7 @@ impl Record {
                     .edits
                     .iter()
                     .filter(|e| Some(&e.notebook) == open.as_ref() && e.page == n.page && !e.old.is_empty() && e.gone != Some(true))
-                    .map(|e| e.old.clone())
+                    .map(|e| e.old.trim().to_owned())
                     .collect();
             }
         }
@@ -75,9 +78,10 @@ impl Record {
     /// The cards of the edits waiting on page: by whom, what it'd put in, Accept and Reject.
     pub(super) fn edit_cards(&self, page: &str, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let theme = cx.theme().clone();
+        let open = self.current.clone();
         self.edits
             .iter()
-            .filter(|e| e.page == page)
+            .filter(|e| e.page == page && Some(&e.notebook) == open.as_ref())
             .map(|e| {
                 let by = e.by.clone().unwrap_or_else(|| record_meta::BY.to_owned());
                 let what = if e.old.is_empty() { format!("{by} would add at the end:") } else { format!("{by} would change:") };
@@ -134,6 +138,9 @@ impl Record {
     /// An edit accepted (what it puts in made in the page where its passage is now, saved, sent first) or rejected
     /// (the page left as it is); either way it goes from the page and its host is told.
     fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.current.as_deref() != Some(edit.notebook.as_str()) {
+            return;
+        }
         if accept {
             let Some(nb) = self.notebook_mut() else { return };
             let text = nb.pages.get(&edit.page).cloned().unwrap_or_default();
@@ -153,13 +160,19 @@ impl Record {
             self.save_now();
         }
         self.edits.retain(|e| e.id != edit.id);
+        self.decided.insert(edit.id.clone());
         self.mark_edits();
         let client = self.host_link().map(|(c, _)| c);
         let q = EditDecide { notebook: edit.notebook.clone(), id: edit.id.clone(), accept, ..Default::default() };
         let task = bots_runtime().spawn(async move { call::<_, EditReply>(client, &q).await });
+        let id = edit.id.clone();
         cx.spawn_in(window, async move |weak, cx| {
             if let Ok(Err(why)) = task.await {
-                let _ = weak.update_in(cx, |this, window, cx| this.toast(why, window, cx));
+                // (not taken: shown again with the next read, to decide again)
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.decided.remove(&id);
+                    this.toast(why, window, cx)
+                });
             }
         })
         .detach();

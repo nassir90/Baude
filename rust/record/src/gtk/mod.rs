@@ -249,6 +249,16 @@ impl Pages for Host {
             gtk::UriLauncher::new(uri).launch(Some(&w.window), None::<&gio::Cancellable>, |_| {});
         }
     }
+
+    fn open_citation(&self, url: &str) {
+        let Some(w) = self.0.upgrade() else { return };
+        use client_core::record::transcripts::{parse_citation, session_path};
+        let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
+            return w.toast("That chat isn't on this computer", 4);
+        };
+        let reader = w.open_chat(&path.to_string_lossy(), true);
+        reader.show_message(&cite.message);
+    }
 }
 
 /// A list's heading drawn by Baude's left bar's own code (frontend_gtk::sidebar::group_header): its name small, bold

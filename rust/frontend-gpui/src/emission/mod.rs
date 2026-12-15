@@ -674,7 +674,16 @@ impl Model {
                     *path = download_path(&name);
                     true
                 })
-                .with_download_completed_handler(move |_url, path, ok| {
+                .with_download_completed_handler(move |url, path, ok| {
+                    // (failed with nowhere to show for it: said, by the name its address gives)
+                    if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
+                        let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
+                        let why = "the download failed".to_string();
+                        *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                        m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
+                        m.refresh();
+                        return;
+                    }
                     if let (Some(m), Some(path)) = (me2.upgrade(), path) {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
@@ -756,6 +765,8 @@ impl Model {
             tabs.insert(to, tab);
         }
         drop(tabs);
+        // (kept in its new order, as the next start restores them)
+        self.keep(false);
         self.refresh();
     }
 
@@ -1280,6 +1291,8 @@ impl Render for EmissionView {
         // (a download's word, from its handler: said in the banner)
         if let Some((text, path)) = self.model.said.borrow_mut().take() {
             self.told = Some((text, path));
+            // (said again, the same words or not: its own 8 s from now)
+            self.told_seen = None;
         }
         self.banner_timer(cx);
         let theme = cx.theme().clone();
@@ -1809,7 +1822,7 @@ impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
     /// The banner taken away 8 s after it's told something new (pre-Sayonara's banner, revealed for a while).
     fn banner_timer(&mut self, cx: &mut Context<Self>) {
-        let now = self.told.as_ref().map(|(t, _)| t.clone());
+        let now = self.told.as_ref().map(|(t, p)| format!("{t}\u{0}{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
         if now == self.told_seen {
             return;
         }

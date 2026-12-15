@@ -824,7 +824,8 @@ fun ModelTag(value: String, name: String) {
 }
 
 /** Where a row's line starts in (pickers.row_line's, in its row's padding); a Bot's picture (its bot_row's). */
-private val ROW_START = Tokens.Rows.padH + Tokens.Rows.start
+// (a chat's name where its group's name and a Bot's picture start: one line down Home, as the icons above are)
+private val ROW_START = Tokens.Rows.padH + Tokens.Rows.botStart
 private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
 
 /** A Bot's row (Baude's bot_row): its picture, its name (nothing else of its chat's), its status dot; a long-press: its
@@ -899,8 +900,9 @@ fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: 
 @Composable
 fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
     val c = LocalBaude.current
-    Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.10f)).heightIn(min = 34.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    // (its glass and words as a sidebar action's icon and name are: 10 in, 10 between, so on Home they're in line)
+    Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.10f)).heightIn(min = 34.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Adwaita.SystemSearch, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(hint, style = Type.body, color = c.dim, maxLines = 1)

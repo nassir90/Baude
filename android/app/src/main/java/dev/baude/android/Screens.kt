@@ -149,6 +149,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
     var follow by remember(chat) { mutableStateOf(left == null) }
     var placed by remember(chat) { mutableStateOf(left == null) } // (put back where it was left, or never left)
+    val bench = butterBenchProbe(list) // (ButterBench, if asked: on the list, writing each layout of it)
     var restored by remember(chat) { mutableStateOf(left == null) } // (the kept place put back, or no longer wanted)
     var settled by remember(chat) { mutableStateOf(false) } // (read to its end a moment ago: new things glide in)
     var touched by remember(chat) { mutableStateOf(false) } // (moved by the reader: a drag, or its fling)
@@ -342,7 +343,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        LazyColumn(Modifier.fillMaxSize().alpha(if (placed) 1f else 0f).nestedScroll(reader)
+        LazyColumn(Modifier.fillMaxSize().then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader)
             .selectionAutoScroll(list) { follow = it }.onSizeChanged {
             CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
         }, state = list,

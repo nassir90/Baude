@@ -24,7 +24,9 @@ import sharp from "sharp";
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MATRIX = path.join(HERE, "..", "screenshots");
-export const APK = path.join(HERE, "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk");
+// (the release build: not debuggable (Compose runs compiled, its profiles installed), signed as the debug builds were,
+// so phones with one update to it)
+export const APK = path.join(HERE, "..", "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
 export const OUT = path.join(HERE, "public", "apps", "baude");
 export const FEED = "https://mpts.ie/apps/baude/baude-android.json"; // what the app looks at, as it's live: publishApk's
 // the theme packages published: kept off the repo, in this folder (BAUDE_SITE_THEMES names another), each a .baudetheme

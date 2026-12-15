@@ -74,11 +74,17 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // (signed as the debug builds the site's shipped are: phones that have one update to it, as Android takes
+            // an update only from the key it's installed with)
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint {
+        checkReleaseBuilds = false // (lint's vital pass crashes in its own detector on this code: IncompatibleClassChangeError)
     }
     buildFeatures {
         compose = true

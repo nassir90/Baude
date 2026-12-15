@@ -237,7 +237,7 @@ fun inkTop(l: TextLayoutResult): Float {
     if (glyphs.isNotEmpty()) {
         val paint = android.graphics.Paint().apply {
             textSize = with(l.layoutInput.density) { l.layoutInput.style.fontSize.toPx() }
-            typeface = android.graphics.Typeface.DEFAULT
+            typeface = UiFont.typeface(Mesh.app) // (as the row's text is drawn)
         }
         val bounds = android.graphics.Rect()
         paint.getTextBounds(glyphs, 0, glyphs.length, bounds)

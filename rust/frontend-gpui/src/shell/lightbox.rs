@@ -60,6 +60,8 @@ thread_local! {
     static LAST: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::default();
     /// The picture a flight is flying out of or into: hidden in its card meanwhile (the one image that moves).
     static FLYING: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The picture just clicked and where (window coordinates): its flight starts there (BaudeInternal#687).
+    static CLICKED: RefCell<Option<(String, Point<Pixels>)>> = const { RefCell::new(None) };
 }
 
 /// A new frame of the chat: last frame's pictures kept as where they are, this frame's taken afresh.
@@ -86,6 +88,9 @@ pub struct Lightbox {
     pan: Point<f32>,
     opened: Instant,
     closing: Option<Instant>,
+    /// Where its picture was as it was opened, checked against the click (BaudeInternal#687: a key drawn twice, or a
+    /// row measured out of sight, flew it in from elsewhere): the flight out of it starts here.
+    from: Option<Bounds<Pixels>>,
     /// A press on the stage: where, the pan then, and whether it's moved since (a drag, not a click).
     press: Option<(Point<Pixels>, Point<f32>, bool)>,
     focus: FocusHandle,
@@ -275,6 +280,7 @@ pub fn interactive_among(
         )
         .on_click(move |ev, window, cx| {
             if ev.click_count() <= 1 {
+                CLICKED.with_borrow_mut(|c| *c = Some((k.clone(), ev.position())));
                 let _ = s.update(cx, |this, cx| this.open_picture_among(&m, a.clone(), Some(k.clone()), window, cx));
             }
         })
@@ -337,7 +343,17 @@ impl Shell {
         let before = window.focused(cx);
         window.focus(&focus, cx);
         let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
+        // (where it flies out of: its picture as drawn, if the click was in it; else a small square at the click; else
+        // (opened from a menu, a key) its picture as drawn)
+        let clicked = CLICKED.with_borrow_mut(Option::take).filter(|(k, _)| Some(k) == key.as_ref()).map(|(_, at)| at);
+        let drawn = key.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()).or_else(|| PLACES.with_borrow(|p| p.get(k).copied())));
+        let from = match (drawn, clicked) {
+            (Some(b), Some(at)) if b.contains(&at) => Some(b),
+            (_, Some(at)) => Some(Bounds { origin: Point { x: at.x - px(24.), y: at.y - px(24.) }, size: gpui::size(px(48.), px(48.)) }),
+            (drawn, None) => drawn,
+        };
         let mut lightbox = Lightbox {
+            from,
             sizes: items.iter().map(|s| dims(&s.data)).collect(),
             before,
             generation,
@@ -449,7 +465,17 @@ impl Shell {
             size: gpui::size(px(w), px(h)),
         };
         // (where it flies from: its picture in the chat, if it was drawn; else out of the middle, a little smaller)
-        let from = source.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()));
+        // (opening: where it was clicked (from, checked); closing: where its picture is now, if that's still near there)
+        let now = source.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()));
+        let from = if l.closing.is_none() {
+            l.from.or(now)
+        } else {
+            match (now, l.from) {
+                (Some(now), Some(was)) if now.intersects(&was) || was.size.width <= px(48.) => Some(now),
+                (Some(_), Some(was)) => Some(was),
+                (now, was) => now.or(was),
+            }
+        };
         let (rect, opacity) = match from {
             Some(from) if flying => (lerp(from, to, e), 1.),
             _ if flying => {

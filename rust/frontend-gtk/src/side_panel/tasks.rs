@@ -36,9 +36,10 @@ struct Inner {
     shell: RefCell<Option<std::rc::Weak<Shell>>>,
     stack: gtk::Stack,
     list: gtk::ListBox,
-    /// Finished runs (inline and the tasks' own), newest first, under their heading (BaudeInternal#654).
-    finished: gtk::ListBox,
-    finished_head: gtk::Label,
+    /// Finished runs (inline and the tasks' own), newest first, folded under Finished as Subagents' and Processes'
+    /// are (BaudeInternal#654); `list` is its live list.
+    folding: super::lists::Folding,
+    finished_open: Cell<bool>,
     task_title: gtk::Label,
     task_head: gtk::Box,
     task_back: gtk::Button,
@@ -181,39 +182,15 @@ impl View {
             .build();
         root.append(&stack);
         // (edge to edge on its left, a gap on its right, as the side panel's other lists are: BaudeInternal#355)
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .margin_start(0)
-            .margin_end(px("gap.inside"))
-            .margin_top(10)
-            .valign(gtk::Align::Start)
-            .css_classes(["boxed-list"])
-            .build();
-        list.set_placeholder(Some(&widgets::empty(&say("tasks.no_tasks", &[]))));
-        let finished_head = gtk::Label::builder()
-            .label(say("tasks.finished_runs", &[]))
-            .xalign(0.)
-            .margin_top(18)
-            .css_classes(["heading"])
-            .visible(false)
-            .build();
-        let finished = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .margin_end(px("gap.inside"))
-            .margin_top(6)
-            .margin_bottom(10)
-            .valign(gtk::Align::Start)
-            .css_classes(["boxed-list"])
-            .visible(false)
-            .build();
-        let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        lists.append(&list);
-        lists.append(&finished_head);
-        lists.append(&finished);
+        let folding = super::lists::Folding::new(&say("tasks.no_tasks", &[]));
+        folding.root.set_margin_top(10);
+        folding.root.set_margin_end(px("gap.inside"));
+        folding.root.set_valign(gtk::Align::Start);
+        let list = folding.live.clone();
         stack.add_named(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)
-                .child(&lists)
+                .child(&folding.root)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build(),
             Some("list"),
@@ -236,8 +213,8 @@ impl View {
             shell: RefCell::default(),
             stack,
             list,
-            finished,
-            finished_head,
+            folding,
+            finished_open: Cell::new(false),
             task_title,
             task_head,
             task_back,
@@ -252,6 +229,16 @@ impl View {
             busy: Cell::new(false),
             scene: RefCell::default(),
         });
+        {
+            let weak = Rc::downgrade(&inner);
+            inner.folding.header.arrow.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                inner.finished_open.set(!inner.finished_open.get());
+                let v = inner.view.borrow();
+                let live = v.tasks.len() + v.inline_going().count();
+                inner.folding.show(live, v.finished().len(), inner.finished_open.get());
+            });
+        }
         for back in [&inner.task_back, &inner.run_back] {
             let weak = Rc::downgrade(&inner);
             back.connect_clicked(move |_| {
@@ -557,16 +544,13 @@ impl Inner {
         for r in v.inline_going() {
             self.list.append(&self.run_row(&core::run_title(r, None), r, &v, false));
         }
-        widgets::clear(&self.finished);
+        widgets::clear(&self.folding.done);
         let done = v.finished();
-        self.finished.set_visible(!done.is_empty());
-        self.finished_head.set_visible(!done.is_empty());
-        // ("No tasks" only when there's nothing at all: finished runs alone show without it)
-        self.list
-            .set_visible(done.is_empty() || !v.tasks.is_empty() || v.inline_going().next().is_some());
         for (title, r) in &done {
-            self.finished.append(&self.run_row(title, r, &v, true));
+            self.folding.done.append(&self.run_row(title, r, &v, true));
         }
+        let live = v.tasks.len() + v.inline_going().count();
+        self.folding.show(live, done.len(), self.finished_open.get());
     }
 
     /// A run's row: its state's icon, what it does, when it started (or, finished, when it ended); a click opens

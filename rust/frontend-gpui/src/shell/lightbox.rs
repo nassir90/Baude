@@ -330,7 +330,6 @@ impl Shell {
         self.open_picture_among(me, None, key, window, cx);
     }
 
-    /// open_picture among `among` if it's given (what's attached), else among the conversation's pictures.
     /// A picture a reply names on the web viewed large: fetched off the main thread (client_core::links'
     /// fetch_web_image, as both heads fetch them), then shown, its address kept for Open in Browser; one that won't
     /// come said.
@@ -341,6 +340,12 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let got = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = handle.update(cx, |_, window, cx| {
+                // (what came isn't a picture (a page, nothing): said, not shown blank)
+                let got = got.and_then(|data| {
+                    (!data.is_empty() && (is_svg(&data) || image::guess_format(&data).is_ok()))
+                        .then_some(data)
+                        .ok_or_else(|| say("images.not_a_picture", &[("url", url.as_str().into())]))
+                });
                 let _ = weak.update(cx, |this, cx| match got {
                     Ok(data) => {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
@@ -357,6 +362,7 @@ impl Shell {
         .detach();
     }
 
+    /// open_picture among `among` if it's given (what's attached), else among the conversation's pictures.
     pub(super) fn open_picture_among(
         &mut self,
         me: &Shown,

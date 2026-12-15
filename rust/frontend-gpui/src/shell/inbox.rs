@@ -868,8 +868,6 @@ fn picture_path(url: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
-/// clicked opens large among that item's, ← → through them (inboxview's lightbox).
 /// The app's picture opener, set once (as a window's first drawn, and as an Inbox item's pictures are): an Inbox
 /// item's picture large among that item's; a picture a reply names on the web fetched and shown large.
 pub(super) fn install_picture_opener() {
@@ -909,6 +907,8 @@ pub(super) fn install_picture_opener() {
     );
 }
 
+/// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
+/// clicked opens large among that item's, ← → through them (inboxview's lightbox).
 fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pictures: Vec<String>) {
     install_picture_opener();
     ASK_PICTURES.with_borrow_mut(|all| {

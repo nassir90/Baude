@@ -84,12 +84,12 @@ pub(super) fn find(text: &str) -> Found {
     found
 }
 
-/// A link of find's opened: a file's at its line in the person's editor (else its own app); an address in the browser.
 /// The window's own shell.
 pub(super) fn shell_of(window: gpui::WindowId) -> Option<gpui::WeakEntity<super::Shell>> {
     SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == window).map(|(_, s)| s.clone()))
 }
 
+/// A link of find's opened: a file's at its line in the person's editor (else its own app); an address in the browser.
 pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut App) {
     if !open_file(shell, url, cx) {
         cx.open_url(url);

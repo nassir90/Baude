@@ -87,6 +87,6 @@
     "disk_total": "Baude takes",
     "disk_total_tip": "All of Baude's folders on this host, and the agents' transcripts of its chats, measured at most once an hour",
     "disk_transcripts": "Agents' transcripts",
-    "disk_files": "{$n} files"
+    "disk_files": ".input {$n :number} .match $n one {{{$n} file}} * {{{$n} files}}"
   }
 }

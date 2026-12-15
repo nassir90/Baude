@@ -1926,9 +1926,13 @@ impl Shell {
             }
         }
         // (let go of once answered: another chat opened and this one again keeps what was picked)
+        // (kept only while asked and not answered: an id asked again later (Codex's start over) is a new form, not the
+        // old one's picks)
         let here = self.view.selected_chat.clone();
         let answered = &self.answered_asks;
-        self.questions.retain(|id, _| !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone()))));
+        self.questions.retain(|id, _| {
+            wanted.iter().any(|(w, _)| w == id) && !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone())))
+        });
         for (id, n) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
@@ -1964,7 +1968,8 @@ impl Shell {
                         .get(&chat.host)
                         .and_then(|r| r.chats.iter().find(|s| s.id == chat.id))
                         .and_then(|s| s.asks.as_ref())
-                        .is_some_and(|asks| asks.iter().any(|a| &a.request_id == id))
+                        // (a listing without its asks (read from the cache as a host comes back): not known to be gone)
+                        .is_none_or(|asks| asks.iter().any(|a| &a.request_id == id))
                 })
                 .cloned()
                 .collect()

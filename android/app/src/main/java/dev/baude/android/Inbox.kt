@@ -580,10 +580,15 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val running = atWork.filter { wantedChat(it) }
     // (several dismissed at once, BaudeInternal#665: the asks waiting on you that are shown, those picked of them)
     val waiting = shownAsks.filter { Inbox.open(it.second) && it.second.status != "stopped" }
-    var picked by remember { mutableStateOf(setOf<String>()) }
-    picked = picked.filter { k -> waiting.any { Inbox.key(it.first, it.second.id) == k } }.toSet() // (gone: not picked)
+    val waitingKeys = waiting.map { Inbox.key(it.first, it.second.id) }.toSet()
+    var sent by remember { mutableStateOf(setOf<String>()) } // (dismissed here, until the host says they're gone)
+    var pickedAll by remember { mutableStateOf(setOf<String>()) }
+    val picked = pickedAll.filter { it in waitingKeys && it !in sent }.toSet() // (one gone, or dismissed: not picked)
     var confirm by remember { mutableStateOf<Pair<List<Pair<String, Msg.InboxAsk>>, Boolean>?>(null) } // (which, quiet)
-    fun dismissMany(list: List<Pair<String, Msg.InboxAsk>>, quiet: Boolean) {
+    fun dismissMany(asked: List<Pair<String, Msg.InboxAsk>>, quiet: Boolean) {
+        // (only those still waiting, and not already sent: one answered or moved on while it was asked isn't)
+        val list = asked.filter { Inbox.key(it.first, it.second.id).let { k -> k in waitingKeys && k !in sent } }
+        sent = sent.filter { it in waitingKeys } .toSet() + list.map { Inbox.key(it.first, it.second.id) }
         var left = list.size
         var failed = 0
         var why = ""
@@ -592,7 +597,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             refused(r)?.let { failed++; why = it }
             if (--left == 0 && failed > 0) toast(Wording.Inbox.dismissManyFailed(n = failed, why = why))
         }
-        picked = emptySet()
+        pickedAll = emptySet()
     }
     val skin = sceneSkin
     AskPictures {
@@ -602,7 +607,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .sceneTouches()) {
         confirm?.let { (list, quiet) -> // (asked first, as the desktop's: how many, and whether they're told)
             androidx.compose.material3.AlertDialog(onDismissRequest = { confirm = null },
-                title = { Text(Wording.Inbox.dismissAllHeading(n = list.size)) },
+                title = { Text(Wording.Inbox.dismissAllHeading(n = list.count { Inbox.key(it.first, it.second.id).let { k -> k in waitingKeys && k !in sent } })) },
                 text = { Text(if (quiet) Wording.Inbox.dismissAllQuietlyBody else Wording.Inbox.dismissAllBody) },
                 confirmButton = { androidx.compose.material3.TextButton({ confirm = null; dismissMany(list, quiet) }) {
                     Text(if (quiet) Wording.Inbox.dismissQuietly else Wording.CodeApart.dismiss, color = c.destructive) } },
@@ -641,7 +646,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         MenuChoice(Wording.Inbox.dismissQuietly, false) { quietly = false; confirm = these to true }
                     }
                 }
-                Button(Wording.Common.cancel) { picked = emptySet() }
+                Button(Wording.Common.cancel) { pickedAll = emptySet() }
             }
             }
             }
@@ -661,10 +666,10 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
                         val k = Inbox.key(h, a.id)
-                        val canPick = waiting.any { Inbox.key(it.first, it.second.id) == k }
+                        val canPick = k in waitingKeys && k !in sent
                         OnCard(skin, a) {
                             AskCard(h, a, picked = k in picked, picking = picked.isNotEmpty(),
-                                pick = if (canPick) ({ picked = if (k in picked) picked - k else picked + k }) else null) { ask(h, a.id.orEmpty()) }
+                                pick = if (canPick) ({ pickedAll = if (k in picked) picked - k else picked + k }) else null) { ask(h, a.id.orEmpty()) }
                         }
                     }
                     if (unsent.isNotEmpty()) {
@@ -969,7 +974,7 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, picked: Boolean = false, pic
         .combinedClickable(onClick = { if (picking && pick != null) pick() else open() }, onLongClick = pick)) { Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f).clickable(onClick = open))
+                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f)) // (its taps the card's: open, or pick)
             if (!stopped) { // (a stopped one's "Not answered" is on its from line: the phone's too narrow for it beside the title)
                 Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
                 StatusDot("", true)

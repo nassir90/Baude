@@ -2016,6 +2016,8 @@ mod tests {
         assert_eq!(tool_label("mcp__claude_ai_Google_Calendar__list_events"), "Google Calendar / List events");
         assert_eq!(tool_label("mcp__cua_repl__js"), "Cua Repl / Js");
         assert_eq!(tool_label("Bash"), "Bash");
+        assert_eq!(tool_label("mcp__claude_ai_PostHog__query"), "PostHog / Query");
+        assert_eq!(tool_label("mcp__foo__"), "mcp__foo__");
     }
 }
 

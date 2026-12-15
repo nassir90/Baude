@@ -142,6 +142,10 @@ pub fn capitalized(word: &str) -> String {
 /// (the server's title, the tool's title) for an MCP server's tool; None for any other.
 pub fn describe(name: &str) -> Option<(Option<String>, String)> {
     let (server, mut tool) = split(name)?;
+    // (mcp__foo__: no tool named: as it is)
+    if tool.is_empty() {
+        return None;
+    }
     let title =
         if let Some((_, _, title)) = TITLES.iter().find(|(s, t, _)| *s == server && *t == tool) {
             (*title).to_owned()
@@ -166,6 +170,9 @@ pub fn describe(name: &str) -> Option<(Option<String>, String)> {
             None
         } else if let Some((_, brand)) = BRANDS.iter().find(|(k, _)| *k == bare.to_lowercase()) {
             Some((*brand).to_owned())
+        } else if bare.chars().any(|c| c.is_uppercase()) {
+            // (a name written in its own case (a claude.ai connector's "PostHog"): kept as written, its _ spaces)
+            Some(bare.replace('_', " "))
         } else {
             Some(
                 humanize(&bare)

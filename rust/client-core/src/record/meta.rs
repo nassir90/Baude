@@ -409,6 +409,155 @@ pub fn edits_said(edits: &[wire::Edit]) -> String {
         .join("\n")
 }
 
+// ---- a call of Meta's, run on the picked host's notebooks
+
+/// A Record tool's arguments, as Meta gave them (anything missing: its default).
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Args {
+    page: String,
+    text: String,
+    notebook: String,
+    name: String,
+    pages: Vec<String>,
+    under: String,
+    from_notebook: String,
+    to_notebook: String,
+    old_text: Option<String>,
+    new_text: String,
+    id: String,
+}
+
+/// A request for the open notebook's host (its edit ops), for the head to send: what it answers goes to edit_said
+/// (Propose, Revise, Withdraw: an EditReply) or edits_said (List: an EditsReply).
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    Propose(wire::EditPropose),
+    Revise(wire::EditRevise),
+    Withdraw(wire::EditWithdraw),
+    List(wire::Edits),
+}
+
+/// What a call of Meta's did, for the head to show and say: the pages changed (undone with the turn's others: its
+/// label, what Meta's told), a notebook to add to the host's (made: not opened), pages lit in the pages' list, a
+/// request to send the notebook's host, or just what to say (nothing changed).
+#[derive(Debug, PartialEq)]
+pub enum Ran {
+    Pages(PagesChange, String),
+    Made(Notebook, String),
+    Highlight(Vec<String>, String),
+    Ask(Ask),
+    Said(String),
+}
+
+/// The notebook a call names (any case), or the one open (None: no notebook open, or it isn't among them).
+fn named_book(books: &[&mut Notebook], name: &str, open: Option<&str>, which: &str) -> Result<usize, String> {
+    let name = super::base_name(name);
+    if name.is_empty() {
+        return books
+            .iter()
+            .position(|b| Some(b.id.as_str()) == open)
+            .ok_or_else(|| format!("No notebook is open: say which ({which})."));
+    }
+    books
+        .iter()
+        .position(|b| b.full_name().to_lowercase() == name.to_lowercase())
+        .ok_or_else(|| format!("There's no notebook {name:?}: app_index notebooks lists them."))
+}
+
+/// A call of Meta's run on the picked host's notebooks (books: every one listed; open: the one open's id), action
+/// its number for Undo as Meta's told it ("a3"). The edit tools ask the open notebook's host; the others change
+/// the notebooks here at once (the head saves them and sends them on, as it does what's typed).
+pub fn run(tool: &str, args: serde_json::Value, books: &mut [&mut Notebook], open: Option<&str>, action: &str) -> Result<Ran, String> {
+    let a: Args = serde_json::from_value(args).map_err(|e| format!("Its arguments: {e}"))?;
+    let open_book = || -> Result<usize, String> {
+        books.iter().position(|b| Some(b.id.as_str()) == open).ok_or_else(|| "No notebook is open.".to_owned())
+    };
+    Ok(match tool {
+        "add_page" => {
+            let at = named_book(books, &a.notebook, open, "notebook")?;
+            let nb = &mut *books[at];
+            let change = add_page(nb, &a.page, &a.text)?;
+            let elsewhere = Some(nb.id.as_str()) != open;
+            let name = page_name(&a.page);
+            let said = format!("Added {name} to {} (action {action}).", nb.full_name());
+            let change = if elsewhere { PagesChange { label: format!("{} to {}", change.label, nb.full_name()), ..change } } else { change };
+            Ran::Pages(change, said)
+        }
+        "delete_page" => {
+            let at = named_book(books, &a.notebook, open, "notebook")?;
+            let nb = &mut *books[at];
+            let page = named_page(nb, &a.page)?;
+            let change = delete_page(nb, &page)?;
+            Ran::Pages(change, format!("Deleted {page} (action {action}); undo puts it back."))
+        }
+        "edit_page" => {
+            let at = named_book(books, &a.notebook, open, "notebook")?;
+            let nb = &mut *books[at];
+            let page = named_page(nb, &a.page)?;
+            let change = edit_page(nb, &page, a.old_text.as_deref().unwrap_or_default(), &a.new_text)?;
+            Ran::Pages(change, format!("Edited {page} (change {action}, undone as one with the rest of this turn's)."))
+        }
+        "move_pages" => {
+            let from = named_book(books, &a.from_notebook, open, "from_notebook, to_notebook")?;
+            let to = named_book(books, &a.to_notebook, open, "from_notebook, to_notebook")?;
+            let where_ = if page_name(&a.under).is_empty() { "the top".to_owned() } else { page_name(&a.under) };
+            let change = if from == to {
+                move_pages(books[from], &a.pages, &a.under)?
+            } else {
+                let (lo, hi) = (from.min(to), from.max(to));
+                let (left, right) = books.split_at_mut(hi);
+                let (x, y) = (&mut *left[lo], &mut *right[0]);
+                if from < to { move_pages_between(x, y, &a.pages, &a.under)? } else { move_pages_between(y, x, &a.pages, &a.under)? }
+            };
+            if change.before.is_empty() {
+                return Ok(Ran::Said(change.label));
+            }
+            let n = change.moved.len();
+            let into = if Some(books[to].id.as_str()) != open { format!(" in {}", books[to].full_name()) } else { String::new() };
+            let said = format!("Moved {n} page{} under {where_}{into} (action {action}).", if n == 1 { "" } else { "s" });
+            Ran::Pages(change, said)
+        }
+        "add_notebook" => {
+            let name = super::base_name(&a.name);
+            if name.is_empty() {
+                return Err("A notebook's name is needed.".into());
+            }
+            if books.iter().any(|b| b.full_name().to_lowercase() == name.to_lowercase()) {
+                return Err(format!("There's a notebook called {name} already."));
+            }
+            let mut made = Notebook::new(&name);
+            made.fresh = false;
+            let said = format!(
+                "Made the notebook {name} (action {action}); add_page notebook and move_pages to_notebook put pages in it."
+            );
+            Ran::Made(made, said)
+        }
+        "highlight_pages" => {
+            let nb = &*books[open_book()?];
+            let pages: Vec<String> = a.pages.iter().map(|p| named_page(nb, p)).collect::<Result<_, _>>()?;
+            let n = pages.len();
+            Ran::Highlight(pages, format!("Highlighted {n} page{} in the pages' list.", if n == 1 { "" } else { "s" }))
+        }
+        "propose_edit" | "list_edits" | "revise_edit" | "withdraw_edit" => {
+            let nb = &*books[open_book()?];
+            let page = |raw: &str| named_page(nb, raw);
+            Ran::Ask(match tool {
+                "propose_edit" => {
+                    Ask::Propose(propose(&nb.id, &page(&a.page)?, a.old_text.as_deref().unwrap_or_default(), &a.new_text, None))
+                }
+                "list_edits" => {
+                    let on = if a.page.trim().is_empty() { None } else { Some(page(&a.page)?) };
+                    Ask::List(list(&nb.id, on.as_deref()))
+                }
+                "revise_edit" => Ask::Revise(revise(&nb.id, &a.id, &a.new_text, a.old_text.as_deref())),
+                _ => Ask::Withdraw(withdraw(&nb.id, &a.id)),
+            })
+        }
+        other => return Err(format!("There's no tool {other} in Record.")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +627,24 @@ mod tests {
         assert!(place("a b a", "a").unwrap_err().contains("2 times"));
         assert_eq!(place("abc", ""), Ok((3, String::new())));
         assert_eq!(place("x foo y", " foo "), Ok((1, " foo ".into())));
+    }
+
+    #[test]
+    fn calls_run_on_the_notebooks() {
+        let mut a = book(&[("Home", "hi"), ("Plans", "one")]);
+        let mut b = book(&[("Home", "")]);
+        b.id = "b".into();
+        b.name = "Other".into();
+        let open = Some(a.id.clone());
+        let mut books = vec![&mut a, &mut b];
+        let ran = run("add_page", serde_json::json!({"page": "Q1", "text": "x"}), &mut books, open.as_deref(), "a1").unwrap();
+        assert!(matches!(ran, Ran::Pages(_, ref said) if said.contains("(action a1)")));
+        let ran = run("move_pages", serde_json::json!({"pages": ["Q1"], "to_notebook": "other"}), &mut books, open.as_deref(), "a2").unwrap();
+        assert!(matches!(ran, Ran::Pages(..)));
+        assert!(books[1].pages.contains_key("Q1"));
+        assert!(matches!(run("propose_edit", serde_json::json!({"page": "plans", "old_text": "one", "new_text": "two"}), &mut books, open.as_deref(), "a3").unwrap(),
+            Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
+        assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
+        assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
     }
 }

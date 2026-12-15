@@ -597,7 +597,7 @@
     },
     "pause": {"$description": "Silence that ends a phrase: its words are written into the box (the voice activity detector's least silence).", "$value": {"value": 0.72, "unit": "s"}},
     "send": {
-      "$description": "Hands-free only: silence after a phrase before what's in the box is sent, by how the words end. Speaking again starts the wait over.",
+      "$description": "Dictate → and Call → (Shift+Space; a call from the mic button is Call →): silence after a phrase before it's sent, by how the words end. Speaking again starts the wait over. A Call without → (Space) never sends on a pause: Space or Enter sends its turn.",
       "finished": {"$description": "Ends a sentence (. ? or !).", "$value": {"value": 5, "unit": "s"}},
       "unsure": {"$description": "Ends with no punctuation, on a word a sentence can end with (the streaming model never punctuates).", "$value": {"value": 8, "unit": "s"}},
       "unfinished": {"$description": "Ends mid-sentence: a comma, a dash, an ellipsis, or a word that needs one after it (and, the, to…).", "$value": {"value": 12, "unit": "s"}}

@@ -173,6 +173,11 @@ struct Note {
 /// The notes' text size.
 const BODY: f32 = 15.;
 
+/// Each Bot's notebook's pages as its host has them, by the notebook's id.
+type BotsWas = std::sync::Arc<
+    std::sync::Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>,
+>;
+
 /// A runtime for asking this machine's host process (its Bots' docs, the terminals): one thread, started once.
 fn bots_runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
@@ -217,8 +222,15 @@ pub struct Record {
     want_open: Option<String>,
     /// This machine's Bots' docs, each a notebook (client_core::record::bots), as its host process last gave them.
     bots: Vec<Notebook>,
-    /// Each Bot's notebook's pages as last read from or written to its host: what a write says they were.
-    bots_was: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Each Bot's notebook's pages as its host last had them (read, or written there): what a write says they were.
+    /// Shared with the writes, which move it on only once the host's taken them.
+    bots_was: BotsWas,
+    /// The Bots as Baude's left bar has them: each under the Bot that started it.
+    bot_rows: Vec<bots::BotRow>,
+    /// The Bots' notebooks a write's on its way for.
+    bots_sending: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// Their pictures, by (session, stamp).
+    bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     bots_error: Option<String>,
     /// What the scenes ask (edit:LINE: the note in front written in at that line).
@@ -254,6 +266,9 @@ impl Record {
             want_open: None,
             bots: Vec::new(),
             bots_was: Default::default(),
+            bot_rows: Vec::new(),
+            bots_sending: Default::default(),
+            bot_faces: Default::default(),
             bots_error: None,
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
@@ -397,12 +412,14 @@ impl Record {
         self.current.as_deref().is_some_and(bots::is_bot_book)
     }
 
-    /// This machine's Bots' docs read again from its host process (the left bar's Bots tab).
+    /// This machine's Bots' docs read again from its host process (the left bar's Bots tab), with the Bots' tree
+    /// and the pictures not had yet.
     fn read_bots(&mut self, cx: &mut Context<Self>) {
+        let had: std::collections::BTreeSet<(String, String)> = self.bot_faces.keys().cloned().collect();
         let task = cx.background_executor().spawn(async move {
             let (tx, rx) = tokio::sync::oneshot::channel();
             bots_runtime().spawn(async move {
-                let _ = tx.send(bots::list().await);
+                let _ = tx.send(bots::list(had).await);
             });
             rx.await.unwrap_or_else(|_| Err("stopped".into()))
         });
@@ -410,25 +427,7 @@ impl Record {
             let listed = task.await;
             let _ = this.update(cx, |this, cx| {
                 match listed {
-                    Ok(books) => {
-                        this.bots_error = None;
-                        for b in &books {
-                            // (a page being written in here kept as it's written: the rest as the host has it)
-                            let open = this.on_bot() && this.current.as_deref() == Some(b.id.as_str());
-                            if !open {
-                                this.bots_was.insert(b.id.clone(), b.pages.clone());
-                            }
-                        }
-                        let current = this.current.clone();
-                        let kept: Vec<Notebook> = books
-                            .into_iter()
-                            .map(|b| match this.bots.iter().find(|o| o.id == b.id && Some(&o.id) == current.as_ref()) {
-                                Some(open) => Notebook { pages: open.pages.clone(), ..b },
-                                None => b,
-                            })
-                            .collect();
-                        this.bots = kept;
-                    }
+                    Ok(listing) => this.took_bots(listing),
                     Err(why) => this.bots_error = Some(why),
                 }
                 cx.notify();
@@ -437,29 +436,95 @@ impl Record {
         .detach();
     }
 
-    /// The Bot's notebook shown's pages written since they were read, sent to its host.
-    fn save_bot(&mut self) {
-        let Some(n) = self.notebook().filter(|n| bots::is_bot_book(&n.id)).cloned() else { return };
-        let was = self.bots_was.get(&n.id).cloned().unwrap_or_default();
-        let changed: std::collections::BTreeMap<String, String> = n
-            .pages
-            .iter()
-            .filter(|(k, v)| was.get(*k).map_or(!v.trim().is_empty(), |w| w != *v))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        if changed.is_empty() {
-            return;
-        }
-        let before: std::collections::BTreeMap<String, String> =
-            changed.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
-        let entry = self.bots_was.entry(n.id.clone()).or_default();
-        entry.extend(changed.clone());
-        let id = n.id.clone();
-        bots_runtime().spawn(async move {
-            if let Err(e) = bots::write(id, changed, before).await {
-                eprintln!("record: a Bot's docs couldn't be written: {e}");
+    /// The host's Bots' docs taken in. A Bot's notebook with pages written here the host hasn't taken yet keeps
+    /// them (a write that failed is sent again with the next save); one the host no longer lists is kept while it's
+    /// the one shown, so what's typed in it isn't dropped.
+    fn took_bots(&mut self, listing: bots::Listing) {
+        self.bots_error = None;
+        for (session, stamp, png) in listing.pictures {
+            if let Some(face) = frontend_gpui::faces::decode(&png) {
+                self.bot_faces.insert((session, stamp), face);
             }
-        });
+        }
+        self.bot_rows = listing.rows;
+        let mut was = self.bots_was.lock().unwrap();
+        let mut books = Vec::new();
+        for b in listing.books {
+            let local = self.bots.iter().find(|o| o.id == b.id);
+            let dirty = local.is_some_and(|o| was.get(&o.id).is_none_or(|w| *w != o.pages));
+            match local {
+                Some(local) if dirty => books.push(Notebook { pages: local.pages.clone(), ..b }),
+                _ => {
+                    was.insert(b.id.clone(), b.pages.clone());
+                    books.push(b);
+                }
+            }
+        }
+        // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
+        for r in &self.bot_rows {
+            if !books.iter().any(|b| b.id == r.book) {
+                let local = self.bots.iter().find(|o| o.id == r.book && !o.pages.is_empty());
+                books.push(Notebook {
+                    id: r.book.clone(),
+                    name: format!("{} (Bot)", r.name),
+                    pages: local.map(|l| l.pages.clone()).unwrap_or_default(),
+                    fresh: false,
+                    host: None,
+                    page: None,
+                    open: Vec::new(),
+                    created: None,
+                    messages: Vec::new(),
+                    rest: Default::default(),
+                });
+            }
+        }
+        if let Some(shown) = self.current.as_deref().filter(|id| bots::is_bot_book(id))
+            && !books.iter().any(|b| b.id == shown)
+            && let Some(kept) = self.bots.iter().find(|b| b.id == shown)
+        {
+            books.push(kept.clone());
+        }
+        drop(was);
+        self.bots = books;
+        self.reread_notes();
+    }
+
+    /// Each Bot's notebook's pages written since its host last had them, sent to it: those changed, added, and those
+    /// deleted or renamed away (null). The host's copy moves on only once it's taken them, so a write that fails is
+    /// sent again with the next save.
+    fn save_bot(&mut self) {
+        let was_all = self.bots_was.clone();
+        for n in &self.bots {
+            // (one write a Bot at a time: the next save sends what's changed since it was taken)
+            if !self.bots_sending.lock().unwrap().insert(n.id.clone()) {
+                continue;
+            }
+            let was = was_all.lock().unwrap().get(&n.id).cloned().unwrap_or_default();
+            let mut changed: std::collections::BTreeMap<String, Option<String>> = n
+                .pages
+                .iter()
+                .filter(|(k, v)| was.get(*k).map_or(!v.trim().is_empty(), |w| w != *v))
+                .map(|(k, v)| (k.clone(), Some(v.clone())))
+                .collect();
+            changed.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
+            if changed.is_empty() {
+                self.bots_sending.lock().unwrap().remove(&n.id);
+                continue;
+            }
+            let before: std::collections::BTreeMap<String, String> =
+                changed.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
+            let (id, now, was_all, sending) = (n.id.clone(), n.pages.clone(), was_all.clone(), self.bots_sending.clone());
+            bots_runtime().spawn(async move {
+                let wrote = bots::write(id.clone(), changed, before).await;
+                sending.lock().unwrap().remove(&id);
+                match wrote {
+                    Ok(()) => {
+                        was_all.lock().unwrap().insert(id, now);
+                    }
+                    Err(e) => eprintln!("record: a Bot's docs couldn't be written (sent again with the next save): {e}"),
+                }
+            });
+        }
     }
 
     fn toast(&self, said: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
@@ -577,7 +642,10 @@ impl Record {
             self.store.delete(was);
         }
         self.current = id.map(String::from);
-        self.store.open = id.map(String::from);
+        // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
+        if !id.is_some_and(bots::is_bot_book) {
+            self.store.open = id.map(String::from);
+        }
         if changed {
             self.tabs.retain(|t| matches!(t, Tab::Chat(_)));
             self.selected = 0;
@@ -843,7 +911,8 @@ impl Record {
             .iter()
             .position(|t| matches!(t, Tab::Note(x) if x.page == name))
         {
-            if select {
+            if select && at != self.selected {
+                self.take_typed(cx);
                 self.selected = at;
             }
             cx.notify();
@@ -1017,7 +1086,8 @@ impl Record {
             .iter()
             .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
         {
-            if select {
+            if select && at != self.selected {
+                self.take_typed(cx);
                 self.selected = at;
             }
             cx.notify();
@@ -1714,7 +1784,7 @@ impl Record {
                 )
             });
         let current = self.current.clone();
-        let row = |i: usize, id: String, label: String, picture: Option<char>, picked: bool| {
+        let row = |i: usize, id: String, label: String, picked: bool| {
             let m = me.clone();
             div()
                 .id(("book", i))
@@ -1727,39 +1797,80 @@ impl Record {
                 .gap(px(8.))
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                // (a Bot's row: its letter in a round, as Baude's left bar has a Bot without a picture)
-                .children(picture.map(|c| {
-                    div()
-                        .size(px(20.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme.primary.opacity(0.85))
-                        .text_color(gpui::white())
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(c.to_string())
-                }))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
         };
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         if on_bots {
-            for (i, b) in self.bots.iter().filter(|b| b.id != bots::SHARED_BOOK).enumerate() {
-                let name = bots::bot_name(b);
-                let letter = name.chars().next().map(|c| c.to_ascii_uppercase());
-                let picked = current.as_deref() == Some(b.id.as_str());
-                list.push(row(1000 + i, b.id.clone(), name, letter, picked).into_any_element());
+            // (each Bot as Baude's left bar draws it (frontend_gpui::sidebar_tree's measures): its picture shaded into
+            // the page, a sub-Bot's smaller under the Bot that started it, the tree's lines joining them)
+            use frontend_gpui::sidebar_tree as tree;
+            let listed: Vec<&bots::BotRow> =
+                self.bot_rows.iter().filter(|r| self.bots.iter().any(|b| b.id == r.book)).collect();
+            let depths: Vec<usize> = listed.iter().map(|r| r.depth).collect();
+            let anchor = |i: usize| {
+                tree::MARGIN
+                    + tree::PAD_H
+                    + if depths[i] == 0 { tree::BOT_START } else { tree::START + depths[i] as f32 * tree::INDENT }
+            };
+            let half = |i: usize| if depths[i] == 0 { tree::AVATAR / 2. } else { tree::SUB_AVATAR / 2. };
+            for (i, r) in listed.iter().enumerate() {
+                let top = r.depth == 0;
+                let height = if top { tree::BOT_ROW } else { tree::ROW };
+                let face = r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
+                let picked = current.as_deref() == Some(r.book.as_str());
+                let geometry = tree::Geometry::of_depths(&depths, i, anchor, half);
+                let (id, m) = (r.book.clone(), me.clone());
+                let line = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pr(px(tree::END))
+                    .gap(px(if top { tree::AVATAR_GAP } else { tree::GAP }))
+                    .when(top, |el| el.pl(px(tree::BOT_START)))
+                    .when(!top, |el| el.pl(px(tree::START + r.depth as f32 * tree::INDENT)))
+                    .child(frontend_gpui::faces::bot_face(&r.name, face, if top { tree::AVATAR } else { tree::SUB_AVATAR }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(top, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .when(!top, |el| el.opacity(0.85))
+                            .child(r.name.clone()),
+                    );
+                list.push(
+                    div()
+                        .relative()
+                        .pt(px(tree::SPACE))
+                        .px(px(tree::MARGIN))
+                        .child(
+                            div()
+                                .id(("bot", i))
+                                .h(px(height))
+                                .px(px(tree::PAD_H))
+                                .flex()
+                                .items_center()
+                                .rounded(px(if top { 10. } else { 6. }))
+                                .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
+                                .hover(|el| el.bg(theme.foreground.opacity(0.05)))
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
+                                .child(line),
+                        )
+                        .children(geometry.segments(height, theme.foreground.opacity(0.35)))
+                        .into_any_element(),
+                );
             }
         } else {
             for (i, n) in self.store.notebooks.iter().enumerate() {
                 let picked = current.as_deref() == Some(n.id.as_str());
                 let (me2, menu_id) = (me.clone(), n.id.clone());
                 list.push(
-                    row(i, n.id.clone(), n.full_name(), None, picked)
+                    row(i, n.id.clone(), n.full_name(), picked)
                         .context_menu(move |menu, _, _| {
                             let (a, b) = (me2.clone(), me2.clone());
                             let (i1, i2) = (menu_id.clone(), menu_id.clone());
@@ -1781,7 +1892,7 @@ impl Record {
             }
             if let Some(shared) = self.bots.iter().find(|b| b.id == bots::SHARED_BOOK) {
                 let picked = current.as_deref() == Some(shared.id.as_str());
-                list.push(row(999, shared.id.clone(), bots::bot_name(shared), None, picked).into_any_element());
+                list.push(row(999, shared.id.clone(), bots::bot_name(shared), picked).into_any_element());
             }
         }
         let books = list;
@@ -1869,6 +1980,8 @@ impl Record {
                     })
                     .on_click(move |_, _, cx| {
                         pick.update(cx, |this, cx| {
+                            // (the line being written in, in the tab left, taken in and let go of)
+                            this.take_typed(cx);
                             this.selected = i;
                             this.keep_open(cx);
                         })

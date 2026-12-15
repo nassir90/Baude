@@ -33,6 +33,10 @@ pub fn log_to_stderr() {
 pub mod emission;
 
 #[cfg(feature = "gpui")]
+pub mod faces;
+#[cfg(feature = "gpui")]
+pub mod sidebar_tree;
+#[cfg(feature = "gpui")]
 pub mod fields;
 #[cfg(feature = "gpui")]
 pub mod host_list;

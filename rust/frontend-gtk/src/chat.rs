@@ -2269,7 +2269,10 @@ pub(crate) mod asks_in_chat {
             }
             match live {
                 Some(ask) => {
-                    holder.append(&shell.inbox.ask_card(shell, &ask, false));
+                    // (in its chat a plain card as a message to or from another is (#1458), a skin's Inbox dressing not on it)
+                    let card = shell.inbox.ask_card(shell, &ask, false);
+                    card.remove_css_class("ask-card");
+                    holder.append(&card);
                     // (answered in words from the chat's own box: Reply, the bar over it (BaudeInternal#680))
                     let reply = gtk::Button::builder()
                         .label(say("inbox.reply", &[]))

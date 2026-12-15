@@ -36,6 +36,9 @@ struct Inner {
     shell: RefCell<Option<std::rc::Weak<Shell>>>,
     stack: gtk::Stack,
     list: gtk::ListBox,
+    /// Finished runs (inline and the tasks' own), newest first, under their heading (BaudeInternal#654).
+    finished: gtk::ListBox,
+    finished_head: gtk::Label,
     task_title: gtk::Label,
     task_head: gtk::Box,
     task_back: gtk::Button,
@@ -187,10 +190,30 @@ impl View {
             .css_classes(["boxed-list"])
             .build();
         list.set_placeholder(Some(&widgets::empty(&say("tasks.no_tasks", &[]))));
+        let finished_head = gtk::Label::builder()
+            .label(say("tasks.finished_runs", &[]))
+            .xalign(0.)
+            .margin_top(18)
+            .css_classes(["heading"])
+            .visible(false)
+            .build();
+        let finished = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .margin_end(px("gap.inside"))
+            .margin_top(6)
+            .margin_bottom(10)
+            .valign(gtk::Align::Start)
+            .css_classes(["boxed-list"])
+            .visible(false)
+            .build();
+        let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        lists.append(&list);
+        lists.append(&finished_head);
+        lists.append(&finished);
         stack.add_named(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)
-                .child(&list)
+                .child(&lists)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build(),
             Some("list"),
@@ -213,6 +236,8 @@ impl View {
             shell: RefCell::default(),
             stack,
             list,
+            finished,
+            finished_head,
             task_title,
             task_head,
             task_back,
@@ -529,29 +554,59 @@ impl Inner {
             });
             self.list.append(&row);
         }
-        for r in &v.inline {
-            let row = adw::ActionRow::builder()
-                .title(
-                    r.name
-                        .clone()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| say("tasks.inline_name", &[])),
-                )
-                .use_markup(false)
-                .activatable(true)
-                .build();
-            row.add_prefix(&status_icon(Some(&r.status)));
-            row.add_suffix(&dim(&core::ran_at(r, v.clock.as_ref(), true)));
-            let (weak, run) = (Rc::downgrade(self), r.clone());
-            row.connect_activated(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    let asks = inner.view.borrow_mut().open_run(run.clone());
-                    inner.send(asks);
-                    inner.draw(true);
+        for r in v.inline_going() {
+            self.list.append(&self.run_row(r, &v, false));
+        }
+        widgets::clear(&self.finished);
+        let done = v.finished();
+        self.finished.set_visible(!done.is_empty());
+        self.finished_head.set_visible(!done.is_empty());
+        for r in &done {
+            self.finished.append(&self.run_row(r, &v, true));
+        }
+    }
+
+    /// A run's row: its state's icon, what it does, when it started (or, finished, when it ended); a click opens
+    /// the run, and a finished run asked for from a chat has a button that opens that chat.
+    fn run_row(self: &Rc<Self>, r: &core::Run, v: &TasksView, finished: bool) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(core::run_title(r))
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        row.add_prefix(&status_icon(Some(&r.status)));
+        row.add_suffix(&dim(&if finished {
+            core::ended_at(r, v.clock.as_ref())
+        } else {
+            core::ran_at(r, v.clock.as_ref(), true)
+        }));
+        if finished
+            && let Some(from) = r.from.clone().filter(|f| !f.is_empty())
+        {
+            let jump = flat("go-jump-symbolic", &say("tasks.open_from", &[]));
+            let weak = Rc::downgrade(self);
+            jump.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade()
+                    && let Some(shell) = inner.shell()
+                    && let Some((host, _)) = inner.view.borrow().target().cloned()
+                {
+                    shell.open(client_core::state::HostItem {
+                        host,
+                        id: from.clone(),
+                    });
                 }
             });
-            self.list.append(&row);
+            row.add_suffix(&jump);
         }
+        let (weak, run) = (Rc::downgrade(self), r.clone());
+        row.connect_activated(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let asks = inner.view.borrow_mut().open_run(run.clone());
+                inner.send(asks);
+                inner.draw(true);
+            }
+        });
+        row
     }
 
     fn start(self: &Rc<Self>, task: &Task) {

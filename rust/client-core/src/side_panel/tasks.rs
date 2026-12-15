@@ -246,6 +246,10 @@ pub struct Run {
     pub seconds: Option<f64>,
     pub error: Option<String>,
     pub chats: Option<Vec<String>>,
+    /// One line on what an inline run's script does.
+    pub description: Option<String>,
+    /// The chat (session id) that asked for the run, where known.
+    pub from: Option<String>,
 }
 
 impl Run {
@@ -276,6 +280,8 @@ impl Run {
             seconds: r.seconds.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64()),
             error: r.error.clone().flatten(),
             chats: r.chats.clone().flatten(),
+            description: r.description.clone().flatten(),
+            from: r.from.clone().flatten(),
         }
     }
 }
@@ -668,6 +674,24 @@ pub fn ran_at(run: &Run, clock: Option<&Clock>, short: bool) -> String {
         run.started,
         run.offset.or(clock.and_then(|c| c.offset)),
         short,
+    )
+}
+
+/// A finished run's row title: what it does (its description), else its name, else "Inline script".
+pub fn run_title(run: &Run) -> String {
+    run.description
+        .clone()
+        .or_else(|| run.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| say("tasks.inline_name", &[]))
+}
+
+/// When a run ended (when it started, if the host didn't say), short.
+pub fn ended_at(run: &Run, clock: Option<&Clock>) -> String {
+    stamp(
+        run.ended.unwrap_or(run.started),
+        run.offset.or(clock.and_then(|c| c.offset)),
+        true,
     )
 }
 
@@ -1253,6 +1277,40 @@ pub struct TasksView {
 }
 
 impl TasksView {
+    /// Whether a run is still going (running, or waiting on an answer).
+    fn going(r: &Run) -> bool {
+        matches!(r.status.as_str(), "running" | "asking")
+    }
+
+    /// The inline runs still going: listed with the tasks.
+    pub fn inline_going(&self) -> impl Iterator<Item = &Run> {
+        self.inline.iter().filter(|r| Self::going(r))
+    }
+
+    /// Finished runs, newest first: inline runs and each task's last run once it has ended, together
+    /// (BaudeInternal#654). A task's run takes the task's title when it has no name.
+    pub fn finished(&self) -> Vec<Run> {
+        let mut runs: Vec<Run> = self
+            .inline
+            .iter()
+            .filter(|r| !Self::going(r))
+            .cloned()
+            .chain(self.tasks.iter().filter_map(|t| {
+                let r = t.last.as_ref().filter(|r| !Self::going(r))?;
+                let mut r = r.clone();
+                if r.name.as_deref().is_none_or(str::is_empty) {
+                    r.name = Some(t.title());
+                }
+                Some(r)
+            }))
+            .collect();
+        runs.sort_by(|a, b| {
+            let at = |r: &Run| r.ended.unwrap_or(r.started);
+            at(b).total_cmp(&at(a))
+        });
+        runs
+    }
+
     fn ask(&self, build: impl FnOnce(String) -> TaskRequest, doing: &'static str) -> Option<Ask> {
         let (host, session) = self.target.clone()?;
         Some(Ask {

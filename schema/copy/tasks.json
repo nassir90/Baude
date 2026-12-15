@@ -76,6 +76,8 @@
     "missing": "fill in {$fields}",
     "still_running": "skipped: its last run is still going",
     "inline_name": "Inline script",
+    "finished_runs": "Finished runs",
+    "open_from": "Open the chat that ran it",
     "pictures_max": "a run keeps {$n} pictures at most",
     "pictures_not_kept": "its pictures weren't kept: {$why}",
     "still_running_n": "skipped {$n} times: its last run is still going",

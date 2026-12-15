@@ -21,6 +21,7 @@ mod codex;
 mod deciders;
 mod deps;
 mod desktopchats;
+mod diskuse;
 mod docs;
 mod drafts;
 mod edits;

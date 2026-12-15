@@ -96,6 +96,17 @@
       ],
       "description": "Its turns added up."
     },
+    "disk": {
+      "anyOf": [
+        {
+          "$ref": "TelemetryDisk.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What Baude takes of its machine's disk, as last measured (at most an hour old; null until it's first measured)."
+    },
     "truncated": {
       "type": "array",
       "items": {

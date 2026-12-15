@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One part of what Baude takes of the disk.",
+  "properties": {
+    "what": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "transcripts"
+      ],
+      "description": "folder: one of Baude's folders (its data folder's entries, the host's own folder's entries, its cache, state and settings); transcripts: the agents' own transcripts of the host's chats (Claude Code's, outside Baude's folders)."
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A folder's path, ~ for the home folder (null for transcripts)."
+    },
+    "bytes": {
+      "type": "integer",
+      "description": "What it takes on the disk, in bytes (blocks used where the system says them, else files' sizes)."
+    },
+    "files": {
+      "type": "integer",
+      "description": "How many files it holds."
+    }
+  },
+  "required": [
+    "what",
+    "bytes",
+    "files"
+  ],
+  "additionalProperties": false
+}

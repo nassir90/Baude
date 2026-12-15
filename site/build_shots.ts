@@ -45,7 +45,7 @@ export const DAEMON_TARGETS = [
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
 ] as const;
-// what goes into the daemon: its version code counts rust-next's commits (not merges) that change these, as the APK's
+// what goes into the daemon: its version code counts main's commits (rust-next's before it was retired: an ancestor of main, so the count only grows) (not merges) that change these, as the APK's
 // versionCode counts android/'s; DAEMON_FROM is added, for if what's counted ever has to change and the count drop
 export const DAEMON_PATHS = ["rust", "schema"] as const;
 export const DAEMON_FROM = 0;
@@ -313,7 +313,7 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   const what = `the Rust daemon of ${tag}`;
   const m = /^rust-v(\d+\.\d+\.\d+)$/.exec(tag);
   if (!m && !built) {
-    die(`not publishing ${tag}: give a release of rust-next's, rust-v0.1.N (not a PR's -dev build)`);
+    die(`not publishing ${tag}: give a release of main's, rust-v0.1.N (not a PR's -dev build)`);
   }
   const version = m ? m[1] : null;
 
@@ -330,7 +330,7 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
     }
   }
 
-  const fetchArgs = ["fetch", "--quiet", "origin", "+refs/heads/rust-next:refs/remotes/origin/rust-next"];
+  const fetchArgs = ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"];
   if (m) fetchArgs.push(`+refs/tags/${tag}:refs/tags/${tag}`);
   git(...fetchArgs);
 
@@ -338,11 +338,11 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
     die(`not publishing ${what}: ${repo} is a shallow checkout: its version code can't be counted`);
   }
   const commit = git("rev-parse", `${tag}^{commit}`);
-  const ancestor = spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", commit, "origin/rust-next"], {
+  const ancestor = spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", commit, "origin/main"], {
     stdio: "ignore",
   });
   if (ancestor.status !== 0) {
-    die(`not publishing ${what}: ${commit.slice(0, 12)} isn't on rust-next`);
+    die(`not publishing ${what}: ${commit.slice(0, 12)} isn't on main`);
   }
   const code =
     DAEMON_FROM + Number(git("rev-list", "--count", "--no-merges", "--full-history", commit, "--", ...DAEMON_PATHS));
@@ -451,7 +451,7 @@ interface AppEntry {
  * number (0.1.N: 1000 + N), rising with each release. */
 export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API): Promise<number> {
   const m = /^rust-v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
-  if (!m) die(`not publishing the apps of ${tag}: give a release of rust-next's, rust-v0.1.N`);
+  if (!m) die(`not publishing the apps of ${tag}: give a release of main's, rust-v0.1.N`);
   const version = `${m[1]}.${m[2]}.${m[3]}`;
   const versionCode = Number(m[1]) * 1_000_000 + Number(m[2]) * 1_000 + Number(m[3]);
   let assets: { name: string; size: number; browser_download_url: string }[];
@@ -708,7 +708,7 @@ if (isMain) {
   } else if (args.length === 4 && args[0] === "--daemon" && args[2] === "--built") {
     await stageDaemon(args[1], { built: args[3] });
   } else if (args.length > 0) {
-    die("usage: build_shots.ts [--daemon rust-v0.1.N | --daemon <rust-next commit> --built DIR]");
+    die("usage: build_shots.ts [--daemon rust-v0.1.N | --daemon <main commit> --built DIR]");
   } else {
     await main();
   }

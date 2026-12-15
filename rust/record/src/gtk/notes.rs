@@ -27,6 +27,8 @@ pub trait Pages {
     fn rename(&self, page: &str, to: &str) -> Result<String, String>;
     /// An address followed.
     fn open_uri(&self, uri: &str);
+    /// A citation link followed (⌘⇧C's baude-chat:): its chat opened at the message it cites.
+    fn open_citation(&self, url: &str);
 }
 
 pub struct Editor {
@@ -187,6 +189,8 @@ impl Editor {
                 let joined = if folder.is_empty() { name } else { format!("{folder}/{name}") };
                 self.host.follow(&pages::resolve_page(&joined, &self.host.page_names()));
             }
+            // (a citation: its chat opened at the passage (recordwindow.open_citation), never a page of its name)
+            LinkTo::Uri(uri) if uri.starts_with(client_core::record::transcripts::CITE_SCHEME) => self.host.open_citation(&uri),
             LinkTo::Uri(uri) => self.host.open_uri(&uri),
             LinkTo::Ref(_) => {}
         }

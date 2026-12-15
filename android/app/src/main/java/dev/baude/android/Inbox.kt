@@ -627,8 +627,9 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
-                HostsFilter("inbox_bots", bots, null, every = true, label = { it }, hosts = false, allWord = Wording.Inbox.allBots,
-                    noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
+                if (bots.isNotEmpty() || !allBots) // (no Bots, none picked: no Bots filter, as the desktop's)
+                    HostsFilter("inbox_bots", bots, null, every = true, label = { it }, hosts = false, allWord = Wording.Inbox.allBots,
+                        noneWord = Wording.Inbox.noBots, bare = true, hint = Wording.Inbox.searchBots) { botPicks = it }
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
             }
             ViewSwitch(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) // (Asks · Pictures, BaudeInternal#491)

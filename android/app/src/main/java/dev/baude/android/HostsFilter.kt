@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ object HostPicks {
 fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean = false,
                 label: (String) -> String = { Mesh.label(it) }, allWord: String = Wording.Subscriptions.allHosts,
                 noneWord: String = Wording.Subscriptions.noHosts, bare: Boolean = false, hosts: Boolean = true,
+                hint: String = Wording.Subscriptions.searchHosts,
                 changed: (Set<String>?) -> Unit = {}): List<String> {
     val c = LocalBaude.current
     val ctx = LocalContext.current
@@ -60,15 +63,22 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!bare) Spacer(Modifier.weight(1f))
         Box {
-            Text(if (picks?.contains("all") == true || picks == null && every) allWord
-                else shown.joinToString(", ") { label(it) }.ifBlank { noneWord },
-                style = if (bare) Type.caption else Type.body, color = if (bare) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            val everyOne = picks?.contains("all") == true || picks == null && every
+            // (bare, a search's filter (the Inbox's, the sidebar's): its All word, with how many are picked, and ▾, as
+            // the desktop's filter_label; else the picked by name)
+            if (bare) Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable { open = true }.padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (everyOne) allWord else "$allWord (${shown.size})", style = Type.caption, color = c.dim, maxLines = 1)
+                Icon(Adwaita.PanDown, null, tint = c.dim, modifier = Modifier.size(14.dp.icon))
+            }
+            else Text(if (everyOne) allWord else shown.joinToString(", ") { label(it) }.ifBlank { noneWord },
+                style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 200.dp).clip(RoundedCornerShape(6.dp)).clickable { open = true }
                     .padding(horizontal = 8.dp, vertical = 8.dp))
             Popover(open, { open = false }) {
                 // (the one host list: a tap shows that host alone, a long-press adds one; none picked, all of them)
                 val lit = if (picks?.contains("all") == true || picks == null && every) emptySet() else shown.toSet()
-                HostList(all.map { if (hosts) hostItem(it, label(it)) else HostItem(it, label(it)) }, lit, several = true) { h, more ->
+                HostList(all.map { if (hosts) hostItem(it, label(it)) else HostItem(it, label(it)) }, lit, several = true, hint = hint) { h, more ->
                     val next = pickHost(lit, h, more)
                     pick(if (next.isEmpty() || next.containsAll(all)) setOf("all") else next)
                     if (!more) open = false

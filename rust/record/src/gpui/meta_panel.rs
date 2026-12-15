@@ -1,0 +1,668 @@
+//! Meta in Record's right panel (recordchat.RecordChat): your conversation with it, whichever notebook's open. Its
+//! chat runs on this machine's host with Record's tools relayed back here (client_core::meta's Link, answering
+//! client_core::record::meta's tools); what it changes of the pages is changed at once and undone a turn at a time,
+//! and a page's text it would change goes to the notebook's host as an edit for you to accept or reject.
+
+use std::rc::Rc;
+
+use client_core::{
+    copy::say,
+    history::{ChatBlock, ChatHistory},
+    meta::{self, Link, LinkOut},
+    record::meta::{self as record_meta, Ask, PagesChange, Ran},
+    state::HostItem,
+};
+use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui_kit::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    text::TextView,
+};
+
+use super::{HERE_HOST, Record, bots_runtime};
+
+/// The right panel's page for Meta (recordwindow's right_stack's first: "meta", Baude's icon).
+pub(super) fn tab() -> frontend_gpui::side_pages::Tab {
+    frontend_gpui::side_pages::Tab {
+        key: "meta",
+        title: say("meta_settings.title", &[]),
+        icon: "baude/baude-meta-symbolic.svg",
+    }
+}
+
+/// What a turn of Meta's changed, undone with the rest of the turn's: pages (on the host they're on), or a notebook
+/// it made.
+enum Done {
+    Pages { host: String, change: PagesChange },
+    Made { host: String, id: String, label: String },
+}
+
+impl Done {
+    fn label(&self) -> &str {
+        match self {
+            Done::Pages { change, .. } => &change.label,
+            Done::Made { label, .. } => label,
+        }
+    }
+}
+
+/// Meta's conversation in Record: its chat (the link's), what's shown of it, the box, this turn's changes.
+pub(super) struct MetaPanel {
+    link: Rc<Link>,
+    input: Entity<InputState>,
+    blocks: Vec<ChatBlock>,
+    /// The transcript's length when it was last read (read again only once it's grown).
+    drawn: u64,
+    /// What was said first, shown till the transcript has it.
+    first_said: Option<String>,
+    /// Why the last start or send failed.
+    note: Option<String>,
+    starting: bool,
+    /// Actions numbered for Meta ("a3"), through the conversation.
+    actions: usize,
+    /// What this turn changed, for its Undo; what was undone (said under it).
+    turn: Vec<Done>,
+    undone: bool,
+    /// The pages Meta pointed at (highlight_pages), till the next message.
+    pub(super) lit: Vec<String>,
+    scroll: gpui::ScrollHandle,
+    /// The host picked when the conversation began: the notebooks it's about (its tools change no other host's).
+    about: Option<String>,
+}
+
+impl MetaPanel {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Record>) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(1, 8)
+                // (its first line, as Baude's Meta box: the rest is the tooltip's)
+                .placeholder(
+                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+        });
+        cx.subscribe_in(&input, window, |this: &mut Record, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: false } = event {
+                this.meta_send(window, cx);
+            }
+        })
+        .detach();
+        Self {
+            link: Rc::new(Link::of_tools(record_meta::tools(), "Record")),
+            input,
+            blocks: Vec::new(),
+            drawn: u64::MAX,
+            first_said: None,
+            note: None,
+            starting: false,
+            actions: 0,
+            turn: Vec::new(),
+            undone: false,
+            lit: Vec::new(),
+            scroll: gpui::ScrollHandle::new(),
+            about: None,
+        }
+    }
+
+    fn chat(&self) -> Option<HostItem> {
+        self.link.chat.borrow().clone()
+    }
+}
+
+impl Record {
+    /// This machine's host's key, as the network has it (where Meta's chat runs).
+    fn own_host(&self) -> Option<String> {
+        self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()))
+    }
+
+    /// The meta:TEXT scene: TEXT said to Meta once this machine's host is reached (in a minute at most).
+    pub(super) fn meta_scene(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |weak, cx| {
+            for _ in 0..120 {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let ready = weak
+                    .update(cx, |this, _| this.own_host().is_some_and(|h| this.network.client(&h).is_some()))
+                    .unwrap_or(false);
+                if ready {
+                    break;
+                }
+            }
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.right_open = true;
+                this.right_page = 0;
+                let input = this.meta.input.clone();
+                input.update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+                this.meta_send(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The relayed tool lines listened to (Meta's calls answered here), and the window drawn again as its chat goes on.
+    pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
+        let mut lines = self.network.app_tools();
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let (host, event) = match lines.recv().await {
+                    Ok(got) => got,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                let alive = weak.update(cx, |this, cx| {
+                    let link = Rc::clone(&this.meta.link);
+                    for out in this.network.read(|app| link.take(app, &host, &event)) {
+                        this.meta_run(out, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut changes = self.network.changes();
+        cx.spawn(async move |weak, cx| {
+            while changes.changed().await.is_ok() {
+                let alive = weak.update(cx, |this, cx| {
+                    if this.meta.chat().is_some() && this.meta_refresh() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn meta_run(&mut self, out: LinkOut, cx: &mut Context<Self>) {
+        let network = self.network.clone();
+        match out {
+            LinkOut::Send { host, conn, line } => {
+                bots_runtime().spawn(async move {
+                    let _ = meta::send_line(&network, &host, conn, &line).await;
+                });
+            }
+            LinkOut::Call { host, conn, id, tool, args } => {
+                let result = match self.meta_call(&tool, args, cx) {
+                    Ok(Ok(said)) => meta::text(said),
+                    Err(why) => meta::error(why),
+                    // (asked of the notebook's host: answered once it has)
+                    Ok(Err(ask)) => return self.meta_ask(ask, id, host, conn, cx),
+                };
+                let line = meta::result_line(&id, &result);
+                bots_runtime().spawn(async move {
+                    let _ = meta::send_line(&network, &host, conn, &line).await;
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// A call of Meta's run on the picked host's notebooks: what to answer it with now, or an edit to ask of the
+    /// notebook's host (answered once it has).
+    fn meta_call(&mut self, tool: &str, args: serde_json::Value, cx: &mut Context<Self>) -> Result<Result<String, Ask>, String> {
+        // (a host named that isn't the picked one: its notebooks aren't listed here)
+        if let Some(named) = ["host", "from_host", "to_host"].iter().find_map(|k| args.get(*k)?.as_str()).filter(|h| !h.trim().is_empty()) {
+            let picked = self.note_hosts().into_iter().find(|(k, _, _)| *k == self.store.host).map(|(_, n, _)| n).unwrap_or_default();
+            if !named.trim().eq_ignore_ascii_case(&picked) {
+                return Err(format!("{named}'s notebooks aren't listed here: pick it in Record's host list first (it's {picked} now)."));
+            }
+        }
+        // (another host picked since the conversation began: its notebooks aren't the ones Meta was told of)
+        if let Some(about) = self.meta.about.clone().filter(|h| *h != self.store.host) {
+            let name = self.note_hosts().into_iter().find(|(k, _, _)| *k == about).map_or(about, |(_, n, _)| n);
+            return Err(format!(
+                "The user has picked another host since this conversation began: its notebooks aren't {name}'s. Ask them to pick {name} again, or to say clear for a new conversation about this one."
+            ));
+        }
+        let action = format!("a{}", self.meta.actions + 1);
+        let open = self.current.clone();
+        let host = self.store.host.clone();
+        let here = self.here();
+        let ran = {
+            let mut books: Vec<&mut client_core::record::store::Notebook> = self.hosted.books.iter_mut().collect();
+            if here {
+                books.extend(self.store.notebooks.iter_mut());
+            }
+            record_meta::run(tool, args, &mut books, open.as_deref(), &action)?
+        };
+        // (a turn's changes undone as one; a new turn begins with the next message)
+        match ran {
+            Ran::Said(said) => Ok(Ok(said)),
+            Ran::Pages(change, said) => {
+                self.meta.actions += 1;
+                self.meta.undone = false;
+                let gone = gone_after(&change, |id, page| self.page_there(id, page));
+                self.meta_follow(&change.moved, &gone, cx);
+                self.meta.turn.push(Done::Pages { host, change });
+                self.pages_changed_by_meta(cx);
+                Ok(Ok(said))
+            }
+            Ran::Made(made, said) => {
+                self.meta.actions += 1;
+                self.meta.undone = false;
+                let label = format!("Made {}", made.full_name());
+                let id = made.id.clone();
+                if here {
+                    self.store.notebooks.insert(0, made);
+                } else {
+                    self.hosted.books.insert(0, made);
+                }
+                self.meta.turn.push(Done::Made { host, id, label });
+                self.pages_changed_by_meta(cx);
+                Ok(Ok(said))
+            }
+            Ran::Highlight(pages, said) => {
+                self.meta.lit = pages;
+                Ok(Ok(said))
+            }
+            Ran::Ask(ask) => {
+                self.save_now();
+                Ok(Err(ask))
+            }
+        }
+    }
+
+    /// An edit op asked of the open notebook's host; its answer said to Meta (edit_said, edits_said).
+    fn meta_ask(&mut self, ask: Ask, id: meta::RpcId, host: String, conn: u64, cx: &mut Context<Self>) {
+        use client_core::host_ask::call;
+        use client_core::wire::types::{EditReply, EditsReply};
+        let client = self.host_link().map(|(c, _)| c);
+        let network = self.network.clone();
+        let task = bots_runtime().spawn(async move {
+            let said = match ask {
+                Ask::Propose(q) => call::<_, EditReply>(client, &q).await.map(|r| record_meta::edit_said(&r.edit)),
+                Ask::Revise(q) => call::<_, EditReply>(client, &q).await.map(|r| record_meta::edit_said(&r.edit)),
+                Ask::Withdraw(q) => call::<_, EditReply>(client, &q).await.map(|r| record_meta::edit_said(&r.edit)),
+                Ask::List(q) => call::<_, EditsReply>(client, &q).await.map(|r| record_meta::edits_said(&r.edits)),
+            };
+            let result = match said {
+                Ok(said) => meta::text(said),
+                Err(why) => meta::error(why),
+            };
+            let line = meta::result_line(&id, &result);
+            let _ = meta::send_line(&network, &host, conn, &line).await;
+        });
+        cx.spawn(async move |weak, cx| {
+            let _ = task.await;
+            // (the edit shown on its page once the host's edits are read again)
+            let _ = weak.update(cx, |this, cx| {
+                this.read_once = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The pages Meta changed: saved (sent on to their host), the notes open set again from them.
+    fn pages_changed_by_meta(&mut self, cx: &mut Context<Self>) {
+        self.save_now();
+        self.reread = true;
+        cx.notify();
+    }
+
+    /// Whether this turn's changes are all on the host picked (Undo only then: another's aren't listed here).
+    fn meta_undoable(&self) -> bool {
+        self.meta.turn.iter().all(|d| match d {
+            Done::Pages { host, .. } | Done::Made { host, .. } => *host == self.store.host,
+        })
+    }
+
+    /// Whether a notebook (of the host picked) has a page.
+    fn page_there(&self, id: &str, page: &str) -> bool {
+        let nb = if self.hosted.has(id) { self.hosted.find(id) } else if self.here() { self.store.find(id) } else { None };
+        nb.is_some_and(|n| n.pages.contains_key(page))
+    }
+
+    /// The notes open following what Meta did to the open notebook's pages: a page moved, its tab with it (renamed);
+    /// a page gone, its tab closed; every note set again from its notebook, the one being typed in too.
+    fn meta_follow(&mut self, moved: &std::collections::BTreeMap<String, String>, gone: &[String], cx: &mut Context<Self>) {
+        let open = self.current.clone();
+        for tab in &mut self.tabs {
+            if let super::Tab::Note(n) = tab
+                && let Some(now) = moved.get(&n.page)
+                && open.as_deref().is_some_and(|id| self.store.find(id).or_else(|| self.hosted.find(id)).is_some_and(|b| b.pages.contains_key(now)))
+            {
+                n.page = now.clone();
+            }
+        }
+        let open_pages: Vec<String> = self.notebook().map(|n| n.pages.keys().cloned().collect()).unwrap_or_default();
+        self.tabs.retain(|t| !matches!(t, super::Tab::Note(n) if gone.contains(&n.page) && !open_pages.contains(&n.page)));
+        self.selected = self.selected.min(self.tabs.len().saturating_sub(1));
+        self.reread_all = true;
+        self.keep_open(cx);
+    }
+
+    /// This turn's changes undone, newest first (all on the host picked: meta_undoable).
+    fn meta_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.meta_undoable() {
+            return;
+        }
+        let here = self.here();
+        for done in std::mem::take(&mut self.meta.turn).into_iter().rev() {
+            match done {
+                Done::Pages { change, .. } => {
+                    for id in change.before.keys() {
+                        let nb = if self.hosted.has(id) { self.hosted.find_mut(id) } else if here { self.store.find_mut(id) } else { None };
+                        if let Some(nb) = nb {
+                            change.undo(nb);
+                        }
+                    }
+                    // (moved back: each tab to its old name; a page added, gone again)
+                    let back: std::collections::BTreeMap<String, String> =
+                        change.moved.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
+                    let gone: Vec<String> = change
+                        .before
+                        .iter()
+                        .flat_map(|(id, pages)| pages.iter().filter(|(_, was)| was.is_none()).map(move |(p, _)| (id.clone(), p.clone())))
+                        .filter(|(id, p)| !self.page_there(id, p))
+                        .map(|(_, p)| p)
+                        .collect();
+                    self.meta_follow(&back, &gone, cx);
+                }
+                Done::Made { id, .. } => {
+                    if self.current.as_deref() == Some(id.as_str()) {
+                        self.show(None, window, cx);
+                    }
+                    if self.hosted.has(&id) {
+                        self.hosted.delete(&id);
+                    } else if here {
+                        self.store.delete(&id);
+                    }
+                }
+            }
+        }
+        self.meta.undone = true;
+        self.pages_changed_by_meta(cx);
+    }
+
+    /// What's typed sent to Meta: its chat started with it (and what's open) the first time, else said to it.
+    pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.meta.input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.meta.starting {
+            return;
+        }
+        let input = self.meta.input.clone();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
+        // ("clear": a new conversation, never sent)
+        if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            self.meta.link.chat.borrow_mut().take();
+            self.meta.blocks.clear();
+            self.meta.drawn = u64::MAX;
+            self.meta.turn.clear();
+            self.meta.undone = false;
+            self.meta.about = None;
+            self.meta.lit.clear();
+            self.meta.note = None;
+            return cx.notify();
+        }
+        self.meta.note = None;
+        self.meta.lit.clear();
+        self.meta.turn.clear();
+        self.meta.undone = false;
+        let chat = self.meta.chat();
+        let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.own_host()) else {
+            self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
+            return cx.notify();
+        };
+        let Some(client) = self.network.client(&host) else {
+            self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
+            return cx.notify();
+        };
+        let start = if chat.is_none() {
+            let told = self.meta_told();
+            let settings = self.network.read(|app| app.settings.clone());
+            // (the pages' files' folder: made if no page has been written there yet, or the host refuses it)
+            let pages = client_core::record::data_dir().join("pages");
+            let _ = std::fs::create_dir_all(&pages);
+            let cwd = pages.to_string_lossy().into_owned();
+            match record_meta::start(&settings, &cwd, record_meta::first_message(&text, &told)) {
+                Ok(start) => Some(start),
+                Err(e) => {
+                    self.meta.note = Some(e);
+                    return cx.notify();
+                }
+            }
+        } else {
+            None
+        };
+        if start.is_some() {
+            self.meta.about = Some(self.store.host.clone());
+            self.meta.starting = true;
+            self.meta.first_said = Some(text.clone());
+            self.meta.drawn = u64::MAX;
+        } else {
+            self.meta.blocks.push(ChatBlock::User(text.clone()));
+        }
+        let network = self.network.clone();
+        let task = bots_runtime().spawn(async move {
+            match (start, chat) {
+                (Some(start), _) => client
+                    .call::<_, client_core::wire::types::Started>(&start)
+                    .await
+                    .map(|started| started.session.map(|s| s.id))
+                    .map_err(|e| e.to_string()),
+                (None, Some(chat)) => client
+                    .send_chat(&chat.id, &text)
+                    .await
+                    .map(|uuid| {
+                        network.said(&chat.host, &chat.id, &uuid, &text);
+                        None
+                    })
+                    .map_err(|e| e.to_string()),
+                (None, None) => Ok(None),
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let done = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.meta.starting = false;
+                match done {
+                    Ok(Ok(Some(id))) => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id }),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => this.meta.note = Some(meta::start_error(e)),
+                    Err(e) => this.meta.note = Some(meta::start_error(e.to_string())),
+                }
+                this.meta_refresh();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What Meta's told of where you are: the notebook open (its pages, the chat read's folder), or the notebooks
+    /// there are.
+    fn meta_told(&mut self) -> String {
+        let host = self
+            .note_hosts()
+            .into_iter()
+            .find(|(k, _, _)| *k == self.store.host)
+            .map(|(_, n, _)| n)
+            .unwrap_or_else(|| HERE_HOST.to_owned());
+        let folder = self.chat_read().map(|c| c.cwd.clone()).filter(|c| !c.is_empty());
+        let folder = folder.as_deref().ok_or("no chat is read beside the notes");
+        let here = self.here();
+        let id = self.current.clone();
+        let files: std::collections::BTreeMap<String, String> = match (&id, here) {
+            (Some(id), true) if !self.hosted.has(id) => {
+                let pages: Vec<String> = self.store.find(id).map(|n| n.pages.keys().cloned().collect()).unwrap_or_default();
+                pages
+                    .into_iter()
+                    .filter_map(|p| Some((p.clone(), self.store.page_file(id, &p)?.to_string_lossy().into_owned())))
+                    .collect()
+            }
+            _ => Default::default(),
+        };
+        let file_of = |page: &str| files.get(page).cloned().unwrap_or_default();
+        match self.notebook() {
+            Some(n) => record_meta::notebook_said(&host, n, file_of, folder),
+            None => {
+                let books: Vec<&client_core::record::store::Notebook> =
+                    self.hosted.books.iter().chain(here.then_some(&self.store.notebooks).into_iter().flatten()).collect();
+                record_meta::none_open_said(&host, &books)
+            }
+        }
+    }
+
+    /// Meta's conversation read again from its transcript, if it's grown: whether it had.
+    fn meta_refresh(&mut self) -> bool {
+        let Some(chat) = self.meta.chat() else { return false };
+        let size = self.network.read(|app| {
+            let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+            Some(t.size + t.live.len() as u64)
+        });
+        let Some(size) = size.filter(|s| *s != self.meta.drawn) else { return false };
+        let Some(history) =
+            self.network.read(|app| Some(ChatHistory::read(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)))
+        else {
+            return false;
+        };
+        self.meta.drawn = size;
+        let mut blocks: Vec<ChatBlock> = history
+            .blocks
+            .into_iter()
+            .map(|b| match b {
+                // (what Meta's told of the notebook with the first message isn't yours to see: what you said, before it)
+                ChatBlock::User(t) => ChatBlock::User(t.split("\n\n<notebook ").next().unwrap_or(&t).split("\n\n<no-notebook-open ").next().unwrap_or(&t).to_owned()),
+                other => other,
+            })
+            .collect();
+        if let Some(first) = self.meta.first_said.clone() {
+            if blocks.iter().any(|b| matches!(b, ChatBlock::User(_))) {
+                self.meta.first_said = None;
+            } else {
+                blocks.insert(0, ChatBlock::User(first));
+            }
+        }
+        self.meta.blocks = blocks;
+        self.meta.scroll.scroll_to_bottom();
+        true
+    }
+
+    /// Meta's page: the conversation, this turn's changes with Undo, why a send failed, the box.
+    pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.meta_refresh();
+        let theme = cx.theme().clone();
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
+        let shown: Vec<ChatBlock> = match &self.meta.first_said {
+            Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
+            _ => self.meta.blocks.clone(),
+        };
+        for (i, block) in shown.iter().enumerate() {
+            let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
+            let el = match block {
+                ChatBlock::User(text) => div()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .max_w(px(280.))
+                            .px_3()
+                            .py_2()
+                            .rounded(px(14.))
+                            .bg(theme.foreground.opacity(0.06))
+                            .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
+                    )
+                    .into_any_element(),
+                ChatBlock::Reply(text) => {
+                    div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
+                }
+                ChatBlock::Tool(call) => quiet(&theme, tool_line(call)),
+                ChatBlock::Tools(run) => {
+                    let names: Vec<String> = run
+                        .0
+                        .iter()
+                        .filter_map(|b| match b.as_ref() {
+                            ChatBlock::Tool(c) => Some(c.name.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    quiet(&theme, client_core::history::tools_said(&names))
+                }
+                ChatBlock::ApiError(text) => div().text_sm().text_color(theme.danger).child(text.clone()).into_any_element(),
+                _ => continue,
+            };
+            items.push(el);
+        }
+        if self.meta.starting || self.meta.chat().is_some_and(|c| self.network.read(|app| app.session(&c).and_then(|s| s.state)).is_some_and(|s| matches!(s, client_core::wire::types::SessionState::Working))) {
+            items.push(quiet(&theme, "•••".to_owned()));
+        }
+        let conversation = div()
+            .id("meta-conversation")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.meta.scroll)
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(items);
+        // (this turn's changes, as Baude's changes bar: what they were, and Undo)
+        let changes = (!self.meta.turn.is_empty() || self.meta.undone).then(|| {
+            let said = if self.meta.undone {
+                "Undone.".to_owned()
+            } else {
+                self.meta.turn.iter().map(Done::label).collect::<Vec<_>>().join(" · ")
+            };
+            div()
+                .mx(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(theme.foreground.opacity(0.05))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().text_sm().child(said))
+                .when(!self.meta.undone && self.meta_undoable(), |el| {
+                    el.child(
+                        Button::new("meta-undo")
+                            .ghost()
+                            .small()
+                            .label(say("common.undo", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.meta_undo(window, cx))),
+                    )
+                })
+        });
+        let note = self.meta.note.clone().map(|n| div().px(px(12.)).text_sm().text_color(theme.danger).child(n));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(conversation)
+            .children(changes)
+            .children(note)
+            .child(div().p(px(10.)).child(Input::new(&self.meta.input)))
+            .into_any_element()
+    }
+}
+
+/// A quiet line of the conversation (a tool call, its thinking).
+fn quiet(theme: &gpui_kit::Theme, text: String) -> gpui::AnyElement {
+    div().text_sm().text_color(theme.muted_foreground).child(text).into_any_element()
+}
+
+/// A tool call as one line: what it's for, or its name.
+fn tool_line(call: &client_core::history::ToolCall) -> String {
+    if call.description.is_empty() { call.name.clone() } else { call.description.clone() }
+}
+
+/// The pages a change left gone (in the notebooks it changed): deleted, or moved away, by its own test of what's there.
+fn gone_after(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    change
+        .before
+        .iter()
+        .flat_map(|(id, pages)| pages.keys().map(move |p| (id.as_str(), p.as_str())))
+        .filter(|(id, p)| !there(id, p))
+        .map(|(_, p)| p.to_owned())
+        .collect()
+}

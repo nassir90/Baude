@@ -3217,7 +3217,8 @@ pub(super) fn transcript_item_beside(
             client_core::history::thoughts_said(text),
             None,
             true,
-            format!("thoughts:{:x}", fxhash(text)),
+            // (by the block, not its words: a trace still coming in stays open as it grows)
+            format!("thoughts:{key}"),
             text,
             disclosed,
             shell,

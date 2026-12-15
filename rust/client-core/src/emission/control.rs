@@ -408,6 +408,11 @@ impl<B: Browser + 'static> Control<B> {
         })
     }
 
+    /// The tab a Bot's tools last acted in (its tab glows, as pre-Sayonara's tab-agent-glow, BaudeInternal#483).
+    pub fn acted(&self) -> Option<String> {
+        self.kept.borrow().acted.clone()
+    }
+
     fn tab(&self, msg: &ControlRequest) -> Result<(String, Rc<B::Web>), String> {
         let (id, t) = self.find_tab(msg)?;
         if !msg.from_pane {

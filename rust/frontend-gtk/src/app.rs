@@ -2377,6 +2377,9 @@ impl Shell {
             .set_text(&client_core::chat::cost_text(history.cost, model.as_deref()));
         let drawn_at = std::time::Instant::now();
         let block_count = blocks.len();
+        // (this chat's model, read as its rows are drawn (every pane's, cached or not): a long-trace model's (Gemini's)
+        // thinking folded under › N Thoughts)
+        self.chat().transcript.set_elide_thinking(model.as_deref().is_some_and(client_core::history::elides_thinking));
         *self.history.borrow_mut() = (item, history);
         *self.parts.borrow_mut() = Arc::clone(&blocks);
         self.chat()

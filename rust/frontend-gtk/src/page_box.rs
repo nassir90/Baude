@@ -107,19 +107,33 @@ impl PageBox {
         crate::markdown_input::text(&self.view)
     }
 
-    /// The page given its Markdown (opened, or changed elsewhere) unless it shows that already, the caret kept where
-    /// it was as near as it can be. Not handed on as typed.
+    /// The page given its Markdown (opened, or changed elsewhere) unless it says that already: only what differs
+    /// taken out and put in (the caret, the scroll and what's to undo kept). Not handed on as typed.
     pub fn set_text(&self, markdown: &str) {
-        let shown = client_core::markdown_box::with_bullets(markdown);
-        let buffer = self.view.buffer();
-        if buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) == shown {
+        if self.text() == markdown {
             return;
         }
+        let buffer = self.view.buffer();
+        let now = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+        let shown = client_core::markdown_box::with_bullets(markdown);
+        // (the scroller's place as it was: a change above what's shown doesn't move the page)
+        let scroll = self.view.vadjustment().map(|a| (a.clone(), a.value()));
         let caret = buffer.cursor_position();
         self.loading.set(true);
-        buffer.set_text(&shown);
+        if now.is_empty() {
+            // (the page first put in: not something to undo)
+            buffer.begin_irreversible_action();
+            buffer.set_text(&shown);
+            buffer.end_irreversible_action();
+        } else {
+            crate::markdown_input::replace_changed(&buffer, &now, &shown);
+        }
         buffer.place_cursor(&buffer.iter_at_offset(caret.min(buffer.char_count())));
         self.loading.set(false);
+        if let Some((adjustment, value)) = scroll {
+            adjustment.set_value(value);
+            glib::idle_add_local_once(move || adjustment.set_value(value));
+        }
     }
 
     /// The link at a place in the box (its own coordinates), if one's there: a [[page]], [text](target), an address.
@@ -132,7 +146,16 @@ impl PageBox {
         if !end.ends_line() {
             end.forward_to_line_end();
         }
-        let line = self.view.buffer().text(&start, &end, true).to_string();
+        let buffer = self.view.buffer();
+        // (not in code: a link's brackets there are only text, as they're drawn)
+        let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+        let looks = client_core::markdown_box::marks(&all, None);
+        if looks.get(it.line() as usize).is_some_and(|m| {
+            matches!(m.look, Some(client_core::markdown_box::LineLook::Code | client_core::markdown_box::LineLook::Fence))
+        }) {
+            return None;
+        }
+        let line = buffer.text(&start, &end, true).to_string();
         let at = line.char_indices().nth(it.line_offset() as usize).map_or(line.len(), |(i, _)| i);
         page::links(&line).into_iter().find(|(r, _)| r.start <= at && at < r.end).map(|(_, to)| to)
     }

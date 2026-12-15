@@ -208,7 +208,7 @@ fn dress_as(view: &gtk::TextView, page: bool) {
 }
 
 /// buffer's text made new, from old, by taking out and putting in only what differs (one user action: one undo).
-fn replace_changed(buffer: &gtk::TextBuffer, old: &str, new: &str) {
+pub(crate) fn replace_changed(buffer: &gtk::TextBuffer, old: &str, new: &str) {
     let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let room = a.len().min(b.len()) - start;

@@ -219,7 +219,7 @@ pub struct Record {
     note_scroll: gpui::ScrollHandle,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
-    cited: Option<String>,
+    cited: Option<(String, String)>,
     /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
     /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
     panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
@@ -1354,8 +1354,9 @@ impl Record {
         let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
             return self.toast("That chat isn't on this computer", window, cx);
         };
-        self.open_chat(&path.to_string_lossy(), true, cx);
-        self.cited = (!cite.message.is_empty()).then_some(cite.message);
+        let path = std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
+        self.open_chat(&path, true, cx);
+        self.cited = (!cite.message.is_empty()).then_some((path, cite.message));
         cx.notify();
     }
 
@@ -2424,11 +2425,12 @@ impl Record {
                         .into_any_element();
                 }
                 // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
-                if let Some(message) = self.cited.take() {
-                    match c.records.items.iter().position(|it| it.id() == Some(message.as_str())) {
-                        Some(ix) => self.chat_scroll.scroll_to_item(ix),
-                        None => self.cited = Some(message),
-                    }
+                // (only in its own chat; its message at the top of the view, not just in it; read and not there: let go)
+                if self.cited.as_ref().is_some_and(|(path, _)| *path == c.chat.path)
+                    && let Some((_, message)) = self.cited.take()
+                    && let Some(ix) = c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
+                {
+                    self.chat_scroll.scroll_to_top_of_item(ix);
                 }
                 div()
                     .id("chat")

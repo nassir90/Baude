@@ -419,9 +419,10 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                                 }
                             })
                     }
-                    if (over.isNotEmpty()) {
-                        GroupHeading(Wording.Meta.finished)
-                        BoxedList(over, "") { r -> RunRow(r, offset, hostId, st.tasks.firstOrNull { it.id == r.task }?.name) { openRun(r) } }
+                    if (over.isNotEmpty()) { // (folded at first, as Subagents' and Processes' Finished: FinishedLists)
+                        var open by remember(hostId, sid) { mutableStateOf(false) }
+                        GroupHead(Wording.Meta.finished, folded = !open) { open = !open }
+                        if (open) BoxedList(over, "") { r -> RunRow(r, offset, hostId, st.tasks.firstOrNull { it.id == r.task }?.name) { openRun(r) } }
                     }
                 }
             }

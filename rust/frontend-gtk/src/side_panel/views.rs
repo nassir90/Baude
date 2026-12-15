@@ -19,36 +19,27 @@ pub fn open_code(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, line:
         return;
     }
     let line = line.and_then(|l| u32::try_from(l).ok());
-    let template = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
     // (a picture large, in the lightbox; a folder in its own app)
     let text = !std::path::Path::new(path).is_dir() && !client_core::side_panel::files::is_picture(path);
-    if text
-        && let Some(cmd) = client_core::links::editor_command(template.as_deref(), path, line)
-        && let Ok(mut child) = std::process::Command::new(&cmd[0])
-            .args(&cmd[1..])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-    {
-        // (waited for off the window's thread, so it doesn't stay a zombie)
-        std::thread::spawn(move || child.wait());
-        return;
+    if text {
+        return open_in_editor(widget, path, line);
     }
     super::files::open_file(widget, path);
 }
 
-/// A Markdown file shown rendered in a window of its own over the app's, its name its title, Open in your editor on its
+/// A Markdown file shown rendered in a dialog over the app's window, its name its title, Open in your editor on its
 /// bar. False: it couldn't be read (too big, not text, gone).
 fn open_markdown(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str) -> bool {
     use gtk::prelude::*;
     use libadwaita as adw;
     use libadwaita::prelude::*;
-    const MOST: u64 = 2 * 1024 * 1024;
+    // (what's drawn whole without holding the window up: a longer one opens in the editor)
+    const MOST: u64 = 400 * 1024;
     let Ok(meta) = std::fs::metadata(path) else { return false };
-    if meta.len() > MOST {
+    if !meta.is_file() || meta.len() > MOST {
         return false;
     }
+    let Some(root) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return false };
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let page = crate::chat::markdown(&text);
     page.set_margin_start(24);
@@ -72,18 +63,17 @@ fn open_markdown(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str) -> bo
             if let Some(d) = d.upgrade() {
                 d.close();
             }
-            open_in_editor(b, &path);
+            open_in_editor(b, &path, None);
         });
     }
-    let root = widget.as_ref().root().and_downcast::<gtk::Window>();
-    dialog.present(root.as_ref());
+    dialog.present(Some(&root));
     true
 }
 
-/// path in the person's editor (Settings' editor), else in its own app.
-fn open_in_editor(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str) {
+/// path in the person's editor (Settings' editor), at line if one's given, else in its own app.
+fn open_in_editor(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, line: Option<u32>) {
     let template = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
-    if let Some(cmd) = client_core::links::editor_command(template.as_deref(), path, None)
+    if let Some(cmd) = client_core::links::editor_command(template.as_deref(), path, line)
         && let Ok(mut child) = std::process::Command::new(&cmd[0])
             .args(&cmd[1..])
             .stdin(std::process::Stdio::null())
@@ -91,6 +81,7 @@ fn open_in_editor(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str) {
             .stderr(std::process::Stdio::null())
             .spawn()
     {
+        // (waited for off the window's thread, so it doesn't stay a zombie)
         std::thread::spawn(move || child.wait());
         return;
     }

@@ -491,7 +491,7 @@ impl DocsPane {
                     editor
                 }
                 None => {
-                    let editor = frontend_gpui::page_editor::new_input(&kept, window, cx);
+                    let editor = frontend_gpui::page_editor::new_input(&kept, &self.scroll, window, cx);
                     self._editor_sub = Some(frontend_gpui::page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
                         if text != this.core.tracked().kept {
                             this.page.set_text(&text);

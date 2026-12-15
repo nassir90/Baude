@@ -13,13 +13,15 @@ use gpui_kit::input::{Enter, Input, InputState};
 
 /// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
 /// lists' bullets real ones (as a message box's; text_of gives Markdown back).
-pub fn new_input<T>(text: &str, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
+/// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there).
+pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
     cx.new(|cx| {
         InputState::new(window, cx)
             .auto_grow(1, 1_000_000)
             // (⌘F / Ctrl+F in it: its find, matches lit, ↑ ↓ through them (diaryfind's bar on Record's pages))
             .searchable(true)
+            .outer_scroll(scroll)
             .styled(crate::markdown_style::page_styler())
             .default_value(shown)
     })

@@ -820,7 +820,12 @@ impl Telemetry {
         for part in &disk.parts {
             let title = part.path.clone().flatten().unwrap_or_else(|| say("telemetry.disk_transcripts", &[]));
             let files = part.files.as_i64().unwrap_or(0);
-            let mut row = plain(title, vec![said_size(bytes(&part.bytes), false), say("git.files", &[("n", files.into())])]);
+            // (its size and files in one, as the phone has them: telemetry.disk_files)
+            let said = say(
+                "telemetry.disk_files",
+                &[("size", said_size(bytes(&part.bytes), false).into()), ("n", files.into())],
+            );
+            let mut row = plain(title, vec![said]);
             if let Row::Plain { mono, .. } = &mut row {
                 *mono = part.path.as_ref().is_some_and(Option::is_some);
             }

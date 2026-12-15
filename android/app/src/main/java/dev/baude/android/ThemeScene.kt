@@ -218,7 +218,7 @@ object ThemeScene {
         p.shader = android.graphics.LinearGradient(0f, 0f, 0f, n.toFloat(), top.toArgb(), bottom.toArgb(), android.graphics.Shader.TileMode.CLAMP)
         cv.drawRect(0f, 0f, n.toFloat(), n.toFloat(), p)
         p.shader = null; p.color = fg.toArgb(); p.textSize = n * 0.42f; p.textAlign = android.graphics.Paint.Align.CENTER
-        p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        p.typeface = UiFont.typeface(Mesh.app, bold = true)
         val text = dev.baude.android.initials(name)
         cv.drawText(text, n / 2f, n / 2f - (p.descent() + p.ascent()) / 2, p)
         bmp

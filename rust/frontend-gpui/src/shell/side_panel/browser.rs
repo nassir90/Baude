@@ -890,6 +890,12 @@ impl Render for BrowserPane {
         .size_full();
         // (a Bot of this Mac's: its browser hosted here and shown itself, whatever the stream says: emission/host.rs)
         let native = if matches!(self.pane.body, Body::Out) { None } else { self.hosted(window, cx) };
+        // (a dialog, Send Feedback or a sheet over the window: the native page, above all the window draws, out of
+        // sight and a picture of it in its place till they're gone, BaudeInternal#573)
+        if let Some(view) = &native {
+            let over = gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx);
+            view.update(cx, |v, cx| v.covered(over, window, cx));
+        }
         let was_native = std::mem::replace(&mut self.native, native.is_some());
         if was_native && !self.native {
             self.after(cx); // (streamed again: the frame in hand decoded)

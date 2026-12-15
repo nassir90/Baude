@@ -340,7 +340,33 @@ impl Shell {
                     this.open_ask(opens.clone(), cx);
                 })))
                 .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
-                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when)))
+                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
+                // (in its chat, waiting: Reply, answered in words from the chat's own box (BaudeInternal#499, #680))
+                .when(in_chat && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting), |d| {
+                    let (chat, asked) = (chat.clone(), ask.clone());
+                    d.child(
+                        div()
+                            .id(gpui::SharedString::from(format!("ask-reply-{id}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                            .child(gpui::svg().path("adwaita/mail-reply-sender-symbolic.svg").size(px(14.)).text_color(theme.foreground))
+                            .child(say("inbox.reply", &[]))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.reply_tip", &[])).build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.replying = Some((chat.clone(), asked.clone()));
+                                let focus = gpui::Focusable::focus_handle(this.composer.read(cx), cx);
+                                window.focus(&focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                }))
             .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
                 .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx))));
@@ -846,6 +872,46 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Over the chat's box while what's written there answers one of its asks (inboxview.ReplyBar): the reply sign and
+    /// the ask's subject, quiet, as Discord's and Slack's say what's replied to; × and what's sent goes to the chat again.
+    pub(super) fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (chat, ask) = self.replying.as_ref()?;
+        if self.view.selected_chat.as_ref() != Some(chat) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(gpui::svg().path("adwaita/mail-reply-sender-symbolic.svg").size(px(14.)).text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().child(ask.tab_title()))
+                .child(
+                    div()
+                        .id("reply-off")
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .child(gpui::svg().path("adwaita/window-close-symbolic.svg").size(px(12.)).text_color(theme.muted_foreground))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.reply_off", &[])).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.replying = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// An ask opened on a page of its own (inboxview.AskPage), what's selected let go of.

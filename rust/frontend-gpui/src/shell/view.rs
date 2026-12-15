@@ -2869,6 +2869,7 @@ impl Shell {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
                         .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))
+                        .children(self.reply_bar(cx))
                         .child(composer)
                         .children(at_list)
                     })

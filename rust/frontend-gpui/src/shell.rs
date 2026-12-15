@@ -608,6 +608,9 @@ struct Shell {
     /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
     /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
     answered_asks: BTreeSet<(HostItem, String)>,
+    /// One of the open chat's asks answered in words from the chat's own box (its card's Reply, BaudeInternal#499,
+    /// #680): the chat, the ask. What's sent next goes to it (inbox_say), not the chat.
+    pub(super) replying: Option<(HostItem, client_core::inbox::AskRef)>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
@@ -983,6 +986,7 @@ impl Shell {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
             }),
             answered_asks: BTreeSet::new(),
+            replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
@@ -1371,6 +1375,7 @@ impl Shell {
             .map(PathBuf::from);
         md_links::set_base(folder);
         self.forget_answered_asks();
+        self.forget_reply();
         self.open_asked_runs();
         self.keep_attached(cx);
         self.keep_draft(cx);
@@ -1978,6 +1983,54 @@ impl Shell {
                 .collect()
         });
         self.answered_asks = still;
+    }
+
+    /// A reply to an ask let go of once another chat's open, or the ask's no longer waiting (answered elsewhere).
+    fn forget_reply(&mut self) {
+        let Some((chat, ask)) = &self.replying else { return };
+        let waiting = self.network.read(|app| {
+            client_core::inboxask::live_ask(app, &ask.host, &ask.ask.id)
+                .is_some_and(|a| a.ask.status == client_core::wire::types::InboxAskStatus::Waiting)
+        });
+        if self.view.selected_chat.as_ref() != Some(chat) || !waiting {
+            self.replying = None;
+        }
+    }
+
+    /// What's written in the box sent to the ask being replied to (inbox_say), not the chat; put back, and said, if
+    /// its host won't take it.
+    fn send_ask_reply(&mut self, ask: client_core::inbox::AskRef, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        composer.update(cx, |input, cx| input.set_value("", window, cx));
+        self.replying = None;
+        cx.notify();
+        let Some(client) = self.network.client(&ask.host) else {
+            composer.update(cx, |input, cx| input.set_value(typed, window, cx));
+            self.failure = Some(say("sidebar.no_connection", &[]));
+            return;
+        };
+        let (id, text) = (ask.ask.id.clone(), client_core::markdown_box::to_markdown(&typed));
+        let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &[]).await.map_err(|e| e.to_string()) });
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            let failed = match task.await {
+                Ok(Ok(())) => return,
+                Ok(Err(why)) => why,
+                Err(e) => e.to_string(),
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    // (what's been written since kept)
+                    if this.composer.read(cx).value().trim().is_empty() {
+                        let composer = this.composer.clone();
+                        composer.update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+                    }
+                    this.failure = Some(failed);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
@@ -2736,6 +2789,14 @@ impl Shell {
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let typed = self.composer.read(cx).value();
         let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
+        // (replying to one of the chat's asks: what's written goes to it; Baude's own /commands still the chat's)
+        if let Some((chat, ask)) = self.replying.clone()
+            && self.view.selected_chat.as_ref() == Some(&chat)
+            && !text.trim().is_empty()
+            && !text.trim_start().starts_with('/')
+        {
+            return self.send_ask_reply(ask, typed.to_string(), window, cx);
+        }
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question

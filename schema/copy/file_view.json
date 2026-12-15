@@ -11,6 +11,8 @@
     "saved": "Saved {$name}",
     "saved_to_downloads": "Saved to Downloads",
     "download_failed": "Couldn't download {$name}: {$why}",
-    "share": "Share"
+    "share": "Share",
+    "show_source": "Show its source",
+    "show_rendered": "Show it rendered"
   }
 }

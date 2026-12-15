@@ -546,6 +546,10 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
 
     val name = path.substringAfterLast('/')
     val ext = name.substringAfterLast('.', "").lowercase()
+    // (a Markdown file shown rendered, as a reply is (BaudeInternal#642, GPUI's markdown_file); its source a tap away,
+    // and from a link to one of its lines, the source at that line)
+    val markdown = ext in setOf("md", "markdown", "mdx", "mdown")
+    var source by remember(path) { mutableStateOf(line != null) }
     val hostLabel = Mesh.label(hostId)
 
     LaunchedEffect(path) {
@@ -589,6 +593,9 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
                 Text(name, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(Wording.FileView.onHost(host = hostLabel) + if (cut) " · its first part" else "", style = Type.caption, color = c.dim)
             }
+            if (why == null && data != null && markdown) IconButton(Adwaita.TextXGeneric, // (lit while its source is shown)
+                if (source) Wording.FileView.showRendered else Wording.FileView.showSource,
+                background = if (source) c.fg.copy(alpha = 0.10f) else null) { source = !source }
             if (why == null && data != null) {
                 IconButton(Adwaita.GoBottom, Wording.FileView.download, enabled = downloadJob == null) { startDownload() }
             }
@@ -656,6 +663,12 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
                                 Button(Wording.FileView.download, suggested = true) { startDownload() }
                             }
                         }
+                    }
+                }
+                markdown && !source -> { // (rendered, as a reply's Markdown is: headings, lists, tables, code, links)
+                    val text = remember(d) { String(d, Charsets.UTF_8) }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = 12.dp)) {
+                        MarkdownView(text, under = c.inside)
                     }
                 }
                 else -> {

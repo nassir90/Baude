@@ -705,6 +705,21 @@ impl Element for TextView {
         let entity_id = window.current_view();
         let is_selectable = self.selectable && !self.shared;
         let is_shared = self.shared;
+        // (Baude) a selectable view with a selection in it: kept as its window's, for what's selected to be asked for
+        // by id (Record's citation copy)
+        if is_selectable && self.state.read(cx).has_selection() {
+            let id = self.id.to_string();
+            let state = self.state.clone();
+            SELECTED.with_borrow_mut(|s| s.insert(window.window_handle().window_id(), (id, state)));
+        } else {
+            // (its selection gone: no longer the window's selected view)
+            let window_id = window.window_handle().window_id();
+            SELECTED.with_borrow_mut(|s| {
+                if s.get(&window_id).is_some_and(|(_, st)| st.entity_id() == self.state.entity_id()) {
+                    s.remove(&window_id);
+                }
+            });
+        }
 
         self.state.update(cx, |state, _| {
             state.parent_entity = Some(entity_id);
@@ -973,4 +988,22 @@ mod tests {
             }
         );
     }
+}
+
+thread_local! {
+    /// (Baude) Each window's selectable text view that last had a selection drawn: its id, its state.
+    static SELECTED: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (String, Entity<TextViewState>)>> =
+        std::cell::RefCell::default();
+}
+
+/// (Baude) The selectable text view in window with a selection now: its id (as the ElementId it was made with says
+/// itself) and what's selected. None: nothing selected.
+pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, String)> {
+    let (id, state) = SELECTED.with_borrow(|s| s.get(&window).cloned())?;
+    let state = state.read(cx);
+    if !state.has_selection() {
+        return None;
+    }
+    let text = state.selection_text()?.trim().to_owned();
+    (!text.is_empty()).then_some((id, text))
 }

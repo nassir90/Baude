@@ -3,6 +3,7 @@
 //! Record's frontends draw.
 
 pub mod export;
+pub mod bots;
 pub mod listen;
 pub mod markdown;
 pub mod pages;

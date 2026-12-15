@@ -1681,31 +1681,93 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// A tool's name as it's shown (toolnames.label): an MCP server's tool as "Server / Tool".
-pub fn tool_label(name: &str) -> String {
-    let Some(rest) = name.strip_prefix("mcp__") else {
-        return name.to_owned();
-    };
-    let Some((server, tool)) = rest.split_once("__") else {
-        return name.to_owned();
-    };
-    let words = |text: &str| text.replace('_', " ");
-    let mut title = words(tool);
-    if let Some(first) = title.get(..1) {
-        title = first.to_uppercase() + &title[1..];
-    }
-    let server = words(server)
-        .split(' ')
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
+/// Baude's own MCP servers, by the name each is configured as: its title (toolnames.SERVERS).
+const SERVERS: &[(&str, &str)] = &[
+    ("mesh", "Mesh"), ("chat", "Chat"), ("host", "Host"), ("emission", "Emission"), ("multiplex", "Multiplex"),
+    ("baude", "Baude"), ("meta", "Meta"), ("signal", "Signal"), ("app", "Baude"),
+];
+/// A tool of theirs whose name, made words, doesn't say it: its title (toolnames.TITLES).
+const TITLES: &[(&str, &str, &str)] = &[
+    ("emission", "tabs_context", "Tabs"), ("emission", "javascript_tool", "Run JavaScript"),
+    ("emission", "save_pdf", "Save as PDF"), ("mesh", "call_op", "Call operation"),
+];
+/// A well-known server whose configured name is all lower case: as its makers write it (toolnames.BRANDS).
+const BRANDS: &[(&str, &str)] = &[
+    ("github", "GitHub"), ("gitlab", "GitLab"), ("gmail", "Gmail"), ("gdrive", "Google Drive"),
+    ("google_drive", "Google Drive"), ("google_calendar", "Google Calendar"), ("gcal", "Google Calendar"),
+    ("slack", "Slack"), ("notion", "Notion"), ("linear", "Linear"), ("jira", "Jira"), ("figma", "Figma"),
+    ("postgres", "Postgres"), ("sqlite", "SQLite"), ("playwright", "Playwright"), ("sentry", "Sentry"),
+];
+
+/// Words with each one's first letter up ("google drive" → "Google Drive").
+fn title_case(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
         })
         .collect::<Vec<_>>()
-        .join(" ");
-    format!("{server} / {title}")
+        .join(" ")
+}
+
+/// A server's key without what says where it's from: a claude.ai connector's ("claude_ai_Gmail"), a plugin's.
+fn bare_server(server: &str) -> &str {
+    if let Some(rest) = server.strip_prefix("claude_ai_") {
+        return rest;
+    }
+    if let Some(rest) = server.strip_prefix("plugin_") {
+        return rest.split_once('_').map_or(rest, |(_, r)| r);
+    }
+    server
+}
+
+/// An MCP server's tool (mcp__<server>__<tool>) as (its server's title, or None if it's known only by an id; its
+/// tool's title), as toolnames.describe says them; None for any other tool.
+pub fn describe_tool(name: &str) -> Option<(Option<String>, String)> {
+    let rest = name.strip_prefix("mcp__")?;
+    // (the server's the longest of Baude's it starts with (a key can have __ in it), else what's before the next __)
+    let (server, tool) = SERVERS
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| rest.len() > k.len() + 2 && rest.starts_with(k) && rest[k.len()..].starts_with("__"))
+        .max_by_key(|k| k.len())
+        .map(|k| (k, &rest[k.len() + 2..]))
+        .or_else(|| rest.split_once("__"))?;
+    if tool.is_empty() {
+        return None;
+    }
+    let bare = bare_server(server);
+    let title = match TITLES.iter().find(|(s, t, _)| *s == server && *t == tool) {
+        Some((_, _, title)) => (*title).to_owned(),
+        None => {
+            // (slack_send_message on the Slack server: Send message)
+            let tool = tool
+                .get(..bare.len() + 1)
+                .filter(|head| head.eq_ignore_ascii_case(&format!("{bare}_")))
+                .map_or(tool, |_| &tool[bare.len() + 1..]);
+            let words = crate::tool_view::humanize(tool).to_lowercase();
+            let mut c = words.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_else(|| tool.to_owned())
+        }
+    };
+    let uuid = bare.len() == 36 && bare.chars().filter(|c| *c == '-').count() == 4 && bare.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let source = SERVERS
+        .iter()
+        .find(|(k, _)| *k == server)
+        .map(|(_, t)| (*t).to_owned())
+        .or_else(|| BRANDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(bare)).map(|(_, t)| (*t).to_owned()))
+        .or_else(|| (!uuid).then(|| if bare.chars().any(char::is_uppercase) { bare.replace('_', " ") } else { title_case(&crate::tool_view::humanize(bare)) }));
+    Some((source, title))
+}
+
+/// A tool's name as it's shown (toolnames.label): an MCP server's tool as "Server / Tool" (one known only by an id:
+/// "MCP / Tool"), any other as it is.
+pub fn tool_label(name: &str) -> String {
+    match describe_tool(name) {
+        Some((source, title)) => format!("{} / {title}", source.unwrap_or_else(|| say("tool_calls.mcp", &[]))),
+        None => name.to_owned(),
+    }
 }
 
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
@@ -2015,10 +2077,16 @@ mod tests {
             "List"
         );
         assert_eq!(summarize_tool(&val(r#"{"file_path":"/a/b"}"#)), "/a/b");
-        assert_eq!(
-            tool_label("mcp__chat_tools__ask_user"),
-            "Chat Tools / Ask user"
-        );
+        assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
+        // (BaudeInternal#678: as pre-Sayonara's toolnames named them)
+        assert_eq!(tool_label("mcp__chat__ask_user"), "Chat / Ask user");
+        assert_eq!(tool_label("mcp__mesh__call_op"), "Mesh / Call operation");
+        assert_eq!(tool_label("mcp__emission__tabs_context"), "Emission / Tabs");
+        assert_eq!(tool_label("mcp__github__create_issue"), "GitHub / Create issue");
+        assert_eq!(tool_label("mcp__claude_ai_Slack__slack_send_message"), "Slack / Send message");
+        assert_eq!(tool_label("mcp__claude_ai_Google_Calendar__list_events"), "Google Calendar / List events");
+        assert_eq!(tool_label("mcp__cua_repl__js"), "Cua Repl / Js");
+        assert_eq!(tool_label("Bash"), "Bash");
     }
 }
 

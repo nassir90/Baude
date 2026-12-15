@@ -65,6 +65,26 @@ pub struct Launch {
     pub snapshot: Option<PathBuf>,
 }
 
+/// A tab being dragged along the strip, drawn as its title under the pointer.
+#[derive(Clone)]
+struct DragTab {
+    id: String,
+    label: String,
+}
+
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .text_size(cx.theme().font_size)
+            .child(SharedString::from(self.label.clone()))
+    }
+}
+
 struct Tab {
     id: String,
     web: Rc<WryWeb>,
@@ -128,6 +148,9 @@ pub struct Model {
     run: String,
     history: RefCell<History>,
     downloads: RefCell<Vec<DownloadInfo>>,
+    /// What's to be said in the window's banner (a download saved, or why it wasn't), and the file it's about: taken
+    /// by the window as it's drawn (EmissionView::tell).
+    said: RefCell<Option<(String, Option<PathBuf>)>>,
     handle: RefCell<Option<WindowHandle<Root>>>,
     cx: RefCell<Option<AsyncApp>>,
     /// Pages a page asked to open in a window of their own: opened in tabs here.
@@ -191,11 +214,8 @@ pub fn run(launch: Launch) -> ExitCode {
                 }
             })
             .detach();
-            let mode = if launch.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
+            // (light or dark as the system has it (gpui_kit::init read it), as Baude's and Record's are; --dark for a shot)
+            let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
                 eprintln!("emission: the theme {}: {error}", package.name);
             }
@@ -216,6 +236,7 @@ pub fn run(launch: Launch) -> ExitCode {
             };
             let m = Rc::clone(&model);
             let c = Rc::clone(&control);
+            let follow = (!launch.dark).then(|| Rc::new(package));
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -227,7 +248,23 @@ pub fn run(launch: Launch) -> ExitCode {
                 },
                 move |window, cx| {
                     window.set_window_title("Emission");
-                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
+                    let view = cx.new(|cx| {
+                        // (the system's light or dark changed while it's open: the theme's other half drawn)
+                        if let Some(package) = follow {
+                            cx.observe_window_appearance(window, move |_, window, cx| {
+                                let mode = match window.appearance() {
+                                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => ThemeMode::Dark,
+                                    _ => ThemeMode::Light,
+                                };
+                                if cx.theme().mode != mode {
+                                    let _ = gpui_theme::apply(&package, mode, Some(window), cx);
+                                    cx.notify();
+                                }
+                            })
+                            .detach();
+                        }
+                        EmissionView::new(m, c, dress, window, cx)
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -505,6 +542,7 @@ impl Model {
             run: format!("-{:04x}", std::process::id() as u16),
             history: RefCell::new(History::new(&data_home(), &pid)),
             downloads: RefCell::new(Vec::new()),
+            said: RefCell::new(None),
             handle: RefCell::new(None),
             cx: RefCell::new(Some(cx.to_async())),
             asked_open: Arc::default(),
@@ -636,14 +674,31 @@ impl Model {
                     *path = download_path(&name);
                     true
                 })
-                .with_download_completed_handler(move |_url, path, ok| {
+                .with_download_completed_handler(move |url, path, ok| {
+                    // (failed with nowhere to show for it: said, by the name its address gives)
+                    if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
+                        let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
+                        let why = "the download failed".to_string();
+                        *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                        m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
+                        m.refresh();
+                        return;
+                    }
                     if let (Some(m), Some(path)) = (me2.upgrade(), path) {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
+                        // the tools)
+                        let why = (!ok).then(|| "the download failed".to_string());
+                        *m.said.borrow_mut() = Some(match &why {
+                            None => (format!("Saved {name} to Downloads"), Some(path.clone())),
+                            Some(why) => (format!("Couldn't download {name}: {why}"), None),
+                        });
                         m.downloads.borrow_mut().push(DownloadInfo {
                             name,
                             path: ok.then(|| path.to_string_lossy().into_owned()),
-                            error: None,
+                            error: why,
                         });
+                        m.refresh();
                     }
                 });
             // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
@@ -701,12 +756,27 @@ impl Model {
         tab
     }
 
+    /// A tab dragged to another's place in the strip.
+    fn move_tab(&self, id: &str, to: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        if let Some(from) = tabs.iter().position(|t| t.id == id) {
+            let tab = tabs.remove(from);
+            let to = to.min(tabs.len());
+            tabs.insert(to, tab);
+        }
+        drop(tabs);
+        // (kept in its new order, as the next start restores them)
+        self.keep(false);
+        self.refresh();
+    }
+
     fn current(&self) -> Option<Rc<Tab>> {
         let sel = self.selected.borrow().clone()?;
         self.tabs.borrow().iter().find(|t| t.id == sel).cloned()
     }
 
     fn close_tab(&self, id: &str) {
+        let at = self.tabs.borrow().iter().position(|t| t.id == id);
         let tab = {
             let mut tabs = self.tabs.borrow_mut();
             tabs.iter().position(|t| t.id == id).map(|i| tabs.remove(i))
@@ -721,7 +791,11 @@ impl Model {
             t.web.close();
         }
         if self.selected.borrow().as_deref() == Some(id) {
-            let next = self.tabs.borrow().last().map(|t| t.id.clone());
+            // (the tab that took its place, else the one before it, as libadwaita's tab view picks)
+            let next = {
+                let tabs = self.tabs.borrow();
+                at.and_then(|i| tabs.get(i).or_else(|| i.checked_sub(1).and_then(|j| tabs.get(j)))).map(|t| t.id.clone())
+            };
             *self.selected.borrow_mut() = None;
             if let Some(next) = next {
                 Browser::select(self, &next);
@@ -964,6 +1038,11 @@ pub struct EmissionView {
     frame: Option<Arc<gpui::RenderImage>>,
     typing: bool,
     told: Option<(String, Option<PathBuf>)>,
+    /// Which time the banner was told, so an older one's timer doesn't take a newer one away.
+    told_at: u64,
+    told_seen: Option<String>,
+    /// The address's suggestion picked with ↑ ↓, if one is.
+    offer_pick: Option<usize>,
 }
 
 impl EmissionView {
@@ -981,11 +1060,17 @@ impl EmissionView {
             window,
             |this, input, ev: &InputEvent, _window, cx| match ev {
                 InputEvent::PressEnter { .. } => {
+                    // (the suggestion picked with ↑ ↓, else what's typed, as the gtk-rs address's popover)
                     let text = input.read(cx).value().to_string();
+                    let to = match this.offer_pick.and_then(|i| this.offers.get(i)) {
+                        Some(o) => o.url.clone(),
+                        None => client_core::emission::address::address(&text),
+                    };
                     if let Some(t) = this.model.current() {
-                        t.web.load(&client_core::emission::address::address(&text));
+                        t.web.load(&to);
                     }
                     this.offers.clear();
+                    this.offer_pick = None;
                     this.typing = false;
                     cx.notify();
                 }
@@ -993,14 +1078,25 @@ impl EmissionView {
                     if this.typing {
                         let text = input.read(cx).value().to_string();
                         this.offers = this.model.history.borrow_mut().suggest(&text, None, SHOWN);
+                        this.offer_pick = None;
                         cx.notify();
                     }
                 }
                 InputEvent::Focus => this.typing = true,
                 InputEvent::Blur => {
+                    // (a moment's grace, so a click on a suggestion lands before the list goes)
                     this.typing = false;
-                    this.offers.clear();
-                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(150)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !this.typing {
+                                this.offers.clear();
+                                this.offer_pick = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                 }
             },
         )
@@ -1016,6 +1112,9 @@ impl EmissionView {
             frame: None,
             typing: false,
             told: None,
+            told_at: 0,
+            told_seen: None,
+            offer_pick: None,
         };
         if let Some(path) = me.dress.scene.clone() {
             let (backdrop, mut frames) = crate::scene::Backdrop::start(path);
@@ -1189,6 +1288,13 @@ impl EmissionView {
 
 impl Render for EmissionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (a download's word, from its handler: said in the banner)
+        if let Some((text, path)) = self.model.said.borrow_mut().take() {
+            self.told = Some((text, path));
+            // (said again, the same words or not: its own 8 s from now)
+            self.told_seen = None;
+        }
+        self.banner_timer(cx);
         let theme = cx.theme().clone();
         let ink = theme.foreground;
         let gap = frontend_px("gap.inside");
@@ -1252,12 +1358,13 @@ impl Render for EmissionView {
         let loading = st.loading;
         let reload = Button::new("reload")
             .ghost()
+            // (stop while it loads, as the gtk-rs bar's)
             .icon(if loading {
-                gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg")
+                gpui_kit::Icon::empty().path("adwaita/process-stop-symbolic.svg")
             } else {
                 gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
             })
-            .tooltip(say("browser.reload", &[]))
+            .tooltip(if loading { say("common.stop", &[]) } else { say("browser.reload", &[]) })
             .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
                     if loading {
@@ -1347,13 +1454,38 @@ impl Render for EmissionView {
             .start(reload)
             // (as libadwaita centres its title widget: the bar's width less the wider end's on both sides, the ends
             // measured: Header::fill_title)
-            .fill_title(crate::fields::search_field(Input::new(&self.address), cx))
+            .fill_title(
+                // (↑ ↓ through the suggestions, Esc away with them, as the gtk-rs address's popover)
+                div()
+                    .w_full()
+                    .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                        if this.offers.is_empty() || ev.keystroke.modifiers != gpui::Modifiers::default() {
+                            return;
+                        }
+                        let n = this.offers.len();
+                        match ev.keystroke.key.as_str() {
+                            "down" => this.offer_pick = Some(this.offer_pick.map_or(0, |i| (i + 1).min(n - 1))),
+                            "up" => this.offer_pick = this.offer_pick.and_then(|i| i.checked_sub(1)),
+                            "escape" => {
+                                this.offers.clear();
+                                this.offer_pick = None;
+                            }
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .child(crate::fields::search_field(Input::new(&self.address), cx)),
+            )
             .end(new_tab)
             .end(who)
             .end(exit)
             .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
+        // (the tab a Bot's tools last acted in: glowing in the accent, as pre-Sayonara's tab-agent-glow)
+        let acted = self.control.acted();
+        let accent = cx.theme().primary;
         let strip = (tabs.len() > 1).then(|| {
             let mut strip = div()
                 .flex()
@@ -1370,12 +1502,16 @@ impl Render for EmissionView {
                     .cloned()
                     .unwrap_or_else(|| say("browser.untitled_tab", &[]));
                 let picked = selected.as_deref() == Some(t.id.as_str());
+                let glowing = acted.as_deref() == Some(t.id.as_str());
+                let tip = [last.title.clone(), last.url.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
                 let (m1, m2, id1, id2) = (
                     Rc::clone(&self.model),
                     Rc::clone(&self.model),
                     t.id.clone(),
                     t.id.clone(),
                 );
+                let (m3, id3, m4) = (Rc::clone(&self.model), t.id.clone(), Rc::clone(&self.model));
+                let drag = DragTab { id: t.id.clone(), label: label.clone() };
                 strip = strip.child(
                     div()
                         .id(("tab", i))
@@ -1392,6 +1528,35 @@ impl Render for EmissionView {
                         .text_color(ink)
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
+                        .when(glowing, |el| {
+                            el.shadow(vec![
+                                gpui::BoxShadow {
+                                    color: accent.opacity(0.55),
+                                    offset: gpui::point(px(0.), px(0.)),
+                                    blur_radius: px(6.),
+                                    spread_radius: px(1.),
+                                    inset: true,
+                                },
+                                gpui::BoxShadow {
+                                    color: accent.opacity(0.35),
+                                    offset: gpui::point(px(0.), px(0.)),
+                                    blur_radius: px(0.),
+                                    spread_radius: px(1.),
+                                    inset: true,
+                                },
+                            ])
+                        })
+                        .when(!tip.is_empty(), |el| {
+                            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        // (the middle button closes it; dragged, it moves to where it's dropped: libadwaita's tab bar's)
+                        .on_mouse_down(gpui::MouseButton::Middle, move |_, _, cx| {
+                            cx.stop_propagation();
+                            m3.close_tab(&id3);
+                        })
+                        .on_drag(drag, |d: &DragTab, _, _, cx| cx.new(|_| d.clone()))
+                        .drag_over::<DragTab>(move |el, _, _, _| el.bg(accent.opacity(0.15)))
+                        .on_drop(move |d: &DragTab, _, _| m4.move_tab(&d.id, i))
                         // (loading: a spinner before its title, as libadwaita's tab's)
                         .when(last.loading, |el| el.child(div().flex_shrink_0().mr(px(6.)).child(gpui_kit::Sizable::small(gpui_kit::spinner::Spinner::new()))))
                         .child(div().truncate().child(SharedString::from(label)))
@@ -1465,6 +1630,7 @@ impl Render for EmissionView {
                         .py(px(4.))
                         .rounded(px(6.))
                         .hover(|el| el.bg(ink.opacity(0.07)))
+                        .when(self.offer_pick == Some(i), |el| el.bg(ink.opacity(0.12)))
                         .child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(
                             SharedString::from(if o.title.is_empty() {
                                 o.url.clone()
@@ -1498,13 +1664,20 @@ impl Render for EmissionView {
             }
             list
         });
-        let told = self.told.clone().map(|(title, _path)| {
+        let told = self.told.clone().map(|(title, path)| {
             div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .px(px(12.))
                 .py(px(6.))
                 .bg(theme.accent)
                 .text_color(theme.accent_foreground)
-                .child(SharedString::from(title))
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title)))
+                // (its Show: the file shown in its folder, as the banner's button did)
+                .children(path.map(|path| {
+                    gpui_kit::Sizable::small(Button::new("told-show")).label(say("common.show", &[])).on_click(move |_, _, cx| cx.reveal_path(&path))
+                }))
         });
         let address = self.address.clone();
         div()
@@ -1647,6 +1820,30 @@ fn frontend_px(path: &str) -> f32 {
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
+    /// The banner taken away 8 s after it's told something new (pre-Sayonara's banner, revealed for a while).
+    fn banner_timer(&mut self, cx: &mut Context<Self>) {
+        let now = self.told.as_ref().map(|(t, p)| format!("{t}\u{0}{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
+        if now == self.told_seen {
+            return;
+        }
+        self.told_seen = now.clone();
+        self.told_at += 1;
+        if now.is_none() {
+            return;
+        }
+        let at = self.told_at;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.told_at == at {
+                    this.told = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
         let drawn = Rc::clone(&self.model);
         let frozen = asks::frozen(&self.model);

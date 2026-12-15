@@ -840,7 +840,7 @@ fn needs(request: &Request) -> Option<&'static str> {
         | R::UpdateNow(_)
         | R::AccessSet(_)
         | R::Feedback(_) => "access_write",
-        R::Start(_) => "spawn",
+        R::Start(_) | R::Circumvent(_) => "spawn",
         R::ReadFile(_) => "manage_read",
         R::Access(_) | R::UsageAlertDismiss(_) => "access_read",
         R::Notes(n) if n.action.as_deref() == Some("write") => "manage_write",

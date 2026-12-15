@@ -68,6 +68,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     match request {
         Request::Start(s) => return Some(start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))),
         Request::ReadFile(_) => return read_file(server, conn, msg),
+        Request::Circumvent(c) => return Some(crate::circumvent::op(server, conn, c, msg)),
         _ => {}
     }
     let Some(sid) = request.session() else {
@@ -323,6 +324,11 @@ fn environment(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .collect()
 }
 
+
+/// A chat started for another module of the host's (circumvent's): its started, or what refused it.
+pub(crate) fn start_for(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Outgoing {
+    start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))
+}
 
 fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result<Outgoing, Failure> {
     let req = Some(s.req.clone().flatten());
@@ -1651,7 +1657,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     Ok(())
 }
 
-fn control(request_id: &Value, response: Value) -> Value {
+pub(crate) fn control(request_id: &Value, response: Value) -> Value {
     json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
 }
 

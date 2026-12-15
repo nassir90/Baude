@@ -17,6 +17,7 @@ mod catalogue;
 mod claudetrust;
 mod clear_relay;
 pub mod cli;
+mod circumvent;
 mod codex;
 mod deciders;
 mod deps;

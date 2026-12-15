@@ -140,6 +140,20 @@ pub fn token_px(path: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// A duration token ({"value", "unit": "ms" | "s"}), None where there's none.
+pub fn token_duration(path: &str) -> Option<std::time::Duration> {
+    let TokenNode::Map(v) = token(path)?.get("$value")? else {
+        return None;
+    };
+    let n = v.get("value")?.as_f64()?;
+    let secs = match v.get("unit")? {
+        TokenNode::String(u) if u == "ms" => n / 1000.,
+        TokenNode::String(u) if u == "s" => n,
+        _ => return None,
+    };
+    std::time::Duration::try_from_secs_f64(secs).ok()
+}
+
 /// A number token, 0 where there's none.
 pub fn token_number(path: &str) -> f64 {
     token(path)

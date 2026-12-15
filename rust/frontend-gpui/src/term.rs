@@ -348,6 +348,14 @@ impl Terminal {
         cx.emit(Emitted::Exited);
     }
 
+    /// Out of sight (its pane's tab left for another): focus-out told now, as its draw no longer will (focus
+    /// reporting: the program, vim or tmux, not left thinking it's focused).
+    pub fn hidden(&mut self) {
+        if std::mem::take(&mut self.was_focused) && self.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.send_input(b"\x1b[O");
+        }
+    }
+
     fn send_input(&self, data: &[u8]) {
         if let Some(pty) = &self.pty {
             pty.write(data);

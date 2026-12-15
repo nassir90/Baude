@@ -21,6 +21,10 @@ pub(super) enum SelPane {
 
 /// How far the pointer goes, pressed, before it's a drag (a click's a click: a link opened, the selection let go).
 const DRAG: f32 = 3.;
+/// A drag this near the chat's top or bottom, or past it, scrolls it (chat_select.rs's EDGE, GTK's), this fast for
+/// each pixel past (a tick each 16 ms).
+const EDGE: f32 = 28.;
+const SPEED: f32 = 0.5;
 /// Past any block's end: the last block's last letter taken (⌘A).
 const FAR: f32 = 1.0e7;
 
@@ -67,6 +71,8 @@ pub(super) struct ChatSel {
     moved: bool,
     all: bool,
     down_at: Point<Pixels>,
+    /// Scrolling the chat while it's dragged near or past its edge (edge_scroll's tick).
+    ticking: bool,
 }
 
 impl Shell {
@@ -201,8 +207,17 @@ impl Shell {
                 sel.pressed = true;
             }
             None => {
-                self.chat_sel =
-                    Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: at.clone(), head: at, pressed: true, moved: false, all: false, down_at: ev.position });
+                self.chat_sel = Some(ChatSel {
+                    pane: self.pane(),
+                    chat: self.pane_chat(),
+                    anchor: at.clone(),
+                    head: at,
+                    pressed: true,
+                    moved: false,
+                    all: false,
+                    down_at: ev.position,
+                    ticking: false,
+                });
             }
         }
         cx.notify();
@@ -236,6 +251,77 @@ impl Shell {
             }
             cx.notify();
         }
+        self.edge_scroll(ev.position, cx);
+    }
+
+    /// How far past the chat's edge (EDGE in from it) a point is: up negative, down positive, 0 inside.
+    fn past_edge(&self, at: Point<Pixels>) -> f32 {
+        let view = self.pane_list().viewport_bounds();
+        let (y, top, bottom) = (f32::from(at.y), f32::from(view.top()), f32::from(view.bottom()));
+        if y < top + EDGE {
+            y - (top + EDGE)
+        } else if y > bottom - EDGE {
+            y - (bottom - EDGE)
+        } else {
+            0.
+        }
+    }
+
+    /// A selection dragged near or past the chat's top or bottom: the chat scrolled that way while it's held there,
+    /// the selection's head what's at the edge (GTK's edge_scroll). The pointer read from the window each tick: out
+    /// of the chat, no move of it is heard.
+    fn edge_scroll(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let moving = self.chat_sel.as_ref().is_some_and(|s| s.pressed && s.moved && !s.ticking);
+        if !moving || self.past_edge(at) == 0. {
+            return;
+        }
+        if let Some(sel) = self.chat_sel.as_mut() {
+            sel.ticking = true;
+        }
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let go_on = handle
+                    .update(cx, |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            let pointer = window.mouse_position();
+                            let by = this.past_edge(pointer);
+                            let held = this.chat_sel.as_ref().is_some_and(|s| s.pressed);
+                            // (the window left mid-drag (another app in front): its release may never come here, so
+                            // the drag's over, not scrolled on by a pointer it no longer hears)
+                            let away = !window.is_window_active();
+                            if !held || by == 0. || away {
+                                if let Some(sel) = this.chat_sel.as_mut() {
+                                    sel.ticking = false;
+                                    if away {
+                                        sel.pressed = false;
+                                    }
+                                }
+                                return false;
+                            }
+                            this.pane_list().scroll_by(px(by * SPEED));
+                            // (what's at the edge it's past, scrolled to: the selection's head)
+                            let view = this.pane_list().viewport_bounds();
+                            let y = pointer.y.clamp(view.top(), view.bottom() - px(1.));
+                            if let Some((ix, place)) = this.block_at(point(pointer.x, y)) {
+                                let head = (this.block_ptr(ix), place);
+                                if let Some(sel) = this.chat_sel.as_mut() {
+                                    sel.head = head;
+                                }
+                            }
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn chat_sel_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -260,6 +346,7 @@ impl Shell {
             moved: true,
             all: false,
             down_at: from,
+            ticking: false,
         });
         cx.notify();
         true
@@ -272,7 +359,7 @@ impl Shell {
         }
         let none = ((0, 0), point(px(0.), px(0.)));
         self.chat_sel =
-            Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)) });
+            Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)), ticking: false });
         cx.notify();
     }
 

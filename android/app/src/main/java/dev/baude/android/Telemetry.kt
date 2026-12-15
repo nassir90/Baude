@@ -690,10 +690,10 @@ fun TelemetryPage() {
         usage?.takeIf { it.optString("op") == Op.TELEMETRY_READ }?.let { Msg.TelemetryReadReply.from(it).disk }?.let { d ->
             // (what Baude takes of the disk, BaudeInternal#620: its total, then its folders and the agents' transcripts,
             // the largest first, as the host measured them at most an hour ago; with telemetry on or off)
-            Heading(Wording.Telemetry.baudeDisk)
-            BoxedList(listOf<@Composable () -> Unit>(valueRow(Wording.Telemetry.total, formatBytes(d.total), ago = d.at?.let { ago(it.toLong()) })) +
-                d.parts.orEmpty().map { p -> valueRow(if (p.what == "transcripts") Wording.Telemetry.diskTranscripts else p.path.orEmpty(),
-                    Wording.Telemetry.diskFiles(size = formatBytes(p.bytes), n = p.files?.toLong() ?: 0L)) }, "") { it() }
+            Heading(Wording.Telemetry.disk) // (the desktop's Disk group: Baude takes, then each part with its file count)
+            BoxedList(listOf<@Composable () -> Unit>(valueRow(Wording.Telemetry.diskTotal, formatBytes(d.total))) +
+                d.parts.orEmpty().map { p -> valueRow(p.path ?: Wording.Telemetry.diskTranscripts, formatBytes(p.bytes),
+                    ago = Wording.Git.files(n = p.files?.toLong() ?: 0L)) }, "") { it() }
         }
         val shown = if (state?.on == true) MemorySnap.byProcess(snaps) else emptyList()
         if (shown.isNotEmpty()) {

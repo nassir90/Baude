@@ -116,9 +116,16 @@ fn inside(host: &Host, path: Option<&str>, checkout: bool) -> Result<String, Fai
     let real_path = real_of(path)?;
     let under = |cwd: &str| !cwd.is_empty() && Path::new(&real_path).starts_with(real(Path::new(cwd)));
     // (read before the host's lock: plain_chats' list has a lock of its own, taken off the host's)
+    // (a terminal chat run at / or in the home folder doesn't open the whole disk or home to these reads: only a
+    // chat taken up there does, as before)
+    let home = std::env::var_os("HOME").map(|h| real(Path::new(&h)));
+    let narrow = |cwd: &str| {
+        let r = real(Path::new(cwd));
+        r != Path::new("/") && home.as_deref().is_none_or(|h| r != h)
+    };
     let plain = crate::plain_chats::listings()
         .iter()
-        .any(|l| l.cwd.clone().flatten().is_some_and(|cwd| under(&cwd)));
+        .any(|l| l.cwd.clone().flatten().is_some_and(|cwd| narrow(&cwd) && under(&cwd)));
     let server = host.lock().unwrap();
     let within = plain || server.sessions.values().any(|s| under(&s.meta.cwd));
     if within || checkout && real_path == real(&server.checkout).to_string_lossy() {

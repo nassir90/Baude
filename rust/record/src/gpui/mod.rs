@@ -217,6 +217,9 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
+    /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
+    /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
+    panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -333,6 +336,7 @@ impl Record {
             current: None,
             tabs: Vec::new(),
             note_scroll: gpui::ScrollHandle::new(),
+            panel_probe: None,
             selected: 0,
             side: true,
             dress,
@@ -2812,11 +2816,26 @@ impl Record {
             |this, index, _| this.right_page = index,
         );
         let chat = self.chat_read().cloned();
-        let folder = chat
-            .as_ref()
-            .map(|c| c.cwd.clone())
-            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
-            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
+        let (folder, length) = match &chat {
+            Some(c) => {
+                let fresh = self
+                    .panel_probe
+                    .as_ref()
+                    .filter(|(path, at, ..)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2));
+                match fresh {
+                    Some((_, _, folder, len)) => (folder.clone(), *len),
+                    None => {
+                        let folder = Some(c.cwd.clone())
+                            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
+                            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
+                        let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
+                        self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), folder.clone(), len));
+                        (folder, len)
+                    }
+                }
+            }
+            None => (None, 0),
+        };
         let scene = self.scene.clone();
         let body = match RIGHT_PAGES[shown] {
             client_core::side_panel::Page::Git => {
@@ -2826,10 +2845,7 @@ impl Record {
                     folder: Some(folder),
                 });
                 // (read again as the chat goes on: its transcript grown)
-                let went_on = chat.as_ref().map(|c| {
-                    let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
-                    frontend_gpui::side_pages::git::went_on((&c.path, len))
-                });
+                let went_on = chat.as_ref().map(|c| frontend_gpui::side_pages::git::went_on((&c.path, length)));
                 let shown = GitChat {
                     target,
                     went_on,

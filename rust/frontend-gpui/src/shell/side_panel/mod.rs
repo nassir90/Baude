@@ -239,7 +239,8 @@ impl Shell {
 
     /// The open chat's Files and Git pages given what they're drawn for: its folder, its host and session, how far
     /// it's gone.
-    fn show_chat_pages(&mut self, panel_width: f32, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<Self>) {
+    /// The page shown (Files or Git) given the open chat: only it, so the Files page asks the chat's host no git.
+    fn show_chat_pages(&mut self, page: Page, panel_width: f32, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<Self>) {
         let item = self.view.selected_chat.clone();
         let chat = self.current().cloned();
         let folder = chat
@@ -249,9 +250,10 @@ impl Shell {
             .or_else(|| Some(".".into()));
         let key = item.as_ref().map(|i| format!("{}\u{0}{}", i.host, i.id));
         let scene = self.side.scene.clone();
-        self.side.files.update(cx, |files, _| {
-            files.show(key, folder, panel_width, metrics, &scene)
-        });
+        if page == Page::Files {
+            self.side.files.update(cx, |files, _| files.show(key, folder, panel_width, metrics, &scene));
+            return;
+        }
         let target = item.map(|item| client_core::side_panel::git::Target {
             host: item.host,
             session: Some(item.id),
@@ -317,11 +319,11 @@ impl Shell {
             Page::SideQuestions => side_questions::render(self, skin, metrics, window, cx),
             Page::Artifacts => artifacts::render(self, skin, metrics, window, cx),
             Page::Files => {
-                self.show_chat_pages(panel_width, skin, metrics, cx);
+                self.show_chat_pages(Page::Files, panel_width, skin, metrics, cx);
                 self.side.files.clone().into_any_element()
             }
             Page::Git => {
-                self.show_chat_pages(panel_width, skin, metrics, cx);
+                self.show_chat_pages(Page::Git, panel_width, skin, metrics, cx);
                 self.side.git.clone().into_any_element()
             }
             Page::Signal => signal::render(self, skin, metrics, window, cx),

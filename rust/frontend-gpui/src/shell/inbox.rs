@@ -779,16 +779,17 @@ impl Shell {
             Some(w) => w.clone(),
             None => {
                 let w = cx.new(|cx| {
+                    // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
+                    // ran on out of sight (BaudeInternal#679, #681))
                     InputState::new(window, cx)
+                        .auto_grow(1, 10)
                         .placeholder(say("inbox.reply_tip", &[]))
                         .styled(super::markdown_input::styler())
                 });
-                let target = item.clone();
-                cx.subscribe_in(&w, window, move |this, input, event, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { .. } => this.send_reply(&input, target.clone(), window, cx),
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
+                // (Enter's sending is the box's: reply_box)
+                cx.subscribe_in(&w, window, move |_, _, event, _, cx| {
+                    if let InputEvent::Change = event {
+                        cx.notify();
                     }
                 }).detach();
                 self.inbox_inputs.writes.insert(item, w.clone());
@@ -1026,7 +1027,29 @@ impl Shell {
             .border_1()
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
             .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
-            .child(div().flex_1().min_w_0().child(Input::new(write).appearance(false)))
+            .items_end()
+            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line, as
+            // Meta's box: the box's own Enter, a new line in several lines' box, caught before it)
+            .child(div().flex_1().min_w_0()
+                .capture_action({
+                    let (input, item) = (write.clone(), item.clone());
+                    cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
+                        if !input.read(cx).is_composing() {
+                            this.send_reply(&input, item.clone(), window, cx);
+                        }
+                        cx.stop_propagation();
+                    })
+                })
+                .capture_key_down({
+                    let input = write.clone();
+                    cx.listener(move |_, ev: &gpui::KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !input.read(cx).is_composing() {
+                            input.update(cx, |i, cx| i.paste_text("\n", window, cx));
+                            cx.stop_propagation();
+                        }
+                    })
+                })
+                .child(Input::new(write).appearance(false)))
             .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx))
     }
 }

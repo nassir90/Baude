@@ -2476,6 +2476,10 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 let holder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ask-in-chat"]).build();
                 holder.append(&shell.inbox.ask_card(&shell, &ask, false));
                 shell.chat().end_lines.append(&holder);
+                // (ask-long:reply: replied to from the chat's box, its bar over it (BaudeInternal#680))
+                if arg.as_deref() == Some("reply") {
+                    shell.reply_to(Some(ask));
+                }
             }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)

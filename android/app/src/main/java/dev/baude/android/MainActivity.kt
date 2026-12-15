@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
         }
         val host = intent?.getStringExtra("host") ?: return
         val session = intent.getStringExtra("session") ?: return
+        intent.getStringExtra("butterbench")?.let { ButterBench.pending.value = it } // (the chat scrolled by a ButterBench profile)
         go(listOf("chat", host, session))
     }
 

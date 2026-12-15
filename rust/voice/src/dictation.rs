@@ -87,7 +87,8 @@ const DANGLING: &[&str] = &[
 ];
 
 fn ending(text: &str) -> Ending {
-    let text = text.trim_end();
+    let text = text.trim_end().replace('’', "'");
+    let text = text.as_str();
     if text.ends_with("...") || text.ends_with(['…', ',', ';', ':', '-', '–', '—']) {
         return Ending::Unfinished;
     }
@@ -442,13 +443,11 @@ impl Dictation {
                     self.preview.clear();
                     let text = self.compose(s.trim());
                     let edited = std::mem::take(&mut self.edited_chars) > 0;
+                    // Stopped (Space or the mic button): phrases still decoding keep arriving
+                    // till the recognizer's done (Disconnected); each goes into the box.
                     if s.trim().is_empty() || (edited && text == self.prefix) {
                         if self.release.is_none() {
-                            if self.sending {
-                                let text = self.prefix.clone();
-                                return self.sent(text);
-                            }
-                            return Some(Ok(SpaceAction::Draft(String::new())));
+                            continue;
                         }
                         // (noise, or words typed over: the pause before sending starts again)
                         if self.spoke {
@@ -457,10 +456,8 @@ impl Dictation {
                         continue;
                     }
                     if self.release.is_none() {
-                        if self.sending {
-                            return self.sent(text);
-                        }
-                        return Some(Ok(SpaceAction::Draft(text)));
+                        self.prefix = text;
+                        continue;
                     }
                     // A phrase goes into the box. Only Space sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
@@ -473,15 +470,15 @@ impl Dictation {
                 }
                 Ok(Event::Failed(e)) => return Some(Err(e)),
                 Err(mpsc::error::TryRecvError::Disconnected) => {
-                    if self.release.is_none() && self.sending {
-                        let text = self.prefix.clone();
+                    if self.release.is_some() {
+                        return Some(Err("Dictation stopped".into()));
+                    }
+                    let text = std::mem::take(&mut self.prefix);
+                    if self.sending {
                         return self.sent(text);
                     }
-                    return Some(if self.release.is_none() {
-                        Ok(SpaceAction::Draft(String::new()))
-                    } else {
-                        Err("Dictation stopped".into())
-                    });
+                    self.rendered.clear();
+                    return Some(Ok(SpaceAction::Draft(text)));
                 }
                 Err(_) => {
                     self.preview.tick();
@@ -725,14 +722,16 @@ fn a_pause_never_sends_and_space_does() {
     // Space: the last words, then everything in the box, sent.
     d.send();
     assert!(!d.receiving());
+    // (phrases still decoding, a noise blip among them, all go in before it's sent)
+    tx.send(Event::Said("late".into())).unwrap();
+    tx.send(Event::Said("".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed spoken words. more"), None);
     tx.send(Event::Said("last".into())).unwrap();
-    assert_eq!(
-        d.poll_editor("Typed spoken words. more"),
-        Some(Ok(SpaceAction::Send("Typed spoken words. more last".into())))
-    );
-    // (and nothing more once it's done)
     drop(tx);
-    assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::Draft(String::new()))));
+    assert_eq!(
+        d.poll_editor("Typed spoken words. more late"),
+        Some(Ok(SpaceAction::Send("Typed spoken words. more late last".into())))
+    );
 
     // Space with nothing more said: what's in the box goes.
     let (mut d, tx) = recording(Dictation::gesture(""));
@@ -746,12 +745,14 @@ fn a_pause_never_sends_and_space_does() {
     let (mut d, tx) = recording(Dictation::gesture(""));
     d.release();
     tx.send(Event::Said("spoken words".into())).unwrap();
+    drop(tx);
     assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft("spoken words".into()))));
 
     // Inbox and Feedback boxes have nothing to send to: Space only stops there.
     let (mut d, tx) = recording(Dictation::input_only("", true));
     d.send();
     tx.send(Event::Said("note".into())).unwrap();
+    drop(tx);
     assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft("note".into()))));
 }
 
@@ -769,6 +770,7 @@ fn endings_set_the_hands_free_wait() {
         ("so...", Ending::Unfinished),
         ("we'll see and", Ending::Unfinished),
         ("I'm", Ending::Unfinished),
+        ("I’m", Ending::Unfinished),
         ("um", Ending::Unfinished),
     ] {
         assert_eq!(ending(text), expected, "{text}");
@@ -936,6 +938,7 @@ fn restored_message_can_be_extended_across_sends() {
     assert_eq!(restored, "restored l");
     d.release();
     tx.send(Event::Said("live".into())).unwrap();
+    drop(tx);
     assert_eq!(
         d.poll_editor(&restored),
         Some(Ok(SpaceAction::Draft("restored live".into())))
@@ -1014,6 +1017,7 @@ fn input_only_stays_editable_and_skips_call() {
     assert_eq!(d.rendered(), "Typed first second");
     d.release();
     tx.send(Event::Said("last".into())).unwrap();
+    drop(tx);
     assert_eq!(
         d.poll_editor("Typed first second"),
         Some(Ok(SpaceAction::Draft("Typed first second last".into())))
@@ -1042,6 +1046,7 @@ fn backspace_does_not_duplicate_cumulative_captions() {
         assert_eq!(d.rendered(), "Draft ca menu");
         d.release();
         tx.send(Event::Said("café menu".into())).unwrap();
+        drop(tx);
         assert_eq!(
             d.poll_editor("Draft ca menu"),
             Some(Ok(SpaceAction::Draft("Draft ca menu".into())))

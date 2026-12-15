@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+baude-toolnames.workspace = true
 nucleo-matcher = "0.3"
 rayon = "1"
 baude-voice = { path = "../voice", default-features = false }

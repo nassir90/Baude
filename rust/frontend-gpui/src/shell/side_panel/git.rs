@@ -541,55 +541,14 @@ pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, si
     }
 }
 
-/// Someone's or a Bot's initials on their colour, in the round, set into the page (shaded).
+/// Someone's or a Bot's initials on their colour, in the round, set into the page (frontend_gpui::faces).
 pub(in crate::shell) fn initials(name: &str, size_px: f32) -> AnyElement {
-    let (top, bottom, ink) = text::avatar_colors(name);
-    shaded(
-        div()
-            .size_full()
-            .rounded_full()
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(hex(top), 0.),
-                gpui::linear_color_stop(hex(bottom), 1.),
-            ))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(size_px * 0.42))
-            .font_weight(FontWeight::BOLD)
-            .text_color(hex(ink))
-            .child(text::initials(name)),
-        size_px,
-    )
+    frontend_gpui::faces::initials(name, size_px)
 }
 
-/// A picture (or initials) in the round, set into the page as GTK's .picture-shade sets it (tokens picture-shade.*):
-/// three inset shadows over it, its rim darker inward and its middle as it is: a blur all round, one from the top
-/// edge, and a hairline ring just inside the edge. inside rounds itself: GPUI's clip is square.
+/// A picture (or initials) in the round, set into the page (frontend_gpui::faces).
 pub(in crate::shell) fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
-    let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| gpui::BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: gpui::point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: true,
-    };
-    div()
-        .relative()
-        .size(px(size_px))
-        .flex_none()
-        .rounded_full()
-        .overflow_hidden()
-        .child(inside)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_full()
-                .shadow(vec![shadow(0., 4., 0., 0.2), shadow(1., 2., 0., 0.28), shadow(0., 0., 1., 0.11)]),
-        )
-        .into_any_element()
+    frontend_gpui::faces::shaded(inside, size_px)
 }
 
 /// Someone's picture, if it's been read (decoded once).

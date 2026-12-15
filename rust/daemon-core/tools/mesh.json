@@ -208,13 +208,13 @@
  },
  {
   "name": "message_chat",
-  "description": "Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows it. With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on). Only when the user asked for this.",
+  "description": "Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows it. With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on). Only when the user asked for this. To tell several chats or Bots the same thing at once, give sessions (a list) in place of session: none is waited on, each one's answer comes to you as its own message (notify).",
   "inputSchema": {
    "type": "object",
    "properties": {
     "session": {
      "type": "string",
-     "description": "The chat's or Bot's session id, or a Bot's name (chats lists them)"
+     "description": "The chat's or Bot's session id, or a Bot's name (chats lists them) (or sessions, for several)"
     },
     "text": {
      "type": "string",
@@ -235,10 +235,16 @@
     "timeout_s": {
      "type": "integer",
      "description": "Seconds to wait (default 600, at most 3600)"
+    },
+    "sessions": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Several chats' or Bots' session ids or Bot names, each told text at once (not waited on); what each was told, or why not, is answered in a list"
     }
    },
    "required": [
-    "session",
     "text"
    ]
   }

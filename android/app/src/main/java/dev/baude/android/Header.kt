@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -610,6 +611,8 @@ fun MenuPaneLayer(pane: MenuPane) {
     val content = pane.content ?: return
     val density = androidx.compose.ui.platform.LocalDensity.current
     var box by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    // (over or under its button: decided as it opens, never flipped as the list grows while it's read in)
+    var placed by remember(pane.owner) { mutableStateOf<Boolean?>(null) }
     androidx.activity.compose.BackHandler { pane.close() }
     Box(Modifier.fillMaxSize().imePadding().onGloballyPositioned { box = it.boundsInWindow() }
         .pointerInput(Unit) { detectTapGestures { pane.close() } }) {
@@ -618,14 +621,14 @@ fun MenuPaneLayer(pane: MenuPane) {
         val top = pane.anchor.bottom - box.top
         val bottom = minOf(pane.floor ?: box.bottom, box.bottom) - margin - box.top
         val above = pane.anchor.top - box.top - margin // (the room over the button, where there's little under it)
-        val up = bottom - top < with(density) { 200.dp.toPx() } && above > bottom - top
+        val up = placed ?: (bottom - top < with(density) { 200.dp.toPx() } && above > bottom - top).also { if (box != androidx.compose.ui.geometry.Rect.Zero) placed = it }
         val room = if (up) above else bottom - top
         val x = (pane.anchor.left - box.left).coerceAtMost(box.width - width - margin).coerceAtLeast(0f)
         content(Modifier.layout { m, cs ->
                 val p = m.measure(cs)
                 layout(p.width, p.height) { p.place(x.toInt(), if (up) (above - p.height).toInt() else top.toInt()) }
             }
-            .heightIn(max = with(density) { room.coerceAtLeast(0f).toDp() })
+            .heightIn(max = with(density) { room.coerceAtLeast(0f).toDp() }.coerceAtMost(MODEL_LIST_MOST))
             .pointerInput(Unit) { detectTapGestures { } }) // (a tap on the list's own: not one elsewhere)
     }
 }
@@ -634,6 +637,8 @@ fun MenuPaneLayer(pane: MenuPane) {
 fun modelLogo(value: String, name: String): ImageVector? = modelFamily(value, name)?.logo
 
 private val MODEL_LIST_WIDTH = 280.dp
+/** Its list at most this tall (GPUI's model palette's 420), then scrolled: a long list never fills the screen. */
+private val MODEL_LIST_MOST = 420.dp
 
 /** The model picker (pickers.ModelPicker): its face the model's logo and name; a search over the models, each with its
  * family's logo, under their families' heads. On a page with a pane (a chat's, Meta's) its list opens there, under the
@@ -658,7 +663,14 @@ fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick:
                 modifier = Modifier.widthIn(max = 180.dp))
             Icon(Adwaita.PanDown, Wording.Common.model, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
-        val list = @Composable { m: Modifier -> ModelList(query, { query = it }, choices, picked, m) { v -> open = false; pick(v) } }
+        // (the tallest it's been, kept across openings: as the models are read in, or read again, it fills in place,
+    // never growing under the finger or shrinking back)
+    var tallest by remember { mutableStateOf(0) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val list = @Composable { m: Modifier ->
+        ModelList(query, { query = it }, choices, picked,
+            m.heightIn(min = with(density) { tallest.toDp() }).onSizeChanged { if (query.isEmpty() && it.height > tallest) tallest = it.height }) { v -> open = false; pick(v) }
+    }
         if (open && pane != null) {
             val me = remember { Any() }
             androidx.compose.runtime.SideEffect {
@@ -670,7 +682,7 @@ fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick:
             androidx.compose.runtime.DisposableEffect(pane) {
                 onDispose { if (pane.owner === me) { pane.owner = null; pane.content = null } }
             }
-        } else if (open) PopupAt(DpOffset.Zero, { open = false }) { most -> list(Modifier.heightIn(max = most.height)) }
+        } else if (open) PopupAt(DpOffset.Zero, { open = false }) { most -> list(Modifier.heightIn(max = most.height.coerceAtMost(MODEL_LIST_MOST))) }
     }
 }
 

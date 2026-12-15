@@ -111,8 +111,10 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
               first: String = "chat", screen: (String) -> Unit = {}, tool: (String, String) -> Unit = { _, _ -> }) {
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val chat = remember(hostId, sid) { Mesh.openChat(hostId, sid) }
-    Meta.opener = open
+    val chat = remember(hostId, sid) { Mesh.openChat(hostId, sid) } // (held open while it's shown, in whichever pane)
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.release(chat) } }
+    val focused = LocalPaneFoot.current?.active ?: true // (the pane touched last's, or the only one)
+    if (focused) Meta.opener = open
     val at = chat.hostId // (where it's reached now: a member's chat moves to a host of yours that's its machine)
     Mesh.tick.value
     val s = Mesh.session(at, sid)
@@ -127,8 +129,10 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         android.content.res.Configuration.ORIENTATION_LANDSCAPE // (on its side: the pickers in the bar)
     val split = wide && Settings.split.value // (upright, one page at a time: too narrow for two)
     val beside by androidx.compose.runtime.rememberUpdatedState(split)
-    var shown by rememberSaveable(hostId, sid) { mutableStateOf(first) }
-    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (first == "chat") "agents" else first) } // (the page
+    // (a page it hasn't, or Meta's "meta" (back to Meta): its chat)
+    val opening = first.takeIf { f -> all.any { it.key == f } } ?: "chat"
+    var shown by rememberSaveable(hostId, sid) { mutableStateOf(opening) }
+    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (opening == "chat") "agents" else opening) } // (the page
     val pager = rememberPagerState(initialPage = all.indexOfFirst { it.key == shown }.coerceAtLeast(0)) { all.size } // beside it)
     val scope = rememberCoroutineScope()
     val show = { key: String -> // (a page shown: beside the chat while they're side by side, else swiped to)
@@ -144,32 +148,51 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         if (!on) all.indexOfFirst { it.key == "chat" }.takeIf { it >= 0 }?.let { scope.launch { pager.scrollToPage(it) } }
         Unit
     }
-    Meta.pages = { all }
-    FileLinks.showFiles = { show("files") }
-    val place = ChatPlace(at, s?.cwd, Mesh.conn(at)?.info?.home, chat.artifacts.toList(), sid)
-    Meta.pageOpener = { t -> all.firstOrNull { it.title.equals(t, true) }?.let { show(it.key) } }
-    androidx.compose.runtime.DisposableEffect(chat) { // (its side questions' answers heard whichever page is shown)
-        val l = sideQuestions(chat)
-        GitPages.showPage = { show("git") }
-        SignalLinks.hostId = at
-        SignalLinks.sid = sid
-        val unsignal = SignalNames.listen(chat)
-        val status = chrome(chat)
-        Mesh.listeners.add(l)
-        Mesh.listeners.add(status)
-        Stopping.listen()
-        onDispose {
-            Mesh.listeners.remove(l)
-            Mesh.listeners.remove(status)
-            unsignal()
-            SignalLinks.open.value = null
-            Meta.pages = { emptyList() } // (no chat open: no pages for Meta to show)
-            Meta.pageOpener = {}
-            FileLinks.showFiles = {}
-            GitPages.showPage = {}
+    // (the app's hooks into a chat's pages (Meta's, links'): the focused pane's chat's, whichever pane that is, set
+    // once what's gone is disposed; let go of only by the one that holds them)
+    val inPane = LocalPaneFoot.current != null // (one of two panes: its bar and model row at the screen's top)
+    val me = remember { Any() }
+    androidx.compose.runtime.SideEffect {
+        if (focused) {
+            ShellHooks.owner = me
+            Mesh.front = chat
+            Meta.pages = { all }
+            FileLinks.showFiles = { show("files") }
+            Meta.pageOpener = { t -> all.firstOrNull { it.title.equals(t, true) }?.let { show(it.key) } }
+            SignalLinks.openPage = show
+            SignalLinks.hostId = at
+            SignalLinks.sid = sid
+            GitPages.showPage = { show("git") }
         }
     }
-    SignalLinks.openPage = show
+    androidx.compose.runtime.DisposableEffect(me) {
+        onDispose {
+            chat.viewers.remove(me)
+            chat.inView = chat.viewers.isNotEmpty()
+            if (ShellHooks.owner === me) {
+                ShellHooks.owner = null
+                SignalLinks.open.value = null
+                Meta.pages = { emptyList() } // (no chat in front: no pages for Meta to show)
+                Meta.pageOpener = {}
+                FileLinks.showFiles = {}
+                GitPages.showPage = {}
+            }
+        }
+    }
+    val place = ChatPlace(at, s?.cwd, Mesh.conn(at)?.info?.home, chat.artifacts.toList(), sid)
+    androidx.compose.runtime.DisposableEffect(chat) { // (its side questions' answers, its chrome, its Signal names heard
+        // whichever page is shown: once a chat, however many panes show it)
+        if (chat.shells++ == 0) {
+            val l = sideQuestions(chat)
+            val unsignal = SignalNames.listen(chat)
+            val status = chrome(chat)
+            Mesh.listeners.add(l)
+            Mesh.listeners.add(status)
+            chat.unlisten = { Mesh.listeners.remove(l); Mesh.listeners.remove(status); unsignal() }
+        }
+        Stopping.listen()
+        onDispose { if (--chat.shells == 0) { chat.unlisten?.invoke(); chat.unlisten = null } }
+    }
     LaunchedEffect(chat.showAgent.value) { // (View on a call's card: the Subagents page)
         if (chat.showAgent.value == null) return@LaunchedEffect
         if (beside) side = "agents"
@@ -183,7 +206,9 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     }
     LaunchedEffect(pager.currentPage, all.size) { all.getOrNull(pager.currentPage)?.let { shown = it.key } }
     LaunchedEffect(shown, split) { // (its chat page on screen, or not: what's on it seen, Mesh.tellSeen)
-        chat.inView = split || shown == "chat"
+        // (in view while any pane shows its chat page)
+        if (split || shown == "chat") chat.viewers.add(me) else chat.viewers.remove(me)
+        chat.inView = chat.viewers.isNotEmpty()
         Mesh.tellSeen(chat)
     }
     LaunchedEffect(all.size) { // (a Bot no more: its pages gone, Meta shown if one of them was, as Baude does)
@@ -202,7 +227,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     fun Page(key: String, here: Boolean, beside: Boolean) {
         when (key) {
             "chat" -> Column(Modifier.fillMaxSize().watchTouches()) {
-                if (!wide) chatControls(false)
+                if (!wide && !inPane) chatControls(false)
                 ChatBanner(chat, open, subscriptions = { screen("subscriptions") })
                 Box(Modifier.weight(1f)) {
                     ChatPage(chat, name, stop = { interrupt(chat) }, foot = { StatusBar(chat) { show(it) } }, openPage = { show(it) }, open = open)
@@ -243,6 +268,9 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(if (over) clear else c.frame)) {
         androidx.compose.runtime.CompositionLocalProvider(LocalOverScene provides over) {
+        // (its bar, and upright its model row: with two panes, at the screen's top, the pane touched last's, as
+        // the desktop's header is the focused pane's)
+        PaneTop { Column {
         Bar(name, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
             lead = if (bot != null) ({ Avatar(name, contact?.let { Mesh.pictures[it.pictureKey] }, size = Tokens.Gap.avatar) }) else null,
             end = {
@@ -256,17 +284,19 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })
+        if (inPane && !wide && shown == "chat") chatControls(false) // (its model row only while its chat's shown: not over its browser)
+        } }
         }
         androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place, LocalBaude provides onGlass) {
         if (split) SideBySide(Modifier.weight(1f).fillMaxWidth().then(frosted), close = toggle, chat = { Page("chat", true, false) }) {
             Box(Modifier.weight(1f).windowInsetsPadding(overBar)) { Page(side, true, true) }
-            BottomBar(sideAll, sideAll.indexOfFirst { it.key == side }, bar) { side = sideAll[it].key }
+            PaneBottom { BottomBar(sideAll, sideAll.indexOfFirst { it.key == side }, bar) { side = sideAll[it].key } }
         } else {
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().then(frosted).windowInsetsPadding(overBar), key = { all[it].key },
                 userScrollEnabled = all.getOrNull(pager.currentPage)?.key != "browser") { i ->
                 Page(all[i].key, pager.currentPage == i && !pager.isScrollInProgress, false)
             }
-            BottomBar(all, pager.currentPage, bar) { scope.launch { pager.animateScrollToPage(it) } }
+            PaneBottom { BottomBar(all, pager.currentPage, bar) { scope.launch { pager.animateScrollToPage(it) } } }
         }
         }
     }
@@ -494,3 +524,8 @@ fun StatusPage(icon: ImageVector, title: String, description: String? = null) {
 fun browserOf(hostId: String, sid: String, botName: String?): Msg.BotRef =
     if (botName != null) Msg.BotRef(id = sid, name = botName)
     else Mesh.session(hostId, sid)?.browser?.takeIf { !it.id.isNullOrBlank() } ?: Msg.BotRef(id = "chats", name = "Chats")
+
+/** Which chat screen holds the app's hooks into a chat's pages (the focused pane's): only it lets go of them. */
+object ShellHooks {
+    var owner: Any? = null
+}

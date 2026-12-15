@@ -21,3 +21,10 @@ code points `ls`, prompts and editors print), Multiplex draws it from Symbols Ne
 | Font | Files | From |
 |---|---|---|
 | Symbols Nerd Font Mono | `NerdFontsSymbols/` (regular) | [Nerd Fonts 3.5.1](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1), `NerdFontsSymbolsOnly.zip` |
+
+One is the Android app's interface font, not a code font: Inter, drawn to sit with SF (the face GPUI's text is in on a
+Mac, which only Apple's platforms may carry), under the SIL Open Font License 1.1 (`OFL.txt` beside it).
+
+| Font | Files | From |
+|---|---|---|
+| Inter | `Inter/` (variable: optical size, weight; upright, italic) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/inter) |

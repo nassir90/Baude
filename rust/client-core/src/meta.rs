@@ -890,32 +890,14 @@ fn groups(
             let (old, new) = (group.clone(), name.clone());
             (
                 say("meta_chats.renamed_group", &[("old", group.as_str().into()), ("new", name.as_str().into())]),
-                Box::new(move |s: &mut Settings| {
-                    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
-                        if *g == old {
-                            *g = new.clone();
-                        }
-                    }
-                    let made = s.group_names.get_or_insert_with(Vec::new);
-                    made.retain(|g| *g != old);
-                    if !made.contains(&new) {
-                        made.push(new.clone());
-                    }
-                }),
+                Box::new(move |s: &mut Settings| crate::row_menu::rename_group(s, &old, &new)),
             )
         }
         "delete_group" => {
             let old = group.clone();
             (
                 say("meta_chats.deleted_group", &[("name", group.as_str().into())]),
-                Box::new(move |s: &mut Settings| {
-                    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
-                        if *g == old {
-                            g.clear();
-                        }
-                    }
-                    s.group_names.get_or_insert_with(Vec::new).retain(|g| *g != old);
-                }),
+                Box::new(move |s: &mut Settings| crate::row_menu::delete_group(s, &old)),
             )
         }
         // (show_groups: which the left bar lists is the head's view, not a setting: said, not changed here)

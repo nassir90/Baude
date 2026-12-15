@@ -261,7 +261,9 @@ private fun ToolExtras(r: Msg.SignalRef) {
         if (open) CodeBlock(out, "ts")
     }
     val name = d.str("tool") ?: r.canonical
-    val chat = Mesh.open
+    // (the chat this card's in: its own, in whichever pane, not the one in front)
+    val place = LocalChatPlace.current
+    val chat = place?.sid?.let { sid -> Mesh.opened.firstOrNull { it.hostId == place.hostId && it.sid == sid } } ?: Mesh.open
     val calls = chat?.calls?.byId?.values.orEmpty().filter { it.name == name && it.input.length() > 0 }
     if (calls.isNotEmpty()) {
         Text(buildAnnotatedString {

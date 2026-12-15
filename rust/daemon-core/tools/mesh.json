@@ -143,6 +143,30 @@
   }
  },
  {
+  "name": "promote",
+  "description": "Make a chat a Bot, as Promote… in the app does: it gets a name, a memory of its own (docs/Home.md) and its agent's told who it is from its next start. A Bot already: renamed. Yours if no session is given. Its user's rules apply: whoever may run shell and browser on that host's chats.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "The chat's session id (chats lists them); yours if none's given"
+    },
+    "host": {
+     "type": "string",
+     "description": "The chat's host's id or name; looked for on every host if none"
+    },
+    "name": {
+     "type": "string",
+     "description": "The Bot's name"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
   "name": "read_chat",
   "description": "The last messages of a chat (default 6), or those from a search_chats hit on: who said each, and the text.",
   "inputSchema": {

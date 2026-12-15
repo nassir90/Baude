@@ -1422,6 +1422,31 @@ impl Mesh {
         })
     }
 
+    /// A chat made a Bot (named), or a Bot renamed, as Promote… does (the bot op): yours if no session's given.
+    fn promote(&self, a: &PromoteArgs) -> R<PromotedSaid> {
+        let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| Error::key("name"))?;
+        let (place, session) = match a.on.session.as_deref().filter(|s| Some(*s) != self.me()) {
+            Some(sid) => {
+                let (place, found) = self.find(sid, a.on.host.as_deref(), true)?;
+                (place, found.id)
+            }
+            None => {
+                let me = self.me().filter(|m| !m.is_empty()).ok_or_else(|| Error::value("which chat's? (session)"))?;
+                (self.local.clone(), me.to_owned())
+            }
+        };
+        let _: wire::BotSetReply = self.request_as(
+            &place,
+            wire::Bot {
+                session: session.clone(),
+                bot: Some(Some(wire::BotFields { name: name.to_owned(), picture: None })),
+                ..Default::default()
+            },
+            30.0,
+        )?;
+        Ok(PromotedSaid { session, name: name.to_owned() })
+    }
+
     fn tasks(&self, a: &OnHost) -> R<Vec<wire::Task>> {
         let (place, sid) = self.bot_at(a)?;
         let got: wire::TasksReply = self.request_as(
@@ -1945,6 +1970,7 @@ impl Mesh {
             "start_session" => told(&self.start_session(&a.read()?)?),
             "chats" => told(&self.chats(&a.read()?)?),
             "bot_docs" => told(&self.bot_docs(&a.read()?)?),
+            "promote" => told(&self.promote(&a.read()?)?),
             "read_chat" => told(&self.read_chat(&a.read()?)?),
             "search_chats" => told(&self.search_chats(&a.read()?)?),
             "message_chat" => {
@@ -2174,6 +2200,15 @@ struct BotDocsArgs {
 }
 
 #[derive(Default, Deserialize)]
+#[serde(default)]
+struct PromoteArgs {
+    #[serde(flatten)]
+    on: OnHost,
+    #[serde(deserialize_with = "args::text")]
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
 struct TaskArgs {
     #[serde(flatten)]
     on: OnHost,
@@ -2275,6 +2310,12 @@ struct ReviseAskArgs {
 }
 
 // The tools' answers, each tool's own.
+
+#[derive(Serialize)]
+struct PromotedSaid {
+    session: String,
+    name: String,
+}
 
 #[derive(Serialize)]
 struct BotDocsSaid {

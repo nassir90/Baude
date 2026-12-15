@@ -84,6 +84,7 @@ mod tasks;
 mod taskvars;
 mod telemetry;
 mod voicecall;
+mod waits;
 mod terminal;
 mod text;
 mod themes;

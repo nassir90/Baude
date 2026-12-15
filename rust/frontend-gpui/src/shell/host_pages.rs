@@ -1345,7 +1345,8 @@ impl Shell {
         // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest (accessview's place);
         // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
         // drawn whole once, then folded)
-        let fold_key = format!("{}\u{0}{rule}", host.key);
+        // (each place it's drawn its own: Settings', a chat's Access dialog over it, another window's, each its width)
+        let fold_key = format!("{}\u{0}{rule}\u{0}{chat}\u{0}{:?}", host.key, self.window.window_id());
         let folding = !typing && keys.len() > 1;
         let shown = if folding {
             self.area
@@ -1618,8 +1619,10 @@ impl Shell {
                 let mut all = folds.borrow_mut();
                 let kept = all.get(&fold_key).copied();
                 let next = match kept {
-                    // (another width, or pills added or taken off: drawn whole again, to be measured)
-                    Some((w, _, of)) if (w - width).abs() > 1. || of != total => None,
+                    // (wider, or pills added or taken off: drawn whole again, to be measured; narrower, what fitted as the
+                    // start, fewer as "<n> more" wraps: not drawn whole on every frame of a resize)
+                    Some((w, _, of)) if width > w + 1. || of != total => None,
+                    Some((w, n, _)) if width < w - 1. => Some(n),
                     // (drawn whole: as many as the line held, less one for "<n> more" if they didn't all fit)
                     None => Some(if on_line >= total { total } else { on_line.saturating_sub(1).max(1) }),
                     // (folded: "<n> more" pushed to a line of its own, one fewer)

@@ -273,6 +273,9 @@ pub struct InputState {
     pub(super) selected_range: Selection,
     pub(super) search_panel: Option<Entity<SearchPanel>>,
     pub(super) searchable: bool,
+    /// (Baude) What scrolls it, an auto-grow box as tall as its text in a scrolled page (Record's, Memory's): its caret
+    /// and find's matches brought into sight there, not by its own scroll (it has none to speak of).
+    pub(super) outer_scroll: Option<ScrollHandle>,
     /// Range for save the selected word, use to keep word range when drag move.
     pub(super) selected_word_range: Option<Selection>,
     pub(super) selection_reversed: bool,
@@ -381,6 +384,7 @@ impl InputState {
             selected_range: Selection::default(),
             search_panel: None,
             searchable: false,
+            outer_scroll: None,
             selected_word_range: None,
             selection_reversed: false,
             ime_marked_range: None,
@@ -471,6 +475,13 @@ impl InputState {
     }
 
     /// Set this input is searchable, default is false (Default true for Code Editor).
+    /// (Baude) The page it's scrolled in (an auto-grow box in a scrolled container): what's brought into sight
+    /// scrolled there.
+    pub fn outer_scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.outer_scroll = Some(handle.clone());
+        self
+    }
+
     pub fn searchable(mut self, searchable: bool) -> Self {
         debug_assert!(self.mode.is_multi_line());
         self.searchable = searchable;
@@ -1447,6 +1458,25 @@ impl InputState {
                     scroll_offset.x = -(col_offset_x - bounds_width + RIGHT_MARGIN);
                 }
             }
+        }
+
+        // (Baude) an auto-grow box in a scrolled page: the page scrolled to bring the line into sight
+        if let Some(outer) = self.outer_scroll.as_ref().filter(|_| self.mode.is_auto_grow()) {
+            let view = outer.bounds();
+            let top = bounds.origin.y + row_offset_y;
+            let (margin, mut off) = (line_height * 2., outer.offset());
+            if top - margin < view.top() {
+                off.y += view.top() - (top - margin);
+            } else if top + line_height + margin > view.bottom() {
+                off.y -= top + line_height + margin - view.bottom();
+            }
+            let most = outer.max_offset();
+            off.y = off.y.min(px(0.)).max(-most.y);
+            if off != outer.offset() {
+                outer.set_offset(off);
+                cx.notify();
+            }
+            return;
         }
 
         // Check if row_offset_y is out of the viewport

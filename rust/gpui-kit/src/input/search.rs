@@ -214,6 +214,15 @@ impl InputState {
             this.show(&selected_text, window, cx);
         });
         self.search_panel = Some(search_panel);
+        // (Baude) an auto-grow box in a scrolled page: its top, where the bar is, scrolled into sight
+        if let (Some(outer), Some(bounds)) = (self.outer_scroll.as_ref(), self.last_bounds.as_ref()) {
+            let view = outer.bounds();
+            if bounds.origin.y < view.top() {
+                let mut off = outer.offset();
+                off.y = (off.y + (view.top() - bounds.origin.y)).min(gpui::px(0.));
+                outer.set_offset(off);
+            }
+        }
         cx.notify();
     }
 }

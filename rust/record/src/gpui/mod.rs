@@ -208,6 +208,8 @@ pub struct Record {
     store: Store,
     current: Option<String>,
     tabs: Vec<Tab>,
+    /// What scrolls a note's page (its box's caret and find brought into sight by it).
+    note_scroll: gpui::ScrollHandle,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -268,6 +270,7 @@ impl Record {
             store,
             current: None,
             tabs: Vec::new(),
+            note_scroll: gpui::ScrollHandle::new(),
             selected: 0,
             side: true,
             dress,
@@ -1083,7 +1086,7 @@ impl Record {
         }
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let body = page_editor::new_input(&text, window, cx);
+        let body = page_editor::new_input(&text, &self.note_scroll, window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -2221,6 +2224,7 @@ impl Record {
                     .id("note")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.note_scroll)
                     .child(
                         width(div(), 820.)
                             .px(px(22.))

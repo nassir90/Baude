@@ -585,14 +585,15 @@
     "zoom-key": {"$type": "number", "$description": "A zoom key's step.", "$value": 1.5}
   },
   "dictation": {
-    "$description": "Dictation's timings, the same on every head (GTK and GPUI read them through voice/src/dictation.rs, the phone through Tokens.Dictation). Held Space (the phone: held ↵) dictates and never sends by itself: Enter (a tap on ↵) sends, Space stops keeping the words. Shift+Space dictates hands-free, sending after a pause whose length depends on how the words end.",
+    "$description": "Dictation's timings, the same on every head (GTK and GPUI read them through voice/src/dictation.rs, the phone through Tokens.Dictation). Held Space (the phone: held ↵) dictates and never sends by itself: Space or Enter (a tap on ↵) sends, queued if the chat's busy; Space held sends at once. Shift+Space dictates hands-free, sending after a pause whose length depends on how the words end.",
     "$type": "duration",
     "hold": {
       "$description": "How long Space is held before letting go picks each choice.",
       "dictate": {"$description": "Dictate (the keyboard's: a held key).", "$value": {"value": 190, "unit": "ms"}},
       "dictate-touch": {"$description": "Dictate on the phone's ↵ (a finger's tap runs longer than a key's: Android's long-press time).", "$value": {"value": 400, "unit": "ms"}},
       "call": {"$description": "Call.", "$value": {"value": 850, "unit": "ms"}},
-      "configure": {"$description": "Configure (the voice options).", "$value": {"value": 1650, "unit": "ms"}}
+      "configure": {"$description": "Configure (the voice options).", "$value": {"value": 1650, "unit": "ms"}},
+      "send-now": {"$description": "While dictating: Space held this long sends at once, interrupting the turn going (a tap sends, queued if the chat's busy).", "$value": {"value": 500, "unit": "ms"}}
     },
     "pause": {"$description": "Silence that ends a phrase: its words are written into the box (the voice activity detector's least silence).", "$value": {"value": 0.72, "unit": "s"}},
     "send": {

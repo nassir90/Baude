@@ -1708,6 +1708,12 @@ pub fn tool_label(name: &str) -> String {
     format!("{server} / {title}")
 }
 
+/// Tools named as they're shown (tool_label: an MCP server's as "Server / Tool", not mcp__server__tool), in a line:
+/// what a compaction's summary says the conversation had used (BaudeInternal#678).
+pub fn tools_said(names: &[String]) -> String {
+    names.iter().map(|n| tool_label(n)).collect::<Vec<_>>().join(", ")
+}
+
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
 /// without a description gets nothing. (input: the tool's own arguments, free form; only those named are read)
 pub fn summarize_tool(input: &Value) -> String {
@@ -1749,6 +1755,12 @@ pub fn summarize_tool(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_said_names_mcp_tools_as_their_servers_and_titles() {
+        let names = vec!["Bash".to_owned(), "mcp__chat__ask_user".to_owned(), "mcp__mesh__start_session".to_owned()];
+        assert_eq!(tools_said(&names), "Bash, Chat / Ask user, Mesh / Start session");
+    }
 
     fn page(offset: u64, rows: &[&str]) -> crate::state::TranscriptChunk {
         let mut bytes = Vec::new();

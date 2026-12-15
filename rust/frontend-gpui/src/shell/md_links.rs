@@ -31,6 +31,8 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             .collect()
     });
     gpui_kit::text::set_link_finder(find);
+    // (pictures clicked: the Inbox's large among theirs, the web's fetched and shown large)
+    super::inbox::install_picture_opener();
     // (each window's own shell: a link clicked opens through the window it's in, ⌘N's windows each theirs)
     SHELLS.with_borrow_mut(|all| {
         all.retain(|(_, s)| s.upgrade().is_some());
@@ -83,6 +85,11 @@ pub(super) fn find(text: &str) -> Found {
 }
 
 /// A link of find's opened: a file's at its line in the person's editor (else its own app); an address in the browser.
+/// The window's own shell.
+pub(super) fn shell_of(window: gpui::WindowId) -> Option<gpui::WeakEntity<super::Shell>> {
+    SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == window).map(|(_, s)| s.clone()))
+}
+
 pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut App) {
     if !open_file(shell, url, cx) {
         cx.open_url(url);

@@ -610,7 +610,7 @@ impl Shell {
         let theme = cx.theme().clone();
         match self.fixes.images.get(&key) {
             Some(Slot::Ready(data, image)) => {
-                let shown = Shown { data: Arc::clone(data), name, path };
+                let shown = Shown { data: Arc::clone(data), name, path, url: None };
                 div()
                     .id(SharedString::from(format!("fix-shot:{id}")))
                     .border_1()

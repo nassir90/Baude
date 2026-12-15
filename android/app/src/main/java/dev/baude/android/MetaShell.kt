@@ -128,13 +128,12 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
             more = false
         }
     }
-    // (off the sheet: a faint shade, a tap there puts it away)
-    Box(Modifier.fillMaxSize().background(c.fg.copy(alpha = 0.08f))
+    // (off the sheet: greyed, a tap there puts it away)
+    Box(Modifier.fillMaxSize().background(sheetScrim(c))
         .clickable(remember { MutableInteractionSource() }, indication = null) { close() })
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         .offset { IntOffset(0, pulled.coerceAtLeast(0f).roundToInt()) }
-        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(c.frame)
-        .border(1.dp, c.border, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+        .sheet(c) // (its own ground, rounded, with a shadow: never the page's bottom)
         .clickable(remember { MutableInteractionSource() }, indication = null) {} // (a tap on it stays on it)
         // (the keyboard's or the navigation bar's room, whichever's more: never both)
         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))) {

@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.composed
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -356,3 +357,13 @@ fun Modifier.treeStem(x: Dp, color: Color, under: DrawScope.() -> Float): Modifi
     val top = under() + 1.dp.toPx()
     if (top < size.height) drawRect(color, Offset(x.toPx(), top), Size(1.dp.toPx(), size.height - top))
 }
+
+/** A sheet over the screen (the Meta shell's, Open in Other Pane's): rounded at the top, on the dialogs' ground with a
+ * shadow and an edge, so it stands off the page under it. */
+val SheetShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+
+fun Modifier.sheet(c: BaudeColors): Modifier =
+    this.shadow(12.dp, SheetShape).clip(SheetShape).background(c.dialog).border(1.dp, c.border, SheetShape)
+
+/** What's under a sheet, greyed (as a dialog's scrim is): darker in dark mode, where a light shade wouldn't show. */
+fun sheetScrim(c: BaudeColors) = androidx.compose.ui.graphics.Color.Black.copy(alpha = if (c.dark) 0.5f else 0.32f)

@@ -2118,7 +2118,7 @@ impl Shell {
                     Err(e) => e.to_string(),
                 };
                 let _ = weak.update(cx, |this, cx| {
-                    this.failure = Some(say("asks.not_always_allowed", &[("tool", tool.as_str().into()), ("why", why.as_str().into())]));
+                    this.failure = Some(say("asks.not_always_allowed", &[("tool", client_core::history::tool_label(&tool).into()), ("why", why.as_str().into())]));
                     cx.notify();
                 });
             })

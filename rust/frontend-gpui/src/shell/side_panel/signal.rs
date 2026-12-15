@@ -1977,7 +1977,7 @@ fn reader_page(
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
-                                .child(call.name.trim_start_matches("mcp__signal__").to_owned()),
+                                .child(client_core::history::tool_label(&call.name)),
                         )
                         .child(
                             div()

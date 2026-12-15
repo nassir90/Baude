@@ -1797,7 +1797,7 @@ impl Shell {
                     let task = tokio::spawn(async move { Ok(client.always_allow(&id, &asked).await.map_err(|e| e.to_string())) });
                     shell.finish(task, move |shell, kept: Result<(), String>| {
                         if let Err(why) = kept {
-                            shell.noted(say("asks.not_always_allowed", &[("tool", tool.as_str().into()), ("why", why.into())]));
+                            shell.noted(say("asks.not_always_allowed", &[("tool", client_core::history::tool_label(&tool).into()), ("why", why.into())]));
                         }
                     });
                 }

@@ -326,6 +326,8 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
     }
     fun openRun(r: Msg.TaskRun) {
         if (st.run?.id != r.id) { st.log.clear(); st.bot = "" }
+        if (r.task == "inline") { st.task = null; st.runs.clear() } // (its own task at once, not the last one opened)
+        else if (r.task != null && st.task?.id != r.task) { st.task = st.tasks.firstOrNull { it.id == r.task }; st.runs.clear() }
         st.run = r
         st.page = "run"
         readRun()
@@ -395,21 +397,18 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                 "run" -> st.run?.let { r ->
                     Mesh.tick.value
                     val chats = r.chats.orEmpty().mapNotNull { Mesh.session(hostId, it) }
-                    RunView(r, st.log.toList(), st.bot.ifBlank { Wording.Sidebar.bot }, st.task?.name ?: r.name.orEmpty(), offset,
+                    RunView(r, st.log.toList(), st.bot.ifBlank { Wording.Sidebar.bot }, st.task?.name ?: r.name.orEmpty(), offset, hostId,
                         chats, back = { st.page = if (st.task != null) "task" else "list"; readTask() },
                         stop = { ask(Msg.TaskStop(session = sid, run = r.id.orEmpty()).json(), "stop") },
                         openChat = { Meta.opener(hostId, it) })
                 }
                 else -> Scrolled {
-                    BoxedList(st.tasks.toList() + st.inline.toList(), if (st.loaded || st.error == null) Wording.Tasks.noTasks else "") { row ->
-                        if (row is Msg.TaskRun) { // (a script run once: its run, when it ran; nothing to turn off or run again)
-                            ActionRow(row.name.orEmpty().ifBlank { Wording.Tasks.inlineName }, null, onClick = { openRun(row) },
-                                prefix = { RunState(row.status) }, suffix = {
-                                    Text(hostWhen(row.started?.toDouble(), row.offset?.toInt() ?: offset, short = true),
-                                        style = Type.body, color = c.dim)
-                                })
-                            return@BoxedList
-                        }
+                    // (the tasks, and the scripts run once still going; then Finished, BaudeInternal#654: every run that's
+                    // over, the scripts run once and the tasks' latest, newest first, as Subagents' and Processes' are)
+                    val over = (st.inline.filter { !going(it.status) } + st.tasks.mapNotNull { t -> t.last?.takeIf { it.status != null && !going(it.status) } })
+                        .sortedByDescending { (it.ended ?: it.started)?.toDouble() ?: 0.0 }
+                    BoxedList(st.tasks.toList() + st.inline.filter { going(it.status) }, if (st.loaded || st.error == null) Wording.Tasks.noTasks else "") { row ->
+                        if (row is Msg.TaskRun) { RunRow(row, offset, hostId) { openRun(row) }; return@BoxedList }
                         val t = row as Msg.Task
                         ActionRow(t.name.orEmpty().ifBlank { Wording.Tasks.task }, null, onClick = { openTask(t) },
                             prefix = t.last?.let { { RunState(it.status) } }, suffix = {
@@ -421,6 +420,11 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                                     IconButton(Adwaita.MediaPlaybackStart, Wording.Tasks.run) { runOrAsk(t) }
                                 }
                             })
+                    }
+                    if (over.isNotEmpty()) { // (folded at first, as Subagents' and Processes' Finished: FinishedLists)
+                        var open by remember(hostId, sid) { mutableStateOf(false) }
+                        GroupHead(Wording.Meta.finished, folded = !open) { open = !open }
+                        if (open) BoxedList(over, "") { r -> RunRow(r, offset, hostId, st.tasks.firstOrNull { it.id == r.task }?.name) { openRun(r) } }
                     }
                 }
             }
@@ -552,8 +556,23 @@ internal object LogWrap {
  * done, each opened as it's tapped), and its log: the script's output and its errors each in code blocks of their own
  * (errors in the error colour), its asks of the Bot and the Bot's answers as cards, and what each chat it started
  * said as its turn ended, the rest as plain lines. */
+/** A run in the list (a script run once, or a task's in Finished): what it does (an inline script's one line, else its
+ * task's name), its state, when it ran, and the chat it was run from, a tap away (BaudeInternal#654). */
 @Composable
-private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, task: String, offset: Int,
+private fun RunRow(r: Msg.TaskRun, offset: Int, hostId: String, task: String? = null, open: () -> Unit) {
+    val c = LocalBaude.current
+    val title = if (r.task != "inline") task?.ifBlank { null } ?: r.name?.ifBlank { null } ?: Wording.Tasks.task
+        else r.description?.ifBlank { null } ?: r.name.orEmpty().takeIf { it.isNotBlank() && it != "inline" } ?: Wording.Tasks.inlineName
+    ActionRow(title, null, onClick = open, prefix = { RunState(r.status) }, suffix = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(hostWhen(r.started?.toDouble(), r.offset?.toInt() ?: offset, short = true), style = Type.body, color = c.dim)
+            r.from?.let { from -> IconButton(Adwaita.MailReplySender, Wording.Tasks.openFrom) { Meta.opener(hostId, from) } }
+        }
+    })
+}
+
+@Composable
+private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, task: String, offset: Int, hostId: String,
                     chats: List<Msg.Session>, back: () -> Unit, stop: () -> Unit, openChat: (String) -> Unit) {
     val c = LocalBaude.current
     Column(Modifier.fillMaxSize()) {
@@ -570,6 +589,15 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
             Text(listOfNotNull(r.error?.ifBlank { null }, kindWord(r.kind), r.seconds?.let { span(it.toDouble()) })
                 .joinToString(" · "),
                 style = Type.caption, color = c.dim)
+        }
+        r.description?.ifBlank { null }?.let { // (an inline script's one line: what it does)
+            Text(it, style = Type.body, color = c.fg, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
+        }
+        r.from?.let { from -> // (the chat it was run from, a tap away: BaudeInternal#654)
+            BoxedList(listOf(from), "") { id ->
+                ActionRow(Wording.Tasks.ranFrom(chat = Mesh.session(hostId, id)?.let { chatName(it) } ?: id.take(8)), null,
+                    onClick = { openChat(id) }, suffix = { Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })
+            }
         }
         if (chats.isNotEmpty()) {
             GroupHeading(Wording.Tasks.startedChats)

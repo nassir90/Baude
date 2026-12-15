@@ -19,7 +19,7 @@ use crate::{
     state::{AppState, HostItem, Settings},
 };
 
-pub use baude_mcp::server::result_line;
+pub use baude_mcp::server::{RpcId, result_line};
 
 /// The app's tool server's name, as the chat's claude knows it (mcp__app__*).
 pub const SERVER: &str = "app";
@@ -137,9 +137,17 @@ pub struct Link {
     open: RefCell<std::collections::BTreeMap<(String, u64), (Option<String>, Option<String>)>>,
     tools: std::sync::OnceLock<Vec<Tool>>,
     bot_tools: std::sync::OnceLock<Vec<Tool>>,
+    /// Another app's own tools and its title, in place of Baude's (Record's Meta: record::meta's), with no voice or
+    /// frames of Baude's.
+    own: Option<(Vec<Tool>, &'static str)>,
 }
 
 impl Link {
+    /// A link answering another app's tools as Meta's app server (Record's: record::meta::tools()), its title said.
+    pub fn of_tools(tools: Vec<Tool>, title: &'static str) -> Self {
+        Self { own: Some((tools, title)), ..Default::default() }
+    }
+
     /// A host's relayed event: what to do with it (none: it isn't Meta's).
     pub fn take(&self, app: &AppState, host: &str, event: &crate::state::AppToolEvent) -> Vec<LinkOut> {
         use crate::state::AppToolKind;
@@ -162,6 +170,20 @@ impl Link {
                 let frames=self.open.borrow().get(&(host.to_owned(), event.conn)).and_then(|(session,name)|{
                     if matches!(name.as_deref(), Some("frames" | "voice")) {session.clone()}else{None}
                 });
+                // (another app's own tools: its calls and its answers, nothing of Baude's voice or frames)
+                if let Some((tools, title)) = &self.own {
+                    if !ours {
+                        return Vec::new();
+                    }
+                    let server = baude_mcp::server::Server { name: SERVER, title, tools };
+                    return match server.step(event.line.as_deref().unwrap_or_default().as_bytes()) {
+                        baude_mcp::server::Step::Reply(line) => vec![LinkOut::Send { host: host.to_owned(), conn: event.conn, line }],
+                        baude_mcp::server::Step::Call { id, tool, args } => {
+                            vec![LinkOut::Call { host: host.to_owned(), conn: event.conn, id, tool, args }]
+                        }
+                        baude_mcp::server::Step::Cancel(_) | baude_mcp::server::Step::Nothing => Vec::new(),
+                    };
+                }
                 if !ours && frames.is_none(){return Vec::new()}
                 let all=self.tools.get_or_init(tools);
                 let voice_only = self.open.borrow().get(&(host.to_owned(), event.conn))
@@ -564,11 +586,11 @@ struct Args {
     values: std::collections::BTreeMap<String, Value>,
 }
 
-fn text(t: impl Into<String>) -> ToolResult {
+pub fn text(t: impl Into<String>) -> ToolResult {
     ToolResult::said(t, false)
 }
 
-fn error(t: impl Into<String>) -> ToolResult {
+pub fn error(t: impl Into<String>) -> ToolResult {
     ToolResult::said(t, true)
 }
 

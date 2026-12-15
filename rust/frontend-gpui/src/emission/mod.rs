@@ -73,6 +73,38 @@ struct Tab {
 }
 
 /// The window's pages and profile, as Control and the window both see them.
+impl Model {
+    /// Whether its page is to be seen: not hidden (its pane closed, its own dialog up), not out of sight for not being
+    /// drawn, not covered by something its window draws over it.
+    fn shows(&self) -> bool {
+        !self.hidden.get() && !self.unseen.get() && !self.covered.get()
+    }
+
+    /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
+    /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
+    /// uncovered, let go of.
+    fn freeze(&self) {
+        let Some(tab) = self.current() else { return };
+        let Some(view) = tab.web.view() else { return };
+        let shot = tab.web.snapshot();
+        let _ = view.set_visible(false);
+        self.frozen.borrow_mut().take();
+        let (me, id) = (self.weak.clone(), tab.id.clone());
+        let Some(cx) = self.cx.borrow().clone() else { return };
+        cx.spawn(async move |_| {
+            let picture = shot.await.ok();
+            let Some(me) = me.upgrade() else { return };
+            let front = me.current().is_some_and(|t| t.id == id);
+            if !me.covered.get() || !front {
+                return;
+            }
+            *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
+            me.refresh();
+        })
+        .detach();
+    }
+}
+
 pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
@@ -80,6 +112,10 @@ pub struct Model {
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
     unseen: Cell<bool>,
+    /// Covered by something its window draws over it (a dialog, Send Feedback, a sheet: Baude's, BaudeInternal#573):
+    /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
+    /// place till nothing's over it.
+    covered: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     agent: bool,
@@ -455,6 +491,7 @@ impl Model {
             weak: weak.clone(),
             hosted,
             hidden: Cell::new(false),
+            covered: Cell::new(false),
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
@@ -817,8 +854,12 @@ impl Browser for Model {
         *self.selected.borrow_mut() = Some(id.to_string());
         for t in self.tabs.borrow().iter() {
             if let Some(v) = t.web.view() {
-                let _ = v.set_visible(!self.hidden.get() && !self.unseen.get() && t.id == id);
+                let _ = v.set_visible(self.shows() && t.id == id);
             }
+        }
+        // (covered: the picture is the tab now in front's)
+        if self.covered.get() && self.dialog.borrow().is_none() {
+            self.freeze();
         }
         self.refresh();
     }
@@ -1241,7 +1282,7 @@ impl Render for EmissionView {
         let visible = owner.clone();
         let show_menu = move |open: bool| {
             if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && !m.hidden.get() && !m.unseen.get());
+                let _ = view.set_visible(!open && m.shows());
             }
         };
         let show_nodes = show_menu.clone();
@@ -1615,7 +1656,7 @@ impl EmissionView {
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's
                         // so each frame till it's drawn), not hidden (a dialog over it))
-                        if drawn.unseen.replace(false) && !drawn.hidden.get() {
+                        if drawn.unseen.replace(false) && drawn.shows() {
                             let _ = v.set_visible(true);
                         }
                         let _ = v.set_bounds(wry::Rect {
@@ -1647,7 +1688,7 @@ impl EmissionView {
     pub fn visible(&self, visible: bool) {
         if self.model.hidden.replace(!visible) == visible {
             if let Some(v) = self.model.current().and_then(|t| t.web.view()) {
-                let _ = v.set_visible(visible && !self.model.unseen.get());
+                let _ = v.set_visible(self.model.shows());
             }
         }
     }
@@ -1690,6 +1731,28 @@ impl EmissionView {
     /// and a frame stays on screen however long till the next).
     pub fn in_sight(&self) -> bool {
         !self.model.hidden.get() && !self.model.unseen.get()
+    }
+
+    /// Something the window draws over it, or nothing now (BaudeInternal#573: Send Feedback, a dialog, a sheet over
+    /// Baude's Browser page left the native page drawn over them, and a sliver of it over the note). Covered: a
+    /// picture of the page in its place, the page out of sight; uncovered: the page itself again.
+    pub fn covered(&self, on: bool) {
+        let model = &self.model;
+        if model.covered.replace(on) == on {
+            return;
+        }
+        if on {
+            model.freeze();
+            return;
+        }
+        // (its own dialog's picture, if one's up, is its own to let go of)
+        if model.dialog.borrow().is_none() {
+            model.frozen.borrow_mut().take();
+        }
+        if let Some(view) = model.current().and_then(|t| t.web.view()) {
+            let _ = view.set_visible(model.shows());
+        }
+        model.refresh();
     }
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.

@@ -2911,10 +2911,7 @@ impl Shell {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
-            let queued = client_core::queue::message(text.trim());
-            // (Space held while dictating: once queued, sent now by the queued message's own Send now)
-            let then = self.voice.dictated_now.then(|| QueueChange::SendNow(queued.id.clone()));
-            self.queue_then(chat, QueueChange::Add(queued), then, cx);
+            self.queue_message(chat, text.trim(), self.voice.dictated_now, cx);
             return;
         }
         self.telemetry_turn_sent(cx);
@@ -2932,6 +2929,14 @@ impl Shell {
     /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
     /// kept for that chat dropped.
     /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
+    /// text queued at chat's end (the box, dictation, a call's turn while the chat's at a turn); `now` (Space held):
+    /// once queued, sent now by the queued message's own Send now.
+    pub(super) fn queue_message(&mut self, chat: HostItem, text: &str, now: bool, cx: &mut Context<Self>) {
+        let queued = client_core::queue::message(text);
+        let then = now.then(|| QueueChange::SendNow(queued.id.clone()));
+        self.queue_then(chat, QueueChange::Add(queued), then, cx);
+    }
+
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
         self.queue_then(chat, change, None, cx)
     }

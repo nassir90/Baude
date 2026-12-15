@@ -131,6 +131,8 @@ pub struct BrowserPane {
     window_at: Option<Bounds<Pixels>>,
     /// Its Bot's browser hosted in Baude, drawn last time itself (emission/host.rs): no frames decoded nor asked for.
     native: bool,
+    /// The page last drawn here, told whether something's over it (EmissionView::covered).
+    covering: Option<gpui::WeakEntity<frontend_gpui::emission::EmissionView>>,
 }
 
 impl BrowserPane {
@@ -250,6 +252,7 @@ impl BrowserPane {
             out_window: None,
             window_at: None,
             native: false,
+            covering: None,
         }
     }
 
@@ -890,6 +893,21 @@ impl Render for BrowserPane {
         .size_full();
         // (a Bot of this Mac's: its browser hosted here and shown itself, whatever the stream says: emission/host.rs)
         let native = if matches!(self.pane.body, Body::Out) { None } else { self.hosted(window, cx) };
+        // (a dialog, Send Feedback or a sheet over the window: the native page, above all the window draws, out of
+        // sight and a picture of it in its place till they're gone, BaudeInternal#573)
+        let over = gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx);
+        // (a page covered here and not drawn here any more (the pane closed, another page in its place): uncovered,
+        // so it's not left out of sight under its old picture wherever it's drawn next)
+        if let Some(old) = self.covering.take()
+            && native.as_ref().is_none_or(|v| v.entity_id() != old.entity_id())
+            && let Some(old) = old.upgrade()
+        {
+            old.read(cx).covered(false);
+        }
+        if let Some(view) = &native {
+            view.read(cx).covered(over);
+            self.covering = Some(view.downgrade());
+        }
         let was_native = std::mem::replace(&mut self.native, native.is_some());
         if was_native && !self.native {
             self.after(cx); // (streamed again: the frame in hand decoded)

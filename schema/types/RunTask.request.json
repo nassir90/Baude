@@ -42,20 +42,6 @@
       "type": "string",
       "description": "What the script's run is called."
     },
-    "description": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "One line: what the script does (an inline run's), shown with its run in the Tasks list (BaudeInternal#654)."
-    },
-    "from": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "The chat that ran it (its session id): where its run was asked for, for a head to go back to (the run's id is in that chat's tool result)."
-    },
     "timeout_s": {
       "type": "integer",
       "description": "The script's run stopped after this long (the time it waits for input not counted)."

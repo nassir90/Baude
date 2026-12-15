@@ -75,22 +75,25 @@ object TranscriptSearch {
         }
         for (h in hosts) {
             val msg = Msg.SearchChats(query = q, since = since, limit = LIMIT, fuzzy = true, bots = if (bots) true else null).json()
-            Mesh.ask(h, msg) { r ->
-                Mesh.post {
-                    if (over) return@post
-                    if (r.optString("op") == Op.SEARCH_CHATS) r.optJSONArray("hits")?.let { a ->
-                        for (i in 0 until a.length()) a.optJSONObject(i)?.let { got.add(hit(h, it)) }
-                    }
-                    if (--waiting == 0) finish()
+            Mesh.ask(h, msg) { r -> // (on the main thread: Mesh.ask answers there)
+                if (over) return@ask
+                if (r.optString("op") == Op.SEARCH_CHATS) r.optJSONArray("hits")?.let { a ->
+                    for (i in 0 until a.length()) a.optJSONObject(i)?.let { got.add(hit(h, it)) }
                 }
+                if (--waiting == 0) finish()
             }
         }
-        Mesh.later(4000) { Mesh.post { finish() } }
+        Mesh.later(4000) { finish() }
     }
+
+    /** A character offset (the daemon's, in code points, as Rust counts them) as an index into text (UTF-16). */
+    fun index(text: String, chars: Int): Int =
+        runCatching { text.offsetByCodePoints(0, chars.coerceIn(0, text.codePointCount(0, text.length))) }.getOrDefault(text.length)
 
     private fun hit(host: String, o: JSONObject): FoundHit {
         val at = o.optString("at").takeIf { it.isNotEmpty() && it != "null" }
-            ?.let { runCatching { Instant.parse(it).epochSecond.toDouble() }.getOrNull() } ?: 0.0
+            ?.let { runCatching { java.time.OffsetDateTime.parse(it).toEpochSecond().toDouble() }.getOrNull()
+                ?: runCatching { Instant.parse(it).epochSecond.toDouble() }.getOrNull() } ?: 0.0
         val marks = o.optJSONArray("marks")?.let { a ->
             (0 until a.length()).mapNotNull { i -> a.optJSONArray(i)?.let { it.optInt(0) to it.optInt(1) } }
         }.orEmpty()
@@ -106,7 +109,7 @@ object TranscriptSearch {
         val q = query.trim()
         if (hit.text.lowercase().contains(q.lowercase())) return q
         return hit.marks.maxByOrNull { it.second - it.first }
-            ?.let { (a, b) -> hit.text.substring(a.coerceIn(0, hit.text.length), b.coerceIn(0, hit.text.length)) }
+            ?.let { (a, b) -> hit.text.substring(index(hit.text, a), maxOf(index(hit.text, a), index(hit.text, b))) }
             ?.takeIf { it.isNotBlank() } ?: q
     }
 }
@@ -126,6 +129,7 @@ fun TranscriptSearchScreen(start: String, back: () -> Unit, open: (String, Strin
     var hits by remember { mutableStateOf<List<FoundHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var asked by remember { mutableStateOf("") }
+    var run by remember { mutableStateOf(0) } // (each search numbered: an older one's answers, come late, dropped)
     Mesh.tick.value
     val all = TranscriptSearch.hosts()
     val hosts = if (picked.isEmpty()) all else all.filter { it in picked }
@@ -133,14 +137,21 @@ fun TranscriptSearchScreen(start: String, back: () -> Unit, open: (String, Strin
     LaunchedEffect(query, picked, period, bots, all.size) {
         delay(120)
         val q = query.trim()
+        val mine = ++run
         if (q.isEmpty()) { hits = emptyList(); searching = false; asked = ""; return@LaunchedEffect }
         searching = true
         val now = System.currentTimeMillis() / 1000.0
         val since = TranscriptSearch.PERIODS[period].second?.let { now - it }
-        val quick = maxOf(since ?: 0.0, now - TranscriptSearch.RECENT_S)
         var full = false
-        TranscriptSearch.search(hosts, q, quick, bots) { found -> if (!full && found.isNotEmpty()) hits = found }
-        TranscriptSearch.search(hosts, q, since, bots) { found -> full = true; hits = found; searching = false; asked = q }
+        // (the quick pass over the chats in use, unless the period's no longer than it: then it'd be the full one)
+        if (since == null || since < now - TranscriptSearch.RECENT_S)
+            TranscriptSearch.search(hosts, q, now - TranscriptSearch.RECENT_S, bots) { found ->
+                if (mine == run && !full && found.isNotEmpty()) hits = found
+            }
+        TranscriptSearch.search(hosts, q, since, bots) { found ->
+            if (mine != run) return@search
+            full = true; hits = found; searching = false; asked = q
+        }
     }
     Column(Modifier.fillMaxSize().background(c.frame).imePadding().navigationBarsPadding()) {
         Bar(Wording.TranscriptSearch.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
@@ -222,7 +233,11 @@ private fun FoundRow(hit: FoundHit, onClick: () -> Unit) {
         val text = hit.text.replace('\n', ' ').replace('\r', ' ')
         val shown: AnnotatedString = buildAnnotatedString {
             append(text)
-            for ((a, b) in hit.marks) if (a < b && b <= text.length) addStyle(SpanStyle(background = shade), a, b)
+            for ((a, b) in hit.marks) { // (characters: as UTF-16 indices, a character outside the BMP two of them)
+                val from = TranscriptSearch.index(text, a)
+                val to = TranscriptSearch.index(text, b)
+                if (from < to) addStyle(SpanStyle(background = shade), from, to)
+            }
         }
         Text(shown, style = Type.body, color = c.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }

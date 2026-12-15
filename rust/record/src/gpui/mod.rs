@@ -217,6 +217,9 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
+    /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
+    chat_scroll: gpui::ScrollHandle,
+    cited: Option<(String, String)>,
     /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
     /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
     panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
@@ -336,6 +339,8 @@ impl Record {
             current: None,
             tabs: Vec::new(),
             note_scroll: gpui::ScrollHandle::new(),
+            chat_scroll: gpui::ScrollHandle::new(),
+            cited: None,
             panel_probe: None,
             selected: 0,
             side: true,
@@ -1330,6 +1335,10 @@ impl Record {
                 }
                 _ => name,
             },
+            // (a citation: its chat opened at the passage it cites (recordwindow.open_citation), never a page of its name)
+            LinkTo::Uri(uri) if uri.starts_with(client_core::record::transcripts::CITE_SCHEME) => {
+                return self.open_citation(&uri, window, cx);
+            }
             LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => return cx.open_url(&uri),
             LinkTo::Uri(uri) => uri.trim_end_matches(".md").replace("%20", " "),
             LinkTo::Ref(_) => return,
@@ -1338,6 +1347,18 @@ impl Record {
     }
 
     // ---- chats
+
+    /// A citation link followed: its chat opened, scrolled to the message it cites; one not on this computer said.
+    fn open_citation(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::record::transcripts::{parse_citation, session_path};
+        let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
+            return self.toast("That chat isn't on this computer", window, cx);
+        };
+        let path = std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
+        self.open_chat(&path, true, cx);
+        self.cited = (!cite.message.is_empty()).then_some((path, cite.message));
+        cx.notify();
+    }
 
     fn open_chat(&mut self, path: &str, select: bool, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(path)
@@ -2403,20 +2424,26 @@ impl Record {
                         .child("Nothing said yet")
                         .into_any_element();
                 }
+                // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
+                // (only in its own chat; its message at the top of the view, not just in it; read and not there: let go)
+                if self.cited.as_ref().is_some_and(|(path, _)| *path == c.chat.path)
+                    && let Some((_, message)) = self.cited.take()
+                    && let Some(ix) = c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
+                {
+                    self.chat_scroll.scroll_to_top_of_item(ix);
+                }
                 div()
                     .id("chat")
                     .size_full()
                     .overflow_y_scroll()
-                    .child(
-                        width(div(), 760.)
-                            .px(px(20.))
-                            .pt(px(16.))
-                            .pb(px(32.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.))
-                            .children(items),
-                    )
+                    .track_scroll(&self.chat_scroll)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(16.))
+                    .pb(px(32.))
+                    .gap(px(14.))
+                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
                     .into_any_element()
             }
             None => div()

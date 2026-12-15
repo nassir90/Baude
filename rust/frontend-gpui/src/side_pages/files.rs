@@ -302,6 +302,20 @@ fn reveal(state: &mut State, path: &str) {
 
 /// A file clicked: a picture large with its folder's others; anything else in its app (no Code page here yet).
 fn open_file(page: &mut FilesPage, path: &str) {
+    open_file_in(page, path, None);
+}
+
+/// A file clicked in the page: a picture large (if the large view's on), a Markdown file rendered (BaudeInternal#642),
+/// anything else in its own app.
+fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
+    if let Some((window, cx)) = window
+        && !(page.large_view && core::is_picture(path))
+    {
+        let editor = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
+        if crate::markdown_file::open(path, editor, window, cx) {
+            return;
+        }
+    }
     if page.large_view && core::is_picture(path) {
         page.state.lightbox = Some(core::pictures_beside(path));
     } else {
@@ -640,7 +654,7 @@ fn tree_view(
                     })
                     .build(window, cx)
                 })
-                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                     let state = &mut this.state;
                     state.menu = None;
                     state.now.selected = Some(p1.clone());
@@ -653,7 +667,7 @@ fn tree_view(
                         keep(state);
                     } else {
                         keep(state);
-                        open_file(this, &p1);
+                        open_file_in(this, &p1, Some((window, &mut **cx)));
                     }
                     cx.notify();
                 }))
@@ -788,8 +802,8 @@ fn gallery_view(
                             .cursor_pointer()
                             .child(face)
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                open_file(this, &path);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                open_file_in(this, &path, Some((window, &mut **cx)));
                                 cx.notify();
                             })),
                     );

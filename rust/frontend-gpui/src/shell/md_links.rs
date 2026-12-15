@@ -41,7 +41,7 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
     gpui_kit::text::set_link_opener(|url, window: &mut Window, cx: &mut App| {
         let here = window.window_handle().window_id();
         let shell = SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == here).map(|(_, s)| s.clone()));
-        shell.is_some_and(|shell| open_file(&shell, url, cx))
+        shell.is_some_and(|shell| open_file(&shell, url, Some(window), cx))
     });
 }
 
@@ -91,14 +91,14 @@ pub(super) fn shell_of(window: gpui::WindowId) -> Option<gpui::WeakEntity<super:
 
 /// A link of find's opened: a file's at its line in the person's editor (else its own app); an address in the browser.
 pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut App) {
-    if !open_file(shell, url, cx) {
+    if !open_file(shell, url, None, cx) {
         cx.open_url(url);
     }
 }
 
 /// A file's link opened; false if url isn't one. Only a link find made (a path that's there) or a Markdown link to a
 /// file of the open chat's folder ([text](src/a.rs:12)) is one; a file only opened if it's there.
-fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut App) -> bool {
+fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&mut Window>, cx: &mut App) -> bool {
     let target = if MADE.with_borrow(|m| m.contains(url)) {
         client_core::links::parse_href(url)
     } else if url.starts_with("baude-file:") {
@@ -114,26 +114,13 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut App) ->
     };
     let template = shell.upgrade().and_then(|s| s.read(cx).area.settings.editor.clone());
     let path_text = path.to_string_lossy().into_owned();
-    match client_core::links::editor_command(template.as_deref(), &path_text, line) {
-        Some(cmd) if !cmd.is_empty() => {
-            // (on its own, as GTK's: no window of ours its output, reaped when it goes)
-            let started = std::process::Command::new(&cmd[0])
-                .args(&cmd[1..])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            match started {
-                Ok(mut child) => {
-                    std::thread::spawn(move || child.wait());
-                }
-                Err(error) => {
-                    eprintln!("baude: the editor ({}) didn't start: {error}", cmd[0]);
-                    cx.open_with_system(&path);
-                }
-            }
-        }
-        _ => cx.open_with_system(&path),
+    // (a Markdown file, no line asked: shown rendered, its editor a click away (BaudeInternal#642))
+    if line.is_none()
+        && let Some(window) = window
+        && frontend_gpui::markdown_file::open(&path_text, template.clone(), window, cx)
+    {
+        return true;
     }
+    frontend_gpui::markdown_file::open_in_editor(template.as_deref(), &path_text, line, cx);
     true
 }

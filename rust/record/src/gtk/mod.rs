@@ -1910,12 +1910,27 @@ impl Win {
             Tab::Chat(r) => Some(r.chat.borrow().clone()),
             _ => None,
         });
-        let Some(chat) = chat.filter(|c| !c.cwd.is_empty()) else { return };
+        // (not a chat read: no repository of its own shown)
+        let Some(chat) = chat.filter(|c| !c.cwd.is_empty()) else {
+            self.panel_git.show_target(None, None);
+            return;
+        };
         self.panel_files.show_folder(&chat.cwd);
         let host = self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()));
         let session = std::path::Path::new(&chat.path).file_stem().map(|s| s.to_string_lossy().into_owned());
-        if let Some(host) = host {
-            self.panel_git.show_target(Some(client_core::side_panel::git::Target { host, session, folder: Some(chat.cwd.clone()) }), None);
+        match host {
+            Some(host) => {
+                self.panel_git.show_target(Some(client_core::side_panel::git::Target { host, session, folder: Some(chat.cwd.clone()) }), None);
+            }
+            // (this machine's host not known yet (Record just started): looked for again in a moment)
+            None => {
+                let me = self.me.borrow().clone();
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                    if let Some(me) = me.upgrade() {
+                        me.panel_follow();
+                    }
+                });
+            }
         }
     }
 
@@ -2078,6 +2093,8 @@ impl Win {
             self.tabs.set_selected_page(&page);
             self.store.borrow_mut().reading = Some(chat);
         }
+        // (the first tab's selected as it's added, before it's known: the panel told now)
+        self.panel_follow();
         if self.current.borrow().is_none() {
             self.content.set_visible_child_name("tabs");
         }
@@ -2437,6 +2454,9 @@ impl frontend_gtk::side_panel::git::GitHost for RecordGit {
         None
     }
     fn jump_to_tool(&self, _id: &str) -> bool {
+        false
+    }
+    fn has_chat(&self) -> bool {
         false
     }
 }

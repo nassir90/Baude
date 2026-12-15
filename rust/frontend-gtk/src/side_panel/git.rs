@@ -1112,6 +1112,10 @@ pub trait GitHost {
     fn network(&self) -> client_core::network::Network;
     fn current_chat(&self) -> Option<client_core::wire::types::Session>;
     fn jump_to_tool(&self, id: &str) -> bool;
+    /// Whether it has a chat of Baude's to act for (its Auto-fix, a call jumped to): Record's hasn't.
+    fn has_chat(&self) -> bool {
+        true
+    }
 }
 
 /// Baude's window as the Git page's host.
@@ -1246,7 +1250,8 @@ impl Inner {
             .as_ref()
             .is_some_and(|c| matches!(c.autofix, Some(Some(_))));
         let desktop = chat.as_ref().is_some_and(|c| c.desktop == Some(true));
-        self.autofix.set_visible(view.autofix_shown(on, desktop));
+        // (no chat of Baude's here (Record's panel): no Auto-fix to turn on)
+        self.autofix.set_visible(host.has_chat() && view.autofix_shown(on, desktop));
         if !view.autofix_asking {
             if let Some(id) = self.autofix_set.borrow().as_ref() {
                 self.autofix_switch.block_signal(id);
@@ -1673,6 +1678,7 @@ impl Inner {
                 .halign(gtk::Align::Start)
                 .tooltip_text(&made.subject)
                 .css_classes(["git-chat-btn"])
+                .visible(self.host().is_some_and(|h| h.has_chat()))
                 .build();
             let weak = Rc::downgrade(self);
             jump.connect_clicked(move |_| {

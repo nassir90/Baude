@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "An endpoint taken out of this host's settings.json (endpoints); the host looks for its models again at once. Needs the providers rule.",
+  "description": "An endpoint taken out of this host's settings.json (endpoints); the host looks for its models again at once. Needs the shell rule: its key may name any of the host's environment variables, sent to its URL.",
   "properties": {
     "op": {
       "const": "endpoint_remove",

@@ -1,17 +1,28 @@
 //! A page of notes in a tab (diaryeditor.DiaryEditor): its title (the page's own name, retyped to rename it; Home's
 //! isn't), and its text, one box formatted as it's typed as Baude's message boxes are (frontend_gtk::page_box): nothing
 //! moves as it's clicked; [[links]] opened with ⌘-click (a page made if there's none yet). Saved as it's typed.
+//! While edits wait on the page (Meta's, kept by the notebook's host), it's shown as Baude's page editor shows an
+//! agent's changes (frontend_gtk::page_editor's review, its review bar's Accept and Reject) till they're decided.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use client_core::{
-    markdown_page::LinkTo,
+    markdown_page::{LinkTo, Tracked},
     record::{
         HOME,
         pages::{self, short_page},
     },
+    review::Bar,
+    wire::types as wire,
 };
-use frontend_gtk::page_box::{MARGIN, PageBox};
+use frontend_gtk::{
+    page_box::{MARGIN, PageBox},
+    page_editor::PageEditor,
+    review_bar::ReviewBar,
+};
 use gtk::{gdk, glib, pango, prelude::*};
 use gtk4 as gtk;
 
@@ -29,6 +40,9 @@ pub trait Pages {
     fn open_uri(&self, uri: &str);
     /// A citation link followed (⌘⇧C's baude-chat:): its chat opened at the message it cites.
     fn open_citation(&self, url: &str);
+    /// Edits waiting on the page decided (accepted: their new text written in the page already, before: its text as
+    /// it was): told its host once what's written has reached it.
+    fn decide(&self, page: &str, ids: Vec<String>, accept: bool, before: &str);
 }
 
 pub struct Editor {
@@ -38,6 +52,19 @@ pub struct Editor {
     pub clamp: libadwaita::ClampScrollable,
     pub page: RefCell<String>,
     host: Rc<dyn Pages>,
+    /// The one box ("box"), or the edits waiting on the page to decide ("review").
+    body: gtk::Stack,
+    review: Rc<PageEditor>,
+    bar: RefCell<Option<Rc<ReviewBar>>>,
+    /// The host's edits waiting on the notebook's pages; this page's as tracked changes, their ids, the one shown.
+    edits: RefCell<Vec<wire::Edit>>,
+    tracked: RefCell<Tracked>,
+    ids: RefCell<Vec<String>>,
+    current: Cell<usize>,
+    /// Those whose passage isn't on the page any more: said over it, to reject.
+    gone: RefCell<Vec<String>>,
+    gone_row: gtk::Box,
+    gone_label: gtk::Label,
 }
 
 const WIDTH: i32 = 820;
@@ -74,9 +101,36 @@ impl Editor {
             .child(&head)
             .build();
         root.append(&column);
+        let gone_row = gtk::Box::builder()
+            .spacing(8)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
+            .margin_bottom(4)
+            .visible(false)
+            .build();
+        let gone_label = gtk::Label::builder().xalign(0.).hexpand(true).wrap(true).css_classes(["caption", "dim-label"]).build();
+        let reject_gone = gtk::Button::builder()
+            .label(client_core::copy::say("bot_memory.reject", &[]))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        gone_row.append(&gone_label);
+        gone_row.append(&reject_gone);
+        root.append(&gone_row);
+        let body = gtk::Stack::builder().vexpand(true).build();
         // (⌘F in the page: its find bar over the text)
-        root.append(&page_box.find_bar());
-        root.append(&scroll);
+        let boxed = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        boxed.append(&page_box.find_bar());
+        boxed.append(&scroll);
+        body.add_named(&boxed, Some("box"));
+        let review = PageEditor::new();
+        review.set_full_width(full_width);
+        let reviewing = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        review.root.set_vexpand(true);
+        reviewing.append(&review.root);
+        body.add_named(&reviewing, Some("review"));
+        body.set_visible_child_name("box");
+        root.append(&body);
         let me = Rc::new(Self {
             root,
             title,
@@ -84,6 +138,56 @@ impl Editor {
             clamp,
             page: RefCell::new(page.into()),
             host,
+            body,
+            review: Rc::clone(&review),
+            bar: RefCell::default(),
+            edits: RefCell::default(),
+            tracked: RefCell::default(),
+            ids: RefCell::default(),
+            current: Cell::new(0),
+            gone: RefCell::default(),
+            gone_row,
+            gone_label,
+        });
+        let weak = Rc::downgrade(&me);
+        reject_gone.connect_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                let ids = std::mem::take(&mut *me.gone.borrow_mut());
+                me.edits.borrow_mut().retain(|e| !ids.contains(&e.id));
+                me.gone_row.set_visible(false);
+                let page = me.page.borrow().clone();
+                let text = me.text();
+                me.host.decide(&page, ids, false, &text);
+            }
+        });
+        // (the review's bar: ↑ ↓ through the edits, Accept and Reject (held: all of them))
+        let (step, decide) = (Rc::downgrade(&me), Rc::downgrade(&me));
+        let bar = ReviewBar::new(
+            move |delta| {
+                if let Some(me) = step.upgrade() {
+                    me.step(delta);
+                }
+            },
+            move |accept, all| {
+                if let Some(me) = decide.upgrade() {
+                    me.decide(accept, all);
+                }
+            },
+        );
+        reviewing.append(&bar.root);
+        *me.bar.borrow_mut() = Some(bar);
+        let weak = Rc::downgrade(&me);
+        review.connect_typed(move |kept| {
+            if let Some(me) = weak.upgrade() {
+                client_core::docs::set_kept(&mut me.tracked.borrow_mut(), &kept);
+                me.host.write(&me.page.borrow(), &kept);
+            }
+        });
+        let weak = Rc::downgrade(&me);
+        review.connect_link(move |to| {
+            if let Some(me) = weak.upgrade() {
+                me.follow(to);
+            }
         });
         me.load(text);
         let weak = Rc::downgrade(&me);
@@ -169,6 +273,99 @@ impl Editor {
     /// Its page's text changed elsewhere (a link renamed, a Bot's write): put in, the caret kept.
     pub fn reload(&self, text: &str) {
         self.page_box.set_text(text);
+        if self.reviewing() && self.tracked.borrow().kept != text {
+            self.draw_edits(text, true);
+        }
+    }
+
+    /// Whether edits waiting on the page are what's shown.
+    fn reviewing(&self) -> bool {
+        self.body.visible_child_name().as_deref() == Some("review")
+    }
+
+    /// The host's edits waiting on the notebook's pages: this page's shown as tracked changes to decide (drawn again
+    /// only if they or the page's text changed), or the one box again once there are none.
+    pub fn show_edits(&self, edits: &[wire::Edit]) {
+        *self.edits.borrow_mut() = edits.to_vec();
+        let text = self.text();
+        self.draw_edits(&text, false);
+    }
+
+    fn draw_edits(&self, text: &str, force: bool) {
+        let page = self.page.borrow().clone();
+        let client_core::record::meta::PageEdits { tracked, ids, gone } =
+            client_core::record::meta::page_edits(text, &page, &self.edits.borrow());
+        self.gone_label.set_label(&client_core::copy::say("record_meta.edits_gone", &[("count", gone.len().to_string().into())]));
+        self.gone_row.set_visible(!gone.is_empty());
+        *self.gone.borrow_mut() = gone;
+        if !force && self.reviewing() == !ids.is_empty() && *self.ids.borrow() == ids && *self.tracked.borrow() == tracked {
+            return;
+        }
+        if ids.is_empty() {
+            let was = self.reviewing();
+            *self.tracked.borrow_mut() = tracked;
+            self.ids.borrow_mut().clear();
+            if was {
+                self.page_box.set_text(text);
+                self.body.set_visible_child_name("box");
+            }
+            return;
+        }
+        let n = ids.len();
+        self.current.set(self.current.get().min(n - 1));
+        self.review.load(&tracked, Some(self.current.get()));
+        *self.tracked.borrow_mut() = tracked;
+        *self.ids.borrow_mut() = ids;
+        self.body.set_visible_child_name("review");
+        self.draw_bar();
+    }
+
+    fn draw_bar(&self) {
+        let n = self.ids.borrow().len();
+        if let Some(bar) = self.bar.borrow().as_ref() {
+            bar.update(Bar::new(n, self.current.get(), None, true));
+        }
+    }
+
+    /// ↑ or ↓: the edit before or after the one highlighted.
+    fn step(&self, delta: i32) {
+        let n = self.ids.borrow().len();
+        let mut bar = Bar::new(n, self.current.get(), None, true);
+        bar.step(delta);
+        self.current.set(bar.index);
+        self.review.select(Some(bar.index), true);
+        self.draw_bar();
+    }
+
+    /// Accept or Reject: the edit highlighted (all: every one on the page) decided; accepted, its new text written in
+    /// the page; then its host told.
+    fn decide(&self, accept: bool, all: bool) {
+        let n = self.ids.borrow().len();
+        if n == 0 {
+            return;
+        }
+        let picked: Vec<usize> = if all { (0..n).collect() } else { vec![self.current.get().min(n - 1)] };
+        let mut decided = Vec::new();
+        let before = self.tracked.borrow().kept.clone();
+        {
+            let mut tracked = self.tracked.borrow_mut();
+            let mut ids = self.ids.borrow_mut();
+            for i in picked.into_iter().rev() {
+                tracked.decide(i, accept);
+                decided.push(ids.remove(i));
+            }
+            for (n, p) in tracked.proposals.iter_mut().enumerate() {
+                p.id = n as u64;
+            }
+        }
+        self.edits.borrow_mut().retain(|e| !decided.contains(&e.id));
+        let page = self.page.borrow().clone();
+        let kept = self.tracked.borrow().kept.clone();
+        if accept {
+            self.host.write(&page, &kept);
+        }
+        self.host.decide(&page, decided, accept, &before);
+        self.draw_edits(&kept, true);
     }
 
     /// A link ⌘-clicked: a [[page]] of this notebook opened (made if there's none); [text](Other.md) the page it names;
@@ -296,6 +493,7 @@ impl Editor {
     }
 
     pub fn set_full_width(&self, on: bool) {
+        self.review.set_full_width(on);
         self.clamp
             .set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
         if let Some(column) = self.root.first_child().and_downcast::<libadwaita::Clamp>() {
@@ -304,6 +502,9 @@ impl Editor {
     }
 
     pub fn text(&self) -> String {
+        if self.reviewing() {
+            return self.tracked.borrow().kept.clone();
+        }
         let buf = self.page_box.view.buffer();
         buf.text(&buf.start_iter(), &buf.end_iter(), true)
             .to_string()

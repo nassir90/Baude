@@ -817,19 +817,7 @@ impl Window {
         }
         self.kept.set(true);
         if self.agent {
-            let said = (!urls.is_empty() && why.as_deref() != Some("owner")).then(|| {
-                let first: Vec<&str> = urls.iter().take(10).map(String::as_str).collect();
-                format!(
-                    "{}: its pages were opened again from their addresses, in new tabs (what was typed in them, and their \
-                     history, is gone): {}",
-                    match why.as_deref() {
-                        Some("idle") => "This browser was closed after going unused for a while",
-                        Some("moved") => "This browser moved into Baude",
-                        _ => "This browser was restarted (Baude or its host restarted)",
-                    },
-                    first.join(", ")
-                )
-            });
+            let said = profiles::reopened_note(&urls, why.as_deref());
             pending_note(&pid, Some(said.as_deref().unwrap_or("")), "reopen");
             *self.reopened.borrow_mut() = said;
         }

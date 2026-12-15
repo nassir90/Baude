@@ -576,6 +576,8 @@ impl Render for Shell {
                     this.press_main(cx);
                 }
             }))
+            // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
+            .children(gpui_kit::Root::render_dialog_layer(window, cx))
     }
 }
 

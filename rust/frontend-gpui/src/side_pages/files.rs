@@ -310,6 +310,7 @@ fn open_file(page: &mut FilesPage, path: &str) {
 fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
     if let Some((window, cx)) = window
         && !(page.large_view && core::is_picture(path))
+        && client_core::side_panel::files::is_markdown(path)
     {
         let editor = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
         if crate::markdown_file::open(path, editor, window, cx) {

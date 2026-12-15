@@ -26,6 +26,7 @@ pub fn open(path: &str, editor: Option<String>, window: &mut Window, cx: &mut Ap
     let (path, text): (String, SharedString) = (path.to_owned(), text.into());
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme().clone();
+        let view_id = SharedString::from(format!("markdown-file:{path}"));
         let (path, editor) = (path.clone(), editor.clone());
         let edit = div()
             .id("markdown-file-edit")
@@ -42,7 +43,7 @@ pub fn open(path: &str, editor: Option<String>, window: &mut Window, cx: &mut Ap
                 window.close_dialog(cx);
                 open_in_editor(editor.as_deref(), &path, None, cx);
             });
-        let page = gpui_kit::text::TextView::markdown(SharedString::from(format!("markdown-file:{name}")), text.clone(), window, cx)
+        let page = gpui_kit::text::TextView::markdown(view_id, text.clone(), window, cx)
             .selectable(true);
         dialog
             .title(

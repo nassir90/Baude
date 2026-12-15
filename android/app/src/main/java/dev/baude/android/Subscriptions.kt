@@ -695,12 +695,62 @@ private fun PickKind(host: HostAccounts, hosts: List<String>, moved: (String) ->
                         }
                     }
                 }
+                // (OpenRouter, BaudeInternal#655: an OpenAI-compatible endpoint its key's added with, its models pi's)
+                val added = openRouterOn(host.hostId)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { picked(OPENROUTER) }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Adwaita.WebBrowser, null, tint = c.fg, modifier = Modifier.size(18.dp.icon))
+                    Column(Modifier.weight(1f)) {
+                        Text(Wording.Subscriptions.openrouter, style = Type.body, color = c.fg)
+                        Text(if (added) Wording.Subscriptions.openrouterAdded(host = hostName) else Wording.Subscriptions.openrouterTip,
+                            style = Type.body, color = c.dim)
+                    }
+                }
             }
         })
 }
 
+private const val OPENROUTER = "openrouter"
+
+/** Whether host has OpenRouter (its models listed, openai/openrouter/…). */
+private fun openRouterOn(hostId: String) = models(hostId).any { it.value.startsWith("openai/$OPENROUTER/") }
+
+/** Add OpenRouter (BaudeInternal#655): its key (or $NAME, one in the host's environment), sent as endpoint_add with
+ * OpenRouter's URL; where it's there already, its key replaced or it removed (endpoint_remove). The host lists its
+ * models again at once. */
+@Composable
+private fun AddOpenRouter(host: HostAccounts, done: () -> Unit) {
+    val hostName = Mesh.label(host.hostId)
+    val added = openRouterOn(host.hostId)
+    var key by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun answered(r: org.json.JSONObject) {
+        busy = false
+        if (r.optString("op") == Op.ERROR) said = Msg.Error.from(r).said.orEmpty() else done()
+    }
+    val go = {
+        if (key.isNotBlank() && !busy) {
+            busy = true
+            Mesh.ask(host.hostId, Msg.EndpointAdd(id = OPENROUTER, url = "https://openrouter.ai/api/v1",
+                name = Wording.Subscriptions.openrouter, key = key.trim()).json(), ::answered)
+        }
+    }
+    Form(Wording.Subscriptions.openrouterHeading(host = hostName),
+        if (added) Wording.Subscriptions.openrouterReplace else Wording.Subscriptions.openrouterAdd, done, said, busy, go,
+        ready = key.isNotBlank()) {
+        SecretField(key, { key = it }, Wording.Subscriptions.openrouterKeyHint, go)
+        if (added) Button(Wording.Subscriptions.openrouterRemove, destructive = true, enabled = !busy) {
+            busy = true
+            Mesh.ask(host.hostId, Msg.EndpointRemove(id = OPENROUTER).json(), ::answered)
+        }
+    }
+}
+
 @Composable
 private fun AddAccount(host: HostAccounts, provider: String, done: () -> Unit) {
+    if (provider == OPENROUTER) return AddOpenRouter(host, done)
     if (provider == "codex") return CodexSignIn(host, null, "", done)
     if (provider == "antigravity") return ClaudeSignIn(host, null, done, "antigravity")
     if (host.claudeCli.value) return ClaudeSignIn(host, null, done)

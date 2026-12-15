@@ -41,7 +41,7 @@ impl Held {
     }
 
     fn shown(&self) -> Shown {
-        Shown { data: self.data.clone(), name: self.name.clone(), path: None }
+        Shown { data: self.data.clone(), name: self.name.clone(), path: None, url: None }
     }
 
     fn picture(&self) -> bool {

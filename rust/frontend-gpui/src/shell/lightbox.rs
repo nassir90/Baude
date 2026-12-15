@@ -31,6 +31,8 @@ pub struct Shown {
     pub data: Arc<[u8]>,
     pub name: String,
     pub path: Option<String>,
+    /// The web address it was fetched from (a picture a reply names on the web): Open in Browser.
+    pub url: Option<String>,
 }
 
 const ZOOM_MOST: f32 = 8.;
@@ -115,7 +117,7 @@ impl Lightbox {
 pub(super) fn files(paths: &[String]) -> Vec<Shown> {
     paths
         .iter()
-        .map(|p| Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()) })
+        .map(|p| Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), url: None })
         .collect()
 }
 
@@ -295,6 +297,10 @@ pub fn interactive_among(
             .item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, cx)))
             .item(PopupMenuItem::new(say("images.open_with_default_app", &[])).on_click(move |_, _, cx| launch(&m3, false, cx)))
             .item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
+            // (a web picture's: the original where it came from (imageviews.image_menu))
+            .when_some(me.url.clone(), |menu, url| {
+                menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
+            })
         })
         .into_any_element()
 }
@@ -322,6 +328,38 @@ impl Shell {
     /// me opened large, among the conversation's pictures (alone if it isn't one of them), flown out of its picture.
     pub(super) fn open_picture(&mut self, me: &Shown, key: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picture_among(me, None, key, window, cx);
+    }
+
+    /// A picture a reply names on the web viewed large: fetched off the main thread (client_core::links'
+    /// fetch_web_image, as both heads fetch them), then shown, its address kept for Open in Browser; one that won't
+    /// come said.
+    pub(super) fn open_web_picture(&mut self, url: String, cx: &mut Context<Self>) {
+        let fetch = url.clone();
+        let task = self.runtime.spawn_blocking(move || client_core::links::fetch_web_image(&fetch));
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            let got = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = handle.update(cx, |_, window, cx| {
+                // (what came isn't a picture (a page, nothing): said, not shown blank)
+                let got = got.and_then(|data| {
+                    (!data.is_empty() && (is_svg(&data) || image::guess_format(&data).is_ok()))
+                        .then_some(data)
+                        .ok_or_else(|| say("images.not_a_picture", &[("url", url.as_str().into())]))
+                });
+                let _ = weak.update(cx, |this, cx| match got {
+                    Ok(data) => {
+                        let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
+                        let shown = Shown { data: Arc::from(data), name, path: None, url: Some(url.clone()) };
+                        this.open_picture_among(&shown, None, None, window, cx);
+                    }
+                    Err(why) => {
+                        this.failure = Some(why);
+                        cx.notify();
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     /// open_picture among `among` if it's given (what's attached), else among the conversation's pictures.
@@ -504,9 +542,10 @@ impl Shell {
         let info = format!("{}×{} · {}", iw as u32, ih as u32, size_said(shown.data.len()));
         let focus = l.focus.clone();
         let button = |id: &'static str, label: String, tip: String| {
+            // (as tall as Close beside them, 34, as Adwaita's buttons are: in line (BaudeInternal#683))
             div()
                 .id(id)
-                .h(px(30.))
+                .h(px(34.))
                 .px(px(12.))
                 .flex()
                 .items_center()
@@ -538,6 +577,13 @@ impl Shell {
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
                     .on_click(move |_, _, cx| launch(&s3, false, cx)),
             )
+            // (one fetched from the web: Open in Browser, its original there (lightbox.py's browser button))
+            .when_some(shown.url.clone(), |bar, url| {
+                bar.child(
+                    button("lightbox-browser", say("images.open_in_browser", &[]), say("images.open_original_in_browser", &[]))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .child(
                 div()
                     .id("lightbox-close")
@@ -709,7 +755,7 @@ impl Shell {
 
 /// A picture the person sent, as it's shown (it came with no file's name).
 pub fn shown_sent(image: &client_core::history::ToolImage) -> Shown {
-    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None }
+    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None, url: None }
 }
 
 /// A tool's picture as the large view shows it: named for the file it read, if it read one.
@@ -722,6 +768,7 @@ pub fn shown_of(tool: &client_core::history::ToolCall, image: &client_core::hist
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
             .unwrap_or_else(|| say("images.untitled", &[])),
         path,
+        url: None,
     }
 }
 

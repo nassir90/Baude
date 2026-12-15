@@ -1096,7 +1096,7 @@ mod tests {
         };
         let lease = Active::claim(Some(bot));
         assert!(invoke(1, json!({"action":"list"})).contains("bot-home"));
-        assert!(invoke(1, json!({"action":"switch","target":"Juniper"})).contains("Ambiguous"));
+        assert!(invoke(1, json!({"action":"switch","target":"Juniper"})).contains("More than one chat"));
         assert!(invoke(2, json!({"action":"end"})).contains("Only"));
         assert_eq!(lease.take_route(None), None);
         invoke(1, json!({"action":"meta"}));

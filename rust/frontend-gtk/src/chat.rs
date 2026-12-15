@@ -957,7 +957,7 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
     if let Some(summary) = compaction.summary.clone().filter(|s| !s.is_empty()) {
         let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
         if !compaction.tools.is_empty() {
-            head.set_tooltip_text(Some(&compaction.tools.join(", ")));
+            head.set_tooltip_text(Some(&client_core::history::tools_said(&compaction.tools)));
         }
         let fold = gtk::Expander::builder().label_widget(&head).build();
         // (its body made the first time it's opened: a summary runs to many screens)

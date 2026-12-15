@@ -2462,6 +2462,21 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 editor.view.grab_focus();
                 std::mem::forget(editor);
             }
+            // (a long ask in its chat: cut a few lines down, fading, Show more under it (BaudeInternal#682))
+            "ask-long" => {
+                let body: String = (1..=14).map(|i| format!("{i}. Step {i} of the release: build, check, render, then ship it to the owner's app.\n")).collect();
+                let ask: client_core::wire::types::InboxAsk = match serde_json::from_value(serde_json::json!({
+                    "id": "scene-long", "session": "scene", "at": 1_765_700_000.0, "status": "waiting",
+                    "versions": [{"at": 1_765_700_000.0, "title": "Approve the release plan", "body": body, "pictures": [], "buttons": [{"label": "Approve", "style": "primary"}], "form": []}]
+                })) {
+                    Ok(ask) => ask,
+                    Err(e) => return eprintln!("baude: ask-long: {e}"),
+                };
+                let ask = client_core::inbox::AskRef { host: host.clone(), ask, asker: "Baude".into(), host_label: "studio".into(), alive: true, bot_face: None };
+                let holder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ask-in-chat"]).build();
+                holder.append(&shell.inbox.ask_card(&shell, &ask, false));
+                shell.chat().end_lines.append(&holder);
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

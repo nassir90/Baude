@@ -1681,31 +1681,16 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// A tool's name as it's shown (toolnames.label): an MCP server's tool as "Server / Tool".
+/// A tool's name as it's shown (toolnames.label, the one copy in baude-toolnames, as the host's own): an MCP
+/// server's tool as "Server / Tool" (one known only by an id: "MCP / Tool"), any other as it is.
 pub fn tool_label(name: &str) -> String {
-    let Some(rest) = name.strip_prefix("mcp__") else {
-        return name.to_owned();
-    };
-    let Some((server, tool)) = rest.split_once("__") else {
-        return name.to_owned();
-    };
-    let words = |text: &str| text.replace('_', " ");
-    let mut title = words(tool);
-    if let Some(first) = title.get(..1) {
-        title = first.to_uppercase() + &title[1..];
-    }
-    let server = words(server)
-        .split(' ')
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{server} / {title}")
+    baude_toolnames::mcp_label(name, &say("tool_calls.mcp", &[])).unwrap_or_else(|| name.to_owned())
+}
+
+/// Tools named as they're shown (tool_label: an MCP server's as "Server / Tool", not mcp__server__tool), in a line:
+/// what a compaction's summary says the conversation had used (BaudeInternal#678).
+pub fn tools_said(names: &[String]) -> String {
+    names.iter().map(|n| tool_label(n)).collect::<Vec<_>>().join(", ")
 }
 
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
@@ -1749,6 +1734,12 @@ pub fn summarize_tool(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_said_names_mcp_tools_as_their_servers_and_titles() {
+        let names = vec!["Bash".to_owned(), "mcp__chat__ask_user".to_owned(), "mcp__mesh__start_session".to_owned()];
+        assert_eq!(tools_said(&names), "Bash, Chat / Ask user, Mesh / Start session");
+    }
 
     fn page(offset: u64, rows: &[&str]) -> crate::state::TranscriptChunk {
         let mut bytes = Vec::new();
@@ -2015,10 +2006,18 @@ mod tests {
             "List"
         );
         assert_eq!(summarize_tool(&val(r#"{"file_path":"/a/b"}"#)), "/a/b");
-        assert_eq!(
-            tool_label("mcp__chat_tools__ask_user"),
-            "Chat Tools / Ask user"
-        );
+        assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
+        // (BaudeInternal#678: as pre-Sayonara's toolnames named them)
+        assert_eq!(tool_label("mcp__chat__ask_user"), "Chat / Ask user");
+        assert_eq!(tool_label("mcp__mesh__call_op"), "Mesh / Call operation");
+        assert_eq!(tool_label("mcp__emission__tabs_context"), "Emission / Tabs");
+        assert_eq!(tool_label("mcp__github__create_issue"), "GitHub / Create issue");
+        assert_eq!(tool_label("mcp__claude_ai_Slack__slack_send_message"), "Slack / Send message");
+        assert_eq!(tool_label("mcp__claude_ai_Google_Calendar__list_events"), "Google Calendar / List events");
+        assert_eq!(tool_label("mcp__cua_repl__js"), "Cua Repl / Js");
+        assert_eq!(tool_label("Bash"), "Bash");
+        assert_eq!(tool_label("mcp__claude_ai_PostHog__query"), "PostHog / Query");
+        assert_eq!(tool_label("mcp__foo__"), "mcp__foo__");
     }
 }
 

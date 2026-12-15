@@ -532,3 +532,9 @@ row.open-in-pane { background-color: alpha(currentColor, 0.05); }
 .drop-right { box-shadow: inset -6px 0 0 0 @accent_bg_color, inset -9999px 0 0 0 alpha(@accent_bg_color, 0.06); }
 .drop-above { box-shadow: inset 0 6px 0 0 @accent_bg_color, inset 0 9999px 0 0 alpha(@accent_bg_color, 0.06); }
 .drop-below { box-shadow: inset 0 -6px 0 0 @accent_bg_color, inset 0 -9999px 0 0 alpha(@accent_bg_color, 0.06); }
+/* A dialog's Cancel / Save (its header's text buttons): as full as the app's other buttons, never slender (BaudeInternal#676) */
+dialog headerbar button.text-button, dialog headerbar button.suggested-action { min-width: 88px; min-height: 34px; padding: 0 16px; border-radius: 9px; }
+/* A listed ask cut a few lines down (BaudeInternal#682): its last lines fading into the card */
+.ask-fade { background: linear-gradient(to bottom, alpha(@card_bg_color, 0), @card_bg_color); }
+.ask-more { padding: 2px 8px; min-height: 0; font-weight: normal; }
+.ask-in-chat .ask-fade { background: linear-gradient(to bottom, alpha(mix(@view_bg_color, @view_fg_color, 0.07), 0), mix(@view_bg_color, @view_fg_color, 0.07)); }

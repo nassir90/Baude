@@ -1823,27 +1823,35 @@ fn input(
                 }
                 return Ok(());
             }
-            // (a session with nothing said in it, a Bot just rotated or demoted say, is carried on by any program)
+            // A model of another program picked: a Bot is rotated onto it (its conversation archived as a past thread,
+            // as rotate_to does; nothing said in it: just moved), and a chat with nothing said in it is moved onto it.
+            // A chat with a conversation can't be carried on by another kind of model.
             if kind == "set_model"
-                && let Some(model) = text(&req["model"])
-                && program(Some(model)) != program(session.meta.model.as_deref())
-                && session.transcript(&server.dir).is_none()
-                && session.process.as_ref().is_none_or(|p| !p.initializing)
+                && let Some(model) = text(&req["model"]).map(str::to_owned)
+                && program(Some(&model)) != program(session.meta.model.as_deref())
             {
-                crate::rotate::move_onto(session, model, session.meta.effort.clone());
-                if let Some(mut proc) = session.process.take() {
-                    proc.stop(false, false);
-                    session.track.forget();
-                    session.routes.clear();
+                let moved = if session.meta.bot.is_some() {
+                    crate::rotate::rotate_to(server, session, &model, None).map(|_| ())
+                } else if session.transcript(&server.dir).is_none() {
+                    crate::rotate::move_fresh(server, session, &model)
+                } else {
+                    Err(crate::wording::say("host_errors.other_model", &[]))
+                };
+                match moved {
+                    Ok(()) => {
+                        server.dirty = true;
+                        server.send(conn, crate::server::claude(&sid, &control(&rid, json!({}))));
+                        // (heads waiting on its initialize: the new program started for them)
+                        if !session.init.is_empty() {
+                            ensure(server, session)?;
+                        }
+                    }
+                    Err(error) => {
+                        server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
+                            "subtype":"error","request_id":rid,"error":error
+                        }})));
+                    }
                 }
-            }
-            if kind == "set_model"
-                && text(&req["model"]).is_some()
-                && program(req["model"].as_str()) != program(session.meta.model.as_deref())
-            {
-                server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                    "subtype":"error","request_id":rid,"error":"another kind of model can't carry this conversation on: start a session with it"
-                }})));
                 return Ok(());
             }
             let set = |field: &str| text(&req[field]).map(str::to_owned);

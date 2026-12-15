@@ -16,6 +16,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     meta::{self, Link, LinkOut},
     record::{
+        hosted,
         meta::{self as record_meta, Ask, PagesChange, Ran},
         store::Notebook,
     },
@@ -277,22 +278,34 @@ impl Win {
         self.note_hosts().into_iter().find(|(k, _, _)| k == key).map_or_else(|| key.to_owned(), |(_, n, _)| n)
     }
 
+    /// Every name the picked host goes by: its key and its label; this machine's also "local", and its own host's key
+    /// and label as the network has them.
+    fn picked_names(&self) -> Vec<String> {
+        let key = self.store.borrow().host.clone();
+        let mut names = vec![key.clone(), self.host_name(&key)];
+        if key == HERE_HOST {
+            names.extend(["local".to_owned(), say("senders.local", &[])]);
+            if let Some(own) = self.own_host() {
+                let label = self.network.read(|app| app.hosts.remotes.get(&own).and_then(|r| r.label().map(str::to_owned)));
+                names.push(own);
+                names.extend(label);
+            }
+        } else if let Some(label) = self.network.read(|app| app.hosts.remotes.get(&key).and_then(|r| r.label().map(str::to_owned))) {
+            names.push(label);
+        }
+        names
+    }
+
     /// A call of Meta's run on the picked host's notebooks: what to answer it with now, or an edit to ask of the
     /// notebook's host (answered once it has).
     fn meta_call(&self, tool: &str, args: serde_json::Value) -> Result<Result<String, Ask>, String> {
         let host = self.store.borrow().host.clone();
-        // (a host named that isn't the picked one: its notebooks aren't listed here)
-        if let Some(named) = ["host", "from_host", "to_host"]
-            .iter()
-            .find_map(|k| args.get(*k)?.as_str())
-            .filter(|h| !h.trim().is_empty())
-        {
+        // (a host named that isn't the picked one, by any name it goes by: its notebooks aren't listed here)
+        if let Some(named) = record_meta::host_elsewhere(&args, &self.picked_names()) {
             let picked = self.host_name(&host);
-            if !named.trim().eq_ignore_ascii_case(&picked) {
-                return Err(format!(
-                    "{named}'s notebooks aren't listed here: pick it in Record's host list first (it's {picked} now)."
-                ));
-            }
+            return Err(format!(
+                "{named}'s notebooks aren't listed here: pick it in Record's host list first (it's {picked} now)."
+            ));
         }
         // (another host picked since the conversation began: its notebooks aren't the ones Meta was told of)
         let about = self.meta.about.borrow().clone();
@@ -321,7 +334,7 @@ impl Win {
                 self.meta.actions.set(self.meta.actions.get() + 1);
                 self.meta.undone.set(false);
                 let gone = record_meta::gone_after(&change, |id, page| self.page_there(id, page));
-                self.meta_follow(&change.moved, &gone);
+                self.meta_follow(&change, &change.moved, &gone);
                 self.meta.turn.borrow_mut().push(Done::Pages { host, change });
                 self.pages_changed_by_meta();
                 Ok(Ok(said))
@@ -422,20 +435,26 @@ impl Win {
         self.book(id, |n| n.pages.contains_key(page)).unwrap_or(false)
     }
 
-    /// The notes open following what Meta did to the open notebook's pages: a page moved, its tab with it (renamed);
-    /// a page gone, its tab closed.
-    fn meta_follow(&self, moved: &BTreeMap<String, String>, gone: &[String]) {
+    /// The notes open following what Meta did to the open notebook's pages (only its: a change to another notebook's
+    /// leaves its tabs be): a page moved, its tab with it (renamed); a page gone (notebook id, page), its tab closed.
+    fn meta_follow(&self, change: &PagesChange, moved: &BTreeMap<String, String>, gone: &[(String, String)]) {
         let Some(id) = self.current.borrow().clone() else { return };
+        if !change.before.contains_key(&id) {
+            return;
+        }
+        let touched = &change.before[&id];
+        let gone: Vec<&String> = gone.iter().filter(|(nb, _)| *nb == id).map(|(_, p)| p).collect();
         let pages: Vec<String> = self.book(&id, |n| n.pages.keys().cloned().collect()).unwrap_or_default();
         let mut close = Vec::new();
         for (tab, t) in self.open.borrow().iter() {
             let Tab::Note(e) = t else { continue };
             let was = e.page.borrow().clone();
-            if let Some(now) = moved.get(&was).filter(|now| pages.contains(now)) {
+            // (moved within this notebook: both its old and new names among those the change had before)
+            if let Some(now) = moved.get(&was).filter(|now| pages.contains(now) && touched.contains_key(*now) && touched.contains_key(&was)) {
                 *e.page.borrow_mut() = now.clone();
                 tab.set_title(client_core::record::pages::short_page(now));
                 tab.set_tooltip(now);
-            } else if gone.contains(&was) && !pages.contains(&was) {
+            } else if gone.contains(&&was) && !pages.contains(&was) {
                 close.push(tab.clone());
             }
         }
@@ -462,7 +481,7 @@ impl Win {
                     let back: BTreeMap<String, String> =
                         change.moved.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
                     let gone = record_meta::added_by(&change, |id, page| self.page_there(id, page));
-                    self.meta_follow(&back, &gone);
+                    self.meta_follow(&change, &back, &gone);
                 }
                 Done::Made { id, .. } => {
                     if self.current.borrow().as_deref() == Some(id.as_str()) {
@@ -503,9 +522,9 @@ impl Win {
         if text.is_empty() || meta.starting.get() {
             return;
         }
-        meta.input.buffer().set_text("");
         // ("clear": a new conversation, never sent)
         if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            meta.input.buffer().set_text("");
             meta.link.chat.borrow_mut().take();
             meta.drawn.set(u64::MAX);
             meta.first_said.borrow_mut().take();
@@ -519,15 +538,7 @@ impl Win {
             self.fill_pages();
             return;
         }
-        meta.noted(None);
-        let had_lit = !meta.lit.borrow().is_empty();
-        meta.lit.borrow_mut().clear();
-        if had_lit {
-            self.fill_pages();
-        }
-        meta.turn.borrow_mut().clear();
-        meta.undone.set(false);
-        self.meta_draw_changes();
+        // (the host, its connection and the start made first: one failing leaves what's typed, and the turn, as they are)
         let chat = meta.chat();
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.own_host()) else {
             return meta.noted(Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())])));
@@ -549,6 +560,16 @@ impl Win {
         } else {
             None
         };
+        meta.input.buffer().set_text("");
+        meta.noted(None);
+        let had_lit = !meta.lit.borrow().is_empty();
+        meta.lit.borrow_mut().clear();
+        if had_lit {
+            self.fill_pages();
+        }
+        meta.turn.borrow_mut().clear();
+        meta.undone.set(false);
+        self.meta_draw_changes();
         if start.is_some() {
             *meta.about.borrow_mut() = Some(self.store.borrow().host.clone());
             meta.starting.set(true);
@@ -559,6 +580,7 @@ impl Win {
         self.meta_working();
         let network = self.network.clone();
         let started = start.is_some();
+        let typed = text.clone();
         let task = runtime().spawn(async move {
             match (start, chat) {
                 (Some(start), _) => client
@@ -585,11 +607,28 @@ impl Win {
             if started {
                 me.meta.starting.set(false);
             }
-            match done {
-                Ok(Ok(Some(id))) => *me.meta.link.chat.borrow_mut() = Some(HostItem { host, id }),
-                Ok(Ok(None)) => {}
-                Ok(Err(e)) => me.meta.noted(Some(meta::start_error(e))),
-                Err(e) => me.meta.noted(Some(meta::start_error(e.to_string()))),
+            let failed = match done {
+                Ok(Ok(Some(id))) => {
+                    *me.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
+                    None
+                }
+                Ok(Ok(None)) => None,
+                Ok(Err(e)) => Some(e),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(e) = failed {
+                me.meta.noted(Some(meta::start_error(e)));
+                // (what was typed given back to send again; a start's first message, never sent, not shown)
+                let buffer = me.meta.input.buffer();
+                if buffer.char_count() == 0 {
+                    buffer.set_text(&typed);
+                }
+                if started {
+                    me.meta.first_said.borrow_mut().take();
+                    me.meta.about.borrow_mut().take();
+                    me.meta.drawn.set(u64::MAX);
+                    me.meta.transcript.sync(&[], true, &me.meta.stick, &me.meta.scroller);
+                }
             }
             me.meta_refresh();
         });
@@ -741,34 +780,118 @@ impl Win {
         }
     }
 
-    /// Edits decided on a page: the page's text (accepted: with their new text) saved first, then each told its host;
-    /// one not taken shown again with the next read, to decide again.
-    pub(super) fn decide_edits(&self, ids: Vec<String>, accept: bool) {
+    /// Edits decided on a page: told its host (edit_decide) once the page's text is there. Accepted, their new text is
+    /// in the page already: on this machine it's saved first; on another host its write is sent and waited for in the
+    /// same task, and if it isn't taken nothing's decided and the page goes back to before (the edits shown again).
+    /// One whose decision isn't taken is shown again with the next read, to decide again.
+    pub(super) fn decide_edits(&self, page: &str, ids: Vec<String>, accept: bool, before: &str) {
         let Some(id) = self.current.borrow().clone() else { return };
-        self.save_now();
         self.edits.borrow_mut().retain(|e| !ids.contains(&e.id));
         self.decided.borrow_mut().extend(ids.iter().cloned());
-        let client = self.host_link().map(|(c, _)| c);
         let asks: Vec<_> = ids.iter().map(|edit| record_meta::decide(&id, edit, accept)).collect();
-        let task = runtime().spawn(async move {
-            let mut failed = Vec::new();
-            for ask in asks {
-                if let Err(why) = client_core::host_ask::call::<_, EditReply>(client.clone(), &ask).await {
-                    failed.push((ask.id, why));
-                }
+        let on_host = self.hosted.borrow().has(&id);
+        if !(accept && on_host) {
+            self.save_now();
+            let client = self.host_link().map(|(c, _)| c);
+            let task = runtime().spawn(async move { Ok::<_, String>(decide_all(client, asks).await) });
+            return self.decided_back(task, page, before, ids, None);
+        }
+        // (the page's write, alone: the others go as they would)
+        let key = self.hosted.borrow().key.clone();
+        let Some(client) = self.client_of(&key) else {
+            return self.undecided(page, before, &ids, &say("host_status.no_answer", &[]));
+        };
+        let mut outgoing = self.hosted.borrow_mut().outgoing();
+        let mine = outgoing.iter().position(|o| o.id == id).map(|at| outgoing.remove(at));
+        self.send_writes(&key, &client, outgoing);
+        self.store_save();
+        let Some(mine) = mine else {
+            // (a write of it already on its way: decided once it's back)
+            if self.hosted.borrow().dirty(&id) {
+                let (weak, page, before) = (self.weak(), page.to_owned(), before.to_owned());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    if let Some(me) = weak.upgrade()
+                        && me.current.borrow().as_deref() == Some(id.as_str())
+                    {
+                        me.decided.borrow_mut().retain(|d| !ids.contains(d));
+                        me.decide_edits(&page, ids, accept, &before);
+                    }
+                });
+                return;
             }
-            failed
+            let task = runtime().spawn(async move { Ok::<_, String>(decide_all(Some(client), asks).await) });
+            return self.decided_back(task, page, before, ids, None);
+        };
+        let (change, now) = (mine.change, mine.now.clone());
+        let task = runtime().spawn(async move {
+            hosted::write(&client, change).await?;
+            Ok(decide_all(Some(client), asks).await)
         });
-        let weak = self.weak();
+        self.decided_back(task, page, before, ids, Some((key, id, now)));
+    }
+
+    /// A decision's task come back: the page's write taken in (if it had one); a write not taken, the page back to
+    /// before; a decision not taken, shown again.
+    #[allow(clippy::type_complexity)]
+    fn decided_back(
+        &self,
+        task: tokio::task::JoinHandle<Result<Vec<(String, String)>, String>>,
+        page: &str,
+        before: &str,
+        ids: Vec<String>,
+        write: Option<(String, String, Option<(String, BTreeMap<String, String>)>)>,
+    ) {
+        let (weak, page, before) = (self.weak(), page.to_owned(), before.to_owned());
         glib::spawn_future_local(async move {
-            let failed = task.await.unwrap_or_default();
+            let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let Some(me) = weak.upgrade() else { return };
-            for (edit, why) in failed {
-                me.decided.borrow_mut().remove(&edit);
-                me.toast(&why, 4);
+            if let Some((key, id, now)) = write {
+                me.wrote(&key, &id, now, done.is_ok());
+            }
+            match done {
+                Ok(failed) => {
+                    for (edit, why) in failed {
+                        me.decided.borrow_mut().remove(&edit);
+                        me.toast(&why, 4);
+                    }
+                }
+                Err(why) => {
+                    me.undecided(&page, &before, &ids, &why);
+                }
             }
         });
     }
+
+    /// Edits whose decision couldn't be sent: the page back as it was before, the edits shown again.
+    fn undecided(&self, page: &str, before: &str, ids: &[String], why: &str) {
+        self.decided.borrow_mut().retain(|d| !ids.contains(d));
+        if let Some(id) = self.current.borrow().clone() {
+            self.book_mut(&id, |n| {
+                n.pages.insert(page.to_owned(), before.to_owned());
+            });
+        }
+        self.notes_from_books();
+        self.toast(why, 4);
+        self.read_edits();
+    }
+
+    /// records.json saved (what's typed here), not the hosts' writes.
+    fn store_save(&self) {
+        if let Err(e) = self.store.borrow_mut().save() {
+            self.toast(&format!("Couldn't save the notes: {e}"), 6);
+        }
+    }
+}
+
+/// Each decision sent to the host: those it didn't take, with why.
+async fn decide_all(client: Option<client_core::connection::Client>, asks: Vec<client_core::wire::types::EditDecide>) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for ask in asks {
+        if let Err(why) = client_core::host_ask::call::<_, EditReply>(client.clone(), &ask).await {
+            failed.push((ask.id, why));
+        }
+    }
+    failed
 }
 
 /// How often the open notebook's edits are read again (GPUI's edits::EVERY).

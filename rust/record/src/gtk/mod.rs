@@ -265,9 +265,9 @@ impl Pages for Host {
         }
     }
 
-    fn decide(&self, _page: &str, ids: Vec<String>, accept: bool) {
+    fn decide(&self, page: &str, ids: Vec<String>, accept: bool, before: &str) {
         if let Some(w) = self.0.upgrade() {
-            w.decide_edits(ids, accept);
+            w.decide_edits(page, ids, accept, before);
         }
     }
 
@@ -1441,21 +1441,26 @@ impl Win {
                 }
                 continue;
             };
-            for o in outgoing {
-                let client = client.clone();
-                let change = o.change;
-                let task = runtime().spawn(async move { hosted::write(&client, change).await });
-                let (weak, key, id, now) = (self.weak(), key.clone(), o.id, o.now);
-                glib::spawn_future_local(async move {
-                    let wrote = task.await.unwrap_or_else(|_| Err("stopped".into()));
-                    if let Err(e) = &wrote {
-                        eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
-                    }
-                    if let Some(me) = weak.upgrade() {
-                        me.wrote(&key, &id, now, wrote.is_ok());
-                    }
-                });
-            }
+            self.send_writes(&key, &client, outgoing);
+        }
+    }
+
+    /// Writes sent to a host, each taken back in as it comes back.
+    fn send_writes(&self, key: &str, client: &client_core::connection::Client, outgoing: Vec<hosted::Outgoing>) {
+        for o in outgoing {
+            let client = client.clone();
+            let change = o.change;
+            let task = runtime().spawn(async move { hosted::write(&client, change).await });
+            let (weak, key, id, now) = (self.weak(), key.to_owned(), o.id, o.now);
+            glib::spawn_future_local(async move {
+                let wrote = task.await.unwrap_or_else(|_| Err("stopped".into()));
+                if let Err(e) = &wrote {
+                    eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
+                }
+                if let Some(me) = weak.upgrade() {
+                    me.wrote(&key, &id, now, wrote.is_ok());
+                }
+            });
         }
     }
 

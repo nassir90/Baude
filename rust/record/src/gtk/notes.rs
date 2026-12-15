@@ -40,8 +40,9 @@ pub trait Pages {
     fn open_uri(&self, uri: &str);
     /// A citation link followed (⌘⇧C's baude-chat:): its chat opened at the message it cites.
     fn open_citation(&self, url: &str);
-    /// Edits waiting on the page decided (accepted: their new text written in the page already): told its host.
-    fn decide(&self, page: &str, ids: Vec<String>, accept: bool);
+    /// Edits waiting on the page decided (accepted: their new text written in the page already, before: its text as
+    /// it was): told its host once what's written has reached it.
+    fn decide(&self, page: &str, ids: Vec<String>, accept: bool, before: &str);
 }
 
 pub struct Editor {
@@ -155,7 +156,8 @@ impl Editor {
                 me.edits.borrow_mut().retain(|e| !ids.contains(&e.id));
                 me.gone_row.set_visible(false);
                 let page = me.page.borrow().clone();
-                me.host.decide(&page, ids, false);
+                let text = me.text();
+                me.host.decide(&page, ids, false, &text);
             }
         });
         // (the review's bar: ↑ ↓ through the edits, Accept and Reject (held: all of them))
@@ -296,7 +298,7 @@ impl Editor {
         self.gone_label.set_label(&client_core::copy::say("record_meta.edits_gone", &[("count", gone.len().to_string().into())]));
         self.gone_row.set_visible(!gone.is_empty());
         *self.gone.borrow_mut() = gone;
-        if !force && self.reviewing() == !ids.is_empty() && *self.ids.borrow() == ids && self.tracked.borrow().kept == tracked.kept {
+        if !force && self.reviewing() == !ids.is_empty() && *self.ids.borrow() == ids && *self.tracked.borrow() == tracked {
             return;
         }
         if ids.is_empty() {
@@ -344,6 +346,7 @@ impl Editor {
         }
         let picked: Vec<usize> = if all { (0..n).collect() } else { vec![self.current.get().min(n - 1)] };
         let mut decided = Vec::new();
+        let before = self.tracked.borrow().kept.clone();
         {
             let mut tracked = self.tracked.borrow_mut();
             let mut ids = self.ids.borrow_mut();
@@ -361,7 +364,7 @@ impl Editor {
         if accept {
             self.host.write(&page, &kept);
         }
-        self.host.decide(&page, decided, accept);
+        self.host.decide(&page, decided, accept, &before);
         self.draw_edits(&kept, true);
     }
 

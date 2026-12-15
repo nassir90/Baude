@@ -22,7 +22,7 @@ use client_core::{
         store::{Notebook, OpenChat, Store},
         time_ago,
         transcripts::{
-            Reader as Records, Recent, Said, chat_text, recent_sessions, rename_chat, session_facts,
+            Reader as Records, Recent, Said, chat_text, citation_link, recent_sessions, rename_chat, session_facts,
         },
     },
     wire::constants,
@@ -1542,6 +1542,32 @@ impl Record {
         }
     }
 
+    /// The passage selected in the chat's message, as a citation link on the clipboard (GTK's reader.copy_citation):
+    /// the message it's in, the words before it, the passage.
+    fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::record::transcripts::plain_words;
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
+        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let found = picked.and_then(|(view, passage)| {
+            // (this chat's own message: a selection left in another chat's names none of these)
+            let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
+            let it = &c.records.items[at];
+            // (its words as Python's citation has them: any white space one space, the words before it found so too)
+            let passage = plain_words(&passage);
+            let text = plain_words(&it.text());
+            let before = text.find(&passage).map(|at| text[..at].to_string()).unwrap_or_default();
+            let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            Some(citation_link(&session, it.id().unwrap_or(""), &before, &passage))
+        });
+        match found {
+            Some(link) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                self.toast("Citation link copied", window, cx);
+            }
+            None => self.toast("Select a passage to cite first", window, cx),
+        }
+    }
+
     fn copy_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else {
             self.toast("No chat open", window, cx);
@@ -2250,7 +2276,7 @@ impl Record {
                                     .rounded(px(14.))
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
-                                        TextView::markdown(("said", i), text.clone(), window, cx)
+                                        TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
                                             .selectable(true),
                                     ),
                             )
@@ -2259,7 +2285,7 @@ impl Record {
                             .px(px(2.))
                             .py_1()
                             .child(
-                                TextView::markdown(("said", i), text.clone(), window, cx)
+                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
                                     .selectable(true),
                             )
                             .into_any_element(),
@@ -2280,6 +2306,19 @@ impl Record {
                             .into_any_element(),
                     })
                     .collect();
+                // (nothing said in it yet: said so, as GTK's reader's status page)
+                if items.is_empty() {
+                    return div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xl()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .child("Nothing said yet")
+                        .into_any_element();
+                }
                 div()
                     .id("chat")
                     .size_full()
@@ -2567,6 +2606,8 @@ impl Render for Record {
                         let at = this.selected;
                         this.copy_link(at, window, cx);
                     }
+                    // (a passage selected in a chat: a link to it, found again by its words (GTK's reader))
+                    ("c", true) if matches!(this.tabs.get(this.selected), Some(Tab::Chat(_))) => this.copy_citation(window, cx),
                     (",", false) => this.settings(window, cx),
                     ("w", false) if !this.tabs.is_empty() => {
                         let at = this.selected;
@@ -2666,3 +2707,9 @@ impl Record {
 
 #[allow(dead_code)]
 fn unused(_: ClickEvent, _: PathBuf) {}
+
+/// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
+/// message by: the same place in another chat isn't it).
+fn said_id(chat: &str, i: usize) -> gpui::ElementId {
+    gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+}

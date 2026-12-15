@@ -11,7 +11,7 @@ use base64::Engine;
 use baude_wire::types::{
     InboxAskCommentsItem, InboxDone, InboxPicture, InboxPictureGet, InboxPictureGetOp,
     InboxPictureReply, InboxRoute, InboxRouteOp, InboxSay, InboxSayOp, InboxSendNow,
-    InboxSendNowOp, InboxVersion,
+    InboxAskStatus, InboxProposal, InboxProposalStatus, InboxSendNowOp, InboxVersion,
 };
 use regex_lite::Regex;
 use serde::Deserialize;
@@ -19,7 +19,9 @@ use serde::Deserialize;
 use crate::{
     connection::{Client, Error},
     desktop,
+    copy::say,
     inbox::AskRef,
+    side_panel::tasks::{Field, FormValue},
     state::AppState,
 };
 
@@ -536,6 +538,64 @@ pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {
         .find(|a| a.host == host && a.ask.id == id)
 }
 
+/// A model's (or the asking Bot's) answer, there for the person to confirm (inboxview.draw_proposal): only while
+/// the ask waits (Python's live()).
+pub fn proposal(ask: &AskRef) -> Option<&InboxProposal> {
+    ask.ask.proposal.as_ref().and_then(Option::as_ref).filter(|_| ask.ask.status == InboxAskStatus::Waiting)
+}
+
+/// The button its answer would press (lit as suggested), once it's answered and that button's still there.
+pub fn proposed_button(ask: &AskRef) -> Option<usize> {
+    let p = proposal(ask).filter(|p| p.status == InboxProposalStatus::Ready)?;
+    let i = usize::try_from(p.button.clone().flatten()?.as_i64()?).ok()?;
+    (i < ask.latest()?.buttons.len()).then_some(i)
+}
+
+/// What the proposal says, its headline then why (a ready one's reason, on a line of its own): it's answering,
+/// it would press …, or why it failed.
+pub fn proposal_said(ask: &AskRef) -> Option<(String, Option<String>)> {
+    let p = proposal(ask)?;
+    let model = p.name.clone();
+    let why = p.text.clone().flatten().filter(|t| !t.trim().is_empty());
+    Some(match p.status {
+        InboxProposalStatus::Answering => (say("inbox.model_answering", &[("model", model.into())]), None),
+        InboxProposalStatus::Failed => (
+            say("inbox.model_failed", &[("model", model.into()), ("why", why.unwrap_or_default().into())]),
+            None,
+        ),
+        InboxProposalStatus::Ready => {
+            let button = proposed_button(ask)
+                .and_then(|i| Some(ask.latest()?.buttons[i].label.clone()))
+                .unwrap_or_default();
+            (say("inbox.model_would_press", &[("model", model.into()), ("button", button.into())]), why)
+        }
+    })
+}
+
+/// The form's values as a ready proposal fills them, field by field: None where it said nothing, or something the
+/// field can't hold (a choice it doesn't offer). Filled once, as it comes: what's typed after, kept.
+pub fn proposed_values(fields: &[Field], p: &InboxProposal) -> Vec<Option<FormValue>> {
+    let values = p.values.clone().flatten().unwrap_or_default();
+    fields
+        .iter()
+        .map(|f| {
+            let v = values.get(&f.name)?;
+            match f.kind.as_str() {
+                "bool" => v.as_bool().map(FormValue::Bool),
+                "choice" => v
+                    .as_str()
+                    .filter(|c| f.choices.as_ref().is_some_and(|cs| cs.iter().any(|x| x == c)))
+                    .map(|c| FormValue::Choice(c.to_owned())),
+                _ => match v {
+                    serde_json::Value::String(t) => Some(FormValue::Text(t.clone())),
+                    serde_json::Value::Number(n) => Some(FormValue::Text(n.to_string())),
+                    _ => None,
+                },
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod picture_tests {
     use super::*;
@@ -554,5 +614,39 @@ mod picture_tests {
         assert_eq!(out, "![a](file:///k/100%25%23%3F%281%29.png)");
         let p = kept_picture("h", "../x", 2, "../../etc");
         assert!(p.ends_with("baude/inbox/h/.._x/2/.._.._etc"));
+    }
+
+    #[test]
+    fn a_proposal_fills_only_what_its_fields_can_hold() {
+        let field = |name: &str, kind: &str, choices: Option<Vec<&str>>| Field {
+            name: name.into(),
+            kind: kind.into(),
+            choices: choices.map(|c| c.into_iter().map(str::to_owned).collect()),
+            ..Field::default()
+        };
+        let fields = [
+            field("ok", "bool", None),
+            field("size", "choice", Some(vec!["S", "M"])),
+            field("why", "text", None),
+            field("n", "number", None),
+            field("colour", "choice", Some(vec!["red"])),
+            field("left", "text", None),
+        ];
+        let p: InboxProposal = serde_json::from_value(serde_json::json!({
+            "model": "m", "name": "M", "status": "ready", "button": 1,
+            "values": {"ok": true, "size": "M", "why": "because", "n": 3, "colour": "blue"},
+        }))
+        .unwrap();
+        assert_eq!(
+            proposed_values(&fields, &p),
+            vec![
+                Some(FormValue::Bool(true)),
+                Some(FormValue::Choice("M".into())),
+                Some(FormValue::Text("because".into())),
+                Some(FormValue::Text("3".into())),
+                None,
+                None,
+            ]
+        );
     }
 }

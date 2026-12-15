@@ -139,7 +139,7 @@ object Shares {
             pending.value = Shared(saved.getString("share:text"), uris)
         } ?: saved.getString("share:text")?.let { pending.value = Shared(it, emptyList()) }
         if (screen[0] != "chat" || saved.getString("share:chat") != key(screen[1], screen[2])) return
-        val chat = Mesh.openChat(screen[1], screen[2])
+        val chat = Mesh.openChat(screen[1], screen[2], hold = false)
         saved.getString("share:draft")?.let { chat.draft.value = it }
         val dir = java.io.File(ctx.cacheDir, "attached")
         val main = Handler(Looper.getMainLooper())
@@ -153,7 +153,7 @@ object Shares {
                 return@execute
             }
             main.post {
-                if (Mesh.open === chat && chat.files.isEmpty()) {
+                if (Mesh.isOpen(chat) && chat.files.isEmpty()) {
                     chat.files.addAll(files)
                     written = key(chat.hostId, chat.sid) to chat.files.toList()
                     wrote = true

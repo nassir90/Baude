@@ -148,7 +148,7 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
     val inputOpen = (call.inputOpen || asking && call.base != "AskUserQuestion") && inputShown
     val movable = background != null && call.base in BACKGROUNDABLE && state == "running" && !asking && !call.moving
     CompositionLocalProvider(LocalBaude provides c) {
-        Column(Modifier.fillMaxWidth().border(1.dp, if (asking) c.warning else if (bad) c.destructive else c.rule,
+        Column(Modifier.fillMaxWidth().border(1.dp, if (asking) c.warning else if (bad) c.destructive else c.border,
             RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(call.answer?.let { Wording.ToolCalls.answeredTask(task = it.optString("task")) } ?: toolTitle(call.name), Modifier.weight(1f), style = Type.body.copy(fontWeight = Tokens.Font.bold),

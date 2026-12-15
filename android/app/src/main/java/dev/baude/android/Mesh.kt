@@ -78,7 +78,11 @@ class Ask(val rid: String, val tool: String, val input: JSONObject, val toolUseI
 class Chat(hostId: String, sid: String) {
     var sid by mutableStateOf(sid)
     var hostId by mutableStateOf(hostId)
-    var inView = true // (its chat page on screen: not another page swiped to; Mesh.tellSeen)
+    var inView = true // (its chat page on screen in some pane: not another page swiped to; Mesh.tellSeen)
+    var holds = 0       // (the screens showing it, in any pane: attached while there's one, let go of with the last)
+    var shells = 0      // (its chat screens: its listeners made with the first, let go of with the last)
+    var unlisten: (() -> Unit)? = null
+    val viewers = HashSet<Any>() // (the chat screens showing its chat page: in view while there's one)
     var atEnd = false // (its list scrolled to its end, its last line drawn: ChatPage; Mesh.tellSeen)
     val lines = mutableStateListOf<Line>()
     val files = mutableStateListOf<Picked>() // (picked to send: kept as the phone's turned)
@@ -197,7 +201,15 @@ object Mesh {
     private val toldSeen = HashMap<String, String>() // (a chat, "connection/session": the turn's end its host was told
     // was seen here, by its uuid)
     private val listedAt = HashMap<String, Long>() // (a connection: when it last listed its sessions, elapsedRealtime)
-    var open: Chat? = null
+    /** The chats open: each one any pane shows (a chat, its pages, a screen over it), held by each that does, every
+     * one of them attached, read, answering, as the others are (Mesh.hold, release). */
+    val opened = mutableStateListOf<Chat>()
+    /** The chat of the pane touched last (Panes.active), else the one opened last: what's "the chat open" to the app's
+     * hooks (sharing into it, Meta's index, notifications' "in front" is any of opened). */
+    var front by mutableStateOf<Chat?>(null)
+    val open: Chat? get() = front?.takeIf { it in opened } ?: opened.lastOrNull()
+    private fun opened(hostId: String) = opened.filter { it.hostId == hostId }
+    fun isOpen(chat: Chat) = opened.any { it === chat }
     var lastOpen by mutableStateOf<Pair<String, String>?>(null) // (host, session: the chat last opened, kept as it's
     // closed: the chat list keeps it, archived, where it was, greyed, BaudeInternal#406)
     var shown = false // (the app in front: no notification for the chat open)
@@ -455,8 +467,7 @@ object Mesh {
             when {                                     // key; the chat open on it moved there)
                 mine != null -> {
                     moved[c.id] = mine.id
-                    open?.let { chat ->
-                        if (chat.hostId != c.id) return@let
+                    for (chat in opened(c.id)) {
                         chat.hostId = mine.id
                         attach(chat)
                         read(chat)
@@ -505,7 +516,7 @@ object Mesh {
                 }
             }
             if (c.id in heardHere) catchUp.add(c.id) // (not on a cold start: what grew before it isn't news)
-            open?.let { if (it.hostId == c.id) attach(it) } // (read once its sessions are listed: their sizes)
+            opened(c.id).forEach { attach(it) } // (read once its sessions are listed: their sizes)
         }
         if (c.place is Place.Direct) {
             meshed()
@@ -594,13 +605,13 @@ object Mesh {
                     val listing = Msg.Sessions.from(msg)
                     val before = sessions[c.id]
                     val now = listing.sessions ?: before.orEmpty() // (none: its info alone, its sessions as they were)
-                    val was = open?.takeIf { it.hostId == c.id }?.let { isWorking(it) } == true
+                    val was = opened(c.id).filter { isWorking(it) }
                     val left = keptStates.remove(c.id) ?: before
                     sessions[c.id] = now
                     live.add(c.id)
                     heardHere.add(c.id)
                     if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> sessions[h.id]?.let { h.id to it } }.toMap())
-                    open?.takeIf { was && it.hostId == c.id && !isWorking(it) }?.let { Queue.flush(it) } // (a turn ended: what's queued sent)
+                    was.filter { !isWorking(it) }.forEach { Queue.flush(it) } // (a turn ended: what's queued sent)
                     Queue.sendLeft(c.id, left, now) // (and the queues of chats left at a turn that's ended)
                     resend(c, now) // (permission answers whose connection went: sent again, if still asked)
                     Shares.look() // (its Bots, in the share sheet)
@@ -620,8 +631,7 @@ object Mesh {
                     Inbox.listed(c) // (its asks of a person, once each link: then kept as inbox_changed says)
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
-                    open?.let {
-                        if (it.hostId != c.id) return@let
+                    for (it in opened(c.id)) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
                         val rotated = listed?.rotated?.toDouble()
                         if (listed == null) Unit // (not listed now: nothing to go by)
@@ -644,30 +654,30 @@ object Mesh {
                 }
                 Op.TURN_ENDED -> ended(c, msg)
                 Op.INBOX_CHANGED -> Inbox.changed(c.id, Msg.InboxChanged.from(msg), msg)
-                Op.LOGIN_STATE -> open?.let { // (the open chat's sign-in, as its host has it: its card, as on every head)
+                Op.LOGIN_STATE -> { // (an open chat's sign-in, as its host has it: its card, as on every head)
                     val said = Msg.LoginState.from(msg)
-                    if (it.hostId == c.id && it.sid == said.session.orEmpty()) main.post { if (open === it) Logins.hostSaid(it, said.login) }
+                    main.post { opened(c.id).filter { it.sid == said.session.orEmpty() }.forEach { Logins.hostSaid(it, said.login) } }
                 }
                 Op.DRAFT_CHANGED -> Msg.DraftChanged.from(msg).let { said -> // (a box's draft, another head's write: the
                     if (said.ask != null) main.post { Inbox.draftChanged(c.id, said.ask, said.draft) } // open chat's, an ask's)
-                    else open?.let { if (it.hostId == c.id && it.sid == said.session.orEmpty()) main.post { if (open === it) draftIn(it, said.draft) } }
+                    else main.post { opened(c.id).filter { it.sid == said.session.orEmpty() }.forEach { draftIn(it, said.draft) } }
                 }
-                Op.QUEUE_CHANGED -> open?.let { // (the open chat's queue, another head's change or its host sending it)
-                    if (it.hostId == c.id && it.sid == msg.optString("session"))
-                        main.post { if (open === it) queueIn(it, msg.optJSONObject("queue")) }
+                Op.QUEUE_CHANGED -> main.post { // (an open chat's queue, another head's change or its host sending it)
+                    opened(c.id).filter { it.sid == msg.optString("session") }.forEach { queueIn(it, msg.optJSONObject("queue")) }
                 }
                 Op.EMISSION_CALL -> PhoneBrowser.called(c, msg) // (a Bot's browser tools, for its browser here)
                 Op.EMISSION_UNSERVED -> PhoneBrowser.unserved(c, msg)
-                Op.CLAUDE -> open?.let {
+                Op.CLAUDE -> {
                     val said = Msg.Claude.from(msg)
-                    if (it.hostId != c.id || it.sid != said.session.orEmpty()) return@let
-                    said.msg?.let(it::heardAgent)
-                    said.msg?.let { m -> if (m.optString("type") == "system") task(it, m) }
-                    streamed(it, said.msg)
-                    if (said.msg?.optString("type") == "stream_event") return@let // (its text: no read)
-                    val ask = said.msg?.let(Ask::of)
-                    if (ask != null && it.asks.none { a -> a.rid == ask.rid }) it.asks.add(ask)
-                    read(it)
+                    for (it in opened.toList().filter { it.hostId == c.id && it.sid == said.session.orEmpty() }) {
+                        said.msg?.let(it::heardAgent)
+                        said.msg?.let { m -> if (m.optString("type") == "system") task(it, m) }
+                        streamed(it, said.msg)
+                        if (said.msg?.optString("type") == "stream_event") continue // (its text: no read)
+                        val ask = said.msg?.let(Ask::of)
+                        if (ask != null && it.asks.none { a -> a.rid == ask.rid }) it.asks.add(ask)
+                        read(it)
+                    }
                 }
             }
         }
@@ -693,8 +703,7 @@ object Mesh {
      * wherever. */
     private fun asked(c: Connection, before: List<Msg.Session>?, now: List<Msg.Session>) {
         fun rids(s: Msg.Session?) = s?.asks.orEmpty().map { it.requestId.orEmpty() }.toSet()
-        open?.let { chat ->
-            if (chat.hostId != c.id) return@let
+        for (chat in opened(c.id)) {
             val listed = rids(now.firstOrNull { it.id == chat.sid })
             chat.asks.removeAll { it.rid !in listed }
             val missing = listed - chat.asks.map { it.rid }.toSet() - chat.fetched
@@ -714,8 +723,7 @@ object Mesh {
                 notified.remove(rid)
             }
             if (s.bot == null) continue
-            val chat = open
-            val inFront = shown && chat != null && chat.hostId == c.id && chat.sid == sid
+            val inFront = shown && opened.any { it.hostId == c.id && it.sid == sid } // (on screen in a pane)
             for (ask in s.asks.orEmpty()) {
                 val rid = ask.requestId.orEmpty()
                 if (rid in notified) continue
@@ -761,7 +769,7 @@ object Mesh {
         }
         sendAnswer(chat.hostId, chat.sid, ask.rid, response) { r ->
             chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
-            if (open === chat && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
+            if (isOpen(chat) && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
         }
     }
 
@@ -849,16 +857,17 @@ object Mesh {
 
     // ---- a chat
 
-    fun openChat(at: String, sid: String): Chat {
+    /** The chat at, sid, open (the one there already, if it is), held by the screen asking: each screen that shows it
+     * holds it once, and lets go of it with release as it goes (hold: false, only find it). */
+    fun openChat(at: String, sid: String, hold: Boolean = true): Chat {
         val hostId = moved[at] ?: at // (a member's, its machine a host of yours since: that host's)
-        open?.let {
-            if (it.hostId == hostId && it.sid == sid) {
-                senders(it) // (who its messages from others are from, if its host's store is newer)
-                return it
-            }
+        opened.firstOrNull { it.hostId == hostId && it.sid == sid }?.let {
+            if (hold) it.holds++
+            senders(it) // (who its messages from others are from, if its host's store is newer)
+            return it
         }
-        close()
         val chat = Chat(hostId, sid)
+        if (hold) chat.holds = 1
         session(hostId, sid)?.let { // (when its Bot last rotated, as it's listed now: what's read is of that)
             chat.rotated = it.rotated?.toDouble()
             chat.rotatedKnown = true
@@ -877,14 +886,15 @@ object Mesh {
                 chat.stopAsked = d.hold
             }
         }
-        open = chat
+        opened.add(chat)
+        front = chat
         lastOpen = hostId to sid
         chat.restoring = LinkCache.has(hostId, sid)
         if (chat.restoring) LinkCache.chat(hostId, sid, TAIL) { kept -> // (as it was last read, its last TAIL of it,
             val lines = kept?.let { parse(String(it.second, Charsets.UTF_8), cutFirst = false) } // off the main thread:
             main.post {                                                                          // shown once it's in,
                 chat.restoring = false                                                           // read on from its end;
-                if (kept != null && open === chat && chat.offset < 0) {                          // what's before it, as
+                if (kept != null && isOpen(chat) && chat.offset < 0) {                          // what's before it, as
                     val (from, bytes) = kept                                                     // it's scrolled up to)
                     chat.rawFrom = from
                     chat.raw.write(bytes)
@@ -896,7 +906,7 @@ object Mesh {
                     settleTasks(chat)
                     chat.loaded.value = true
                 }
-                if (open === chat) read(chat)
+                if (isOpen(chat)) read(chat)
             }
         }
         attach(chat)
@@ -906,15 +916,24 @@ object Mesh {
         return chat
     }
 
-    fun close() {
-        val chat = open ?: return
+    /** Every chat let go of, however many screens held it (the tests' scenes, between one and the next). */
+    fun closeAll() {
+        for (chat in opened.toList()) { chat.holds = 1; release(chat) }
+        front = null
+    }
+
+    /** A screen showing chat gone: let go of once the last that showed it is. */
+    fun release(chat: Chat) {
+        if (!isOpen(chat)) return
+        if (--chat.holds > 0) return
         flushDraft(chat)
         Queue.keepDraft(chat)
         LinkCache.keepChat(chat)
         conns[chat.hostId]?.send(Msg.Detach(session = chat.sid).json())
         for (q in chat.btw) if (q.sid.isNotEmpty()) // (its side questions let go of with it, as Baude's window's are)
             conns[chat.hostId]?.send(Msg.Detach(session = q.sid).json())
-        open = null
+        opened.removeAll { it === chat }
+        if (front === chat) front = null
     }
 
     /** The app on screen, or not: the chat open attached again as one that answers what it asks, or doesn't (so a
@@ -927,8 +946,8 @@ object Mesh {
             PhoneLink.resume()
             tick.value++
             main.postDelayed({ tick.value++ }, LEEWAY_MS + 100)
-        } else open?.let { LinkCache.keepChat(it) } // (what's on screen kept: Android may end the app while it's away)
-        open?.let { attach(it) }
+        } else opened.forEach { LinkCache.keepChat(it) } // (what's on screen kept: Android may end the app while it's away)
+        opened.forEach { attach(it) }
     }
 
     /** The chat attached to live, as one that answers what it asks while the app's on screen (its asks, as they are,
@@ -943,12 +962,12 @@ object Mesh {
                 chat.chrome.missing.value = false
                 chat.chrome.writes.value = attached.writes != false
                 chat.chrome.keepsLogin = r.has("login") // (an older host's doesn't: the card worked out here)
-                if (open === chat && attached.writes != false) draftAttached(chat, attached.draft)
-                if (open === chat && attached.writes != false) queueIn(chat, r.optJSONObject("queue"))
+                if (isOpen(chat) && attached.writes != false) draftAttached(chat, attached.draft)
+                if (isOpen(chat) && attached.writes != false) queueIn(chat, r.optJSONObject("queue"))
             }
             val asks = attached.asks.orEmpty().mapNotNull(Ask::of)
             main.post {
-                if (open !== chat) return@post
+                if (!isOpen(chat)) return@post
                 chat.asks.clear()
                 chat.asks.addAll(asks)
                 attached.login?.let { Logins.hostSaid(chat, it) } // (its sign-in, as its host has it: its card)
@@ -978,7 +997,7 @@ object Mesh {
             c?.request(msg) { r -> main.post { done(r) } }
             c != null
         }
-        d.shown = { open === chat }
+        d.shown = { isOpen(chat) }
         d.paused = { chat.reverting != null }
         d.left = { md -> // (what was kept of it clean, if this was what it had)
             val key = "${chat.hostId}/${chat.sid}"
@@ -1036,7 +1055,7 @@ object Mesh {
     private fun queueOp(chat: Chat, op: JSONObject) {
         val c = conns[chat.hostId] ?: return
         c.request(op.put("op", Op.QUEUE).put("session", chat.sid)) { r ->
-            main.post { if (open === chat && r.optString("op") == Op.QUEUE) queueIn(chat, r.optJSONObject("queue")) }
+            main.post { if (isOpen(chat) && r.optString("op") == Op.QUEUE) queueIn(chat, r.optJSONObject("queue")) }
         }
     }
 
@@ -1060,9 +1079,9 @@ object Mesh {
                             if (q.hosted == 1) q.hosted = 0
                         } else {
                             val has = r.optJSONObject("queue")?.optJSONArray("turns").list().any { it.optString("id") == id }
-                            if (open === chat) queueIn(chat, r.optJSONObject("queue"))
+                            if (isOpen(chat)) queueIn(chat, r.optJSONObject("queue"))
                             // (its host's queue has no row for it: sent at once, as no turn was going)
-                            if (q.hosted == 1) { if (has && open !== chat) q.hosted = 2 else chat.queued.remove(q) }
+                            if (q.hosted == 1) { if (has && !isOpen(chat)) q.hosted = 2 else chat.queued.remove(q) }
                         }
                     }
                 }
@@ -1190,7 +1209,7 @@ object Mesh {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
                     settleTasks(chat)
                     chat.loaded.value = true
-                    if (open === chat && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
+                    if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
                     tellSeen(chat)
                 }
@@ -1461,7 +1480,7 @@ object Mesh {
     fun send(chat: Chat, text: String, files: List<Picked>, keep: Boolean = true, uuid: String? = null,
              failed: (() -> Unit)? = null, taken: (() -> Unit)? = null) {
         val c = conns[chat.hostId]?.takeIf { it.state == "up" } ?: run { // (its host went as it was written: queued,
-            if (keep && open === chat) Queue.putBackTried(chat, Queued(text, files, uuid ?: java.util.UUID.randomUUID() // to go
+            if (keep && isOpen(chat)) Queue.putBackTried(chat, Queued(text, files, uuid ?: java.util.UUID.randomUUID() // to go
                 .toString(), tried = uuid != null))                                                             // once it's back)
             else failed?.invoke()
             return
@@ -1486,7 +1505,7 @@ object Mesh {
             val lines = parse(JSONObject().put("type", "user").put("uuid", id).put("message", msg.getJSONObject("message"))
                 .toString(), cutFirst = false).filter { it.kind == "you" }
             main.post {
-                val kept = keep && open === chat
+                val kept = keep && isOpen(chat)
                 val sent = Outgoing(id, lines, text, files, kept)
                 chat.sent.add(sent)
                 chat.unacked[id] = true
@@ -1504,7 +1523,7 @@ object Mesh {
                         } else if (went && kept) { // (its link went before its host answered: it may have been taken,
                             chat.sent.remove(sent) // so it goes again by its uuid, taken once)
                             chat.unacked.remove(id)
-                            if (open === chat) Queue.putBackTried(chat, Queued(text, files, id))
+                            if (isOpen(chat)) Queue.putBackTried(chat, Queued(text, files, id))
                         } else if (r.optString("op") == Op.ERROR) {
                             val e = Msg.Error.from(r)
                             chat.sent.remove(sent)
@@ -1517,7 +1536,7 @@ object Mesh {
                                 else -> e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo
                             })
                         }
-                        if (open === chat) read(chat)
+                        if (isOpen(chat)) read(chat)
                     }
                 }
             }
@@ -1623,11 +1642,9 @@ object Mesh {
     private fun ended(c: Connection, msg: JSONObject) {
         val turn = Msg.TurnEnded.from(msg)
         val sid = turn.session.orEmpty()
-        val chat = open
-        if (chat != null && chat.hostId == c.id && chat.sid == sid) {
-            read(chat)
-            if (shown) return
-        }
+        val here = opened.filter { it.hostId == c.id && it.sid == sid }
+        here.forEach { read(it) }
+        if (here.isNotEmpty() && shown) return // (on screen in a pane: no notification)
         val contact = contact(c.id, sid) ?: return
         val result = turn.result.orEmpty().trim()
         val end = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
@@ -1648,8 +1665,7 @@ object Mesh {
             if (s.bot == null || s.state.orEmpty() !in setOf("idle", "stopped")) continue
             val old = before.firstOrNull { it.id.orEmpty() == s.id.orEmpty() } ?: continue
             if ((s.size?.toLong() ?: 0) <= (old.size?.toLong() ?: 0)) continue
-            val chat = open
-            if (shown && chat != null && chat.hostId == c.id && chat.sid == s.id.orEmpty()) continue
+            if (shown && opened.any { it.hostId == c.id && it.sid == s.id.orEmpty() }) continue
             if (s.ended != null && !unseen(s)) continue // (its turn's end seen meanwhile, elsewhere on the mesh)
             last(c, s.id.orEmpty(), s.size?.toLong() ?: 0, s.ended)
         }
@@ -1766,7 +1782,7 @@ object Mesh {
      * end is seen here, once what's read of it reaches that end (once a turn: toldSeen). */
     fun tellSeen(chat: Chat? = open) {
         chat ?: return
-        if (!shown || open !== chat || !chat.inView || !chat.atEnd) return
+        if (!shown || !isOpen(chat) || !chat.inView || !chat.atEnd) return
         val s = session(chat.hostId, chat.sid)
         val end = s?.ended ?: return
         if (!unseen(s) || chat.offset < (end.size?.toLong() ?: Long.MAX_VALUE)) return

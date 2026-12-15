@@ -28,8 +28,8 @@ import java.util.UUID
 
 /** Meta, Baude's helper, for this phone: this phone can't run claude, so its agent runs on a host (the open chat's, else
  * the first that's up: MetaPage's), any model in the mesh as that host reaches it, as a session of its own there
- * that's kept nowhere (ephemeral), waiting for the phone a long while (start's grace) when it's away, and attached
- * again, its tools with it, when it's back. It operates the app as desktop Meta operates
+ * that's kept there as a chat (as desktop Meta's: the host relays app_tools only to a kept chat), waiting for the
+ * phone while it's away, and attached again, its tools with it, when it's back. It operates the app as desktop Meta operates
  * Baude: its tools (MetaTools) are the phone's own, an MCP server its claude runs relayed back over the phone's
  * connection (start's app_tools), so they act here; it knows the app by the light index sent with your first message.
  * Its conversation and its journal are kept on this phone (meta.json, as desktop's meta.json keeps them): a session
@@ -63,7 +63,6 @@ object Meta {
     private val running = HashMap<String, String>() // (its tools' calls the phone's running: "relay/id" -> what they are)
     val late = ArrayList<String>() // (calls that ran here after its host had told it they failed: said with the next
                                    // message, so it doesn't do them again)
-    const val GRACE_S = 6 * 3600 // (how long its session waits on its host for the phone to come back)
 
     /** Claude Code's own tools that act, given on Claude's models while Run commands is on (meta.COMMAND_TOOLS). */
     val COMMAND_TOOLS = listOf("Bash", "Edit", "Write", "WebFetch", "WebSearch")
@@ -133,7 +132,7 @@ object Meta {
                     s.account?.name?.let { "account $it" }).joinToString(" · "))
             }
         }
-        Mesh.open?.let { lines.add("open: ${it.sid.take(8)} on ${Mesh.label(it.hostId)}") }
+        Mesh.opened.forEach { lines.add("open: ${it.sid.take(8)} on ${Mesh.label(it.hostId)}" + if (it === Mesh.open) " (in front)" else "") }
         lines.add("parts (app_index): ${MetaTools.PARTS}")
         return lines.joinToString("\n")
     }
@@ -304,7 +303,8 @@ object Meta {
             listen(h)
             val msg = Msg.Start(prompt = index() + "\n\n" + before + ran + text, cwd = "~",
                 mode = if (commands) "auto" else "default", effort = effort,
-                ephemeral = true, grace = GRACE_S, title = "Meta", system = SYSTEM + if (commands) COMMANDS_SYSTEM else "",
+                // (kept, as desktop Meta's: the host gives app_tools only to a kept chat, never an ephemeral one)
+                title = "Meta", system = SYSTEM + if (commands) COMMANDS_SYSTEM else "",
                 allowedTools = listOf("Read", "Grep", "Glob"),
                 disallowedTools = if (commands) null else COMMAND_TOOLS, attach = true, appTools = listOf(MetaTools.NAME)).json()
             entry?.let { msg.put("model", it.value) }
@@ -572,8 +572,10 @@ object Meta {
 fun MetaScreen(back: () -> Unit, open: (String, String) -> Unit) {
     Meta.opener = open
     Column(Modifier.fillMaxSize().background(LocalBaude.current.frame).imePadding().navigationBarsPadding()) {
-        Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-        MetaControls()
+        PaneTop { Column { // (its bar and pickers: with two panes, at the screen's top, as a chat's are)
+            Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+            MetaControls()
+        } }
         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { MetaPage(Meta.host.value ?: Mesh.hosts.firstOrNull()?.id.orEmpty(), true) }
     }
 }

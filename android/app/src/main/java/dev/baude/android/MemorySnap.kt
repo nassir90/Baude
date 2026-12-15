@@ -46,9 +46,9 @@ object MemorySnap {
         hold("mesh.hosts") { Held(Mesh.hosts.size.toLong()) }
         hold("mesh.sessions") { Held(Mesh.sessions.values.sumOf { it.size }.toLong()) }
         hold("mesh.pictures") { Held(Mesh.pictures.size.toLong(), Mesh.pictures.values.sumOf { b -> b?.let { it.width.toLong() * it.height * 4 } ?: 0L }) }
-        hold("chat.lines") { Held((Mesh.open?.lines?.size ?: 0).toLong() + Meta.chat.lines.size) }
-        hold("chat.queued") { Held((Mesh.open?.queued?.size ?: 0).toLong() + Meta.chat.queued.size) }
-        hold("chat.calls") { Held(listOfNotNull(Mesh.open, Meta.chat).sumOf { it.calls.byId.size }.toLong() + Meta.calls.size) }
+        hold("chat.lines") { Held(Mesh.opened.sumOf { it.lines.size }.toLong() + Meta.chat.lines.size) }
+        hold("chat.queued") { Held(Mesh.opened.sumOf { it.queued.size }.toLong() + Meta.chat.queued.size) }
+        hold("chat.calls") { Held((Mesh.opened + Meta.chat).sumOf { it.calls.byId.size }.toLong() + Meta.calls.size) }
         hold("link_cache.sessions") { Held(LinkCache.held()) }
     }
 

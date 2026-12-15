@@ -113,6 +113,13 @@ pub(crate) fn handle(
         Request::SignalNames(s) => (s.session.as_deref(), s.cwd.as_deref()),
         _ => (None, None),
     };
+    // (a member's folder listing too: only in a folder of a chat it may manage, as its git and names are)
+    if member
+        && let Request::ListDir(asked) = request
+        && !managed_folder(server, conn, asked.path.as_deref())
+    {
+        return Some(denied(req, "manage_read").into());
+    }
     if member && matches!(request, Request::Git(_) | Request::SignalNames(_)) {
         if let Some(sid) = session.filter(|s| !s.is_empty())
             && !server.allowed(conn, "manage_read", server.sessions.get(sid))

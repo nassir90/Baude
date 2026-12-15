@@ -409,6 +409,115 @@ pub fn edits_said(edits: &[wire::Edit]) -> String {
         .join("\n")
 }
 
+/// edit_decide's request: a waiting edit accepted (its new text put in the page already, by a notes write sent
+/// before it) or rejected.
+pub fn decide(notebook: &str, id: &str, accept: bool) -> wire::EditDecide {
+    wire::EditDecide { notebook: notebook.to_owned(), id: id.to_owned(), accept, ..Default::default() }
+}
+
+/// A page's waiting edits (the host's, as `edits` lists them), for its head to show on it: those whose passage is
+/// on the page here as tracked changes on its text (each placed as Accept would place it: place), their ids in the
+/// changes' order (old text found more than once: the place nearest where the host had it); and the ids of those
+/// whose old text isn't on the page here at all, which can only be rejected. Another page's, or one decided, isn't among them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageEdits {
+    pub tracked: crate::markdown_page::Tracked,
+    pub ids: Vec<String>,
+    pub gone: Vec<String>,
+}
+
+pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
+    let mut out = PageEdits { tracked: crate::markdown_page::Tracked { kept: text.to_owned(), proposals: Vec::new() }, ..Default::default() };
+    for e in edits.iter().filter(|e| e.page == page && e.status == wire::EditStatus::Pending) {
+        let near = e.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok());
+        match place_near(text, &e.old, near) {
+            Some((start, old)) => {
+                let id = out.ids.len() as u64;
+                out.tracked.proposals.push(crate::markdown_page::Proposal { id, old, new: e.new.clone(), start });
+                out.ids.push(e.id.clone());
+            }
+            None => out.gone.push(e.id.clone()),
+        }
+    }
+    out
+}
+
+/// Where an edit's old text is on the page here, as place finds it (as given, else with its spaces either side left
+/// out; empty: the page's end); found more than once, the one nearest near (where the host had it, in characters).
+/// None: it isn't on the page at all.
+fn place_near(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
+    if let Ok(placed) = place(text, old) {
+        return Some(placed);
+    }
+    let near = near.map(|n| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at));
+    for want in [old, old.trim()] {
+        if want.is_empty() {
+            continue;
+        }
+        let at: Vec<usize> = text.match_indices(want).map(|(i, _)| i).collect();
+        if let Some(best) = at.iter().min_by_key(|i| near.map_or(**i, |n| i.abs_diff(n))) {
+            return Some((*best, want.to_owned()));
+        }
+    }
+    None
+}
+
+/// The hosts a call of Meta's names (host, from_host, to_host), wherever they are in its arguments.
+pub fn hosts_named(args: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    match (k.as_str(), v.as_str()) {
+                        ("host" | "from_host" | "to_host", Some(h)) if !h.trim().is_empty() => out.push(h.trim().to_owned()),
+                        _ => walk(v, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    walk(args, &mut out);
+    out
+}
+
+/// The first host a call names that isn't the one picked (picked: every name it goes by: its key, its label, and
+/// for this machine "local"), if there's one.
+pub fn host_elsewhere(args: &serde_json::Value, picked: &[String]) -> Option<String> {
+    hosts_named(args).into_iter().find(|h| !picked.iter().any(|p| p.trim().eq_ignore_ascii_case(h)))
+}
+
+/// What you said, of a message Meta was sent in Record: what it was told of the notebook with the first one taken off.
+pub fn said_of(text: &str) -> String {
+    let said = text.split("\n\n<notebook ").next().unwrap_or(text);
+    said.split("\n\n<no-notebook-open ").next().unwrap_or(said).to_owned()
+}
+
+/// The pages a change left gone (notebook id, page; in the notebooks it changed): deleted, or moved away, by its own
+/// test of what's there.
+pub fn gone_after(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<(String, String)> {
+    change
+        .before
+        .iter()
+        .flat_map(|(id, pages)| pages.keys().map(move |p| (id.as_str(), p.as_str())))
+        .filter(|(id, p)| !there(id, p))
+        .map(|(id, p)| (id.to_owned(), p.to_owned()))
+        .collect()
+}
+
+/// The pages an undone change leaves gone again (notebook id, page: those it added, not there now).
+pub fn added_by(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<(String, String)> {
+    change
+        .before
+        .iter()
+        .flat_map(|(id, pages)| pages.iter().filter(|(_, was)| was.is_none()).map(move |(p, _)| (id.as_str(), p.as_str())))
+        .filter(|(id, p)| !there(id, p))
+        .map(|(id, p)| (id.to_owned(), p.to_owned()))
+        .collect()
+}
+
 // ---- a call of Meta's, run on the picked host's notebooks
 
 /// A Record tool's arguments, as Meta gave them (anything missing: its default).
@@ -646,5 +755,50 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn waiting_edits_shown_as_tracked_changes() {
+        let edit = |id: &str, page: &str, old: &str, new: &str, start: i64, status: &str| wire::Edit {
+            id: id.into(),
+            notebook: "nb".into(),
+            page: page.into(),
+            old: old.into(),
+            new: new.into(),
+            start: Some(start.into()),
+            status: serde_json::from_value(serde_json::json!(status)).unwrap(),
+            ..Default::default()
+        };
+        let text = "é one two\nthree";
+        let edits = vec![
+            edit("a", "Home", "two", "2", 6, "pending"),
+            edit("b", "Home", "nowhere", "x", 0, "pending"),
+            edit("c", "Home", "one", "1", 2, "accepted"),
+            edit("d", "Plans", "one", "1", 2, "pending"),
+            edit("e", "Home", "", "four", 0, "pending"),
+        ];
+        let shown = page_edits(text, "Home", &edits);
+        assert_eq!(shown.ids, vec!["a".to_owned(), "e".to_owned()]);
+        assert_eq!(shown.gone, vec!["b".to_owned()]);
+        assert_eq!(shown.tracked.placed(0), Some(text.find("two").unwrap()));
+        let mut decided = shown.tracked.clone();
+        decided.decide(0, true);
+        assert_eq!(decided.kept, "é one 2\nthree");
+        // (its old text there twice: the one nearest where the host had it, in characters; gone only if it's nowhere)
+        let twice = "é ab\nab\nab";
+        let near = vec![edit("f", "Home", "ab", "X", 5, "pending"), edit("g", "Home", "ab", "Y", 0, "pending")];
+        let shown = page_edits(twice, "Home", &near);
+        assert!(shown.gone.is_empty());
+        assert_eq!(shown.tracked.proposals[0].start, "é ab\n".len());
+        assert_eq!(shown.tracked.proposals[1].start, "é ".len());
+        let mut gone = edit("h", "Home", "two", "2", 6, "pending");
+        gone.gone = Some(true);
+        assert!(page_edits(text, "Home", &[gone]).gone.is_empty());
+        assert_eq!(said_of("hi\n\n<notebook name=\"x\">"), "hi");
+        let picked = vec!["here".to_owned(), "local".to_owned(), "Laptop".to_owned()];
+        assert_eq!(host_elsewhere(&serde_json::json!({"host": "LOCAL"}), &picked), None);
+        assert_eq!(host_elsewhere(&serde_json::json!({"moves": [{"to_host": "laptop"}]}), &picked), None);
+        assert_eq!(host_elsewhere(&serde_json::json!({"moves": [{"from_host": "Desk"}]}), &picked), Some("Desk".to_owned()));
+        assert_eq!(decide("nb", "a", true).accept, true);
     }
 }

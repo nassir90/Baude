@@ -60,13 +60,13 @@ mod host_ask;
 mod inbox;
 #[cfg(feature = "gtk")]
 mod main_menu;
-mod markdown_input;
+pub mod markdown_input;
 #[cfg(feature = "gtk")]
-mod page_editor;
+pub mod page_editor;
 #[cfg(feature = "gtk")]
 pub mod page_box;
 #[cfg(feature = "gtk")]
-mod review_bar;
+pub mod review_bar;
 #[cfg(feature = "gtk")]
 mod draft_voice;
 #[cfg(feature = "gtk")]

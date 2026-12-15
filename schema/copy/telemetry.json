@@ -74,10 +74,6 @@
     "sample_machine": "Sample the Machine",
     "sample_machine_tip": "Its load, memory, disks and battery each minute, with telemetry on or off",
     "disk": "Disk",
-    "baude_disk": "Baude on Disk",
-    "baude_disk_tip": "What Baude's folders and its chats' transcripts take of this machine's disk, measured at most once an hour",
-    "disk_transcripts": "Agents' transcripts",
-    "disk_files": ".input {$n :number} .match $n one {{{$size} · {$n} file}} * {{{$size} · {$n} files}}",
     "disk_activity": "Disk Reads · Writes",
     "disk_rates": "{$read}/s · {$written}/s",
     "battery": "Battery",
@@ -87,10 +83,6 @@
     "no_local_models": "No Local Models Loaded",
     "model_chats": ".input {$chats :number} .match $chats one {{{$provider} · {$chats} Chat}} * {{{$provider} · {$chats} Chats}}",
     "model_gpu": "{$size} · {$gpu} on GPU",
-    "chat_cache": "{$tokens} Tokens · {$cache}",
-    "disk_total": "Baude takes",
-    "disk_total_tip": "All of Baude's folders on this host, and the agents' transcripts of its chats, measured at most once an hour",
-    "disk_transcripts": "Agents' transcripts",
-    "disk_files": ".input {$n :number} .match $n one {{{$n} file}} * {{{$n} files}}"
+    "chat_cache": "{$tokens} Tokens · {$cache}"
   }
 }

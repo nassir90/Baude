@@ -743,17 +743,6 @@ fn inline(r: &wire::RunTask, script: &str, waited: bool) -> Result<(KeptTask, Op
     Ok((task, script))
 }
 
-/// A description as it's kept: its first line, trimmed, at most DESCRIPTION_MOST characters; None if it's empty.
-fn one_line(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(match line.char_indices().nth(DESCRIPTION_MOST) {
-        Some((at, _)) => format!("{}…", line[..at].trim_end()),
-        None => line.to_owned(),
-    })
-}
-
-const DESCRIPTION_MOST: usize = 160;
-
 /// What a trigger's event says (a push's, a schedule's), each of its fields a text: a run's payload.
 pub(crate) type Event = BTreeMap<String, String>;
 
@@ -1250,12 +1239,6 @@ pub(crate) struct KeptRun {
     pub pid: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pgid: Option<i64>,
-    /// One line: what an inline run's script does (BaudeInternal#654).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// The chat that ran it by hand (its session id).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
 }
 
 impl KeptRun {
@@ -1976,18 +1959,6 @@ fn task_op(
             };
             let inputs: Given = r.inputs.clone().unwrap_or_default();
             let run = begin(server, s, &task, None, wire::TaskRunKind::Manual, Event::new(), &inputs, by, waited, script, stop_on)?;
-            // (what it does, in a line, and the chat it was asked for from: kept with its run)
-            let description = r.description.clone().flatten().as_deref().and_then(one_line);
-            let from = r.from.clone().flatten().filter(|f| crate::state::is_id(f));
-            // (not a skipped record: it stands for every firing while the task ran, whoever asked)
-            let run = if (description.is_some() || from.is_some()) && run.status != wire::TaskRunStatus::Skipped {
-                server.tasks.stores.get_mut(&sid).unwrap().update(&run.id, |kept| {
-                    kept.description = description;
-                    kept.from = from;
-                })
-            } else {
-                run
-            };
             Ok(baude_wire::Outgoing::from(wire::TaskStarted { req, session: sid, run: run.shown(), ..Default::default() }))
         }
         Request::TaskRunGet(_) | Request::TaskStop(_) => {
@@ -4116,18 +4087,5 @@ mod kept_tests {
         assert_eq!(again.tasks, vec![task]);
         assert_eq!(again.runs.get("r1"), Some(&run));
         let _ = fs::remove_dir_all(folder);
-    }
-}
-
-#[cfg(test)]
-mod description_tests {
-    #[test]
-    fn a_description_is_kept_as_one_short_line() {
-        assert_eq!(super::one_line("  \n  Checks the deploy  \nmore"), Some("Checks the deploy".to_owned()));
-        assert_eq!(super::one_line("   "), None);
-        let long = "é".repeat(200);
-        let kept = super::one_line(&long).unwrap();
-        assert_eq!(kept.chars().count(), super::DESCRIPTION_MOST + 1);
-        assert!(kept.ends_with('…'));
     }
 }

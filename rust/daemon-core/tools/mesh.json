@@ -474,10 +474,6 @@
      "type": "string",
      "description": "What its run is called"
     },
-    "description": {
-     "type": "string",
-     "description": "One line: what the script does, shown with its run in the Tasks list"
-    },
     "inputs": {
      "type": "object"
     },

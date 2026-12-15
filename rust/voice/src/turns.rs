@@ -14,6 +14,18 @@ pub(super) struct Turns {
     // Snapshot the pending permission when speech begins. A new request
     // appearing during the merge window cannot inherit an earlier "approve".
     permission: Option<Option<String>>,
+    /// Call (Space held, no →): a turn goes only when Space or Enter sends it (send_turn), never on a pause; you say
+    /// all of it, then hear the reply. Call → (Shift+Space, and the mic button): sent after a pause, by the same rule
+    /// as Dictate → (dictation::send_after).
+    manual: bool,
+    /// The recognizer's own pause, already waited out when a phrase arrives (local::pause).
+    pause: Duration,
+    /// Space or Enter pressed for this turn: it goes once its last words are in.
+    sending: bool,
+    /// That send at once (Space held): Call::take_now tells the head.
+    now: bool,
+    /// Space down in a Call (Space held, no →): a tap sends the turn, held sends it now.
+    key: super::dictation::SendKey,
 }
 
 // A handoff already enters the chat through normal submission. Either it
@@ -93,48 +105,6 @@ impl Drop for Journal {
     }
 }
 
-fn grace(text: &str) -> Duration {
-    let last = text
-        .split_whitespace()
-        .next_back()
-        .unwrap_or_default()
-        .trim_end_matches(['.', ',', '?', '!'])
-        .to_ascii_lowercase();
-    // Incomplete phrases get extra thinking time. Complete commands stay fast.
-    let unfinished = text.ends_with([',', ':', '-'])
-        || matches!(
-            last.as_str(),
-            "a" | "an"
-                | "the"
-                | "and"
-                | "or"
-                | "but"
-                | "so"
-                | "because"
-                | "if"
-                | "then"
-                | "when"
-                | "that"
-                | "which"
-                | "to"
-                | "from"
-                | "of"
-                | "for"
-                | "with"
-                | "in"
-                | "on"
-                | "is"
-                | "are"
-                | "was"
-                | "using"
-                | "different"
-                | "another"
-                | "like"
-                | "um"
-                | "uh"
-        );
-    Duration::from_millis(if unfinished { 850 } else { 260 })
-}
 
 impl Turns {
     fn start(&mut self) {
@@ -151,18 +121,77 @@ impl Turns {
     fn finish(&mut self, piece: &str, now: Instant) {
         self.decoding = self.decoding.saturating_sub(1);
         self.text = self.preview(piece);
-        self.deadline = (!self.text.is_empty()).then(|| now + grace(&self.text));
+        self.deadline = if self.text.is_empty() {
+            // (Space pressed over a phrase that came out as nothing (noise): no send left waiting for the next one)
+            if self.decoding == 0 {
+                self.sending = false;
+            }
+            None
+        } else if self.manual {
+            self.sending.then_some(now)
+        } else {
+            Some(now + super::dictation::send_after(&self.text, self.pause))
+        };
+    }
+    /// Space or Enter: this turn sent once its last words are in (`now`: at once, Space held).
+    fn send(&mut self, now: bool) {
+        if self.text.is_empty() && self.decoding == 0 {
+            return;
+        }
+        self.sending = true;
+        self.now = now;
+        if !self.text.is_empty() {
+            self.deadline = Some(Instant::now());
+        }
     }
     fn take(&mut self, now: Instant) -> Option<String> {
         if self.decoding > 0 || now < self.deadline? {
             return None;
         }
         self.deadline = None;
+        self.sending = false;
         Some(std::mem::take(&mut self.text))
     }
 }
 
 impl Call {
+    /// Call (Space held, no →): turns sent by Space or Enter only. Call → (the default): after a pause. Realtime
+    /// calls take turns themselves either way.
+    pub fn set_manual(&mut self, manual: bool) {
+        self.turns.manual = manual;
+        self.turns.pause = super::local::pause(self.input == super::picker::Input::Streaming);
+    }
+
+    /// Whether Space and Enter send this call's turns (Call, not Call →, and not realtime).
+    pub fn manual(&self) -> bool {
+        self.turns.manual && self.engine != Engine::Codex
+    }
+
+    /// Enter: the turn sent once its last words are in.
+    pub fn send_turn(&mut self) {
+        self.turns.send(false);
+    }
+
+    /// Space down: a tap sends the turn (release_send), held past hold.send-now it's sent at once (try_event).
+    pub fn press_send(&mut self) {
+        self.turns.key.press();
+    }
+
+    /// Space let go: a tap sends the turn. Whether Space was down for this call.
+    pub fn release_send(&mut self) -> bool {
+        let tapped = self.turns.key.release();
+        if tapped {
+            self.turns.send(false);
+        }
+        tapped
+    }
+
+    /// Whether the turn just given (Event::Said) goes at once: Space held. Sent by the queued message's own Send
+    /// now, as dictation's is.
+    pub fn take_now(&mut self) -> bool {
+        std::mem::take(&mut self.turns.now)
+    }
+
     pub fn record_to(&mut self, sink: tokio::sync::mpsc::UnboundedSender<(&'static str, String)>) {
         if self.engine == Engine::Codex {
             self.turns.journal.sink = Some(sink);
@@ -217,6 +246,9 @@ impl Call {
                 }
                 other => Ok(other),
             };
+        }
+        if self.turns.key.held() {
+            self.turns.send(true);
         }
         let event = self.events.try_recv();
         if matches!(
@@ -354,11 +386,13 @@ mod tests {
             "the voice mode is using a different model"
         );
         t.finish("model", now + Duration::from_secs(3));
+        let wait = super::super::dictation::send_after("model", Duration::ZERO);
+        assert!(t.take(now + Duration::from_secs(3) + wait / 2).is_none());
         assert_eq!(
-            t.take(now + Duration::from_secs(4)).as_deref(),
+            t.take(now + Duration::from_secs(3) + wait).as_deref(),
             Some("the voice mode is using a different model")
         );
-        assert!(t.take(now + Duration::from_secs(5)).is_none());
+        assert!(t.take(now + Duration::from_secs(30)).is_none());
     }
     #[test]
     fn handles_overlapping_decodes_and_empty_segments() {
@@ -370,10 +404,62 @@ mod tests {
         assert!(t.take(now + Duration::from_secs(1)).is_none());
         t.finish("", now);
         assert_eq!(
-            t.take(now + Duration::from_millis(300)).as_deref(),
+            t.take(now + Duration::from_secs(9)).as_deref(),
             Some("first")
         );
     }
+    #[test]
+    fn a_manual_turn_goes_only_when_sent() {
+        let now = Instant::now();
+        let mut t = Turns { manual: true, ..Default::default() };
+        t.start();
+        t.finish("I think we should", now);
+        // (however long the pause, nothing goes)
+        assert!(t.take(now + Duration::from_secs(60)).is_none());
+        t.start();
+        t.finish("rewrite the parser.", now + Duration::from_secs(61));
+        assert!(t.take(now + Duration::from_secs(120)).is_none());
+        // Space or Enter: it goes, all of it.
+        t.send(false);
+        assert_eq!(t.take(Instant::now()).as_deref(), Some("I think we should rewrite the parser."));
+        assert!(!t.now);
+        // Sent while its last words are still being decoded: it goes once they're in.
+        t.start();
+        t.send(true);
+        assert!(t.take(Instant::now()).is_none());
+        let later = Instant::now();
+        t.finish("ship it", later);
+        assert_eq!(t.take(later).as_deref(), Some("ship it"));
+        assert!(t.now);
+        // Space over a phrase that comes out as nothing (noise): the next one still waits to be sent.
+        t.start();
+        t.send(false);
+        t.finish("", later);
+        t.start();
+        t.finish("later words", later);
+        assert!(t.take(later + Duration::from_secs(60)).is_none());
+        t.text.clear();
+        // Nothing said: Space sends nothing, and the next phrase waits to be sent.
+        t.now = false;
+        t.send(false);
+        t.start();
+        t.finish("next", later);
+        assert!(t.take(later + Duration::from_secs(60)).is_none());
+    }
+
+    #[test]
+    fn call_arrow_waits_as_dictate_arrow_does() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        for (text, ending) in [("send it.", "finished"), ("fix the", "unfinished")] {
+            t.start();
+            t.finish(text, now);
+            let wait = super::super::dictation::send_after(text, Duration::ZERO);
+            assert!(t.take(now + wait - Duration::from_millis(1)).is_none(), "{ending}");
+            assert_eq!(t.take(now + wait).as_deref(), Some(text));
+        }
+    }
+
     #[test]
     fn realtime_captions_never_become_chat_sends() {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();

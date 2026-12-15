@@ -64,6 +64,9 @@ pub(super) struct Voice {
     pub(crate) dictated: Cell<bool>,
     /// That send at once (Space held): queued and sent now if the chat's busy (enqueue_message).
     pub(crate) dictated_now: Cell<bool>,
+    /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. Taken as it
+    /// starts; a call from the mic button is Call →.
+    manual_call: Cell<bool>,
     receiving: Cell<bool>,
 }
 
@@ -91,6 +94,7 @@ impl Voice {
             dictating: Cell::new(false),
             dictated: Cell::new(false),
             dictated_now: Cell::new(false),
+            manual_call: Cell::new(false),
             receiving: Cell::new(false),
         }
     }
@@ -322,6 +326,11 @@ impl Shell {
         let owner = self.view.borrow().selected_chat.clone();
         let input = if meta { &self.meta.input } else { &self.chat().input };
         if v.active() && input.buffer().char_count() == 0 && (if meta { v.meta.get() } else { self.voice_here() }) {
+            // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
+            if let Some(s) = v.session.borrow_mut().as_mut().filter(|s| s.call.manual()) {
+                s.call.press_send();
+                return true;
+            }
             self.stop_voice();
             return true;
         }
@@ -422,16 +431,23 @@ impl Shell {
                 }
                 return glib::ControlFlow::Continue;
             }
-            slot.take();
+            // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
+            let manual = slot.take().is_some_and(|d| !d.is_hands_free());
             drop(slot);
             shell.clear_hold();
             match result {
                 Ok(SpaceAction::Call) if meta => {
+                    voice.manual_call.set(manual);
                     voice.meta.set(true);
                     shell.begin_voice(None);
+                    voice.manual_call.set(false);
                     if !voice.active() { voice.meta.set(false); }
                 }
-                Ok(SpaceAction::Call) => shell.toggle_voice(),
+                Ok(SpaceAction::Call) => {
+                    voice.manual_call.set(manual);
+                    shell.toggle_voice();
+                    voice.manual_call.set(false);
+                }
                 Ok(SpaceAction::Configure) => {
                     voice.meta.set(meta);
                     voice.configuring.set(!meta);
@@ -501,6 +517,17 @@ impl Shell {
                 d.send();
                 return glib::Propagation::Stop;
             }
+            // (a Call's turn: Enter sends it, as Space does, when the box is empty)
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && !state.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK)
+                && shell.chat().input.has_focus()
+                && shell.chat().input.buffer().char_count() == 0
+                && shell.voice_here()
+                && let Some(s) = shell.chat().voice.session.borrow_mut().as_mut().filter(|s| s.call.manual())
+            {
+                s.call.send_turn();
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::space && down.get() {
                 return glib::Propagation::Stop;
             }
@@ -525,7 +552,11 @@ impl Shell {
                 && held.replace(false)
                 && let Some(shell) = weak.upgrade()
             {
-                baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut());
+                if !baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut())
+                    && let Some(s) = shell.chat().voice.session.borrow_mut().as_mut()
+                {
+                    s.call.release_send();
+                }
             }
         });
         window.add_controller(keys);
@@ -841,7 +872,10 @@ impl Shell {
             client_core::voice_route::call_history(self.network.clone(), owner.clone()),
             provider,
         ) {
-            Ok(call) => call,
+            Ok(mut call) => {
+                call.set_manual(voice.manual_call.replace(false));
+                call
+            }
             Err(e) => {
                 self.noted(e.to_string());
                 return;
@@ -1026,8 +1060,13 @@ impl Shell {
                         }
                     } else if let Some(chat) = item.clone().filter(|_| working) {
                         self.show_preview("");
+                        // (Space held for this turn: sent at once, by the queued message's own Send now)
+                        let now = s.call.take_now();
                         drop(session);
-                        if !self.enqueue_message(chat, text) {
+                        voice.dictated_now.set(now);
+                        let queued = self.enqueue_message(chat, text);
+                        voice.dictated_now.set(false);
+                        if !queued {
                             return Err("Voice message could not reach the host".into());
                         }
                         return Ok(());

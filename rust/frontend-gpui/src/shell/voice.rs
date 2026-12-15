@@ -56,6 +56,9 @@ pub(super) struct Voice {
     pub(super) dictated: bool,
     /// That send at once (Space held): queued and sent now if the chat's busy (Shell::send).
     pub(super) dictated_now: bool,
+    /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
+    /// mic button is Call →.
+    pub(super) manual_call: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -265,6 +268,9 @@ impl Shell {
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
+        } else if ev.keystroke.key == "space" && self.voice.call.as_mut().is_some_and(|c| c.release_send()) {
+            // (a Call's turn: a tap on Space sends it)
+            cx.stop_propagation();
         }
     }
 
@@ -278,6 +284,12 @@ impl Shell {
             && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
             // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
             d.send();
+        } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
+            && self.voice.dictation.is_none() && self.composer.read(cx).value().is_empty() && self.voice_here()
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+            && let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
+            // (a Call's turn: Enter sends it, as Space does, when the box is empty)
+            call.send_turn();
         } else if key.key == "space" && !ev.is_held && plain
             && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
             // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
@@ -286,7 +298,10 @@ impl Shell {
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
-            || !(self.voice.dictation.is_some() || (ev.is_held && self.voice.menu)
+            || !(self.voice.dictation.is_some()
+                || (ev.is_held && (self.voice.menu || (self.voice.call.as_ref().is_some_and(|c| c.manual())
+                    && self.composer.read(cx).value().is_empty()
+                    && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))
                 || (!ev.is_held && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
@@ -306,6 +321,11 @@ impl Shell {
         if !editor && self.voice.call.is_some() && (if meta { self.voice.meta } else { self.voice_here() })
             && gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
             && composer.read(cx).value().is_empty() {
+            // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
+            if let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
+                call.press_send();
+                return true;
+            }
             self.keep_heard();
             self.voice.stop();
             cx.notify();
@@ -393,12 +413,18 @@ impl Shell {
                             }
                             return true;
                         };
+                        // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
+                        let manual = this.voice.dictation.as_ref().is_some_and(|d| !d.is_hands_free());
                         if !matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_))) {
                             this.voice.dictation = None;
                         }
                         let now = matches!(result, Ok(SpaceAction::SendNow(_)));
                         match result {
-                            Ok(SpaceAction::Call) => this.start_voice(meta, cx),
+                            Ok(SpaceAction::Call) => {
+                                this.voice.manual_call = manual;
+                                this.start_voice(meta, cx);
+                                this.voice.manual_call = false;
+                            }
                             Ok(SpaceAction::Configure) if editor => this.voice.draft_menu = Some(composer.entity_id()),
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
                             Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) if !text.is_empty() => {
@@ -511,7 +537,10 @@ impl Shell {
             } else { self.box_key() }),
             provider,
         ) {
-            Ok(c) => c,
+            Ok(mut c) => {
+                c.set_manual(self.voice.manual_call);
+                c
+            }
             Err(error) => {
                 self.failure = Some(error.to_string());
                 cx.notify();
@@ -808,7 +837,9 @@ impl Shell {
             if blocked || decision(&text).is_some() {
                 self.failure = Some("Review the request in the voice chat".into());
             } else if busy {
-                self.queue_change(owner, QueueChange::Add(client_core::queue::message(&text)), cx);
+                // (Space held for this turn: sent at once, by the queued message's own Send now)
+                let now = self.voice.call.as_mut().is_some_and(|c| c.take_now());
+                self.queue_message(owner, &text, now, cx);
             } else {
                 if let Some(call) = self.voice.call.as_mut() {
                     call.resume();
@@ -841,7 +872,8 @@ impl Shell {
         if let Some(chat) = self.voice.owner.clone()
             && self.chat_busy()
         {
-            self.queue_change(chat, QueueChange::Add(client_core::queue::message(&text)), cx);
+            let now = self.voice.call.as_mut().is_some_and(|c| c.take_now());
+            self.queue_message(chat, &text, now, cx);
             return;
         }
         if !self.chat_asks().list.is_empty() {

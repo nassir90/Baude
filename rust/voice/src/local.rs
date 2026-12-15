@@ -60,6 +60,12 @@ pub(super) fn asr() -> Result<OfflineRecognizer> {
     m.num_threads = 4;
     OfflineRecognizer::create(&cfg).context("Could not load Whisper")
 }
+/// Silence that ends a phrase: a call on the streaming recognizer answers sooner; dictation, and calls on
+/// Whisper, wait dictation.pause.
+pub(super) fn pause(fast: bool) -> std::time::Duration {
+    if fast { std::time::Duration::from_millis(420) } else { dictation::pause() }
+}
+
 pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
     // (said plainly, not as sherpa's "Errors in config" printed to the terminal: dictation and calls say where to go)
     if !root().join("silero_vad.onnx").is_file() {
@@ -71,7 +77,7 @@ pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
             window_size: 512,
             threshold: 0.6,
             min_speech_duration: 0.085,
-            min_silence_duration: if fast { 0.42 } else { dictation::pause().as_secs_f32() },
+            min_silence_duration: pause(fast).as_secs_f32(),
             max_speech_duration: 26.0,
         },
         sample_rate: 16000,

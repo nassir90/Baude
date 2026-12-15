@@ -1546,8 +1546,6 @@ impl Mesh {
             session: sid.clone(),
             inputs: Some(a.inputs.clone().unwrap_or_default()),
             waited: Some(Some(own && wait)),
-            // (the chat that asked for it, for a head to go back to: BaudeInternal#654)
-            from: Some(self.me().filter(|m| !m.is_empty()).map(str::to_owned)),
             ..Default::default()
         };
         if once {
@@ -1556,7 +1554,6 @@ impl Mesh {
             run.name = a.name.clone();
             run.timeout_s = a.timeout_s.clone();
             run.stop_on = a.stop_on.clone();
-            run.description = Some(a.description.clone());
         } else {
             run.id = Some(a.id.clone().ok_or_else(|| Error::key("id"))?);
             run.stop_on = a.stop_on.clone().filter(|s| match s {
@@ -2253,8 +2250,6 @@ struct RunTaskArgs {
     name: Option<String>,
     #[serde(default, deserialize_with = "args::given")]
     timeout_s: Option<Integer>,
-    #[serde(default, deserialize_with = "args::text")]
-    description: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

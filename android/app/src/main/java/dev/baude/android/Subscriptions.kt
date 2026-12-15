@@ -697,7 +697,7 @@ private fun PickKind(host: HostAccounts, hosts: List<String>, moved: (String) ->
                 }
                 // (OpenRouter, BaudeInternal#655: an OpenAI-compatible endpoint its key's added with, its models pi's)
                 val added = openRouterOn(host.hostId)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { picked(OPENROUTER) }
+                if (takes(host.hostId, Op.ENDPOINT_ADD)) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { picked(OPENROUTER) }
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Adwaita.WebBrowser, null, tint = c.fg, modifier = Modifier.size(18.dp.icon))
@@ -738,7 +738,7 @@ private fun AddOpenRouter(host: HostAccounts, done: () -> Unit) {
         }
     }
     Form(Wording.Subscriptions.openrouterHeading(host = hostName),
-        if (added) Wording.Subscriptions.openrouterReplace else Wording.Subscriptions.openrouterAdd, done, said, busy, go,
+        if (added) Wording.Subscriptions.openrouterReplace else Wording.Subscriptions.openrouterAdd, { if (!busy) done() }, said, busy, go,
         ready = key.isNotBlank()) {
         SecretField(key, { key = it }, Wording.Subscriptions.openrouterKeyHint, go)
         if (added) Button(Wording.Subscriptions.openrouterRemove, destructive = true, enabled = !busy) {

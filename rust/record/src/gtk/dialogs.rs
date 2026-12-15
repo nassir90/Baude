@@ -11,7 +11,7 @@ use client_core::{
         export::{export_zip, size_text, zip_sizes},
         pages::file_part,
         short_dir,
-        store::{MARKUP_MODES, Notebook},
+        store::Notebook,
         time_ago,
         transcripts::recent_sessions,
     },
@@ -287,30 +287,7 @@ pub fn settings(win: &Rc<Win>) {
         }
     });
     group.add(&wide);
-    let modes = gtk::StringList::new(
-        &MARKUP_MODES
-            .iter()
-            .map(|(_, said)| *said)
-            .collect::<Vec<_>>(),
-    );
-    let markup = adw::ComboRow::builder()
-        .title("Markup visibility")
-        .model(&modes)
-        .build();
-    let at = MARKUP_MODES
-        .iter()
-        .position(|(k, _)| *k == win.store.borrow().markup)
-        .unwrap_or(0);
-    markup.set_selected(at as u32);
-    let weak = Rc::downgrade(win);
-    markup.connect_selected_notify(move |row| {
-        if let (Some(win), Some((key, _))) =
-            (weak.upgrade(), MARKUP_MODES.get(row.selected() as usize))
-        {
-            win.set_markup(key);
-        }
-    });
-    group.add(&markup);
+    // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden)
     let (said, when) = crate::version::version();
     group.add(&adw::ActionRow::builder().title(said).subtitle(when).build());
     let backup = adw::SwitchRow::builder()

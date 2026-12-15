@@ -481,7 +481,11 @@ impl DocsPane {
             let kept = self.core.tracked().kept.clone();
             let editor = match self.editor.clone() {
                 Some(editor) => {
-                    if std::mem::take(&mut self.editor_stale) {
+                    // (read again from its host: given to the box unless it's being typed in, so nothing typed since
+                    // the last save is lost; given once it's left)
+                    let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+                    if self.editor_stale && !typing {
+                        self.editor_stale = false;
                         frontend_gpui::page_editor::set_text(&editor, &kept, window, cx);
                     }
                     editor

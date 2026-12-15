@@ -28,10 +28,17 @@ pub fn text_of(input: &Entity<InputState>, cx: &App) -> String {
     client_core::markdown_box::to_markdown(&input.read(cx).value())
 }
 
-/// A page's box given its Markdown again (changed elsewhere), unless that's what it has.
+thread_local! {
+    /// What each page's box was last given from outside (set_text), by its entity: the change that makes isn't one
+    /// typed, so watch doesn't hand it on (a page's "* " items would otherwise be saved back as "- " untouched).
+    static SET: std::cell::RefCell<std::collections::HashMap<gpui::EntityId, String>> = Default::default();
+}
+
+/// A page's box given its Markdown again (changed elsewhere), unless it shows that already.
 pub fn set_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
-    if text_of(input, cx) != text {
-        let shown = client_core::markdown_box::with_bullets(text);
+    let shown = client_core::markdown_box::with_bullets(text);
+    if input.read(cx).value().as_ref() != shown {
+        SET.with(|s| s.borrow_mut().insert(input.entity_id(), shown.clone()));
         input.update(cx, |t, cx| t.set_value(shown, window, cx));
     }
 }
@@ -46,6 +53,12 @@ pub fn watch<T: 'static>(
 ) -> gpui::Subscription {
     cx.subscribe_in(input, window, move |this, input, event: &gpui_kit::input::InputEvent, window, cx| {
         if let gpui_kit::input::InputEvent::Change = event {
+            // (what set_text gave it, not typed: not handed on)
+            let value = input.read(cx).value().to_string();
+            let given = SET.with(|s| s.borrow_mut().remove(&input.entity_id()));
+            if given.as_deref() == Some(value.as_str()) {
+                return;
+            }
             let text = text_of(input, cx);
             changed(this, input, text, cx);
             let input = input.clone();

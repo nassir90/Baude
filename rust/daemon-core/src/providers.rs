@@ -526,6 +526,40 @@ struct Listed {
     context_window: Option<i64>,
     #[serde(deserialize_with = "crate::given::whole")]
     max_context_length: Option<i64>,
+    /// Its name as the server gives it (OpenRouter's: "Anthropic: Claude Sonnet 4"), else its id's shown.
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    /// The request parameters it takes (OpenRouter's): None where the server doesn't say.
+    #[serde(deserialize_with = "crate::given::lenient")]
+    supported_parameters: Option<Vec<String>>,
+    /// What it reads (OpenRouter's architecture.input_modalities: text, image, file, audio).
+    #[serde(deserialize_with = "crate::given::lenient")]
+    architecture: Architecture,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Architecture {
+    #[serde(deserialize_with = "crate::given::lenient")]
+    input_modalities: Option<Vec<String>>,
+}
+
+impl Listed {
+    /// Whether pi can drive it: it takes tools, where the server says what it takes (OpenRouter lists hundreds of
+    /// models, many without tool calling: BaudeInternal#655); one a server says nothing of is offered.
+    fn takes_tools(&self) -> bool {
+        self.supported_parameters.as_ref().is_none_or(|p| p.iter().any(|p| p == "tools"))
+    }
+
+    /// What it reads, as a model entry says it: text, and pictures where the server says it reads them.
+    fn input(&self) -> Vec<String> {
+        let reads = |kind: &str| self.architecture.input_modalities.as_ref().is_some_and(|m| m.iter().any(|k| k == kind));
+        let mut input = vec!["text".to_owned()];
+        if reads("image") {
+            input.push("image".to_owned());
+        }
+        input
+    }
 }
 
 /// An OpenAI-compatible server's /models: its data (None: it isn't one).
@@ -602,14 +636,18 @@ pub(crate) fn endpoint(ep: &EndpointConfig, timeout: Duration) -> FoundProvider 
         let Some(mid) = m.id.as_deref().filter(|i| !i.is_empty() && !embed.is_match(i)) else {
             continue;
         };
+        if !m.takes_tools() {
+            continue;
+        }
+        let shown = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(mid);
         out.models.push(ModelEntry {
             value: format!("openai/{}/{mid}", ep.id),
             resolved_model: Some(mid.to_owned()),
-            display_name: Some(mid.to_owned()),
+            display_name: Some(shown.to_owned()),
             provider: Some(pid.clone()),
             provider_name: Some(ep.name.clone()),
             tools: Some(true),
-            input: Some(vec!["text".into()]),
+            input: Some(m.input()),
             window: Some(endpoint_window(m, ep, &props)),
             ..Default::default()
         });
@@ -1229,4 +1267,24 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
     Some(out)
 }
 
-
+#[cfg(test)]
+mod openrouter_listing_tests {
+    #[test]
+    fn a_listing_says_whether_a_model_takes_tools_and_what_it_reads() {
+        let listed: super::Models = serde_json::from_str(
+            r#"{"data": [
+                {"id": "anthropic/claude-sonnet-4", "name": "Anthropic: Claude Sonnet 4", "context_length": 200000,
+                 "supported_parameters": ["tools", "tool_choice", "max_tokens"],
+                 "architecture": {"input_modalities": ["text", "image"]}},
+                {"id": "some/base-model", "supported_parameters": ["max_tokens"]},
+                {"id": "local-llama"}
+            ]}"#,
+        )
+        .unwrap();
+        let data: Vec<&super::Listed> = listed.data.as_ref().unwrap().iter().map(|m| &m.0).collect();
+        assert!(data[0].takes_tools() && !data[1].takes_tools() && data[2].takes_tools());
+        assert_eq!(data[0].input(), ["text", "image"]);
+        assert_eq!(data[2].input(), ["text"]);
+        assert_eq!(data[0].name.as_deref(), Some("Anthropic: Claude Sonnet 4"));
+    }
+}

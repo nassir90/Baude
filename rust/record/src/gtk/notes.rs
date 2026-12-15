@@ -74,6 +74,8 @@ impl Editor {
             .child(&head)
             .build();
         root.append(&column);
+        // (⌘F in the page: its find bar over the text)
+        root.append(&page_box.find_bar());
         root.append(&scroll);
         let me = Rc::new(Self {
             root,

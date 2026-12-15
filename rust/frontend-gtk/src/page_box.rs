@@ -10,7 +10,7 @@ use std::{
 };
 
 use client_core::markdown_page::{self as page, LinkTo};
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use gtk4 as gtk;
 
 /// The page's text this far in from its column's edges.
@@ -158,5 +158,187 @@ impl PageBox {
         let line = buffer.text(&start, &end, true).to_string();
         let at = line.char_indices().nth(it.line_offset() as usize).map_or(line.len(), |(i, _)| i);
         page::links(&line).into_iter().find(|(r, _)| r.start <= at && at < r.end).map(|(_, to)| to)
+    }
+
+    /// ⌘F (Ctrl+F) in the page: a find bar, for its caller to put over it (BaudeInternal#674, C-661). Every match
+    /// shaded as every find in the app is (found.match), the current one more strongly; Enter or ↓ the next, Shift+Enter
+    /// or ↑ the one before; Esc closes it, the page's caret where the match was.
+    pub fn find_bar(self: &Rc<Self>) -> gtk::SearchBar {
+        let buffer = self.view.buffer();
+        let [r, g, b, a] = crate::widgets::token_color("found.match").unwrap_or([0xff, 0xc8, 0x00, 89]);
+        let shade = |alpha: f64| gdk::RGBA::new(f32::from(r) / 255., f32::from(g) / 255., f32::from(b) / 255., (f64::from(a) / 255. * alpha) as f32);
+        // (its tags once, whatever asks again)
+        let table = buffer.tag_table();
+        if table.lookup("find-match").is_none() {
+            table.add(&gtk::TextTag::builder().name("find-match").background_rgba(&shade(1.)).build());
+            table.add(&gtk::TextTag::builder().name("find-current").background_rgba(&shade(2.2)).build());
+        }
+        let entry = gtk::SearchEntry::builder().hexpand(true).build();
+        let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+        let row = gtk::Box::builder().spacing(8).build();
+        row.append(&entry);
+        row.append(&count);
+        let bar = gtk::SearchBar::builder().child(&row).show_close_button(true).build();
+        bar.connect_entry(&entry);
+        // (the matches' places, and which is current)
+        let found: Rc<RefCell<Vec<(i32, i32)>>> = Rc::default();
+        let at = Rc::new(Cell::new(0usize));
+        let show = {
+            let (view, found, at, count) = (self.view.clone(), Rc::clone(&found), Rc::clone(&at), count.downgrade());
+            Rc::new(move || {
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                buffer.remove_tag_by_name("find-current", &start, &end);
+                let found = found.borrow();
+                if let Some(c) = count.upgrade() {
+                    c.set_label(&if found.is_empty() { String::new() } else { format!("{}/{}", at.get() + 1, found.len()) });
+                }
+                if let Some(&(a, b)) = found.get(at.get()) {
+                    let (mut s, e) = (buffer.iter_at_offset(a), buffer.iter_at_offset(b));
+                    buffer.apply_tag_by_name("find-current", &s, &e);
+                    view.scroll_to_iter(&mut s, 0.2, false, 0., 0.5);
+                }
+            })
+        };
+        let research: Rc<dyn Fn()> = {
+            let (view, found, at, show, entry) = (self.view.clone(), Rc::clone(&found), Rc::clone(&at), Rc::clone(&show), entry.downgrade());
+            Rc::new(move || {
+                let Some(e) = entry.upgrade() else { return };
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                buffer.remove_tag_by_name("find-match", &start, &end);
+                let query = e.text().to_string();
+                let mut hits = Vec::new();
+                if !query.is_empty() {
+                    let mut from = start;
+                    while let Some((s, e)) = from.forward_search(&query, gtk::TextSearchFlags::CASE_INSENSITIVE, None) {
+                        buffer.apply_tag_by_name("find-match", &s, &e);
+                        hits.push((s.offset(), e.offset()));
+                        from = e;
+                        if hits.len() >= 2000 {
+                            break;
+                        }
+                    }
+                }
+                *found.borrow_mut() = hits;
+                let n = found.borrow().len();
+                at.set(at.get().min(n.saturating_sub(1)));
+                show();
+            })
+        };
+        {
+            let (research, at) = (Rc::clone(&research), Rc::clone(&at));
+            entry.connect_search_changed(move |_| {
+                at.set(0);
+                research();
+            });
+        }
+        // (the page changed while it's open (typed in, or written elsewhere): its matches found again)
+        {
+            let (research, bar) = (Rc::clone(&research), bar.downgrade());
+            buffer.connect_changed(move |_| {
+                if bar.upgrade().is_some_and(|b| b.is_search_mode()) {
+                    research();
+                }
+            });
+        }
+        let step = {
+            let (found, at, show) = (Rc::clone(&found), Rc::clone(&at), Rc::clone(&show));
+            Rc::new(move |by: isize| {
+                let n = found.borrow().len();
+                if n == 0 {
+                    return;
+                }
+                at.set(((at.get() as isize + by).rem_euclid(n as isize)) as usize);
+                show();
+            })
+        };
+        {
+            let step = Rc::clone(&step);
+            entry.connect_activate(move |_| step(1));
+        }
+        {
+            let step = Rc::clone(&step);
+            entry.connect_next_match(move |_| step(1));
+        }
+        {
+            let step = Rc::clone(&step);
+            entry.connect_previous_match(move |_| step(-1));
+        }
+        let keys = gtk::EventControllerKey::new();
+        {
+            let step = Rc::clone(&step);
+            keys.connect_key_pressed(move |_, key, _, state| match key {
+                gdk::Key::Return | gdk::Key::KP_Enter if state.contains(gdk::ModifierType::SHIFT_MASK) => {
+                    step(-1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Down => {
+                    step(1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Up => {
+                    step(-1);
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            });
+        }
+        entry.add_controller(keys);
+        // (closed: the shading gone, the caret on the match it was at, the keys the page's again)
+        {
+            let (view, found, at) = (self.view.clone(), Rc::clone(&found), Rc::clone(&at));
+            bar.connect_search_mode_enabled_notify(move |b| {
+                if b.is_search_mode() {
+                    return;
+                }
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                buffer.remove_tag_by_name("find-match", &start, &end);
+                buffer.remove_tag_by_name("find-current", &start, &end);
+                if let Some(&(a, _)) = found.borrow().get(at.get()) {
+                    buffer.place_cursor(&buffer.iter_at_offset(a));
+                }
+                view.grab_focus();
+            });
+        }
+        // (⌘F / Ctrl+F in the page opens it, its words what's selected if anything is)
+        let open = gtk::EventControllerKey::new();
+        open.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let (bar, entry, view) = (bar.downgrade(), entry.downgrade(), self.view.downgrade());
+            open.connect_key_pressed(move |_, key, _, state| {
+                let primary = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+                // (⌘⇧F is every chat's search, not this page's)
+                if !(primary && !state.contains(gdk::ModifierType::SHIFT_MASK) && matches!(key, gdk::Key::f | gdk::Key::F)) {
+                    return glib::Propagation::Proceed;
+                }
+                let (Some(bar), Some(entry), Some(view)) = (bar.upgrade(), entry.upgrade(), view.upgrade()) else {
+                    return glib::Propagation::Proceed;
+                };
+                if let Some((s, e)) = view.buffer().selection_bounds() {
+                    entry.set_text(&view.buffer().text(&s, &e, false));
+                }
+                bar.set_search_mode(true);
+                entry.grab_focus();
+                glib::Propagation::Stop
+            });
+        }
+        self.view.add_controller(open);
+        // (page.find: what the window's own ⌘F asks of the page that has the keys)
+        let actions = gio::SimpleActionGroup::new();
+        let act = gio::SimpleAction::new("find", None);
+        {
+            let (bar, entry) = (bar.downgrade(), entry.downgrade());
+            act.connect_activate(move |_, _| {
+                if let (Some(bar), Some(entry)) = (bar.upgrade(), entry.upgrade()) {
+                    bar.set_search_mode(true);
+                    entry.grab_focus();
+                }
+            });
+        }
+        actions.add_action(&act);
+        self.view.insert_action_group("page", Some(&actions));
+        bar
     }
 }

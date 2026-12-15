@@ -2447,19 +2447,19 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 }
             }
             // (a Memory/docs page as it's written in: headings, bullets that wrap, a quote, inline marks, the caret in a
-            // bullet's line (its marks shown dimmed there only): pre-Sayonara Record's look)
+            // bullet's line: one box formatted as a message box is, its markup faint on every line)
             "page-editor" => {
                 let text = "# Baude 2\n\n- Role: owns Baude issues; merges reviewed PRs and ships them to the owner's app without asking\n- **Releases**: push main to rust-next, then deploy from the site folder, and check the live feed afterwards\n  - a nested point under it\n\n> Keep it short and current.\n\n## Working practices\n\n1. Fix the bug, then harden similar spots\n2. `cargo check` before every merge";
                 let editor = crate::page_editor::PageEditor::new();
                 editor.load(&client_core::markdown_page::Tracked::new(text, text), None);
                 editor.root.set_size_request(-1, 420);
                 shell.chat().end_lines.append(&editor.root);
-                let buffer = editor.view.buffer();
+                let buffer = editor.text_view().buffer();
                 let mut at = buffer.start_iter();
                 at.forward_lines(3);
                 at.forward_chars(6);
                 buffer.place_cursor(&at);
-                editor.view.grab_focus();
+                editor.text_view().grab_focus();
                 std::mem::forget(editor);
             }
             // (a long ask in its chat: cut a few lines down, fading, Show more under it (BaudeInternal#682))
@@ -2480,6 +2480,12 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 if arg.as_deref() == Some("reply") {
                     shell.reply_to(Some(ask));
                 }
+            }
+            // (a Markdown file an agent left, opened: rendered, its editor on its bar (BaudeInternal#642))
+            "markdown-file" => {
+                let path = std::env::temp_dir().join("RELEASE_PLAN.md");
+                let _ = std::fs::write(&path, "# Release plan\n\nShip **0.1.44** to the site once CI is green.\n\n## Steps\n\n1. Merge the reviewed PRs into `main`\n2. Wait for the release run\n3. Deploy, then check the live feed\n\n> Never publish without the Mac daemon.\n\n- [x] GTK Inbox: bulk dismiss\n- [ ] Record: GTK half of #674\n");
+                crate::side_panel::views::open_code(&shell.window, &path.to_string_lossy(), None);
             }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)

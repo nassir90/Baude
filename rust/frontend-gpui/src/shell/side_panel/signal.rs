@@ -249,7 +249,7 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
                             sig.prefetch_db();
                         }
                         let lit = page::hover(&sig, name);
-                        super::git::hover(shell, lit, cx);
+                        shell.side.git.update(cx, |git, cx| git.hover(lit, cx));
                     }
                     false
                 } else if let Some(name) = ask.strip_prefix("signal-git:") {
@@ -1008,7 +1008,7 @@ fn paragraph(
                     sig.prefetch_db();
                 }
                 let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
-                let _ = weak.update(cx, |this, cx| super::git::hover(this, lit, cx));
+                let _ = weak.update(cx, |this, cx| this.side.git.update(cx, |git, cx| git.hover(lit, cx)));
             }
         })
         .tooltip(move |ix, window, cx| {
@@ -1083,7 +1083,7 @@ fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Contex
             })
         }),
         Click::Nothing => {}
-        Click::Open { path, line } => super::views::open_code(shell, &path, line),
+        Click::Open { path, line } => super::views::open_code(shell, &path, line, cx),
         Click::Schema => open_schema(shell, surface, at, cx),
         Click::Lookup => with(|w| {
             w.pop = Some(Pop {
@@ -1170,7 +1170,7 @@ pub(crate) fn show_git(
     cx: &mut Context<Shell>,
 ) {
     shell.show_page(Page::Git, cx);
-    super::git::focus(shell, rev, sha, folder, cx);
+    shell.side.git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
 }
 
 /// The Signal page at a name's card (show_ref).
@@ -1438,7 +1438,7 @@ fn names_popover_of(
                     )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
-                        open_place(this, &s, index, was);
+                        open_place(this, &s, index, was, cx);
                         cx.notify();
                     })),
             );
@@ -1538,7 +1538,7 @@ fn link_icon(name: &str) -> &'static str {
     }
 }
 
-fn open_place(shell: &mut Shell, surface: &str, index: usize, as_it_was: bool) {
+fn open_place(shell: &mut Shell, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<Shell>) {
     let Some(signal) = current() else { return };
     if as_it_was {
         shell.side.signal.toast = Some((
@@ -1549,7 +1549,7 @@ fn open_place(shell: &mut Shell, surface: &str, index: usize, as_it_was: bool) {
         return;
     }
     match signal.open_location(surface, index) {
-        Some((path, _)) => super::files::open_file(shell, &path),
+        Some((path, _)) => shell.side.files.update(cx, |files, _| files.open_file(&path)),
         None => {
             shell.side.signal.toast = Some((
                 "The code there changed and this couldn't be found again".into(),
@@ -2191,7 +2191,7 @@ fn card_view(
                     .child(div().truncate().child(place.text.clone()))
                     .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        open_place(this, &s, index, false);
+                        open_place(this, &s, index, false, cx);
                         cx.notify();
                     })),
             );
@@ -2206,7 +2206,7 @@ fn card_view(
                         .label("As it was")
                         .tooltip("Open the version that was read when it was looked up")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            open_place(this, &s, index, true);
+                            open_place(this, &s, index, true, cx);
                             cx.notify();
                         })),
                 );

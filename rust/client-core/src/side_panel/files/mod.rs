@@ -431,6 +431,12 @@ pub fn folder_icon(open: bool) -> &'static str {
     }
 }
 
+/// Whether path is a Markdown file (.md, .markdown): shown rendered rather than as its source (BaudeInternal#642).
+pub fn is_markdown(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
 /// Whether the large view shows it (codeview.is_picture).
 pub fn is_picture(path: &str) -> bool {
     thumbs::mime_of(path).starts_with("image/")

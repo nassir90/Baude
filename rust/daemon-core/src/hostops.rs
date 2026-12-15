@@ -123,6 +123,15 @@ pub(crate) fn handle(
             return Some(denied(req, "manage_read").into());
         }
     }
+    // (a member's list_dir: in the folder of a chat here it may manage, or anywhere if it may start chats here, as
+    // its New session's folder is picked by browsing this host (host_folder); not the whole disk to any manage_read)
+    if member
+        && let Request::ListDir(asked) = request
+        && !managed_folder(server, conn, asked.path.as_deref())
+        && !server.allowed(conn, "spawn", None)
+    {
+        return Some(denied(req, "manage_read").into());
+    }
     let tx: Sender = server.connections[&conn].tx.clone();
     match request {
         Request::McpRelay(asked) => return Some(crate::mcprelay::relay(server, conn, asked)),

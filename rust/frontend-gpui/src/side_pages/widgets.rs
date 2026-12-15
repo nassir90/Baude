@@ -7,9 +7,9 @@ use gpui::{
 };
 use gpui_kit::Theme;
 
-use super::super::{
+use crate::{
     skin::Skin,
-    view::{Metrics, column, flat, icon, row},
+    ui::{Metrics, column, flat, icon, row},
 };
 
 /// Every page's column of cards, inset alike from the panel's sides (GTK's widgets::inset): 10px in at the start,
@@ -20,7 +20,7 @@ pub fn inset<E: Styled>(el: E, cx: &App) -> E {
 
 /// The column's end inset: past the scrollbar (GTK's widgets::inset_end).
 pub fn inset_end(cx: &App) -> f32 {
-    10. + frontend_gpui::theme::number_or("gap.inside", 6., cx)
+    10. + crate::theme::number_or("gap.inside", 6., cx)
 }
 
 /// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).

@@ -31,8 +31,15 @@ use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
     assets::Assets,
     page_editor,
+    side_pages::{
+        self as right_panel, Frame, PanelHost, Tab as PanelTab,
+        files::FilesPage,
+        git::{GitChat, GitPage, Link},
+    },
     sidebar_tree as tree,
+    skin::Skin,
     theme as gpui_theme,
+    ui::Metrics,
 };
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
@@ -109,7 +116,7 @@ pub fn run(launch: Launch) -> ExitCode {
                         window.set_window_title("Record");
                         let follow = (!launch.dark).then(|| package.clone());
                         let view = cx.new(|cx| {
-                            let mut me = Record::new(launch.clone(), dress.clone(), window, cx);
+                            let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.body = body;
                             me.scale = scale;
                             // (the system's light or dark changed while it's open: the theme's other half drawn)
@@ -208,6 +215,14 @@ pub struct Record {
     store: Store,
     current: Option<String>,
     tabs: Vec<Tab>,
+    /// What scrolls a note's page (its box's caret and find brought into sight by it).
+    note_scroll: gpui::ScrollHandle,
+    /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
+    chat_scroll: gpui::ScrollHandle,
+    cited: Option<(String, String)>,
+    /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
+    /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
+    panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -253,21 +268,80 @@ pub struct Record {
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
     /// to it only along the focused element's path.
     focus: gpui::FocusHandle,
+    /// The right panel (recordwindow's right_stack, as Baude's side panel): its place in the window (340 wide at the
+    /// start, slid open and shut, its rule dragged), whether it's open, the page shown, its pages (Baude's own views,
+    /// on the folder of the chat read beside the notes), the theme's skin and Baude's sizes it's drawn with.
+    right: Frame,
+    right_open: bool,
+    right_page: usize,
+    files: Entity<FilesPage>,
+    git: Entity<GitPage>,
+    skin: std::rc::Rc<Skin>,
+    metrics: Metrics,
+}
+
+/// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
+/// has them).
+const RIGHT_PAGES: [client_core::side_panel::Page; 2] =
+    [client_core::side_panel::Page::Files, client_core::side_panel::Page::Git];
+
+/// The right panel's width as the window opens (recordwindow: its size request).
+const RIGHT_WIDTH: f32 = 340.;
+
+impl PanelHost for Record {
+    fn panel(&mut self) -> (&mut Frame, &mut bool) {
+        (&mut self.right, &mut self.right_open)
+    }
+}
+
+/// The Git page's requests, to this machine's host process (the one Record reaches), over one connection kept while it
+/// lasts.
+fn git_link() -> Link {
+    let kept: std::sync::Arc<tokio::sync::Mutex<Option<client_core::connection::Connection>>> = Default::default();
+    std::rc::Rc::new(move |_host, request| {
+        let kept = kept.clone();
+        let task = bots_runtime().spawn(async move {
+            use client_core::{connection::{Connection, Endpoint, Identity}, side_panel::git::GitReply};
+            let mut kept = kept.lock().await;
+            if kept.as_ref().is_none_or(|c| c.disconnected.borrow().is_some()) {
+                let identity = Identity { client: "record".into(), ..Identity::default() };
+                match Connection::connect(&Endpoint::Local, &identity).await {
+                    Ok(connection) => *kept = Some(connection),
+                    Err(error) => return GitReply::Error(client_core::host_ask::conn_error(error)),
+                }
+            }
+            let client = kept.as_ref().map(|c| c.client.clone()).unwrap();
+            drop(kept);
+            tokio::time::timeout(Duration::from_secs(60), request.send(&client))
+                .await
+                .unwrap_or_else(|_| GitReply::Error(say("host_status.no_answer", &[])))
+        });
+        Box::pin(async move {
+            task.await
+                .unwrap_or_else(|e| client_core::side_panel::git::GitReply::Error(e.to_string()))
+        })
+    })
 }
 
 impl Record {
     fn new(
         launch: Launch,
         dress: frontend_gpui::scene::Dress,
+        package: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
+        let icons: Vec<&'static str> = RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon).collect();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
         let mut me = Self {
             store,
             current: None,
             tabs: Vec::new(),
+            note_scroll: gpui::ScrollHandle::new(),
+            chat_scroll: gpui::ScrollHandle::new(),
+            cited: None,
+            panel_probe: None,
             selected: 0,
             side: true,
             dress,
@@ -303,6 +377,20 @@ impl Record {
             hosted_error: None,
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
+            right: Frame::opening_at(RIGHT_WIDTH),
+            // (open as the window opens, as recordwindow's toggle starts pressed; right-shut: a scene's shut)
+            right_open: !launch.scene.iter().any(|s| s == "right-shut"),
+            // (right:git: the panel on Git)
+            right_page: launch
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("right:"))
+                .and_then(|key| RIGHT_PAGES.iter().position(|p| p.key() == key))
+                .unwrap_or(0),
+            files: cx.new(|_| FilesPage::new(false)),
+            git: cx.new(|_| GitPage::new(git_link(), None)),
+            skin: std::rc::Rc::new(Skin::new(package, &icons)),
+            metrics: Metrics::of(package),
         };
         // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
         if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
@@ -1083,7 +1171,7 @@ impl Record {
         }
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let body = page_editor::new_input(&text, window, cx);
+        let body = page_editor::new_input(&text, &self.note_scroll, window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -1247,6 +1335,10 @@ impl Record {
                 }
                 _ => name,
             },
+            // (a citation: its chat opened at the passage it cites (recordwindow.open_citation), never a page of its name)
+            LinkTo::Uri(uri) if uri.starts_with(client_core::record::transcripts::CITE_SCHEME) => {
+                return self.open_citation(&uri, window, cx);
+            }
             LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => return cx.open_url(&uri),
             LinkTo::Uri(uri) => uri.trim_end_matches(".md").replace("%20", " "),
             LinkTo::Ref(_) => return,
@@ -1255,6 +1347,18 @@ impl Record {
     }
 
     // ---- chats
+
+    /// A citation link followed: its chat opened, scrolled to the message it cites; one not on this computer said.
+    fn open_citation(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::record::transcripts::{parse_citation, session_path};
+        let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
+            return self.toast("That chat isn't on this computer", window, cx);
+        };
+        let path = std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
+        self.open_chat(&path, true, cx);
+        self.cited = (!cite.message.is_empty()).then_some((path, cite.message));
+        cx.notify();
+    }
 
     fn open_chat(&mut self, path: &str, select: bool, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(path)
@@ -2221,6 +2325,7 @@ impl Record {
                     .id("note")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.note_scroll)
                     .child(
                         width(div(), 820.)
                             .px(px(22.))
@@ -2319,20 +2424,26 @@ impl Record {
                         .child("Nothing said yet")
                         .into_any_element();
                 }
+                // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
+                // (only in its own chat; its message at the top of the view, not just in it; read and not there: let go)
+                if self.cited.as_ref().is_some_and(|(path, _)| *path == c.chat.path)
+                    && let Some((_, message)) = self.cited.take()
+                    && let Some(ix) = c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
+                {
+                    self.chat_scroll.scroll_to_top_of_item(ix);
+                }
                 div()
                     .id("chat")
                     .size_full()
                     .overflow_y_scroll()
-                    .child(
-                        width(div(), 760.)
-                            .px(px(20.))
-                            .pt(px(16.))
-                            .pb(px(32.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.))
-                            .children(items),
-                    )
+                    .track_scroll(&self.chat_scroll)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(16.))
+                    .pb(px(32.))
+                    .gap(px(14.))
+                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
                     .into_any_element()
             }
             None => div()
@@ -2393,13 +2504,18 @@ impl Render for Record {
         );
         let left = if self.side { SIDE_WIDTH } else { 0. };
         let open = !self.tabs.is_empty();
+        // (the right panel placed for this frame: the width it's drawn at, sliding or not, and its pages' width)
+        let right_now = self
+            .right
+            .lay_out(self.right_open, (w - left).max(1.), window);
+        let right_w = right_now.map_or(0., |(drawn, _)| drawn);
         if let Some(b) = self.backdrop.as_mut() {
             // (as recordwindow's scene hook: the inside's the stage, home while nothing's open; on glass the left bar,
             // and the inside once something's open in it)
             let stage = baude_scene::Rect {
                 x: left,
                 y: bar_h,
-                width: (w - left - 6.).max(1.),
+                width: (w - left - right_w.max(6.)).max(1.),
                 height: (h - bar_h - 6.).max(1.),
             };
             let mut frost = Vec::new();
@@ -2419,6 +2535,10 @@ impl Render for Record {
                     rect: stage,
                     radius: 0.,
                 });
+            }
+            // (the right panel's pages on glass, as Baude's side panel's)
+            if right_w > 0. {
+                frost.push(right_panel::frost(w, h, bar_h, right_w));
             }
             b.show(frontend_gpui::scene::View {
                 size: (w as u32, h as u32),
@@ -2546,10 +2666,24 @@ impl Render for Record {
                 .text_size(px(self.body))
                 .child(name.clone()),
         };
+        // (the right panel's toggle, before ☰: pressed while it's shown, as the left bar's)
+        let r = me.clone();
+        let right_toggle = Button::new("right")
+            .ghost()
+            .selected(self.right_open)
+            .icon(gpui_kit::Icon::empty().path("adwaita/sidebar-show-right-symbolic.svg"))
+            .tooltip(say("window.record_right_tip", &[]))
+            .on_click(move |_, _, cx| {
+                r.update(cx, |this, cx| {
+                    let show = !this.right_open;
+                    right_panel::set_open(this, show, cx);
+                })
+            });
         let bar = frontend_gpui::header::Header::new()
             .start(toggle)
             .start(host)
             .title(title)
+            .end(right_toggle)
             .end(menu);
         let side = if self.side {
             Some(self.side_bar(cx))
@@ -2558,6 +2692,10 @@ impl Render for Record {
         };
         let strip = self.tab_strip(cx);
         let page = self.page_view(window, cx);
+        let right = right_now.map(|(drawn, full)| {
+            let panel = self.right_panel(full, window, cx);
+            right_panel::column_with_rule(self, drawn, panel, cx)
+        });
         // (on glass over a scene: the view colour kept as much as the skin's glass says, its edge round it; left
         // clear while nothing's open)
         let (inside, edge): (Hsla, Hsla) = match self.dress.glass {
@@ -2568,7 +2706,7 @@ impl Render for Record {
             ),
             None => (theme.list, theme.border),
         };
-        div()
+        right_panel::rule_listeners(div().id("record-root"), cx)
             .size_full()
             .relative()
             .track_focus(&self.focus)
@@ -2577,6 +2715,13 @@ impl Render for Record {
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
+                    return;
+                }
+                // (Ctrl+Alt+B: the right panel shown or hidden, as Baude's side panel)
+                if right_panel::is_toggle_key(ev) {
+                    let show = !this.right_open;
+                    right_panel::set_open(this, show, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 let m = ev.keystroke.modifiers;
@@ -2645,7 +2790,8 @@ impl Render for Record {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .mr(px(6.))
+                            // (its margin the right panel's own while that's shown)
+                            .when(right.is_none(), |el| el.mr(px(6.)))
                             .mb(px(6.))
                             // (the tabs over the page, on the window's colour as embedded Emission's are, not the page's)
                             .child(strip)
@@ -2659,7 +2805,8 @@ impl Render for Record {
                                     .overflow_hidden()
                                     .child(page),
                             ),
-                    ),
+                    )
+                    .children(right),
             )
             // (☰ → Terminal over the window, while it's shown there)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
@@ -2669,6 +2816,84 @@ impl Render for Record {
 }
 
 impl Record {
+    /// The chat read beside the notes: the tab shown if it's a chat, else the one read last (recordhosts.chat_read).
+    fn chat_read(&self) -> Option<&OpenChat> {
+        match self.tabs.get(self.selected) {
+            Some(Tab::Chat(c)) => Some(&c.chat),
+            _ => self.store.reading.as_ref(),
+        }
+    }
+
+    /// The right panel, width wide: its switcher (Baude's side panel's), the page shown under it. Files and Git show
+    /// the folder of the chat read beside the notes (recordhosts.read_folders: none without one); Git lists the
+    /// pull requests of the folder's checkout's branches, not a chat's (viewers.ViewerHost.has_chat).
+    fn right_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (skin, metrics) = (self.skin.clone(), self.metrics);
+        let tabs: Vec<PanelTab> = RIGHT_PAGES.iter().copied().map(right_panel::tab).collect();
+        let shown = self.right_page.min(RIGHT_PAGES.len() - 1);
+        let switcher = right_panel::switcher(
+            self,
+            &tabs,
+            shown,
+            width,
+            &skin,
+            metrics,
+            window,
+            cx,
+            |this, index, _| this.right_page = index,
+        );
+        let chat = self.chat_read().cloned();
+        let (folder, length) = match &chat {
+            Some(c) => {
+                let fresh = self
+                    .panel_probe
+                    .as_ref()
+                    .filter(|(path, at, ..)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2));
+                match fresh {
+                    Some((_, _, folder, len)) => (folder.clone(), *len),
+                    None => {
+                        let folder = Some(c.cwd.clone())
+                            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
+                            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
+                        let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
+                        self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), folder.clone(), len));
+                        (folder, len)
+                    }
+                }
+            }
+            None => (None, 0),
+        };
+        let scene = self.scene.clone();
+        let body = match RIGHT_PAGES[shown] {
+            client_core::side_panel::Page::Git => {
+                let target = folder.clone().map(|folder| client_core::side_panel::git::Target {
+                    host: client_core::terminal::this_name(),
+                    session: None,
+                    folder: Some(folder),
+                });
+                // (read again as the chat goes on: its transcript grown)
+                let went_on = chat.as_ref().map(|c| frontend_gpui::side_pages::git::went_on((&c.path, length)));
+                let shown = GitChat {
+                    target,
+                    went_on,
+                    autofix: false,
+                    desktop: false,
+                    home: std::env::var("HOME").ok(),
+                };
+                self.git
+                    .update(cx, |git, cx| git.show(shown, width, &skin, metrics, &scene, cx));
+                self.git.clone().into_any_element()
+            }
+            _ => {
+                let key = chat.as_ref().map(|c| c.path.clone());
+                self.files
+                    .update(cx, |files, _| files.show(key, folder, width, metrics, &scene));
+                self.files.clone().into_any_element()
+            }
+        };
+        right_panel::panel(width, switcher, body, &skin, cx).into_any_element()
+    }
+
     /// ☰ → Terminal (Baude's view, Record's run by this machine's host process: the host Record reaches): its
     /// terminals shown again, or a first one on it; Bots' terminal tools list them as Record's.
     fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

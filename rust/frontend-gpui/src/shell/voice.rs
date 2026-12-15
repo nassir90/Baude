@@ -51,6 +51,9 @@ pub(super) struct Voice {
     pub call: Option<Call>,
     pub(super) scene_connection: Option<baude_voice::Connection>,
     pub(super) dictating_meta: bool,
+    /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's scrolled
+    /// to, as a call's turns do (Shell::send).
+    pub(super) dictated: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -269,10 +272,14 @@ impl Shell {
         let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
         if key.key == "escape" && self.voice.draft_menu.take().is_some() {
             cx.notify();
+        } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
+            && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
+            // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
+            d.send();
         } else if key.key == "space" && !ev.is_held && plain
             && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
-            // (Space while dictating sends what's in the box; Escape stops)
-            d.send();
+            // (Space while dictating stops, keeping the words; Escape drops them)
+            d.release();
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
@@ -392,7 +399,9 @@ impl Shell {
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
                             Ok(SpaceAction::Send(text)) if !text.is_empty() => {
                                 composer.update(cx, |i, cx| i.set_value(text, window, cx));
+                                this.voice.dictated = true;
                                 if meta { this.meta_send(window, cx); } else { this.send(window, cx); }
+                                this.voice.dictated = false;
                                 return true;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer

@@ -65,85 +65,7 @@ impl Shell {
     }
 }
 
-/// Sizes from schema/tokens, read once per frame from the theme.
-#[derive(Clone, Copy)]
-pub(super) struct Metrics {
-    pub(super) body: f32,
-    pub(super) caption: f32,
-    pub(super) mono: f32,
-    pub(super) bar: f32,
-    pub(super) chat_max: f32,
-    pub(super) chat_tighten: f32,
-    pub(super) chat_h: f32,
-    pub(super) message: f32,
-    /// The chat's padding above its first message and under its last (gap.chat-v).
-    pub(super) chat_v: f32,
-    pub(super) bubble: f32,
-    pub(super) card: f32,
-    pub(super) code: f32,
-    pub(super) composer: f32,
-    /// A code block's height at most (replies' and tool outputs'): 2/3 of the chat's visible height, at least 160
-    /// (CodeBlock.max_height, GTK's set_code_max_height); past it, it scrolls inside.
-    pub(super) code_max: f32,
-}
-
-impl Metrics {
-    /// The chat's text at the zoom Ctrl/⌘ + − 0 set: its sizes in proportion (the sidebar's and header's left alone).
-    pub(super) fn zoomed(mut self, zoom: f32) -> Self {
-        self.body *= zoom;
-        self.caption *= zoom;
-        self.mono *= zoom;
-        self
-    }
-
-    pub(super) fn of(theme: &baude_theme::Theme) -> Self {
-        let n = |path, fallback| {
-            theme
-                .number(baude_theme::Mode::Light, path)
-                .unwrap_or(fallback)
-        };
-        // (text at the size GTK's is on this desktop, every size in proportion: 12 on a Mac, not the tokens' 15)
-        let body = n("font.body", 15.);
-        let scale = frontend_gpui::theme::text_scale(theme);
-        Self {
-            body: body * scale,
-            caption: n("font.caption", 12.5) * scale,
-            mono: n("font.mono", 13.5) * scale,
-            bar: n("gap.bar", 46.),
-            chat_max: n("gap.chat-max", 860.),
-            chat_tighten: n("gap.chat-tighten", 600.),
-            chat_h: n("gap.chat-h", 16.),
-            message: n("gap.message", 8.),
-            chat_v: n("gap.chat-v", 12.),
-            bubble: n("radius.bubble", 12.),
-            card: n("radius.card", 8.),
-            code: n("radius.code", 6.),
-            composer: n("radius.composer", 12.),
-            code_max: 600.,
-        }
-    }
-}
-
-pub(super) fn column() -> Div {
-    div().flex().flex_col().min_h_0().min_w_0()
-}
-
-pub(super) fn row() -> Div {
-    div().flex().flex_row().items_center().min_w_0()
-}
-
-pub(super) fn icon(path: &'static str) -> gpui::Svg {
-    svg().path(path).size(px(16.)).flex_shrink_0()
-}
-
-pub(super) fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
-    icon(path).text_color(color)
-}
-
-/// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
-pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
-    Button::new(id).ghost().small()
-}
+pub(super) use frontend_gpui::ui::{Metrics, column, flat, icon, row, tinted};
 
 impl Shell {
     /// The focus kept on something this window draws. Left on what it no longer draws (an overlay closed with its
@@ -654,6 +576,8 @@ impl Render for Shell {
                     this.press_main(cx);
                 }
             }))
+            // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
+            .children(gpui_kit::Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -821,11 +745,7 @@ impl Shell {
             });
         }
         if panel {
-            let top = metrics.bar + 100.;
-            frost.push(baude_scene::Pane {
-                rect: rect(w - panel_w + 8., top, panel_w - 16., (h - top - 8.).max(1.)),
-                radius: 0.,
-            });
+            frost.push(frontend_gpui::side_pages::frost(w, h, metrics.bar, panel_w));
         }
         let items = self
             .frame

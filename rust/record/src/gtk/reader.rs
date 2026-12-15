@@ -111,6 +111,28 @@ impl Reader {
         me
     }
 
+    /// The message with this id scrolled to the top of the view (a citation followed), once it's laid out; none such:
+    /// left where it is.
+    pub fn show_message(self: &Rc<Self>, message: &str) {
+        let weak = Rc::downgrade(self);
+        let message = message.to_owned();
+        let tries = Cell::new(0);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(me) = weak.upgrade() else { return glib::ControlFlow::Break };
+            tries.set(tries.get() + 1);
+            let row = me.ids.borrow().iter().find(|(_, id, _)| id.as_deref() == Some(message.as_str())).map(|(w, ..)| w.clone());
+            if let Some(row) = row
+                && let Some(at) = row.compute_point(&me.clamp, &gtk::graphene::Point::zero())
+                && row.height() > 0
+            {
+                me.at_end.set(false);
+                me.scroll.vadjustment().set_value(f64::from(at.y()));
+                return glib::ControlFlow::Break;
+            }
+            if tries.get() < 30 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+        });
+    }
+
     pub fn path(&self) -> PathBuf {
         PathBuf::from(&self.chat.borrow().path)
     }

@@ -3607,8 +3607,9 @@ impl Shell {
         if !start_only { crate::dialogs::telemetry_turn_sent(self); }
         let text = text.unwrap_or_default();
         // (what's typed and sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom; a
-        // voice call's turns and its start leave the conversation where it's scrolled to: owner, 2026-12-13)
-        if !start_only && call_id.is_none() {
+        // voice call's turns and its start leave the conversation where it's scrolled to: owner, 2026-12-13; so do
+        // dictation's sends, owner 2026-12-15)
+        if !start_only && call_id.is_none() && !self.chat().voice.dictated.get() {
             self.chat().follow.to_end();
         }
         let Some(host) = self.selection_host() else {

@@ -1,33 +1,24 @@
 //! The Files page (codeview.FilesPage, schema/ui/Files.panel.json): the chat's folder as a tree (closed and open folder
 //! icons, no expanders; joined tree lines from each open folder to its last row; what git ignores dimmed; the system's
 //! thumbnails), or one folder at a time as a gallery (its folders as buttons, then its pictures in justified rows).
-//! What's read and laid out is client_core::side_panel::files'.
+//! What's read and laid out is client_core::side_panel::files'. A view of its own (FilesPage), given the folder of the
+//! chat it's for: Baude's side panel shows the open chat's, Record's right panel the chat read beside the notes.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    rc::Rc,
     sync::Arc,
 };
 
-use client_core::{
-    side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs},
-    state::HostItem,
-};
+use client_core::side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs};
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    prelude::FluentBuilder, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, img, prelude::FluentBuilder, px,
 };
 use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 
-use super::{
-    super::{
-        Shell,
-        skin::Skin,
-        view::{Metrics, column, flat, icon, row},
-    },
-    PANEL_WIDTH,
-};
+use super::PANEL_WIDTH;
+use crate::ui::{Metrics, column, flat, icon, row};
 
 /// A row's height (rows.row, its padding and the space between).
 const ROW_H: f32 = 26. + 2. + 1.;
@@ -37,9 +28,9 @@ const ROW_X: f32 = 6. + 8.;
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
 #[derive(Default)]
-pub struct State {
-    chat: Option<HostItem>,
-    chats: HashMap<HostItem, ChatFiles>,
+struct State {
+    chat: Option<String>,
+    chats: HashMap<String, ChatFiles>,
     now: ChatFiles,
     /// Each folder's entries as last read (shown while it's read again).
     listed: HashMap<String, Vec<Entry>>,
@@ -59,8 +50,76 @@ pub struct State {
     copied: Option<std::time::Instant>,
     /// A picture clicked: its folder's pictures and the one clicked, opened in the large view as the window's next
     /// drawn (Shell::lightbox_view: the chat's own, GTK's Lightbox.open_files).
-    pub lightbox: Option<(Vec<String>, usize)>,
+    lightbox: Option<(Vec<String>, usize)>,
     scened: BTreeSet<String>,
+}
+
+/// The Files page: what it keeps (State), and what its window last gave it (the chat it's for and its folder, the
+/// panel's width, the sizes it's drawn at, the scenes' asks).
+pub struct FilesPage {
+    state: State,
+    /// The chat it shows the folder of (a key its window makes; None: no chat), and that folder (None: none, the page
+    /// empty, as Record's while no chat's been read beside its notes).
+    chat: Option<String>,
+    folder: Option<String>,
+    width: f32,
+    metrics: Option<Metrics>,
+    scene: Vec<String>,
+    /// The window has a large view for pictures (Baude's lightbox): a picture clicked waits for it (take_lightbox);
+    /// without one it opens in its app, as any other file.
+    large_view: bool,
+}
+
+impl FilesPage {
+    pub fn new(large_view: bool) -> Self {
+        Self {
+            state: State::default(),
+            chat: None,
+            folder: None,
+            width: PANEL_WIDTH,
+            metrics: None,
+            scene: Vec::new(),
+            large_view,
+        }
+    }
+
+    /// What it's drawn for next: the chat (its window's key for it) and its folder, the panel's width, the sizes, the
+    /// scenes' asks (files-open:PATH, files-gallery[:PATH], files-tip:PATH).
+    pub fn show(
+        &mut self,
+        chat: Option<String>,
+        folder: Option<String>,
+        width: f32,
+        metrics: Metrics,
+        scene: &[String],
+    ) {
+        self.chat = chat;
+        self.folder = folder;
+        self.width = width;
+        self.metrics = Some(metrics);
+        if self.scene.as_slice() != scene {
+            self.scene = scene.to_vec();
+        }
+    }
+
+    /// A picture clicked, for the window's large view: its folder's pictures and the one clicked.
+    pub fn take_lightbox(&mut self) -> Option<(Vec<String>, usize)> {
+        self.state.lightbox.take()
+    }
+
+    /// A file clicked (here, or a path in a chat): a picture large with its folder's others; anything else in its app.
+    pub fn open_file(&mut self, path: &str) {
+        open_file(self, path);
+    }
+}
+
+impl Render for FilesPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.metrics {
+            Some(metrics) if self.folder.is_some() => render(self, metrics, window, cx),
+            _ => div().into_any_element(),
+        }
+    }
 }
 
 /// An icon's asset path: Adwaita's where it's here, else the generic file's.
@@ -92,16 +151,16 @@ impl State {
 
 /// path's thumbnail at px, if it's made: else asked for, the page drawn again once it is.
 fn thumb(
-    shell: &mut Shell,
+    page: &mut FilesPage,
     path: &str,
     px: u32,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<FilesPage>,
 ) -> Option<Arc<gpui::Image>> {
     let key = (path.to_owned(), px);
-    if let Some(hit) = shell.side.files.thumbs.get(&key) {
+    if let Some(hit) = page.state.thumbs.get(&key) {
         return hit.clone();
     }
-    shell.side.files.thumbs.insert(key.clone(), None);
+    page.state.thumbs.insert(key.clone(), None);
     let (tx, rx) = futures::channel::oneshot::channel();
     thumbs::thumbnail(
         path,
@@ -118,7 +177,7 @@ fn thumb(
                 t.png.clone(),
             ));
             let _ = weak.update(cx, |this, cx| {
-                this.side.files.thumbs.insert(key, Some(image));
+                this.state.thumbs.insert(key, Some(image));
                 cx.notify();
             });
         }
@@ -128,8 +187,8 @@ fn thumb(
 }
 
 /// The folders drawn that want reading read off the main loop, the page drawn again as each comes.
-fn list_wanted(shell: &mut Shell, cx: &mut Context<Shell>) {
-    let state = &mut shell.side.files;
+fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
+    let state = &mut page.state;
     for folder in std::mem::take(&mut state.wanted) {
         if !state.listing.insert(folder.clone()) {
             continue;
@@ -141,7 +200,7 @@ fn list_wanted(shell: &mut Shell, cx: &mut Context<Shell>) {
                 .spawn(async move { core::children(&read) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                let state = &mut this.side.files;
+                let state = &mut this.state;
                 state.listing.remove(&folder);
                 state.fresh.insert(folder.clone());
                 state.listed.insert(folder, entries);
@@ -153,8 +212,8 @@ fn list_wanted(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 /// The folders listed now asked about git's ignores, off the main loop.
-fn mark_ignored(shell: &mut Shell, folders: Vec<String>, cx: &mut Context<Shell>) {
-    let state = &mut shell.side.files;
+fn mark_ignored(page: &mut FilesPage, folders: Vec<String>, cx: &mut Context<FilesPage>) {
+    let state = &mut page.state;
     let mut paths = Vec::new();
     for folder in folders {
         if state.fresh.contains(&folder)
@@ -174,7 +233,7 @@ fn mark_ignored(shell: &mut Shell, folders: Vec<String>, cx: &mut Context<Shell>
             .await;
         if !hits.is_empty() {
             let _ = weak.update(cx, |this, cx| {
-                this.side.files.ignored.extend(hits);
+                this.state.ignored.extend(hits);
                 cx.notify();
             });
         }
@@ -183,11 +242,11 @@ fn mark_ignored(shell: &mut Shell, folders: Vec<String>, cx: &mut Context<Shell>
 }
 
 /// folder's gallery read (shapes off the main loop), the page drawn again once it is.
-fn read_gallery(shell: &mut Shell, folder: &str, cx: &mut Context<Shell>) {
-    if shell.side.files.reading.as_deref() == Some(folder) {
+fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>) {
+    if page.state.reading.as_deref() == Some(folder) {
         return;
     }
-    shell.side.files.reading = Some(folder.to_owned());
+    page.state.reading = Some(folder.to_owned());
     let folder = folder.to_owned();
     cx.spawn(async move |weak, cx| {
         let f = folder.clone();
@@ -196,8 +255,8 @@ fn read_gallery(shell: &mut Shell, folder: &str, cx: &mut Context<Shell>) {
             .spawn(async move { core::gallery_entries(&f) })
             .await;
         let _ = weak.update(cx, |this, cx| {
-            this.side.files.reading = None;
-            this.side.files.gallery_entries = Some((folder, folders, files));
+            this.state.reading = None;
+            this.state.gallery_entries = Some((folder, folders, files));
             cx.notify();
         });
     })
@@ -210,8 +269,8 @@ fn keep(state: &mut State) {
     }
 }
 
-fn show_gallery(shell: &mut Shell, on: bool, folder: Option<String>, save: bool) {
-    let state = &mut shell.side.files;
+fn show_gallery(page: &mut FilesPage, on: bool, folder: Option<String>, save: bool) {
+    let state = &mut page.state;
     if save {
         // Free-form user preferences stored in settings.json.
         core::keep_gallery(on);
@@ -242,33 +301,43 @@ fn reveal(state: &mut State, path: &str) {
 }
 
 /// A file clicked: a picture large with its folder's others; anything else in its app (no Code page here yet).
-pub(crate) fn open_file(shell: &mut Shell, path: &str) {
-    if core::is_picture(path) {
-        shell.side.files.lightbox = Some(core::pictures_beside(path));
+fn open_file(page: &mut FilesPage, path: &str) {
+    open_file_in(page, path, None);
+}
+
+/// A file clicked in the page: a picture large (if the large view's on), a Markdown file rendered (BaudeInternal#642),
+/// anything else in its own app.
+fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
+    if let Some((window, cx)) = window
+        && !(page.large_view && core::is_picture(path))
+        && client_core::side_panel::files::is_markdown(path)
+    {
+        let editor = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
+        if crate::markdown_file::open(path, editor, window, cx) {
+            return;
+        }
+    }
+    if page.large_view && core::is_picture(path) {
+        page.state.lightbox = Some(core::pictures_beside(path));
     } else {
         core::launch(path, false);
     }
 }
 
-pub fn render(
-    shell: &mut Shell,
-    _skin: &Rc<Skin>,
+fn render(
+    page: &mut FilesPage,
     metrics: Metrics,
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let home = std::env::var("HOME").ok();
     // (the chat before's place kept, this one's shown as it was left, or its folder the first time)
-    let item = shell.view.selected_chat.clone();
-    if shell.side.files.chat != item || shell.side.files.now.root.is_none() {
-        keep(&mut shell.side.files);
-        let cwd = shell
-            .current()
-            .and_then(|c| c.cwd.clone().flatten())
-            .or_else(|| shell.cwd.clone())
-            .unwrap_or_else(|| ".".into());
-        let state = &mut shell.side.files;
+    let item = page.chat.clone();
+    if page.state.chat != item || page.state.now.root.is_none() {
+        keep(&mut page.state);
+        let cwd = page.folder.clone().unwrap_or_default();
+        let state = &mut page.state;
         state.chat = item.clone();
         let mut kept = item
             .as_ref()
@@ -282,23 +351,23 @@ pub fn render(
         }
         state.now = kept;
     }
-    let root = shell.side.files.now.root.clone().unwrap_or_default();
+    let root = page.state.now.root.clone().unwrap_or_default();
     // (the scenes' asks: files-open:PATH, files-gallery, files-gallery:PATH)
-    for ask in shell.side.scene.clone() {
-        if !shell.side.files.scened.insert(ask.clone()) {
+    for ask in page.scene.clone() {
+        if !page.state.scened.insert(ask.clone()) {
             continue;
         }
         if let Some(path) = ask.strip_prefix("files-open:") {
-            reveal(&mut shell.side.files, &core::join(&root, path));
+            reveal(&mut page.state, &core::join(&root, path));
         } else if ask == "files-gallery" {
-            show_gallery(shell, true, None, false);
+            show_gallery(page, true, None, false);
         } else if let Some(path) = ask.strip_prefix("files-gallery:") {
-            show_gallery(shell, true, Some(core::join(&root, path)), false);
+            show_gallery(page, true, Some(core::join(&root, path)), false);
         } else if let Some(path) = ask.strip_prefix("files-tip:") {
-            shell.side.files.now.selected = Some(core::join(&root, path));
+            page.state.now.selected = Some(core::join(&root, path));
         }
     }
-    let gallery = shell.side.files.now.gallery.clone();
+    let gallery = page.state.now.gallery.clone();
     let (title, where_) = core::header(gallery.as_deref().unwrap_or(&root), home.as_deref());
     let at_root = gallery
         .as_deref()
@@ -317,7 +386,7 @@ pub fn render(
                     .disabled(at_root)
                     .child(icon("adwaita/go-up-symbolic.svg").text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let state = &mut this.side.files;
+                        let state = &mut this.state;
                         if let (Some(g), Some(r)) =
                             (state.now.gallery.clone(), state.now.root.clone())
                             && g.trim_end_matches('/') != r.trim_end_matches('/')
@@ -368,7 +437,7 @@ pub fn render(
                     .text_color(theme.foreground),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let on = this.side.files.now.gallery.is_none();
+                    let on = this.state.now.gallery.is_none();
                     show_gallery(this, on, None, true);
                     cx.notify();
                 })),
@@ -378,7 +447,7 @@ pub fn render(
                 .tooltip(Copy::read_again())
                 .child(icon("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let state = &mut this.side.files;
+                    let state = &mut this.state;
                     state.fresh.clear();
                     state.ignored.clear();
                     state.asked_ignored.clear();
@@ -391,7 +460,7 @@ pub fn render(
                 .tooltip(Copy::file_manager())
                 .child(icon("adwaita/folder-open-symbolic.svg").text_color(theme.foreground))
                 .on_click(cx.listener(|this, _, _, _| {
-                    let now = &this.side.files.now;
+                    let now = &this.state.now;
                     if let Some(p) = now
                         .gallery
                         .clone()
@@ -403,20 +472,19 @@ pub fn render(
                 })),
         );
     let body = match gallery {
-        Some(folder) => gallery_view(shell, &folder, metrics, window, cx),
-        None => tree_view(shell, &root, metrics, cx),
+        Some(folder) => gallery_view(page, &folder, metrics, window, cx),
+        None => tree_view(page, &root, metrics, cx),
     };
-    let mut page = column().size_full().relative().child(head).child(body);
-    if let Some((path, at)) = shell.side.files.menu.clone() {
-        page = page.child(menu(shell, &path, at, cx));
+    let mut out = column().size_full().relative().child(head).child(body);
+    if let Some((path, at)) = page.state.menu.clone() {
+        out = out.child(menu(page, &path, at, cx));
     }
-    if shell
-        .side
-        .files
+    if page
+        .state
         .copied
         .is_some_and(|t| t.elapsed().as_secs_f32() < 2.5)
     {
-        page = page.child(
+        out = out.child(
             div()
                 .absolute()
                 .bottom(px(16.))
@@ -436,30 +504,30 @@ pub fn render(
                 ),
         );
     }
-    page.into_any_element()
+    out.into_any_element()
 }
 
 fn tree_view(
-    shell: &mut Shell,
+    page: &mut FilesPage,
     root: &str,
     metrics: Metrics,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let open = shell.side.files.open_set();
+    let open = page.state.open_set();
     let mut listed_now = Vec::new();
     let rows = {
-        let state = &mut shell.side.files;
+        let state = &mut page.state;
         let mut list = |f: &str| {
             listed_now.push(f.to_owned());
             state.children(f)
         };
         core::tree_rows(root, &open, &mut list)
     };
-    list_wanted(shell, cx);
-    mark_ignored(shell, listed_now, cx);
+    list_wanted(page, cx);
+    mark_ignored(page, listed_now, cx);
     let line = theme.foreground.opacity(0.3);
-    let selected = shell.side.files.now.selected.clone();
+    let selected = page.state.now.selected.clone();
     let mut list = column().px(px(6.)).py(px(4.));
     let home = std::env::var("HOME").ok();
     for (i, r) in rows.iter().enumerate() {
@@ -526,7 +594,7 @@ fn tree_view(
                 .text_color(theme.foreground)
                 .into_any_element()
         } else if thumbs::wanted(&path)
-            && let Some(image) = thumb(shell, &path, core::THUMB * 2, cx)
+            && let Some(image) = thumb(page, &path, core::THUMB * 2, cx)
         {
             img(image)
                 .size(px(core::THUMB as f32))
@@ -537,11 +605,11 @@ fn tree_view(
                 .text_color(theme.foreground)
                 .into_any_element()
         };
-        let dimmed = shell.side.files.ignored.contains(&path);
+        let dimmed = page.state.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
         let tip = client_core::desktop::pretty_path(&path, home.as_deref());
         let big = (!r.entry.is_dir && thumbs::wanted(&path))
-            .then(|| thumb(shell, &path, core::PREVIEW, cx))
+            .then(|| thumb(page, &path, core::PREVIEW, cx))
             .flatten();
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
         list = list.child(
@@ -587,8 +655,8 @@ fn tree_view(
                     })
                     .build(window, cx)
                 })
-                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    let state = &mut this.side.files;
+                .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                    let state = &mut this.state;
                     state.menu = None;
                     state.now.selected = Some(p1.clone());
                     if is_dir {
@@ -600,14 +668,14 @@ fn tree_view(
                         keep(state);
                     } else {
                         keep(state);
-                        open_file(this, &p1);
+                        open_file_in(this, &p1, Some((window, &mut **cx)));
                     }
                     cx.notify();
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                        this.side.files.menu = Some((p2.clone(), e.position));
+                        this.state.menu = Some((p2.clone(), e.position));
                         cx.notify();
                     }),
                 ),
@@ -624,25 +692,24 @@ fn tree_view(
 }
 
 fn gallery_view(
-    shell: &mut Shell,
+    page: &mut FilesPage,
     folder: &str,
     metrics: Metrics,
     _window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let read = shell
-        .side
-        .files
+    let read = page
+        .state
         .gallery_entries
         .as_ref()
         .filter(|(f, _, _)| f == folder)
         .map(|(_, d, f)| (d.clone(), f.clone()));
     let Some((folders, files)) = read else {
-        read_gallery(shell, folder, cx);
+        read_gallery(page, folder, cx);
         return div().flex_1().into_any_element();
     };
-    let width = shell.side.frame.width.unwrap_or(PANEL_WIDTH) - 16. - 16. - 16.;
+    let width = page.width - 16. - 16. - 16.;
     let mut grid = column().gap(px(core::GAP)).px(px(8.)).py(px(6.));
     if folders.is_empty() && files.is_empty() {
         grid = grid.child(
@@ -680,8 +747,8 @@ fn gallery_view(
                                 .child(core::short_name(&e.name, 18)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.side.files.now.gallery = Some(path.clone());
-                            keep(&mut this.side.files);
+                            this.state.now.gallery = Some(path.clone());
+                            keep(&mut this.state);
                             cx.notify();
                         })),
                     );
@@ -695,7 +762,7 @@ fn gallery_view(
                     let px_want = (tile.width.max(tile.height) * 2.) as u32;
                     let picture = tile
                         .thumbnailed
-                        .then(|| thumb(shell, &path, px_want, cx))
+                        .then(|| thumb(page, &path, px_want, cx))
                         .flatten();
                     let file_icon = icon(icon_asset(core::file_icon(&tile.entry.name)))
                         .size(px(32.))
@@ -736,8 +803,8 @@ fn gallery_view(
                             .cursor_pointer()
                             .child(face)
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                open_file(this, &path);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                open_file_in(this, &path, Some((window, &mut **cx)));
                                 cx.notify();
                             })),
                     );
@@ -757,10 +824,10 @@ fn gallery_view(
 
 /// A row's menu (FilesPage.menu): Show as a gallery (a folder's), Copy Path, Open in your file manager.
 fn menu(
-    shell: &mut Shell,
+    page: &mut FilesPage,
     path: &str,
     at: gpui::Point<gpui::Pixels>,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let is_dir = std::path::Path::new(path).is_dir();
@@ -770,7 +837,7 @@ fn menu(
     }
     items.push((Copy::copy_path(), 1));
     items.push((Copy::file_manager(), 2));
-    let _ = shell;
+    let _ = page;
     let mut column_ = column().p(px(4.));
     for (label, what) in items {
         let p = path.to_owned();
@@ -780,12 +847,12 @@ fn menu(
                 .w_full()
                 .justify_start()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.side.files.menu = None;
+                    this.state.menu = None;
                     match what {
                         0 => show_gallery(this, true, Some(p.clone()), true),
                         1 => {
                             cx.write_to_clipboard(ClipboardItem::new_string(p.clone()));
-                            this.side.files.copied = Some(std::time::Instant::now());
+                            this.state.copied = Some(std::time::Instant::now());
                             let weak = cx.entity().downgrade();
                             cx.spawn(async move |_, cx| {
                                 cx.background_executor()
@@ -812,7 +879,7 @@ fn menu(
                 .shadow_md()
                 .child(column_)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.side.files.menu = None;
+                    this.state.menu = None;
                     cx.notify();
                 })),
         ),

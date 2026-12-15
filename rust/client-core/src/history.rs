@@ -374,6 +374,22 @@ fn strip_reminders(text: &str) -> &str {
     if std::ptr::eq(rest, text) { text } else { rest.trim_start() }
 }
 
+/// Codex's thread taken by another of its processes ("thread-store conflict: thread … already has an active writer",
+/// as each of its layers says it: BaudeInternal#668).
+fn thread_busy(text: &str) -> bool {
+    text.contains("already has an active writer")
+}
+
+/// A program's line said plainly where it's one we know (thread_busy), else as it is.
+fn plain_note(text: &str) -> String {
+    if thread_busy(text) { say("chat_notes.codex_thread_busy", &[]) } else { text.to_owned() }
+}
+
+/// A message of the person's as the chat draws it (a scene's, a head's that has only its text): said's.
+pub fn said_block(text: &str) -> Option<ChatBlock> {
+    said(text)
+}
+
 /// What a message of yours is as it's drawn (transcripts' _prompt_texts, task_notification, ci_event, _command_text,
 /// clean_prompt): what you typed, a note, a fold, or nothing (what Claude Code or a client put in: a reminder, a
 /// local command's output, a caveat, the mark of a stopped turn).
@@ -864,6 +880,16 @@ struct DecodedPage {
 }
 
 impl ChatHistory {
+    /// A quiet line pushed, unless it only repeats the one just before it (a failure each of a program's layers says).
+    fn note(&mut self, text: String) {
+        if matches!(self.blocks.last(), Some(ChatBlock::Note(n)) if n.text == text) {
+            return;
+        }
+        self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+    }
+}
+
+impl ChatHistory {
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
@@ -1273,8 +1299,8 @@ impl ChatHistory {
                     self.blocks.push(ChatBlock::Note(Note { text: said, git: None, trust: Some(TrustAsk { folder, config }) }));
                     return;
                 }
-                let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { text.to_owned() };
-                self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+                let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { plain_note(text) };
+                self.note(text);
             }
             return;
         }
@@ -1410,7 +1436,9 @@ impl ChatHistory {
                 _ => false,
             };
             if !why.is_empty() && !repeats {
-                self.blocks.push(ChatBlock::Note(Note { text: say("chat_notes.turn_error", &[("why", why.as_str().into())]), git: None, trust: None }));
+                // (one Codex says in words already (its thread taken): that, not the turn's raw error once more)
+                let text = if thread_busy(&why) { say("chat_notes.codex_thread_busy", &[]) } else { say("chat_notes.turn_error", &[("why", why.as_str().into())]) };
+                self.note(text);
             }
         }
         if !matches!(role, "assistant" | "user") {
@@ -2203,6 +2231,22 @@ mod turn_tests {
         let history = ChatHistory::read(&transcript);
         let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
         assert_eq!(notes, [say("chat_notes.stderr", &[("text", "warning: low disk".into())]).as_str(), "Codex: unexpected status 400"]);
+    }
+
+    #[test]
+    fn a_taken_codex_thread_is_said_once_plainly() {
+        // (BaudeInternal#668: each of Codex's layers says the same conflict; the turn's error after it)
+        let mut transcript = Transcript::default();
+        for line in [
+            "Codex: failed to initialize thread persistence: thread-store conflict: thread 01a2 already has an active writer",
+            "Codex: Failed to create session: thread-store conflict: thread 01a2 already has an active writer",
+        ] {
+            transcript.push_live(serde_json::json!({"type": "_stderr", "text": line, "warn": true}));
+        }
+        transcript.push_live(serde_json::json!({"type": "result", "subtype": "error", "is_error": true, "result": "thread 01a2 already has an active writer"}));
+        let history = ChatHistory::read(&transcript);
+        let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
+        assert_eq!(notes, [say("chat_notes.codex_thread_busy", &[]).as_str()]);
     }
 
     #[test]

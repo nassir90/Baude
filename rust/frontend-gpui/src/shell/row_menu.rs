@@ -7,10 +7,11 @@ use client_core::{
     row_menu::{self, Entry, RowAction, RowFacts},
     state::HostItem,
 };
-use gpui::{App, Context, Window};
+use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui_kit::ActiveTheme;
 use gpui_kit::menu::{PopupMenu, PopupMenuItem};
 
-use super::{Shell, area::Overlay};
+use super::{Shell, area::{Overlay, ToastAction}};
 
 /// The menu's entries put into gpui-kit's popup menu: sections a rule apart, submenus as submenus, each item's action
 /// done on the row's chat (or the chats picked).
@@ -217,6 +218,98 @@ impl Shell {
                 }
             });
         }
+    }
+
+    /// A group right-clicked in the Groups filter: its menu, if it's one the settings hold (made, or a chat's; not a
+    /// host's own, as Claude Desktop's).
+    pub(super) fn group_menu_at(&mut self, group: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let s = &self.area.settings;
+        let ours = s.group_names.as_ref().is_some_and(|g| g.contains(&group))
+            || s.chat_groups.as_ref().is_some_and(|g| g.values().any(|v| *v == group));
+        if ours && !group.is_empty() {
+            self.group_menu = Some((group, at));
+            cx.notify();
+        }
+    }
+
+    /// The group menu: Rename Group…, Delete Group (taken on the press: the Groups list round it shuts on it).
+    pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (group, at) = self.group_menu.clone()?;
+        let theme = cx.theme().clone();
+        let item = |id: &'static str, label: String| {
+            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
+        };
+        let (g1, g2) = (group.clone(), group);
+        Some(
+            gpui::deferred(
+                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .min_w(px(180.))
+                        .p(px(4.))
+                        .rounded(px(8.))
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .shadow_md()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.group_menu = None;
+                            cx.notify();
+                        }))
+                        .child(item("group-rename", format!("{}…", say("sidebar.rename_group_ellipsis", &[]))).on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.group_menu = None;
+                                this.menu = None;
+                                let entry = this.input(&say("new_session.new_group", &[]), &g1, window, cx);
+                                this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(item("group-delete", say("sidebar.delete_group", &[])).text_color(theme.danger).on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.group_menu = None;
+                                this.delete_group(&g2, cx);
+                            }),
+                        )),
+                ),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
+    }
+
+    /// Rename Group…'s answer: the group's chats in the new name (blank, or the same, does nothing); the Groups filter
+    /// picking it still.
+    pub(super) fn rename_group(&mut self, old: &str, typed: &str, cx: &mut Context<Self>) {
+        let Some(new) = row_menu::group_name(typed).filter(|n| n != old) else { return };
+        if let Some(file) = &self.area.file {
+            let _ = file.update(|s| row_menu::rename_group(s, old, &new));
+        }
+        if self.view.sidebar_groups.remove(old) {
+            self.view.sidebar_groups.insert(new);
+        }
+        self.refresh(cx);
+    }
+
+    /// Delete Group: its chats in none, said with Undo (sessionsidebar.delete_group_with_undo).
+    pub(super) fn delete_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(file) = &self.area.file else { return };
+        let mut before = None;
+        let _ = file.update(|s| {
+            before = Some(row_menu::GroupsBefore::of(s, name));
+            row_menu::delete_group(s, name);
+        });
+        let picked = self.view.sidebar_groups.remove(name);
+        if let Some(before) = before {
+            self.toast_with(
+                say("sidebar.group_deleted", &[("name", name.into())]),
+                Some((say("common.undo", &[]), ToastAction::RestoreGroups(before, picked))),
+                5,
+                cx,
+            );
+        }
+        self.refresh(cx);
     }
 
     /// New Group…'s answer: a group made (blank does nothing), the chat put in it if one's given.

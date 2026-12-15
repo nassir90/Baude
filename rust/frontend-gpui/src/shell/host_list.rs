@@ -37,6 +37,15 @@ impl Shell {
         }
     }
 
+    /// host_list, an item right-clicked handed to on_menu.
+    pub(super) fn host_list_menu(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, on_menu: frontend_gpui::host_list::Menu<Shell>, cx: &mut Context<Self>) -> Div {
+        frontend_gpui::host_list::list_with_menu(&self.host_search, id, items, picked, several,
+            Rc::new(move |this: &mut Shell, key, additive, window, cx| {
+                on_pick(this, key, additive, window, cx);
+                if !additive { this.host_list_closed(window, cx); }
+            }), Some(on_menu), cx)
+    }
+
     /// The list, for a menu or drop-down to hold: its search, then the items its words match, those picked lit.
     pub(super) fn host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, cx: &mut Context<Self>) -> Div {
         frontend_gpui::host_list::list(&self.host_search, id, items, picked, several,

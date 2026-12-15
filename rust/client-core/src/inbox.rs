@@ -606,6 +606,35 @@ pub fn inbox_bots(app: &AppState) -> Vec<String> {
     names.into_iter().filter(|n| !n.is_empty()).collect()
 }
 
+/// Many asks dismissed at once (Dismiss All, or those selected: BaudeInternal#665), each through its own host's
+/// inbox_dismiss, sixteen at a time; quiet: their askers aren't told. Err: how many couldn't be (their host not
+/// connected, or it refused), and the first reason why.
+pub async fn dismiss_many(network: &crate::network::Network, asks: &[HostItem], quiet: bool) -> Result<(), (usize, String)> {
+    // (owned futures, gathered first: a stream over the borrowing map can't be spawned)
+    let calls: Vec<_> = asks.iter().map(|item| {
+        let client = network.client(&item.host);
+        let id = item.id.clone();
+        async move {
+            match client {
+                Some(c) => c.inbox_dismiss(&id, quiet).await.map_err(|e| e.to_string()),
+                None => Err(crate::copy::say("sidebar.no_connection", &[])),
+            }
+        }
+    }).collect();
+    // (sixteen at a time: hundreds sent at once would wait their turn on a host past their own timeouts, said failed
+    // though they went through)
+    use futures_util::StreamExt as _;
+    let failed: Vec<String> = futures_util::stream::iter(calls)
+        .buffer_unordered(16)
+        .filter_map(|r| async move { r.err() })
+        .collect()
+        .await;
+    match failed.first() {
+        None => Ok(()),
+        Some(why) => Err((failed.len(), why.clone())),
+    }
+}
+
 /// What the Inbox asks of an ask's host, and of a chat waiting on the person.
 impl crate::connection::Client {
     /// A button of the ask pressed, with its form's values, on the version it was shown.

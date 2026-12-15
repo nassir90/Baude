@@ -1894,6 +1894,25 @@ impl Mesh {
         }
     }
 
+    /// The same message to each of sessions (and session, if given too), none waited on: what each was told, or why
+    /// not, in the order given.
+    fn message_chats(&self, a: &MessageArgs) -> R<Vec<ToldOne>> {
+        let text = a.text.clone().ok_or_else(|| Error::key("text"))?;
+        let mut all: Vec<String> = a.session.iter().cloned().chain(a.sessions.iter().cloned()).collect();
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|s| seen.insert(s.clone()));
+        Ok(all
+            .into_iter()
+            .map(|session| {
+                let one = MessageArgs { session: Some(session.clone()), sessions: Vec::new(), text: Some(text.clone()), host: a.host.clone(), wait: false, notify: a.notify, timeout_s: None };
+                match self.message_chat(&one) {
+                    Ok(told) => ToldOne { session, told: Some(told), error: None },
+                    Err(e) => ToldOne { session, told: None, error: Some(e.said()) },
+                }
+            })
+            .collect())
+    }
+
     fn message_chat(&self, a: &MessageArgs) -> R<Answered> {
         let session = a.session.clone().ok_or_else(|| Error::key("session"))?;
         if Some(session.as_str()) == self.me() {
@@ -1928,7 +1947,10 @@ impl Mesh {
             "bot_docs" => told(&self.bot_docs(&a.read()?)?),
             "read_chat" => told(&self.read_chat(&a.read()?)?),
             "search_chats" => told(&self.search_chats(&a.read()?)?),
-            "message_chat" => told(&self.message_chat(&a.read()?)?),
+            "message_chat" => {
+                let m: MessageArgs = a.read()?;
+                if m.sessions.is_empty() { told(&self.message_chat(&m)?) } else { told(&self.message_chats(&m)?) }
+            }
             "tasks" => told(&self.tasks(&a.read()?)?),
             "task" => told(&self.task(&a.read()?)?),
             "set_task" => self.set_task(&a.read()?),
@@ -1948,6 +1970,16 @@ impl Mesh {
             _ => Err(Error::value(format!("unknown mesh tool {name:?}"))),
         }
     }
+}
+
+/// One of message_chat's sessions: what it was told (its Answered), or why it couldn't be.
+#[derive(Serialize)]
+struct ToldOne {
+    session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    told: Option<Answered>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 /// Any answer a tool gives as JSON, told as its agent reads it.
@@ -2075,6 +2107,10 @@ struct StartArgs {
 struct MessageArgs {
     #[serde(default, deserialize_with = "args::said_opt")]
     session: Option<String>,
+    /// Several chats or Bots told the same at once (BaudeInternal#661): none waited on, each one's answer its own
+    /// message once its turn ends.
+    #[serde(default, deserialize_with = "args::each")]
+    sessions: Vec<String>,
     #[serde(default, deserialize_with = "args::said_opt")]
     text: Option<String>,
     #[serde(default, deserialize_with = "args::text")]
@@ -2541,6 +2577,16 @@ pub(crate) fn serve_outside(socket: Option<PathBuf>, by: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn message_chat_takes_several_sessions() {
+        // (BaudeInternal#661: one message to several chats or Bots; one alone stays as it was)
+        let many: MessageArgs = crate::given::read(&serde_json::json!({"sessions": ["a", "Bunsen", 3], "text": "hi"})).unwrap();
+        assert_eq!(many.sessions, ["a", "Bunsen"]);
+        assert!(many.session.is_none());
+        let one: MessageArgs = crate::given::read(&serde_json::json!({"session": "a", "text": "hi"})).unwrap();
+        assert!(one.sessions.is_empty() && one.wait);
+    }
+
     use super::*;
 
     fn record(line: &str) -> Option<(String, String, bool)> {

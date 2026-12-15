@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,6 +149,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
     var follow by remember(chat) { mutableStateOf(left == null) }
     var placed by remember(chat) { mutableStateOf(left == null) } // (put back where it was left, or never left)
+    val bench = butterBenchProbe(list) // (ButterBench, if asked: on the list, writing each layout of it)
     var restored by remember(chat) { mutableStateOf(left == null) } // (the kept place put back, or no longer wanted)
     var settled by remember(chat) { mutableStateOf(false) } // (read to its end a moment ago: new things glide in)
     var touched by remember(chat) { mutableStateOf(false) } // (moved by the reader: a drag, or its fling)
@@ -206,6 +208,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val look = rememberComposerLook(field.text, caretLine, known, atRange)
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var fieldX by remember { mutableStateOf(0f) }
+    var boxFocused by remember { mutableStateOf(false) }
     var boxX by remember { mutableStateOf(0f) }
     var composerWidth by remember { mutableStateOf(0) }
     fun apply(v: androidx.compose.ui.text.input.TextFieldValue) {
@@ -340,7 +343,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        LazyColumn(Modifier.fillMaxSize().alpha(if (placed) 1f else 0f).nestedScroll(reader)
+        LazyColumn(Modifier.fillMaxSize().then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader)
             .selectionAutoScroll(list) { follow = it }.onSizeChanged {
             CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
         }, state = list,
@@ -432,11 +435,46 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))
         overBox?.invoke()
+        // (↵ held: Dictate, Call or Configure; the microphone asked for first where it's needed)
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        var voiceOptions by remember(chat) { mutableStateOf(false) }
+        var afterMic by remember { mutableStateOf<(() -> Unit)?>(null) }
+        val mic = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) afterMic?.invoke() else toast(Wording.Voice.microphoneDenied)
+            afterMic = null
+        }
+        fun withMic(then: () -> Unit) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) then()
+            else { afterMic = then; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
+        }
+        val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        // (the box's focus as the hold began: the keyboard given back after it if it was up, though the microphone's
+        // prompt or the system took it meanwhile; never brought up if it wasn't)
+        var typing by remember { mutableStateOf(false) }
+        fun keyboardBack() {
+            if (!typing) return
+            focus.requestFocus()
+            keyboard?.show()
+        }
+        fun held(tier: Hold) = when (tier) {
+            Hold.Dictate -> withMic {
+                Dictation(ctx, chat, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start()
+                keyboardBack()
+            }
+            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()); keyboardBack() } else Unit
+            Hold.Configure -> voiceOptions = true
+            Hold.Tap -> Unit
+        }
+        CloseDictationWith(chat)
+        Popover(voiceOptions, { voiceOptions = false }) { SpeechOptions(chat, through()) { voiceOptions = false } }
         // the composer: rounded 12, a ring of the rule, its files over what's written, + and send/stop beside it; a
         // line tall, it's wrapped close round them (their inset above and below), and grows with what's written
         if (!readOnly) Column(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).onSizeChanged { composerWidth = it.width }
-                .clip(RoundedCornerShape(Gap.composerRadius)).background(c.inside)
+                .clip(RoundedCornerShape(Gap.composerRadius)).background(c.card)
                 .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(Gap.composerInset),
         ) {
             if (files.isNotEmpty()) Row(Modifier.padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 6.dp)
@@ -542,7 +580,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                     apply(composerEdit(field, v, composer))
                                 }
                             }
-                        }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
+                        }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.fg),
                             visualTransformation = look, onTextLayout = { layout = it },
                             modifier = Modifier.fillMaxWidth().heightIn(min = line)
                                 .drawBehind { look.drawBlocks(this, layout, c.fg.copy(alpha = c.fg.alpha * 0.07f), Tokens.Radius.code, 2.dp,
@@ -550,6 +588,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 .padding(horizontal = 6.dp)
                                 .onGloballyPositioned { fieldX = it.positionInRoot().x }
                                 .focusRequester(focus)
+                                .onFocusChanged { boxFocused = it.isFocused }
                                 .onPreviewKeyEvent { e -> key(e) }.onKeyEvent {
                                     if (it.key == androidx.compose.ui.input.key.Key.Escape && reverting != null) {
                                         if (it.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) cancelRevert()
@@ -560,16 +599,21 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 }
                 Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) { pick.launch(arrayOf("*/*")) }
-                    // (voice: with nothing written, or while it's on)
-                    if (chat.sender == null && (Voice.call?.chat === chat || text.isBlank() && files.isEmpty())) VoiceButton(chat)
-                    if (busy && stop != null && text.isBlank() && files.isEmpty())
-                        IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
-                            background = c.destructive.copy(alpha = 0.2f), side = Gap.composerButton, onClick = stop)
-                    else { // (a skin's buttons.send: its fill, ink and hover; never Stop's)
-                        val own = LocalSkin.current?.send
-                        IconButton(Adwaita.Return, Wording.Common.send, enabled = sendable, tint = own?.ink ?: c.fg,
-                            background = own?.fill ?: c.fg.copy(alpha = 0.10f), tip = sendTip, side = Gap.composerButton,
-                            hover = own?.hover) { if (text.isNotBlank() || files.isNotEmpty()) send() }
+                    // (GPUI's one slot: Stop while it works and nothing's written, the microphone with nothing written
+                    // (or while a call's on), else ↵, held for dictation, a call or voice's options)
+                    val empty = text.isBlank() && files.isEmpty()
+                    val dictation = Dictating.now.value
+                    when {
+                        busy && stop != null && empty && dictation == null ->
+                            IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
+                                background = c.destructive.copy(alpha = 0.22f), side = Gap.composerButton, onClick = stop)
+                        chat.sender == null && dictation == null && empty -> VoiceButton(chat) // (a call's ended from it too)
+                        else -> { // (a skin's buttons.send: its fill and ink; never Stop's)
+                            val own = LocalSkin.current?.send
+                            HoldSend(enabled = sendable && !empty, pressed = { typing = boxFocused }, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
+                                dictating = dictation != null, send = { send() }, stopDictating = { dictation?.stop() },
+                                released = { tier -> held(tier) }, canCall = chat.sender == null)
+                        }
                     }
                 }
             }

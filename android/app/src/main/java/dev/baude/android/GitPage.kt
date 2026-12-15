@@ -296,7 +296,7 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
     val c = LocalBaude.current
     val state = remember(hostId, sid) { GitPages.of(hostId, sid) }
     val cwd = state.pinned ?: Mesh.session(hostId, sid)?.cwd?.ifBlank { null }
-    val chat = remember(hostId, sid) { Mesh.openChat(hostId, sid) }
+    val chat = remember(hostId, sid) { Mesh.openChat(hostId, sid, hold = false) } // (its chat screen holds it)
     val lines = chat.lines.size
     LaunchedEffect(here, cwd) { if (here && cwd != null && state.seen != lines) state.load(cwd, lines) }
     LaunchedEffect(lines) {

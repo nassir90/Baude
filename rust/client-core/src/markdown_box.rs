@@ -288,6 +288,20 @@ pub fn bullets_to_make(text: &str, typing: Option<usize>) -> Vec<(usize, usize, 
         .collect()
 }
 
+/// Markdown as a box shows it: its lists' "- " (and "* ", "+ ") real bullets, • and ◦ by depth (code left as it is).
+/// to_markdown gives it back.
+pub fn with_bullets(text: &str) -> String {
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    for (n, byte, glyph) in bullets_to_make(text, None) {
+        if let Some(line) = lines.get_mut(n)
+            && let Some(c) = line[byte..].chars().next()
+        {
+            line.replace_range(byte..byte + c.len_utf8(), &glyph.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
 /// A box's text as Markdown to send: its bullets "-" again (code left as it is).
 pub fn to_markdown(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -310,6 +324,14 @@ pub fn to_markdown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bullets_shown_and_given_back() {
+        let md = "- one\n  - two\n```\n- code\n```";
+        let shown = with_bullets(md);
+        assert_eq!(shown, "• one\n  ◦ two\n```\n- code\n```");
+        assert_eq!(to_markdown(&shown), md);
+    }
 
     fn of(line: &str) -> Vec<(&str, Mark)> {
         let lm = &marks(line, None)[0];

@@ -13,49 +13,33 @@
 //! colour; only the page on the dark inside.
 
 use std::{
-    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use frontend_gpui::page_lines::{self, INDENT, PageHost, PageLines, Row};
 use client_core::{
     copy::say,
     docs::{Ask, DocsTarget, DocsView},
-    markdown_page::{self as page, LineKind, LinkTo, Look, short_page},
+    markdown_page::{self as page, LinkTo, short_page},
     network::Network,
     review::{Bar, Hold},
     side_panel::slide::Slide,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Entity, FocusHandle, FontStyle,
-    FontWeight, HighlightStyle, Hsla, InteractiveElement, InteractiveText, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Styled, StyledText, Subscription, Task, UnderlineStyle, Window, anchored,
-    deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
+    AnyElement, App, AppContext, Context, DragMoveEvent, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    anchored, deferred, div, point, prelude::FluentBuilder, px, relative,
 };
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
 };
 
 use super::view::{column, flat, icon, row};
 
 /// The page's column, unless the text is full width.
 const WIDTH: f32 = 820.;
-const MARGIN: f32 = 22.;
-const LIST_PAD: f32 = 6.;
-const INDENT: f32 = 18.;
-const MARKER_COL: f32 = 16.;
-const HEADINGS: [(f32, FontWeight, f32, f32); 6] = [
-    (1.4, FontWeight(800.), 20., 6.),
-    (1.22, FontWeight::BOLD, 18., 6.),
-    (1.1, FontWeight::SEMIBOLD, 16., 4.),
-    (1., FontWeight::MEDIUM, 14., 4.),
-    (0.9, FontWeight::MEDIUM, 12., 4.),
-    (0.85, FontWeight::MEDIUM, 12., 4.),
-];
-const HEADING_INK: [f32; 6] = [1., 1., 0.82, 0.7, 0.7, 0.6];
 /// The list of pages: as wide at first, and at least.
 const PAGES_OPEN: f32 = 200.;
 const PAGES_LEAST: f32 = 150.;
@@ -71,42 +55,19 @@ impl Render for Nothing {
     }
 }
 
-/// The line being written in: its input, and what it's told.
-struct Editing {
-    line: usize,
-    input: Entity<InputState>,
-    _subs: Vec<Subscription>,
-}
-
-/// A row of the page as drawn: one of what's accepted (struck: part of a change's passage), or a change's green.
-#[derive(Clone, Debug)]
-enum Row {
-    Kept {
-        line: usize,
-        struck: bool,
-        current: bool,
-    },
-    Green {
-        text: String,
-        current: bool,
-        kind: LineKind,
-        spans: Vec<(Range<usize>, Look)>,
-    },
-}
-
 pub struct DocsPane {
     core: DocsView,
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
-    /// What's accepted of the page, by line.
-    lines: Vec<String>,
-    editing: Option<Editing>,
-    /// A line to start writing in at the next draw (it needs the window), and where in it.
-    want_edit: Option<(usize, usize)>,
+    /// The page's lines, drawn row by row while an agent's changes are over it to accept or reject (page_lines).
+    page: PageLines,
+    /// The page written in, one box formatted as it's typed (page_editor, as Record's notes), while no changes wait.
+    editor: Option<gpui::Entity<gpui_kit::input::InputState>>,
+    _editor_sub: Option<gpui::Subscription>,
+    /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
+    editor_stale: bool,
     pages_open: bool,
     pages_width: f32,
-    /// Its text's size: the chat's, at the chat's zoom (⌘ + − 0), as its window says (set_body).
-    body: f32,
     slide: Option<Slide>,
     drag: Option<(f32, f32)>,
     hold: Option<(bool, Hold)>,
@@ -115,10 +76,6 @@ pub struct DocsPane {
     toast: Option<(String, Instant)>,
     menu: Option<String>,
     scroll: ScrollHandle,
-    link_clicked: bool,
-    /// Each line as it was drawn last (its text's layout, and where each of its words is in the line as written): a
-    /// click on it puts the caret where it was clicked, not at its end.
-    drawn: std::cell::RefCell<std::collections::HashMap<usize, (gpui::TextLayout, Vec<(usize, usize)>, String)>>,
     full_width: bool,
     /// The inside's glass over a theme's scene (its edge, how opaque), if the host page has one.
     pub glass: Option<(Hsla, f32)>,
@@ -130,8 +87,8 @@ pub struct DocsPane {
 impl DocsPane {
     /// Its text drawn at body (the chat's size at its zoom): drawn again when that's changed.
     pub fn set_body(&mut self, body: f32, cx: &mut Context<Self>) {
-        if (self.body - body).abs() > 0.01 {
-            self.body = body;
+        if (self.page.body - body).abs() > 0.01 {
+            self.page.body = body;
             cx.notify();
         }
     }
@@ -165,13 +122,13 @@ impl DocsPane {
             core: DocsView::new(),
             network,
             runtime,
-            lines: Vec::new(),
-            editing: None,
-            want_edit: None,
+            // (its text at the chat's size, at its zoom: set_body)
+            page: PageLines::new(15. * 1.05),
+            editor: None,
+            _editor_sub: None,
+            editor_stale: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
-            body: 15. * 1.05,
-            drawn: Default::default(),
             slide: None,
             drag: None,
             hold: None,
@@ -180,7 +137,6 @@ impl DocsPane {
             toast: None,
             menu: None,
             scroll: ScrollHandle::new(),
-            link_clicked: false,
             full_width: true,
             glass: None,
             scene: Vec::new(),
@@ -292,14 +248,9 @@ impl DocsPane {
     /// set, toasts said, the scenes' asks done.
     fn after(&mut self, cx: &mut Context<Self>) {
         if self.core.take_reload() {
-            self.lines = self
-                .core
-                .tracked()
-                .kept
-                .split('\n')
-                .map(str::to_owned)
-                .collect();
-            self.editing = None;
+            let kept = self.core.tracked().kept.clone();
+            self.page.set_text(&kept);
+            self.editor_stale = true;
         }
         if let Some(toast) = self.core.take_toasts().pop() {
             self.say(toast, cx);
@@ -387,18 +338,7 @@ impl DocsPane {
 
     /// What's written in the editing line taken into the page, and saved a moment after.
     fn typed(&mut self, cx: &mut Context<Self>) {
-        if let Some(editing) = &self.editing {
-            // (one line of the page: a line break pasted in it is a space)
-            let value = editing.input.read(cx).value().replace(['\n', '\r'], " ");
-            if let Some(line) = self.lines.get_mut(editing.line) {
-                *line = value;
-            }
-        }
-        let kept = self.lines.join("\n");
-        if kept != self.core.tracked().kept {
-            self.core.typed(&kept, Instant::now());
-            self.arm(cx);
-        }
+        page_lines::take_typed(self, cx);
     }
 
     fn follow(&mut self, to: LinkTo, cx: &mut Context<Self>) {
@@ -417,145 +357,6 @@ impl DocsPane {
             }
         }
         cx.notify();
-    }
-
-    /// A line made the one written in, the caret at col (bytes).
-    fn edit(&mut self, line: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !(self.core.sensitive && self.core.editable) {
-            return;
-        }
-        self.typed(cx);
-        let line = line.min(self.lines.len().saturating_sub(1));
-        let text = self.lines.get(line).cloned().unwrap_or_default();
-        // (as many lines as the paragraph wraps to, wrapped as it was drawn: a long one written in place, not run out on
-        // one line that scrolls)
-        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 400));
-        input.update(cx, |state, cx| {
-            state.set_value(text.clone(), window, cx);
-            let col = col.min(text.len());
-            let character = text[..col].chars().count() as u32;
-            state.set_cursor_position(
-                gpui_kit::input::Position { line: 0, character },
-                window,
-                cx,
-            );
-            state.focus(window, cx);
-        });
-        let subs = vec![cx.subscribe_in(
-            &input,
-            window,
-            |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.typed(cx),
-                InputEvent::PressEnter { .. } => {
-                    // (Enter's caught before the box's own (the editing row's capture): this is never reached)
-                    let _ = (input, window);
-                }
-                _ => {}
-            },
-        )];
-        self.editing = Some(Editing {
-            line,
-            input,
-            _subs: subs,
-        });
-        cx.notify();
-    }
-
-    /// The line written in split at the caret: what's after it a new line under, the caret at its start.
-    fn split_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else { return };
-        let (value, at) = {
-            let s = editing.input.read(cx);
-            (s.value().to_string(), s.cursor())
-        };
-        let line = editing.line;
-        let at = at.min(value.len());
-        self.lines[line] = value[..at].replace('\n', " ");
-        self.lines.insert(line + 1, value[at..].replace('\n', " "));
-        self.editing = None;
-        self.typed(cx);
-        self.edit(line + 1, 0, window, cx);
-    }
-
-    /// Where in the line as written a click at pos on row's drawing lands (its words' place, markup counted back in).
-    fn line_at(&self, row: usize, pos: gpui::Point<gpui::Pixels>) -> Option<usize> {
-        let drawn = self.drawn.borrow();
-        let (layout, map, shown_text) = drawn.get(&row)?;
-        let shown = match layout.index_for_position(pos) {
-            // (on a letter: before it, or after it past its middle)
-            Ok(i) => {
-                let next = shown_text.get(i..).and_then(|t| t.chars().next()).map_or(i, |c| i + c.len_utf8());
-                match (layout.position_for_index(i), layout.position_for_index(next)) {
-                    (Some(a), Some(b)) if b.y == a.y && pos.x > a.x + (b.x - a.x) / 2. => next,
-                    _ => i,
-                }
-            }
-            // (past a wrapped row's end: that row's end, not the next row's start)
-            Err(i) => match layout.position_for_index(i) {
-                Some(at) if at.y > pos.y && i > 0 => {
-                    shown_text.get(..i).and_then(|t| t.char_indices().last()).map_or(i, |(b, _)| b)
-                }
-                _ => i,
-            },
-        };
-        // (the first of the line's places drawn at or after it: a click just past a bold word lands before its hidden
-        // closing ** rather than after it)
-        map.iter().find(|(_, s)| *s >= shown).map(|(i, _)| *i)
-    }
-
-    /// Keys the line written in hands on: ↑ and ↓ to the line before or after, Backspace at its start joining it to
-    /// the one before.
-    fn line_keys(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(editing) = &self.editing else {
-            return false;
-        };
-        let line = editing.line;
-        let (value, at) = {
-            let s = editing.input.read(cx);
-            (s.value().to_string(), s.cursor())
-        };
-        let plain = event.keystroke.modifiers == gpui::Modifiers::default() && !editing.input.read(cx).is_composing();
-        match event.keystroke.key.as_str() {
-            // (↑ ↓ move inside a wrapped paragraph first, as a text box's do; only once they can't (the caret on its first
-            // or last row: it didn't move) on to the line before or after; with Shift (a selection) or an input method
-            // composing, the box's own)
-            "up" | "down" if plain => {
-                let up = event.keystroke.key == "up";
-                let input = editing.input.clone();
-                cx.defer_in(window, move |this, window, cx| {
-                    if this.editing.as_ref().is_none_or(|e| e.line != line) || input.read(cx).cursor() != at {
-                        return;
-                    }
-                    if up && line > 0 {
-                        this.edit(line - 1, at, window, cx);
-                    } else if !up && line + 1 < this.lines.len() {
-                        this.edit(line + 1, at, window, cx);
-                    }
-                });
-                false
-            }
-            "backspace" if at == 0 && line > 0 => {
-                let before = self.lines[line - 1].len();
-                self.lines[line - 1].push_str(&value);
-                self.lines.remove(line);
-                self.editing = None;
-                self.typed(cx);
-                self.edit(line - 1, before, window, cx);
-                true
-            }
-            "escape" => {
-                self.typed(cx);
-                self.editing = None;
-                cx.notify();
-                true
-            }
-            _ => false,
-        }
     }
 
     fn decide(&mut self, accept: bool, all: bool, cx: &mut Context<Self>) {
@@ -614,9 +415,10 @@ impl DocsPane {
         let tracked = self.core.tracked();
         let current = self.core.current();
         let kept = &tracked.kept;
-        let mut struck = vec![false; self.lines.len()];
-        let mut lit = vec![false; self.lines.len()];
-        let mut after: Vec<Vec<Row>> = vec![Vec::new(); self.lines.len() + 1];
+        let n_lines = self.page.lines.len();
+        let mut struck = vec![false; n_lines];
+        let mut lit = vec![false; n_lines];
+        let mut after: Vec<Vec<Row>> = vec![Vec::new(); n_lines + 1];
         let line_of = |at: usize| kept[..at.min(kept.len())].matches('\n').count();
         for (i, p) in tracked.proposals.iter().enumerate() {
             let is_current = current == Some(i);
@@ -626,10 +428,10 @@ impl DocsPane {
                     let end = at + p.old.trim_end_matches('\n').len();
                     (line_of(at), line_of(end))
                 }
-                _ => (self.lines.len(), self.lines.len()),
+                _ => (n_lines, n_lines),
             };
             if placed.is_some() && !p.old.is_empty() {
-                for n in first..=last.min(self.lines.len().saturating_sub(1)) {
+                for n in first..=last.min(n_lines.saturating_sub(1)) {
                     if !p.adds() {
                         struck[n] = true;
                     }
@@ -643,9 +445,9 @@ impl DocsPane {
                 self.core.has_file(&p)
             });
             let slot = if placed.is_some() && !p.old.is_empty() {
-                (last + 1).min(self.lines.len())
+                (last + 1).min(n_lines)
             } else {
-                self.lines.len()
+                n_lines
             };
             for (text, look) in green.split('\n').zip(looks) {
                 after[slot].push(Row::Green {
@@ -659,7 +461,7 @@ impl DocsPane {
         let mut rows = Vec::new();
         for (n, slot) in after.iter_mut().enumerate() {
             rows.append(slot);
-            if n < self.lines.len() {
+            if n < n_lines {
                 rows.push(Row::Kept {
                     line: n,
                     struck: struck[n],
@@ -670,339 +472,48 @@ impl DocsPane {
         rows
     }
 
-    fn render_line(
-        &self,
-        index: usize,
-        text: &str,
-        kind: LineKind,
-        spans: &[(Range<usize>, Look)],
-        (struck, green, current): (bool, bool, bool),
-        caret_line: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let body = self.body;
-        let fg = theme.foreground;
-        let grey = gpui::hsla(0., 0., 0.54, 1.);
-        // (links in the accent's words, light or dark, the picked one's: diaryeditor's accent_text_rgba)
-        let accent: Hsla = frontend_gpui::theme::accent_text(cx);
-        let quote = frontend_gpui::theme::number_or("markdown.quote-opacity", 0.85, cx);
-        let removed = diff_bg("removed", 0.16);
-        let added = diff_bg("added", 0.22);
-        // (markup off the caret's line, and what's never shown, left out; the rest styled)
-        let mut shown = String::new();
-        let mut map = Vec::with_capacity(text.len() + 1);
-        let caret = caret_line;
-        let hide = |at: usize| {
-            spans.iter().any(|(r, l)| {
-                r.contains(&at)
-                    && (matches!(l, Look::Hidden) || matches!(l, Look::Markup) && !caret)
-            })
-        };
-        for (i, ch) in text.char_indices() {
-            map.push((i, shown.len()));
-            if !hide(i) {
-                shown.push(ch);
-            }
-        }
-        map.push((text.len(), shown.len()));
-        let to_shown = |at: usize| {
-            map.iter()
-                .find(|(i, _)| *i >= at)
-                .map_or(shown.len(), |(_, s)| *s)
-        };
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        let mut links: Vec<(Range<usize>, LinkTo)> = Vec::new();
-        for (range, look) in spans {
-            let r = to_shown(range.start)..to_shown(range.end);
-            if r.is_empty() {
-                continue;
-            }
-            let style = match look {
-                Look::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..Default::default()
-                },
-                Look::Italic => HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..Default::default()
-                },
-                Look::Strike => HighlightStyle {
-                    strikethrough: Some(StrikethroughStyle {
-                        thickness: px(1.),
-                        color: None,
-                    }),
-                    ..Default::default()
-                },
-                Look::Highlight => HighlightStyle {
-                    background_color: Some(gpui::hsla(0.14, 0.92, 0.57, 0.35)),
-                    ..Default::default()
-                },
-                Look::Code => HighlightStyle {
-                    background_color: Some(gpui::hsla(0., 0., 0.5, 0.16)),
-                    ..Default::default()
-                },
-                Look::Link => HighlightStyle {
-                    color: Some(accent),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                Look::NewLink => HighlightStyle {
-                    color: Some(grey),
-                    font_style: Some(FontStyle::Italic),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                Look::Ref => HighlightStyle {
-                    color: Some(rgba(0x2f8f72ff).into()),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    background_color: Some(rgba(0x4f8a7c24).into()),
-                    ..Default::default()
-                },
-                // (a list's number as its bullets are: bold, in the words' colour)
-                Look::Number => HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..Default::default()
-                },
-                Look::Markup if caret_line => HighlightStyle {
-                    color: Some(grey),
-                    ..Default::default()
-                },
-                Look::Markup | Look::Hidden => continue,
-            };
-            highlights.push((r, style));
-        }
-        for (range, to) in page::links(text) {
-            let r = to_shown(range.start)..to_shown(range.end);
-            if !r.is_empty() {
-                links.push((r, to));
-            }
-        }
-        if struck || green {
-            let whole = 0..shown.len();
-            highlights.push((
-                whole,
-                HighlightStyle {
-                    background_color: Some(if green { added } else { removed }),
-                    strikethrough: struck.then_some(StrikethroughStyle {
-                        thickness: px(1.),
-                        color: None,
-                    }),
-                    ..Default::default()
-                },
-            ));
-        }
-        let (mut size, mut weight, mut top, mut ink) = (body, FontWeight::NORMAL, 3., fg);
-        if let LineKind::Heading(n) = kind {
-            let (scale, w, above, _) = HEADINGS[n as usize - 1];
-            size = body * scale;
-            weight = w;
-            top = above * body / 11.;
-            ink = fg.opacity(HEADING_INK[n as usize - 1]);
-            // (the heading's weight under the rest: its markup grey, at the text's weight)
-            let past = map
-                .iter()
-                .find(|(i, _)| {
-                    *i >= spans
-                        .first()
-                        .filter(|(_, l)| *l == Look::Markup)
-                        .map_or(0, |(r, _)| r.end)
-                })
-                .map_or(0, |(_, s)| *s);
-            highlights.insert(
-                0,
-                (
-                    past..shown.len(),
-                    HighlightStyle {
-                        font_weight: Some(w),
-                        ..Default::default()
-                    },
-                ),
-            );
-        }
-        highlights.sort_by_key(|(r, _)| r.start);
-        let highlights = merge_highlights(highlights);
-        let styled = StyledText::new(SharedString::from(shown.clone())).with_highlights(highlights);
-        // (where a click on it lands, in the line as written: line_at)
-        self.drawn.borrow_mut().insert(index, (styled.layout().clone(), map.clone(), shown.clone()));
-        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
-        let link_to: Vec<LinkTo> = links.into_iter().map(|(_, t)| t).collect();
-        let weak = cx.entity().downgrade();
-        let text_el =
-            InteractiveText::new(("line", index), styled).on_click(ranges, move |i, _, cx| {
-                if let Some(to) = link_to.get(i).cloned() {
-                    let _ = weak.update(cx, |pane, cx| {
-                        pane.link_clicked = true;
-                        pane.follow(to, cx);
-                    });
-                }
-            });
-        let mut el = div()
-            .w_full()
-            .pt(px(top))
-            .text_size(px(size))
-            .font_weight(weight)
-            .text_color(ink)
-            .min_h(px(size * 1.3));
-        el = match kind {
-            LineKind::Item { level, bullet } => {
-                let start = LIST_PAD + INDENT * level as f32;
-                let marker = if bullet {
-                    div()
-                        .w(px(MARKER_COL))
-                        .flex()
-                        .justify_end()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(fg.opacity(0.7))
-                        .child(if level % 2 == 1 { "◦" } else { "•" })
-                        .into_any_element()
-                } else {
-                    div().w(px(0.)).into_any_element()
-                };
-                el.child(
-                    row()
-                        .items_start()
-                        .pl(px(start))
-                        .gap(px(6.))
-                        .child(marker)
-                        .child(div().flex_1().min_w_0().child(text_el)),
-                )
-            }
-            LineKind::Quote => el.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .child(div().w(px(3.)).bg(fg.opacity(0.25)))
-                    .child(div().pl(px(10.)).text_color(fg.opacity(quote)).child(text_el)),
-            ),
-            LineKind::Code { .. } => el
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(size * 0.9))
-                // (on the words' colour at .07, as Python's page editor drew a ``` block)
-                .bg(fg.opacity(0.07))
-                .px(px(12.))
-                .child(text_el),
-            LineKind::Rule if !shown.is_empty() || text.trim().is_empty() => el.child(text_el),
-            LineKind::Rule => el.child(div().my(px(size * 0.6)).h(px(1.)).bg(fg.opacity(0.3))),
-            _ => el.child(text_el),
-        };
-        if current {
-            el = el.bg(theme.primary.opacity(0.1));
-        }
-        el.into_any_element()
-    }
-
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some((line, col)) = self.want_edit.take() {
-            self.edit(line, col, window, cx);
-        }
         let theme = cx.theme().clone();
-        let kept_text = self.lines.join("\n");
-        let core = &self.core;
-        let written = |name: &str| {
-            let p = core.page_named(name);
-            core.has_file(&p)
-        };
-        let looks = page::line_looks(&kept_text, &written);
-        let editing = self.editing.as_ref().map(|e| (e.line, e.input.clone()));
-        // (the caret's line, its markup shown: the one written in, else the first, where the caret starts)
-        let caret_at = editing.as_ref().map_or(0, |(l, _)| *l);
-        let rows = self.rows();
-        let mut lines = Vec::new();
-        let mut after_heading: Option<f32> = None;
-        for (i, r) in rows.into_iter().enumerate() {
-            let (el, kind) = match r {
-                Row::Kept {
-                    line,
-                    struck,
-                    current,
-                } => {
-                    let look = looks.get(line).cloned().unwrap_or(page::LineLook {
-                        kind: LineKind::Plain,
-                        spans: Vec::new(),
-                    });
-                    if let Some((at, input)) = &editing
-                        && *at == line
-                    {
-                        let size = match look.kind {
-                            LineKind::Heading(n) => self.body * HEADINGS[n as usize - 1].0,
-                            _ => self.body,
-                        };
-                        let el = div()
-                            .id(("editing", line))
-                            .pt(px(3.))
-                            .text_size(px(size))
-                            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                                if this.line_keys(e, window, cx) {
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            // (Enter a new line of the page, its text after the caret taken with it, as before: the box's
-                            // own Enter makes a line inside it, caught first)
-                            .capture_action(cx.listener(|this, _: &gpui_kit::input::Enter, window, cx| {
-                                this.split_line(window, cx);
-                                cx.stop_propagation();
-                            }))
-                            .child(Input::new(input).appearance(false).text_size(px(size)).h_auto())
-                            .into_any_element();
-                        (el, look.kind)
-                    } else {
-                        let el = self.render_line(
-                            i,
-                            &self.lines[line].clone(),
-                            look.kind,
-                            &look.spans,
-                            (struck, false, current),
-                            line == caret_at,
-                            cx,
-                        );
-                        let len = self.lines[line].len();
-                        let el = div()
-                            .id(("kept", line))
-                            .cursor_text()
-                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                                if std::mem::take(&mut this.link_clicked) {
-                                    return;
-                                }
-                                // (the caret where it was clicked, in the line as written: never at its end regardless)
-                                let col = ev.mouse_position().and_then(|at| this.line_at(i, at)).unwrap_or(len);
-                                this.want_edit = Some((line, col));
-                                let _ = window;
-                                cx.notify();
-                            }))
-                            .child(el)
-                            .into_any_element();
-                        (el, look.kind)
+        // (written in as one box while nothing waits to be decided and it may be written in; an agent's changes over
+        // it, row by row, to accept or reject)
+        let deciding = !self.core.tracked().proposals.is_empty();
+        let lines = if !deciding && self.can_write() {
+            let kept = self.core.tracked().kept.clone();
+            let editor = match self.editor.clone() {
+                Some(editor) => {
+                    // (read again from its host: given to the box unless it's being typed in, so nothing typed since
+                    // the last save is lost; given once it's left)
+                    let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+                    if self.editor_stale && !typing {
+                        self.editor_stale = false;
+                        frontend_gpui::page_editor::set_text(&editor, &kept, window, cx);
                     }
+                    editor
                 }
-                Row::Green {
-                    text,
-                    current,
-                    kind,
-                    spans,
-                } => (
-                    self.render_line(i, &text, kind, &spans, (false, true, current), false, cx),
-                    kind,
-                ),
+                None => {
+                    let editor = frontend_gpui::page_editor::new_input(&kept, window, cx);
+                    self._editor_sub = Some(frontend_gpui::page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
+                        if text != this.core.tracked().kept {
+                            this.page.set_text(&text);
+                            this.core.typed(&text, Instant::now());
+                            this.arm(cx);
+                        }
+                    }));
+                    self.editor_stale = false;
+                    self.editor = Some(editor.clone());
+                    editor
+                }
             };
-            let pad = match (after_heading.take(), kind) {
-                (Some(below), k) if !matches!(k, LineKind::Heading(_)) => below,
-                _ => 0.,
-            };
-            if let LineKind::Heading(n) = kind {
-                after_heading = Some(HEADINGS[n as usize - 1].3 * self.body / 11.);
-            }
-            lines.push(div().pt(px(pad)).child(el));
-        }
+            let me = cx.entity().downgrade();
+            vec![frontend_gpui::page_editor::view("docs-text", &editor, self.page.body, move |to, _, cx| {
+                let _ = me.update(cx, |this, cx| this.follow(to, cx));
+            })]
+        } else {
+            self.editor_stale = true;
+            let rows = self.rows();
+            page_lines::rows_view(self, rows, window, cx)
+        };
         let width = if self.full_width { 100_000. } else { WIDTH };
-        let weak_end = self.lines.len().saturating_sub(1);
-        let end_len = self.lines.last().map_or(0, String::len);
         div()
             .id("docs-page")
             .flex_1()
@@ -1016,22 +527,11 @@ impl DocsPane {
                     .w_full()
                     .max_w(px(width))
                     .mx_auto()
-                    .px(px(MARGIN))
+                    .px(px(page_lines::MARGIN))
                     .pt(px(7.))
                     .pb(px(40.))
                     .text_color(theme.foreground)
-                    .children(lines)
-                    .child(
-                        div()
-                            .id("page-end")
-                            .flex_1()
-                            .min_h(px(40.))
-                            .cursor_text()
-                            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                this.want_edit = Some((weak_end, end_len));
-                                cx.notify();
-                            })),
-                    ),
+                    .children(lines),
             )
             .into_any_element()
     }
@@ -1168,42 +668,6 @@ impl DocsPane {
 }
 
 /// A diff colour as Record draws a change: the light theme's, at alpha.
-fn diff_bg(kind: &str, alpha: f32) -> Hsla {
-    let ([r, g, b], _) = diff_token(kind, None);
-    let mut c: Hsla = rgba(u32::from_be_bytes([r, g, b, 0xff])).into();
-    c.a = alpha;
-    c
-}
-
-/// Overlapping highlights made runs that don't overlap, each the later's style over the earlier's.
-fn merge_highlights(
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut cuts: Vec<usize> = highlights
-        .iter()
-        .flat_map(|(r, _)| [r.start, r.end])
-        .collect();
-    cuts.sort();
-    cuts.dedup();
-    let mut out = Vec::new();
-    for pair in cuts.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let mut style: Option<HighlightStyle> = None;
-        for (r, s) in &highlights {
-            if r.start <= a && b <= r.end {
-                style = Some(match style {
-                    Some(st) => st.highlight(*s),
-                    None => *s,
-                });
-            }
-        }
-        if let Some(style) = style {
-            out.push((a..b, style));
-        }
-    }
-    out
-}
-
 impl Render for DocsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -1352,50 +816,7 @@ impl Render for DocsPane {
                 let file = self.core.has_file(name);
                 let mark = self.core.mark(name).map(str::to_owned);
                 let picked = *name == shown_page;
-                // (tree lines: one down from each parent to its last child, then across)
-                let later_sibling = |d: usize| {
-                    names[i + 1..]
-                        .iter()
-                        .take_while(|n| n.matches(':').count() >= d)
-                        .any(|n| n.matches(':').count() == d)
-                };
-                let mut guides = Vec::new();
-                for d in 1..=depth {
-                    let x = 6. + (d - 1) as f32 * INDENT + 5.;
-                    let last_here = d == depth;
-                    let through = later_sibling(d);
-                    if last_here {
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x))
-                                .top_0()
-                                .when(through, |el| el.bottom_0())
-                                .when(!through, |el| el.h(relative(0.5)))
-                                .w(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x + 1.))
-                                .top(relative(0.5))
-                                .w(px(INDENT - 9.))
-                                .h(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                    } else if through {
-                        guides.push(
-                            div()
-                                .absolute()
-                                .left(px(x))
-                                .top_0()
-                                .bottom_0()
-                                .w(px(1.))
-                                .bg(theme.foreground.opacity(0.3)),
-                        );
-                    }
-                }
+                let guides = page_lines::page_guides(&names, i, 6. + 5., theme.foreground.opacity(0.3));
                 let mut label = div().truncate().child(short_page(name).to_owned());
                 if !file {
                     label = label.text_color(theme.muted_foreground);
@@ -1403,7 +824,7 @@ impl Render for DocsPane {
                 if let Some(kind) = &mark
                     && matches!(kind.as_str(), "added" | "edited" | "moved" | "removed")
                 {
-                    label = label.bg(diff_bg(kind, 0.28));
+                    label = label.bg(page_lines::diff_bg(kind, 0.28));
                     if kind == "removed" {
                         label = label.line_through();
                     }
@@ -1573,15 +994,39 @@ impl Render for DocsPane {
     }
 }
 
-/// A diff colour from the tokens (client_core::review's one diff palette) and the alpha a token gives, if it names one.
-pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
-    let a = alpha
-        .and_then(|path| client_core::review::diff_number(path.trim_start_matches("diff.")))
-        .unwrap_or(1.) as f32;
-    (client_core::review::diff_color(kind), a)
-}
 
 pub(super) fn hold_fill(fill: f32) -> gpui::Div {
     div().absolute().top_0().left_0().bottom_0()
         .w(relative(fill)).rounded(px(6.)).bg(gpui::hsla(0., 0., 1., 0.32))
+}
+
+impl PageHost for DocsPane {
+    fn page_lines(&self) -> &PageLines {
+        &self.page
+    }
+
+    fn page_lines_mut(&mut self) -> &mut PageLines {
+        &mut self.page
+    }
+
+    fn written(&self, name: &str) -> bool {
+        self.core.has_file(&self.core.page_named(name))
+    }
+
+    fn can_write(&self) -> bool {
+        self.core.sensitive && self.core.editable
+    }
+
+    /// Kept as the page's text, its save timer set (core.typed).
+    fn lines_changed(&mut self, cx: &mut Context<Self>) {
+        let kept = self.page.text();
+        if kept != self.core.tracked().kept {
+            self.core.typed(&kept, Instant::now());
+            self.arm(cx);
+        }
+    }
+
+    fn follow(&mut self, to: LinkTo, cx: &mut Context<Self>) {
+        DocsPane::follow(self, to, cx);
+    }
 }

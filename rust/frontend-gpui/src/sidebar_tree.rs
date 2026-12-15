@@ -29,7 +29,7 @@ pub const SUB_AVATAR: f32 = 18.;
 /// A tree's line: this far into what it hangs from.
 const LINE_X: f32 = 5.;
 /// Half a name's line, for where a line leaves from under it.
-const HALF_TEXT: f32 = 9.;
+pub const HALF_TEXT: f32 = 9.;
 
 /// Where a row's tree lines go.
 pub struct Geometry {

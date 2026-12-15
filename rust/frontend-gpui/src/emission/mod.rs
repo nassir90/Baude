@@ -26,7 +26,7 @@ use baude_theme::Theme;
 use client_core::{
     copy::say,
     emission::{
-        APP_ID, POLL_MS,
+        AGENT_IDLE_S, APP_ID, POLL_MS,
         address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
@@ -35,7 +35,7 @@ use client_core::{
             self, add_profile, data_home, keep_pages, lock_profile, open_pages, profile_id,
             profile_socket,
         },
-        protocol::{ControlRequest, DownloadInfo, InfoReply, OkReply, OpenRequest, RequestHead},
+        protocol::{ControlRequest, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest, PhoneNoteRequest, RequestHead},
     },
     lines::{self, Asked},
     wire::constants,
@@ -156,6 +156,12 @@ pub struct Model {
     /// Pages a page asked to open in a window of their own: opened in tabs here.
     asked_open: Arc<Mutex<Vec<String>>>,
     kept: Cell<bool>,
+    /// What the Bot's next request is told (its browser was on a phone till now: phone_note), and that its pages were
+    /// opened again (restored from their addresses), each kept on disk till it's told (pending_note).
+    note: RefCell<Option<String>>,
+    reopened: RefCell<Option<String>>,
+    /// Why it's going ("idle", "moved"), kept with its tabs for the next browser on its profile to tell its Bot.
+    leaving: RefCell<Option<String>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
@@ -281,7 +287,8 @@ pub fn run(launch: Launch) -> ExitCode {
                         // (the tabs made once the app's running, outside any update: a page is set into the window through it)
                         let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
                         cx.spawn(async move |_| {
-                            let (urls, selected, _) = open_pages(&pid);
+                            let (urls, selected, why) = open_pages(&pid);
+                            m.told_reopened(&pid, &urls, why.as_deref());
                             for u in &urls {
                                 m.open_tab(Some(u));
                             }
@@ -339,6 +346,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
         Err(why) => return eprintln!("emission: the profile's socket: {why}"),
     };
     let (model, control) = (Rc::clone(model), Rc::clone(control));
+    let pid_here = pid.to_owned();
     let target = Rc::clone(&model);
     let task = cx.spawn(async move |cx| {
         let hub = Rc::new(RefCell::new(client_core::emission::watch::WatchHub::new()));
@@ -355,18 +363,39 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     profile: model.profile.borrow().clone(),
                     pid: std::process::id(),
                     tabs: model.tabs.borrow().len(),
-                    idle_s: model.used.get().elapsed().as_secs_f64(),
-                    commit: None,
+                    // (in hand (a page loading, an ask waiting): not idle, whatever its last request's age)
+                    idle_s: if model.busy() { 0.0 } else { model.used.get().elapsed().as_secs_f64() },
+                    commit: option_env!("BAUDE_COMMIT").map(str::to_owned),
                     watchers: hub.borrow().len(),
                 }),
-                // (a Bot's browser hosted in Baude, asked to go (its Emission wanted elsewhere): let go of, as
-                // emission_gtk's Window::leave)
-                "quit" if model.released.borrow().is_some() => {
+                // (☰ → Browser: the person's own window of this profile brought to the front)
+                "show" => {
+                    if !model.agent && *model.profile_id.borrow() == *pid_here {
+                        model.with_window(|window, _| window.activate_window());
+                        asked.answer_typed(&OkReply { ok: true });
+                    } else {
+                        asked.answer_typed(&ErrorReply { error: "not a window of that profile's".into(), prompts: None });
+                    }
+                }
+                // (its browser was on a phone till now: what the Bot's next request is told, in place of what a phone
+                // said before; "": that taken out)
+                "phone_note" => {
+                    let Ok(said) = asked.parse::<PhoneNoteRequest>() else {
+                        asked.fail("a phone_note needs its note");
+                        continue;
+                    };
+                    *model.note.borrow_mut() = profiles::phone_note(&pid_here, &said.note.unwrap_or_default());
+                    asked.answer_typed(&OkReply { ok: true });
+                }
+                // (asked to go (its Emission wanted elsewhere: moved into Baude, or let go of): as emission_gtk's
+                // Window::leave, a moment on so the answer's sent)
+                "quit" => {
                     asked.answer_typed(&OkReply { ok: true });
                     let m = Rc::clone(&model);
+                    let why = head.from_pane.then_some("moved");
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
-                        m.let_go();
+                        m.leave(why);
                     })
                     .detach();
                 }
@@ -470,6 +499,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         continue;
                     }
                     hub.borrow_mut().kick();
+                    // (what the Bot's to be told of its browser (opened again, on a phone till now): with this reply,
+                    // once; not to the person's Browser page)
                     let req: ControlRequest = match asked.parse() {
                         Ok(r) => r,
                         Err(e) => {
@@ -477,7 +508,20 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             continue;
                         }
                     };
-                    let reply = control.run(req).await;
+                    // (taken only by a request that's run: one that couldn't be read leaves them for the next)
+                    let told: Vec<String> =
+                        [model.reopened.borrow().clone(), model.note.borrow().clone()].into_iter().flatten().collect();
+                    let note = (!told.is_empty() && !head.from_pane).then(|| {
+                        *model.note.borrow_mut() = None;
+                        *model.reopened.borrow_mut() = None;
+                        profiles::pending_note(&pid_here, Some(""), "note");
+                        profiles::pending_note(&pid_here, Some(""), "reopen");
+                        told.join(" ")
+                    });
+                    let mut reply = control.run(req).await;
+                    if let Some(note) = note {
+                        reply.set_note(note);
+                    }
                     asked.answer_typed(&reply);
                 }
             }
@@ -547,6 +591,9 @@ impl Model {
             cx: RefCell::new(Some(cx.to_async())),
             asked_open: Arc::default(),
             kept: Cell::new(false),
+            note: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "note")).flatten()),
+            reopened: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "reopen")).flatten()),
+            leaving: RefCell::new(None),
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
@@ -574,6 +621,50 @@ impl Model {
         if let Some(release) = self.released.borrow().as_ref() {
             release();
         }
+    }
+
+    /// A Bot's browser opened again with its last one's pages: the Bot's told so with its next request (kept on disk
+    /// till it is), why its last one went said (profiles::reopened_note, as the gtk-rs window's).
+    fn told_reopened(&self, pid: &str, urls: &[String], why: Option<&str>) {
+        if !self.agent {
+            return;
+        }
+        let said = profiles::reopened_note(urls, why);
+        profiles::pending_note(pid, Some(said.as_deref().unwrap_or("")), "reopen");
+        *self.reopened.borrow_mut() = said;
+    }
+
+    /// Gone, for why ("idle", "moved", or its owner's quit): its tabs kept with why for the next browser on its profile,
+    /// then let go of if Baude hosts it, else its window closed and the app quit (emission_gtk's Window::leave).
+    fn leave(&self, why: Option<&str>) {
+        if self.done.get() {
+            return;
+        }
+        if let Some(why) = why {
+            *self.leaving.borrow_mut() = Some(why.to_owned());
+        }
+        if self.released.borrow().is_some() {
+            return self.let_go();
+        }
+        // (the person's own browser hosted in Baude (its Browser page): its pages let go of, never Baude quit, as GTK's
+        // leave only destroys a hosted window)
+        if self.hosted {
+            self.keep(true);
+            self.done.set(true);
+            self.listener.take();
+            for tab in self.tabs.take() {
+                tab.web.close();
+            }
+            return;
+        }
+        self.keep(true);
+        self.done.set(true);
+        self.with_window(|_, cx| cx.quit());
+    }
+
+    /// Something's in hand: a page loading, or a page's ask waiting.
+    fn busy(&self) -> bool {
+        !self.waiting.borrow().is_empty() || self.tabs.borrow().iter().any(|t| t.last.borrow().loading)
     }
 
     fn with_window<T>(&self, f: impl FnOnce(&mut Window, &mut App) -> T) -> Option<T> {
@@ -833,7 +924,9 @@ impl Model {
                 urls.push(url);
             }
         }
-        let said = (urls, selected, (!self.agent).then(|| "owner".to_string()));
+        // (why it went, for the next browser on its profile to tell its Bot; its owner's own, said as such)
+        let why = self.leaving.borrow().clone().or_else(|| (!self.agent).then(|| "owner".to_string()));
+        let said = (urls, selected, why);
         if self.open_said.borrow().as_ref() != Some(&said) {
             keep_pages(
                 &self.profile_id.borrow(),
@@ -847,6 +940,16 @@ impl Model {
 
     /// The tabs' states read (each page's title, address, progress, back and forward), shown as they change.
     fn tick(self: &Rc<Self>, _cx: &mut AsyncApp) -> bool {
+        // (a Bot's own Emission, unused a while with nothing waiting: gone, its tabs kept for the next to restore
+        // and its Bot told why (hosted, its host lets it go when idle and out of sight))
+        if self.agent
+            && !self.hosted
+            && self.used.get().elapsed() > Duration::from_secs(AGENT_IDLE_S)
+            && self.waiting.borrow().is_empty()
+        {
+            self.leave(Some("idle"));
+            return false;
+        }
         let opened: Vec<String> = self
             .asked_open
             .lock()
@@ -1954,6 +2057,8 @@ impl EmissionView {
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
     pub fn let_go(&self) {
+        // (idle and out of sight: said so, for the next browser on its profile to tell its Bot)
+        *self.model.leaving.borrow_mut() = Some("idle".into());
         self.model.let_go();
     }
 
@@ -1968,7 +2073,8 @@ impl EmissionView {
             if model.done.get() {
                 return;
             }
-            let (urls, index, _) = open_pages(&pid);
+            let (urls, index, why) = open_pages(&pid);
+            model.told_reopened(&pid, &urls, why.as_deref());
             for u in &urls {
                 model.open_tab(Some(u));
             }

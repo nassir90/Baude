@@ -231,6 +231,23 @@ private fun ProcessTitle(chat: Chat, t: JSONObject, modifier: Modifier, wrap: Bo
     }
 }
 
+/** What chat has running in the background (its commands' tasks and subagents still running), as the Processes page
+ * lists them: each one's spinner and title, and Stop where its host takes it (Rotate Anyway's, BaudeInternal#616). */
+internal fun running(chat: Chat): List<JSONObject> = chat.chrome.let { c -> c.taskOrder.reversed().mapNotNull { c.tasks[it] } }
+    .filter { it.optString("status").ifBlank { "running" } == "running" }
+
+@Composable
+internal fun RunningRows(chat: Chat, rows: List<JSONObject>) {
+    Column {
+        for (t in rows) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AgentStatus("running")
+            ProcessTitle(chat, t, Modifier.weight(1f), wrap = false)
+            if (takes(chat.hostId, "control")) IconButton(Adwaita.MediaPlaybackStop, Wording.SidePanel.stopProcess) { stop(chat, t) }
+        }
+    }
+}
+
 /** The chat's background processes (its commands' tasks, as claude tells them), each opening to its command and
  * output, or into a page of its own, as Baude's Processes page lists them. */
 @Composable

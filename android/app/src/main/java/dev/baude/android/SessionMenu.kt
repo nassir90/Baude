@@ -1,5 +1,9 @@
 package dev.baude.android
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -216,7 +220,18 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         AlertDialog(
             onDismissRequest = { anyway = null },
             title = { Text(Wording.Sidebar.rotateAnywayHeading) },
-            text = { Text(Wording.Sidebar.rotateAnywayBody(what = what), style = Type.body, color = c.fg) },
+            // (what's running, as the Processes page lists it, each with its Stop, BaudeInternal#616; the host's own words
+            // where this phone doesn't know of them, its chat not read here)
+            text = {
+                val chat = remember(item.hostId, item.s.id) { Mesh.openChat(item.hostId, item.s.id.orEmpty()) }
+                DisposableEffect(chat) { onDispose { Mesh.release(chat) } }
+                val rows = running(chat)
+                if (rows.isEmpty()) Text(Wording.Sidebar.rotateAnywayBody(what = what), style = Type.body, color = c.fg)
+                else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(Wording.Sidebar.rotateAnywayStops, style = Type.body, color = c.fg)
+                    RunningRows(chat, rows)
+                }
+            },
             confirmButton = { Button(Wording.Sidebar.rotateAnyway, destructive = true) {
                 anyway = null
                 rotateBot(item.hostId, item.s.id.orEmpty(), demote, true) { _ -> }

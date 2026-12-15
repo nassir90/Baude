@@ -2,7 +2,8 @@
 //! while it's written in (headings, lists, quotes, code, **bold**, links: client_core::markdown_page's looks), the
 //! markup shown only on the caret's line, and an agent's changes shown as tracked changes in the page's own lines
 //! (what it takes away struck through on red, what it puts in on green after it, none of that green to be written in),
-//! decided from a review bar (review_bar.rs). A Bot's Memory and docs use it; Record's pages will.
+//! decided from a review bar (review_bar.rs). A Bot's Memory and docs use it. While no agent's changes wait, the page
+//! is one box formatted as it's typed instead, as Record's notes are (page_box.rs): nothing moves as it's clicked.
 
 use std::{
     cell::{Cell, RefCell},
@@ -123,9 +124,15 @@ struct Shown {
 }
 
 pub struct PageEditor {
-    pub root: gtk::ScrolledWindow,
-    pub view: NotesView,
-    pub clamp: adw::ClampScrollable,
+    /// The review view's scroller, or the one box's, whichever's shown.
+    pub root: gtk::Stack,
+    view: NotesView,
+    clamp: adw::ClampScrollable,
+    /// The page written in one box (no changes waiting), and its column.
+    page_box: Rc<crate::page_box::PageBox>,
+    box_clamp: adw::ClampScrollable,
+    /// Whether the one box is what's shown.
+    boxed: Cell<bool>,
     buffer: gtk::TextBuffer,
     shown: RefCell<Vec<Shown>>,
     current: Cell<Option<usize>>,
@@ -288,15 +295,32 @@ impl PageEditor {
             .maximum_size(WIDTH)
             .child(&view)
             .build();
-        let root = gtk::ScrolledWindow::builder()
+        let review = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&clamp)
             .build();
+        let page_box = crate::page_box::PageBox::new();
+        let box_clamp = adw::ClampScrollable::builder()
+            .maximum_size(WIDTH)
+            .child(&page_box.view)
+            .build();
+        let boxed_scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&box_clamp)
+            .build();
+        let root = gtk::Stack::builder().vexpand(true).build();
+        root.add_named(&boxed_scroll, Some("box"));
+        root.add_named(&review, Some("review"));
+        root.set_visible_child_name("box");
         let editor = Rc::new(Self {
             root,
             view: view.clone(),
             clamp,
+            page_box,
+            box_clamp,
+            boxed: Cell::new(true),
             buffer: buffer.clone(),
             shown: RefCell::default(),
             current: Cell::new(None),
@@ -331,6 +355,24 @@ impl PageEditor {
         view.connect_destroy(move |_| {
             for handler in held.take() {
                 adw::StyleManager::default().disconnect(handler);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.page_box.connect_typed(move |text| {
+            if let Some(editor) = weak.upgrade()
+                && !editor.loading.get()
+                && editor.boxed.get()
+                && let Some(typed) = editor.typed.borrow().as_ref()
+            {
+                typed(text);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.page_box.connect_link(move |to| {
+            if let Some(editor) = weak.upgrade()
+                && let Some(link) = editor.link.borrow().as_ref()
+            {
+                link(to);
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -415,10 +457,21 @@ impl PageEditor {
 
     /// The text as wide as Baude's Full-width text has it (Record's page's column otherwise).
     pub fn set_full_width(&self, full: bool) {
-        self.clamp
-            .set_maximum_size(if full { 100_000 } else { WIDTH });
-        self.clamp
-            .set_tightening_threshold(if full { 100_000 } else { 400 });
+        for clamp in [&self.clamp, &self.box_clamp] {
+            clamp.set_maximum_size(if full { 100_000 } else { WIDTH });
+            clamp.set_tightening_threshold(if full { 100_000 } else { 400 });
+        }
+    }
+
+    /// The text view shown: the one box, or the review's.
+    pub fn text_view(&self) -> gtk::TextView {
+        if self.boxed.get() { self.page_box.view.clone() } else { self.view.clone().upcast() }
+    }
+
+    /// Whether the page can be written in (both views).
+    pub fn set_editable(&self, on: bool) {
+        self.view.set_editable(on);
+        self.page_box.view.set_editable(on);
     }
 
     /// The link at a place in the page, if one's there (a [[page]], [text](url), a URL, an @name).
@@ -443,6 +496,23 @@ impl PageEditor {
     /// The page drawn afresh: what's accepted of it, each change's green just after its passage (the caret kept
     /// where it was, as near as it can be).
     pub fn load(&self, tracked: &Tracked, current: Option<usize>) {
+        // (no changes waiting: the page in one box, put in only if it doesn't show it already (not reset as it's typed))
+        if tracked.proposals.is_empty() {
+            let was_review = !self.boxed.replace(true);
+            self.loading.set(true);
+            self.page_box.set_text(&tracked.kept);
+            self.loading.set(false);
+            self.root.set_visible_child_name("box");
+            if was_review && self.view.has_focus() {
+                self.page_box.view.grab_focus();
+            }
+            return;
+        }
+        let was_box = self.boxed.replace(false);
+        self.root.set_visible_child_name("review");
+        if was_box && self.page_box.view.has_focus() {
+            self.view.grab_focus();
+        }
         self.loading.set(true);
         let caret = self.buffer.cursor_position();
         for s in self.shown.borrow_mut().drain(..) {
@@ -518,6 +588,9 @@ impl PageEditor {
 
     /// What's accepted of the page as it's written now: its text without the changes' greens.
     pub fn kept(&self) -> String {
+        if self.boxed.get() {
+            return self.page_box.text();
+        }
         let mut cuts: Vec<(i32, i32)> = self
             .shown
             .borrow()

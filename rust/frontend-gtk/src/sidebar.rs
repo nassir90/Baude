@@ -948,7 +948,7 @@ fn shell_changed(shell: &Shell, part: &'static str, what: impl Hash) -> bool {
 
 /// A group's heading: its name small and faint (the window's folder's in the accent), an arrow beside it that folds
 /// it, shown while the pointer's near or while it's folded (markdownview.group_header).
-fn group_header(
+pub fn group_header(
     title: &str,
     tooltip: &str,
     current: bool,
@@ -1053,14 +1053,14 @@ fn draw_tree_lines(
 
 /// A row of a tree list as its lines need it: its depth (None: a heading, which ends every branch), whether it's
 /// drawn, and the widget its line hangs from and reaches (the sidebar's title, the Inbox's first line).
-pub(crate) struct TreeRow {
+pub struct TreeRow {
     pub depth: Option<usize>,
     pub drawable: bool,
     pub anchor: Option<gtk::Widget>,
 }
 
 /// A tree list's lines, in area (over the rows): the sidebar's and the Inbox's (pickers.TreeList).
-pub(crate) fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cairo::Context) {
+pub fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cairo::Context) {
     const LINE_X: f32 = 5.0;
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut last_child: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1157,7 +1157,7 @@ fn shade_found(row: &gtk::Widget, query: &str) {
 }
 
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).
-fn chat_row(
+pub fn chat_row(
     title: &str,
     depth: usize,
     dot: Dot,
@@ -1199,7 +1199,7 @@ fn chat_row(
 
 /// A sub-bot, a Bot under another Bot (one promoted from its chat): a chat's row, indented with the tree's line to
 /// it, its picture (its initials till it has one) small before its name.
-fn sub_bot_row(
+pub fn sub_bot_row(
     title: &str,
     depth: usize,
     dot: Dot,
@@ -1226,7 +1226,7 @@ fn asleep_icon() -> gtk::Image {
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot, asleep: bool) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay) {
+pub fn bot_row(name: &str, dot: Dot, asleep: bool) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay) {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))

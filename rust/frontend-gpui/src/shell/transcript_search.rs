@@ -125,7 +125,10 @@ impl Shell {
         // (its period from now, as GTK's: the quick pass no further back than RECENT_S)
         use client_core::transcript_search::{Filters, PERIODS, RECENT_S, search_filtered};
         let now = client_core::rt::now();
-        let picked = Filters { since: PERIODS[ts.period.min(PERIODS.len() - 1)].1.map(|reach| now - reach), ..ts.filter.clone() };
+        let mut picked = Filters { since: PERIODS[ts.period.min(PERIODS.len() - 1)].1.map(|reach| now - reach), ..ts.filter.clone() };
+        // (a host picked that's gone since (its pill with it): not searched, so the rest aren't left out)
+        let connected = self.network.read(|app| client_core::transcript_search::hosts(app));
+        picked.hosts.retain(|h| connected.iter().any(|(k, _)| k == h));
         let quick_filters = Filters { since: Some(picked.since.map_or(now - RECENT_S, |s| s.max(now - RECENT_S))), ..picked.clone() };
         let (network, words) = (self.network.clone(), query.clone());
         let quick = self.runtime.spawn(async move { search_filtered(&network, &words, LIMIT, &quick_filters).await });

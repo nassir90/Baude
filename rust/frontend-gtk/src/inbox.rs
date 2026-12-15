@@ -842,26 +842,37 @@ impl InboxPage {
         column.append(&over);
         let more = gtk::Button::builder().label(say("git.show_more", &[])).halign(gtk::Align::Start).css_classes(["flat", "ask-more"]).visible(false).build();
         column.append(&more);
-        // (the cut only where it hides something: measured once it's laid out at its width, again as that changes)
+        // (the cut only where it hides something: as its scroller says, again as its width or its content (a picture
+        // come in) changes; nothing done each frame)
         let whole = Rc::new(std::cell::Cell::new(false));
         {
-            let (body, fade, more, whole) = (body.clone(), fade.downgrade(), more.downgrade(), Rc::clone(&whole));
-            let measured = std::cell::Cell::new(0);
-            scroller.add_tick_callback(move |sc, _| {
-                let width = sc.width();
-                if width > 0 && !whole.get() && measured.replace(width) != width {
-                    let (_, tall, _, _) = body.measure(gtk::Orientation::Vertical, width);
-                    let long = tall > CUT + 1;
-                    if let Some(f) = fade.upgrade() {
-                        f.set_visible(long);
-                    }
-                    if let Some(m) = more.upgrade() {
-                        m.set_visible(long);
-                    }
+            let (fade, more, whole) = (fade.downgrade(), more.downgrade(), Rc::clone(&whole));
+            scroller.vadjustment().connect_changed(move |adj| {
+                let long = adj.upper() > f64::from(CUT) + 1.;
+                if let Some(m) = more.upgrade() {
+                    m.set_visible(long);
                 }
-                glib::ControlFlow::Continue
+                if let Some(f) = fade.upgrade() {
+                    f.set_visible(long && !whole.get());
+                }
             });
         }
+        // (the wheel over it scrolls what it's in, never its own hidden rest)
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let sc = scroller.downgrade();
+            wheel.connect_scroll(move |c, _, dy| {
+                let outer = sc.upgrade().and_then(|sc| sc.parent()).and_then(|p| p.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>();
+                if let Some(outer) = outer {
+                    let adj = outer.vadjustment();
+                    let step = if c.unit() == gtk::gdk::ScrollUnit::Surface { dy } else { dy * 60. };
+                    adj.set_value((adj.value() + step).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
+                }
+                glib::Propagation::Stop
+            });
+        }
+        scroller.add_controller(wheel);
         {
             let (sc, fade, whole) = (scroller.downgrade(), fade.downgrade(), Rc::clone(&whole));
             more.connect_clicked(move |b| {
@@ -869,9 +880,10 @@ impl InboxPage {
                 whole.set(open);
                 if let Some(sc) = sc.upgrade() {
                     sc.set_max_content_height(if open { -1 } else { CUT });
-                }
-                if let Some(f) = fade.upgrade() {
-                    f.set_visible(!open);
+                    // (the fade only over what's cut: none once it's whole, or if it fits now)
+                    if let Some(f) = fade.upgrade() {
+                        f.set_visible(!open && sc.vadjustment().upper() > f64::from(CUT) + 1.);
+                    }
                 }
                 b.set_label(&say(if open { "inbox.show_less" } else { "git.show_more" }, &[]));
             });
@@ -879,9 +891,20 @@ impl InboxPage {
         // (a plain click on it: its page; one on a link, or that's left a selection, the text's own)
         let click = gtk::GestureClick::new();
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pressed_at = Rc::new(std::cell::Cell::new((0., 0.)));
+        {
+            let pressed_at = Rc::clone(&pressed_at);
+            click.connect_pressed(move |_, _, x, y| pressed_at.set((x, y)));
+        }
         let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
         click.connect_released(move |g, n, x, y| {
-            if n != 1 {
+            // (a click, not a drag; not on a button (a code block's Copy) or anything else of its own)
+            let (px, py) = pressed_at.get();
+            if n != 1 || (x - px).hypot(y - py) > 4. {
+                return;
+            }
+            let on_button = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT)).is_some_and(|p| p.is::<gtk::Button>() || p.ancestor(gtk::Button::static_type()).is_some());
+            if on_button {
                 return;
             }
             let Some(w) = g.widget() else { return };

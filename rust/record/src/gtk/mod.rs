@@ -555,6 +555,11 @@ impl Win {
         settings.set_attribute_value("accel", Some(&"<primary>comma".to_variant()));
         app_menu.append_item(&settings);
         menu.append_section(None, &app_menu);
+        // (Restart Record, the menu's last: saved, and the process replaced by a fresh Record on the code built now,
+        // which opens the notebook and tabs as they were)
+        let restart = gio::Menu::new();
+        restart.append(Some(&say("code_apart.restart_app", &[("app", "Record".into())])), Some("win.restart"));
+        menu.append_section(None, &restart);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -1021,6 +1026,7 @@ impl Win {
             });
             self.window.add_action(&a);
         };
+        add("restart", Box::new(|me| me.restart()));
         add("openchat", Box::new(|me| me.choose_chat()));
         add("copylink", Box::new(|me| me.copy_link(None)));
         add("copyreport", Box::new(|me| me.copy_transcript()));
@@ -2425,6 +2431,18 @@ impl Win {
         self.save_soon();
         self.fill_pages();
         self.toast(&say("bookmarks.added_notebook", &[("notebook", name.into())]), 4);
+    }
+
+    // ---- restarting
+
+    /// Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
+    /// again as it was (its arguments), on the code built now; why not, said, if it couldn't be.
+    fn restart(&self) {
+        self.keep_open();
+        self.save_now();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let error = client_core::restart::exec_self(&args);
+        self.toast(&error.to_string(), 6);
     }
 
     // ---- saving

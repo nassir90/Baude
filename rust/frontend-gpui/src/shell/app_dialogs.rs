@@ -59,6 +59,7 @@ impl Shell {
                 Overlay::AccountForm(_) => self.form_view(i, look, cx),
                 Overlay::OpenRouter(_) => self.openrouter_view(i, look, cx),
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
+                Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
@@ -2269,6 +2270,49 @@ impl Shell {
     }
 
     // ---- alerts and the group editor
+
+    /// Circumvent's picker: which model the permission's handed to, from the chat's host's (the model palette).
+    fn circumvent_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Overlay::Circumvent { chat, request }) = self.area.overlays.get(i) else {
+            return div().into_any_element();
+        };
+        let (chat, request) = (chat.clone(), request.clone());
+        let own = self.network.read(|app| app.session(&chat).and_then(|s| s.model.clone().flatten()));
+        // (the chat's host's models alone, as its Info lists them: {value, displayName})
+        let entries: Vec<super::model_palette::Entry> = self.network.read(|app| {
+            app.hosts.remotes.get(&chat.host).and_then(|h| h.info.as_ref()).and_then(|i| i.models.clone()).unwrap_or_default()
+        })
+        .into_iter()
+        .filter_map(|m| {
+            let value = m.get("value")?.as_str()?.to_owned();
+            let label = m.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(&value).to_owned();
+            Some(super::model_palette::Entry { value, label, not_here: None })
+        })
+        .collect();
+        let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };
+        let pick: super::model_palette::Pick = std::rc::Rc::new(move |this, value, _, cx| {
+            this.close_overlay(cx);
+            this.circumvent(chat.clone(), request.clone(), value, cx);
+        });
+        // (the chat's own model ticked: where it is now, for the eye; any can be picked)
+        let palette = self.model_palette("circumvent", &entries, own.as_deref(), ink, pick, cx);
+        let responses = vec![
+            kit::response("circumvent-cancel", say("common.cancel", &[]), Response::Plain)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "circumvent-pick",
+            say("circumvent.button", &[]),
+            Some(say("circumvent.pick", &[]).into()),
+            Some(div().id("circumvent-models").max_h(px(360.)).overflow_y_scroll().child(palette).into_any_element()),
+            responses,
+            420.,
+            look,
+        )
+        .into_any_element()
+    }
 
     fn alert_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Overlay::Alert {

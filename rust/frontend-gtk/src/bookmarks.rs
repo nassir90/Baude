@@ -55,6 +55,49 @@ pub fn offer(area: &impl IsA<gtk::Widget>, action: &str, before: impl Fn() + 'st
     area.add_controller(click);
 }
 
+/// A scene's passage (--open bookmark-menu, bookmark): the first long enough paragraph of the open chat's reply
+/// selected (its first few words), made the label Bookmark… acts on, as a right-click there does.
+pub(crate) fn scene_select(shell: &Shell) -> Option<gtk::Label> {
+    let mut stack = vec![shell.chat().scroller.clone().upcast::<gtk::Widget>()];
+    let mut found = None;
+    while let Some(w) = stack.pop() {
+        if let Some(label) = w.downcast_ref::<gtk::Label>()
+            && label.is_selectable()
+            && label.text().chars().count() > 40
+            && label.ancestor(gtk::Button::static_type()).is_none()
+        {
+            found = Some(label.clone());
+            break;
+        }
+        let mut kids = Vec::new();
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            kids.push(c);
+        }
+        stack.extend(kids.into_iter().rev());
+    }
+    let label = found?;
+    let end = label.text().char_indices().filter(|(_, c)| c.is_whitespace()).nth(7).map_or(40, |(i, _)| label.text()[..i].chars().count());
+    label.select_region(0, end as i32);
+    PICKED.with(|p| p.set(Some(&label)));
+    if let Some(action) = shell.window.lookup_action("bookmark").and_downcast::<gio::SimpleAction>() {
+        action.set_enabled(has_keeper(shell));
+    }
+    Some(label)
+}
+
+/// A scene's right-click menu on that passage: Bookmark… on it as offer puts it, the label's menu popped up.
+pub(crate) fn scene_menu(shell: &Shell) {
+    let Some(label) = scene_select(shell) else { return };
+    let menu = gio::Menu::new();
+    let item = gio::MenuItem::new(Some(&say("bookmarks.bookmark", &[])), Some("win.bookmark"));
+    item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    menu.append_item(&item);
+    label.set_extra_menu(Some(&menu));
+    let _ = label.activate_action("menu.popup", None);
+}
+
 /// What's selected in a label (its text as shown), if anything is.
 pub fn label_selection(label: &gtk::Label) -> Option<String> {
     let (a, b) = label.selection_bounds()?;

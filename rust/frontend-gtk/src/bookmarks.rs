@@ -236,7 +236,7 @@ pub(crate) fn list(shell: &Rc<Shell>, host: &str, bot: &str) {
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .child(&adw::Clamp::builder().maximum_size(640).child(&column).build())
+        .child(&adw::Clamp::builder().maximum_size(640).tightening_threshold(640).child(&column).build())
         .build();
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&scroller));
@@ -258,6 +258,11 @@ pub(crate) fn list(shell: &Rc<Shell>, host: &str, bot: &str) {
         dialog: dialog.downgrade(),
     });
     lister.load();
+    // (kept as long as its window is: what's asked of the host answered into it)
+    let kept = Rc::clone(&lister);
+    dialog.connect_closed(move |_| {
+        let _ = &kept;
+    });
     dialog.present(Some(&shell.window));
 }
 
@@ -331,12 +336,20 @@ impl Lister {
                 .build();
             text.append(&l);
         };
-        line(&bookmark.title, &["heading"], 2);
-        if !bookmark.quote.is_empty() && bookmark.quote != bookmark.title.trim_end_matches('…') {
-            line(&bookmark.quote, &["bookmark-quote", "dim-label"], 6);
+        // (the title only where it says more than the passage's or note's first words, which it's made of)
+        let made_of = |text: &str| {
+            let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let title = words(bookmark.title.trim_end_matches('…'));
+            !title.is_empty() && words(text).starts_with(&title[..title.len() - 1])
+        };
+        if !made_of(&bookmark.quote) && !made_of(&bookmark.note) {
+            line(&bookmark.title, &["heading"], 2);
+        }
+        if !bookmark.quote.is_empty() {
+            line(&bookmark.quote, &["bookmark-quote"], 6);
         }
         if !bookmark.note.is_empty() {
-            line(&bookmark.note, &[], 6);
+            line(&bookmark.note, &["dim-label"], 6);
         }
         let label = bookmark.source.as_ref().map(|s| s.label.trim()).filter(|l| !l.is_empty());
         let from = match (label, bookmark.at.is_empty()) {

@@ -2599,6 +2599,28 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::bookmarks::bookmark_selection(&shell);
             }
             "bookmarks" => crate::bookmarks::list(&shell, &host, arg.as_deref().unwrap_or_default()),
+            // (the list, then its first bookmark's bin pressed a moment after it's read)
+            "bookmark-remove" => {
+                crate::bookmarks::list(&shell, &host, arg.as_deref().unwrap_or_default());
+                let weak = Rc::downgrade(&shell);
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let Some(shell) = weak.upgrade() else { return };
+                    let mut stack = vec![shell.window.clone().upcast::<gtk::Widget>()];
+                    while let Some(w) = stack.pop() {
+                        if let Some(b) = w.downcast_ref::<gtk::Button>()
+                            && b.icon_name().as_deref() == Some("user-trash-symbolic")
+                        {
+                            b.emit_clicked();
+                            return;
+                        }
+                        let mut child = w.last_child();
+                        while let Some(c) = child {
+                            child = c.prev_sibling();
+                            stack.push(c);
+                        }
+                    }
+                });
+            }
             _ => eprintln!("baude: no scene {what}"),
         }
     });

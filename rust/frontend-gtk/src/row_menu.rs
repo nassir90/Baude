@@ -403,12 +403,40 @@ fn rotate(shell: &Rc<Shell>, item: &HostItem, demote: bool, anyway: bool) {
         match done {
             Err(e) if e.code() == Some(&client_core::wire::types::ErrorCode::BackgroundRunning) && !anyway => {
                 let what = e.detail().unwrap_or_default().to_owned();
+                // (what's running, as its host lists it (its session's commands in the background), drawn as the
+                // Processes page's rows, each with its Stop where the host takes control (BaudeInternal#616); the
+                // host's own words where its listing has none)
+                let (running, control) = shell.network.read(|app| {
+                    let running: Vec<_> = app
+                        .session(&item)
+                        .and_then(|s| s.commands.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|c| c.background == Some(true))
+                        .collect();
+                    let control = app
+                        .hosts
+                        .remotes
+                        .get(&item.host)
+                        .and_then(|r| r.info.as_ref()?.ops.clone())
+                        .is_none_or(|ops| ops.iter().any(|o| o == "control"));
+                    (running, control)
+                });
+                let body = if running.is_empty() {
+                    say("sidebar.rotate_anyway_body", &[("what", what.as_str().into())])
+                } else {
+                    say("sidebar.rotate_anyway_stops", &[])
+                };
                 let dialog = adw::AlertDialog::builder()
                     .heading(say("sidebar.rotate_anyway_heading", &[]))
-                    .body(say("sidebar.rotate_anyway_body", &[("what", what.as_str().into())]))
+                    .body(body)
                     .default_response("cancel")
                     .close_response("cancel")
                     .build();
+                if !running.is_empty() {
+                    let client = control.then(|| shell.network.client(&item.host)).flatten();
+                    dialog.set_extra_child(Some(&crate::side_panel::processes::running_rows(&running, &item.id, client)));
+                }
                 dialog.add_response("cancel", &say("common.cancel", &[]));
                 dialog.add_response("go", &say("sidebar.rotate_anyway", &[]));
                 dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);

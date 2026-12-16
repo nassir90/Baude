@@ -53,12 +53,25 @@ impl gpui::Render for SidebarDragGhost {
 }
 
 impl Shell {
-    /// The sidebar dragged wider or narrower: between its least and a share of the window.
+    /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
+    /// window's left edge, it shuts, as the side panel does dragged to the right (width::dragged's SHUT, BaudeInternal
+    /// #696): held shut while the pointer's there, opening again if it's dragged back out, its width as the drag found
+    /// it for when it's next opened.
     pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
         let Some((x, from)) = self.sidebar_drag else { return };
         let most = (f32::from(window.viewport_size().width) * SIDEBAR_MOST).max(SIDEBAR_LEAST);
-        let to = (from + f32::from(event.event.position.x) - x).clamp(SIDEBAR_LEAST, most);
-        if (to - self.sidebar_width).abs() >= 0.5 {
+        let want = from + f32::from(event.event.position.x) - x;
+        if want <= client_core::side_panel::width::SHUT as f32 {
+            if self.sidebar {
+                self.sidebar = false;
+                self.sidebar_width = from;
+                cx.notify();
+            }
+            return;
+        }
+        let to = want.clamp(SIDEBAR_LEAST, most);
+        if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar = true;
             self.sidebar_width = to;
             cx.notify();
         }

@@ -309,6 +309,9 @@ impl frontend_gtk::AppWindow for Win {
     fn here(&self) -> Option<String> {
         self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
     }
+    fn toast(&self, toast: adw::Toast) {
+        self.toasts.add_toast(toast);
+    }
 }
 
 /// A page's host: the window, as its pages ask it things.
@@ -1259,7 +1262,7 @@ impl Win {
         add("maximise", Box::new(|me| me.toggle_maximised()));
         // (Wrap long lines: settings.json's, as Baude's ☰ and Settings keep it)
         if let Ok(file) = client_core::state::SettingsFile::open_default() {
-            use client_core::prefs::Flag;
+            use client_core::prefs::{Flag, GeneralSettings};
             let file = Rc::new(file);
             let wrap = gio::SimpleAction::new_stateful("codewrap", None, &file.current().flag(Flag::CodeWrap).to_variant());
             let saving = Rc::clone(&file);
@@ -2772,7 +2775,6 @@ impl Win {
             app.1 = "Record".into();
         }
         head.insert(1, ("Chat".into(), chat.title.clone()));
-        head.push(("Time".into(), jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string()));
         let text = report::report(&head, entries, report::REPORT_MOST);
         self.window.clipboard().set_text(&text);
         self.toast("Transcript copied", 4);

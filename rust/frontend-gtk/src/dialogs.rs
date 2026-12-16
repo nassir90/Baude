@@ -407,8 +407,8 @@ pub fn mesh<A: AppWindow + 'static>(shell: &Rc<A>) {
     dialog.present(Some(&shell.window()));
 }
 
-fn machine_menu(
-    shell: &Rc<Shell>,
+fn machine_menu<A: AppWindow + 'static>(
+    shell: &Rc<A>,
     key: &str,
     dialog: glib::WeakRef<adw::Dialog>,
     fill: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
@@ -455,8 +455,8 @@ fn machine_menu(
     button
 }
 
-fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
-    let (label, own, alias) = shell.network.read(|app| {
+fn mesh_rename<A: AppWindow + 'static>(shell: &Rc<A>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
+    let (label, own, alias) = shell.network().read(|app| {
         let r = app.hosts.remotes.get(key);
         (
             r.and_then(|r| r.label().map(str::to_owned))
@@ -488,7 +488,7 @@ fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
     let (weak, key, typed) = (Rc::downgrade(shell), key.to_owned(), entry.clone());
     dialog.connect_response(Some("rename"), move |_, _| {
         if let Some(shell) = weak.upgrade() {
-            shell.network.rename(&key, typed.text().as_str());
+            shell.network().rename(&key, typed.text().as_str());
             if let Some(then) = &then {
                 then();
             }
@@ -498,8 +498,8 @@ fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
     crate::widgets::focus_all(&entry);
 }
 
-fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
-    let label = shell.network.read(|app| {
+fn mesh_remove<A: AppWindow + 'static>(shell: &Rc<A>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
+    let label = shell.network().read(|app| {
         app.hosts
             .remotes
             .get(key)
@@ -521,7 +521,7 @@ fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
     let (weak, key) = (Rc::downgrade(shell), key.to_owned());
     dialog.connect_response(Some("remove"), move |_, _| {
         if let Some(shell) = weak.upgrade() {
-            shell.network.remove(&key);
+            shell.network().remove(&key);
             if let Some(then) = &then {
                 then();
             }
@@ -846,9 +846,16 @@ pub fn waiting_for<A: AppWindow + 'static>(
 
 /// ☰ → Restart Daemon: this machine's host process restarted once nothing runs on it (asked of an older one as it
 /// was then); its toasts as it waits and once it's back.
+/// A toast over the window weak's, while it's there.
+fn say_over<A: AppWindow + ?Sized>(weak: &std::rc::Weak<A>, toast: adw::Toast) {
+    if let Some(app) = weak.upgrade() {
+        app.toast(toast);
+    }
+}
+
 pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
     let Some(key) = shell.here() else {
-        window_toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
+        shell.toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
         return;
     };
     let client = shell.network().client(&key);
@@ -873,21 +880,21 @@ pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
                     break;
                 };
                 let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
-                window_toast(adw::Toast::new(&say(
+                say_over(&weak, adw::Toast::new(&say(
                     "hosts.restart_waiting",
                     &[("n", n.into())],
                 )));
                 glib::timeout_future_seconds(5).await;
             },
             Ok(Err(err)) => {
-                window_toast(adw::Toast::new(&say(
+                say_over(&weak, adw::Toast::new(&say(
                     "hosts.restart_failed",
                     &[("why", err.error.into())],
                 )));
                 return;
             }
             Err(why) => {
-                window_toast(adw::Toast::new(&say(
+                say_over(&weak, adw::Toast::new(&say(
                     "hosts.restart_failed",
                     &[("why", why.into())],
                 )));
@@ -915,7 +922,7 @@ pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
                     waiting_for(&shell, Some(key.clone()), None, vec![], Box::new(|| {}));
                 }
             });
-            window_toast(t);
+            shell.toast(t);
         }
         let mut changes = shell.network().changes();
         drop(shell);
@@ -923,12 +930,12 @@ pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
         while changes.changed().await.is_ok() {
             let Some(shell) = weak.upgrade() else { return };
             let alive = shell
-                .network
+                .network()
                 .read(|app| app.hosts.remotes.get(&key).is_some_and(|r| r.alive()));
             if !alive {
                 gone = true;
             } else if gone {
-                window_toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
+                shell.toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
                 return;
             }
         }
@@ -1503,6 +1510,10 @@ pub trait AppWindow {
     fn open_chat(&self, _item: HostItem) {}
     /// A Bot's picture put in avatar (Waiting For's rows); where there are none, its initials stay.
     fn bot_picture(&self, _host: &str, _id: &str, _stamp: &str, _avatar: &adw::Avatar) {}
+    /// A toast over the window (Baude's: its frame's).
+    fn toast(&self, toast: adw::Toast) {
+        window_toast(toast);
+    }
 }
 
 impl AppWindow for Shell {

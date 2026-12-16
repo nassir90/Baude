@@ -23,9 +23,7 @@ use crate::wording::say;
 
 pub(crate) const KUBE_REFRESH_S: u64 = 10;
 pub(crate) const KUBE_LOG_TAIL: i64 = 500;
-const KUBE_RESTARTED_RECENTLY_S: f64 = 3600.0;
 
-static NULL: Value = Value::Null;
 static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
 
 /// _km: an object's metadata ({} without).
@@ -462,167 +460,7 @@ pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
     }
 }
 
-// ---------------------------------------------------------------- pods
-/// A pod's status as Freelens says it.
-pub(crate) fn kube_pod_status(pod: &Value) -> String {
-    let st = or(get(pod, "status"), None).unwrap_or(&EMPTY);
-    let meta = or(get(pod, "metadata"), None).unwrap_or(&EMPTY);
-    if get(st, "reason").and_then(Value::as_str) == Some("Evicted") {
-        return "Evicted".into();
-    }
-    let containers = list(or(get(st, "containerStatuses"), None));
-    if get(meta, "deletionTimestamp").is_some_and(py::truthy) {
-        if containers.iter().any(|c| {
-            or(get(c, "state"), None)
-                .and_then(Value::as_object)
-                .is_some_and(|s| s.contains_key("running") || s.contains_key("waiting"))
-        }) {
-            return "Terminating".into();
-        }
-        if get(meta, "finalizers").is_some_and(py::truthy) {
-            return "Finalizing".into();
-        }
-    }
-    let phase = get(st, "phase");
-    if phase.is_none() || matches!(phase.and_then(Value::as_str), Some("Pending" | "Running")) {
-        for c in list(or(get(st, "initContainerStatuses"), None))
-            .iter()
-            .chain(containers)
-        {
-            let state = or(get(c, "state"), None).unwrap_or(&EMPTY);
-            let waiting = or(get(state, "waiting"), None).unwrap_or(&EMPTY);
-            if let Some(r) = get(waiting, "reason").filter(|r| py::truthy(r))
-                && r.as_str() != Some("PodInitializing")
-            {
-                return py::str_of(r);
-            }
-        }
-    }
-    or(phase, None).map_or_else(|| "Waiting".into(), py::str_of)
-}
-
-/// How a container's square looks, and that in words.
-pub(crate) fn kube_container_look(cs: Option<&Value>, now: f64) -> (&'static str, String) {
-    let Some(cs) = cs.filter(|c| py::truthy(c)) else {
-        return ("starting", say("kube.not_started", &[]));
-    };
-    let state = or(get(cs, "state"), None).unwrap_or(&EMPTY);
-    let restarts = or(get(cs, "restartCount"), None)
-        .cloned()
-        .unwrap_or(json!(0));
-    let times = |look: String| {
-        if py::truthy(&restarts) {
-            say(
-                "kube.with_restarts",
-                &[("look", json!(look)), ("n", restarts.clone())],
-            )
-        } else {
-            look
-        }
-    };
-    let has = |k: &str| state.as_object().is_some_and(|s| s.contains_key(k));
-    if has("running") {
-        if !get(cs, "ready").is_some_and(py::truthy) {
-            return ("starting", times(say("kube.running_not_ready", &[])));
-        }
-        let ended = kube_seconds(ks(cs, &["lastState", "terminated", "finishedAt"]), now);
-        if let Some(ended) = ended.filter(|e| *e < KUBE_RESTARTED_RECENTLY_S) {
-            return (
-                "restarted",
-                times(say(
-                    "kube.running_restarted",
-                    &[
-                        ("ago", json!(kube_fmt_age(Some(ended)))),
-                        ("at", json!(py::full_time(now - ended))),
-                    ],
-                )),
-            );
-        }
-        return ("ok", times(say("kube.running_ready", &[])));
-    }
-    if has("terminated") {
-        let t = &state["terminated"];
-        let code = get(t, "exitCode");
-        let reason = get(t, "reason");
-        if !code.is_some_and(py::truthy)
-            && (reason.is_none() || reason.and_then(Value::as_str) == Some("Completed"))
-        {
-            return ("done", say("kube.completed", &[]));
-        }
-        let reason = or(reason, None).map_or_else(|| "Error".into(), py::str_of);
-        return (
-            "bad",
-            times(if code.is_some_and(py::truthy) {
-                say(
-                    "kube.terminated_code",
-                    &[("reason", json!(reason)), ("code", code.cloned().unwrap())],
-                )
-            } else {
-                say("kube.terminated", &[("reason", json!(reason))])
-            }),
-        );
-    }
-    let waiting = or(get(state, "waiting"), None).unwrap_or(&EMPTY);
-    let reason = or(get(waiting, "reason"), None)
-        .map(py::str_of)
-        .unwrap_or_default();
-    let bad = kube_status_tone(&reason) == Some("bad") || reason.starts_with("Invalid");
-    (
-        if bad { "bad" } else { "starting" },
-        times(if reason.is_empty() {
-            say("kube.waiting", &[])
-        } else {
-            say("kube.waiting_for", &[("reason", json!(reason))])
-        }),
-    )
-}
-
-/// A pod's containers, its init containers first: [(name, look, words, init)].
-/// A pod's (free form, as kubectl gives it) containers: (name, look, words, whether it's an init container).
-pub(crate) fn kube_containers(pod: &Value, now: f64) -> Vec<(String, &'static str, String, bool)> {
-    let st = or(get(pod, "status"), None).unwrap_or(&EMPTY);
-    let spec = or(get(pod, "spec"), None).unwrap_or(&EMPTY);
-    let mut out = Vec::new();
-    for (init, specs, statuses) in [
-        (
-            true,
-            get(spec, "initContainers"),
-            get(st, "initContainerStatuses"),
-        ),
-        (false, get(spec, "containers"), get(st, "containerStatuses")),
-    ] {
-        let statuses = list(or(statuses, None));
-        let by = |name: &Value| {
-            statuses
-                .iter()
-                .rev()
-                .find(|c| c.get("name").unwrap_or(&NULL) == name)
-        };
-        let mut names: Vec<Value> = list(or(specs, None))
-            .iter()
-            .map(|c| c.get("name").cloned().unwrap_or(Value::Null))
-            .collect();
-        if names.is_empty() {
-            for c in statuses {
-                let n = c.get("name").cloned().unwrap_or(Value::Null);
-                if !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-        }
-        for name in names {
-            let (look, words) = kube_container_look(by(&name), now);
-            let name = if name.is_null() {
-                String::new()
-            } else {
-                py::str_of(&name)
-            };
-            out.push((name, look, words, init));
-        }
-    }
-    out
-}
-
+// ---------------------------------------------------------------- pods (typed: pod.rs)
 /// How a status reads: "ok", "warn" or "bad", or None.
 pub(crate) fn kube_status_tone(text: &str) -> Option<&'static str> {
     let t = py::lower(text);
@@ -1977,7 +1815,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
             tcol("Controlled By", Some("owner"), st(owner_text)),
             tcol("Node", None, ksd(&["spec", "nodeName"], "")),
             age.clone(),
-            status_col("Status", |o| json!(kube_pod_status(o))),
+            status_col("Status", |o| json!(super::pod::Pod::of(o).status_said())),
         ],
         None,
         "kubectl",

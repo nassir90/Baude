@@ -7,13 +7,13 @@ calls and every session on the machine.
 
 ![Baude desktop with Markdown tables, syntax-highlighted code, Signal links, and live Git history](docs/screenshots/desktop-hero-dark.png)
 
-## Desktop (GPUI & GTK)
+## Desktop
 
-Baude ships two native Rust desktop frontends — a hardware-accelerated **GPUI** app and a **GTK4 / libadwaita** app — sharing the same core, host daemon, themes, and companion apps.
+Baude's hardware-accelerated **GPUI** desktop brings together all of your hosts, Bots, chats, live Git history, project files, and companion tools in one native Rust window (light and dark modes, with a GTK4 / libadwaita build also available on Linux).
 
 | | |
 |---|---|
-| ![GPUI desktop (light)](docs/screenshots/desktop-gpui-light.png)<br>GPUI desktop with Files panel | ![GTK4 desktop (dark)](docs/screenshots/desktop-gtk-dark.png)<br>GTK4 / libadwaita desktop |
+| ![Baude desktop in light mode with Files panel](docs/screenshots/desktop-gpui-light.png)<br>Light mode with Markdown tables, syntax-highlighted code, Signal links, and Files panel | ![Command palette](docs/screenshots/palette-dark.png)<br>Command palette (`⌘K` / `Ctrl+K`) across chats, Bots, and files |
 
 ## Panes and browser use
 
@@ -35,17 +35,18 @@ Install `.baudetheme` packages from **Settings → General → Theme** (includin
 
 ## Voice mode
 
-Talk to any chat or Bot hands-free with real-time voice mode and push-to-talk dictation. While a call is active, a draggable floating voice mini-widget stays within reach across chats with live audio level bars, mute, jump-to-chat, and end-call controls.
-
-![Voice mode with floating mini-widget](docs/screenshots/voice-widget-dark.png)
-
-## Chat and navigation
+Talk to any chat or Bot hands-free with real-time WebRTC voice calls and push-to-talk dictation right inside the composer.
 
 | | |
 |---|---|
-| ![Command palette](docs/screenshots/palette-dark.png)<br>Command palette (`⌘K` / `Ctrl+K`) across chats and files | ![Markdown](docs/screenshots/30-markdown-gallery-light.png)<br>Markdown |
-| ![Signal links](docs/screenshots/37b-signal-link-kinds-light.png)<br>Signal links | ![Compaction](docs/screenshots/compaction-light.png)<br>Where Claude compacted the chat |
-| ![Mesh subagents](docs/screenshots/mesh-subagents-light.png)<br>Subagents and messages across the mesh | ![Attachments](docs/screenshots/42-composer-attachments-light.png)<br>Attachments |
+| ![Real-time voice call](docs/screenshots/voice-call-dark.png)<br>Real-time voice mode with live WebRTC audio | ![Push-to-talk dictation](docs/screenshots/voice-dictate-light.png)<br>Hold-to-dictate directly in the composer |
+
+## Chat, compaction and mesh
+
+| | |
+|---|---|
+| ![Live Markdown composer and attachments](docs/screenshots/attachments-light.png)<br>Live Markdown composer with image attachments | ![Compaction](docs/screenshots/compaction-light.png)<br>Automatic compaction summaries, background tasks, and Inbox replies |
+| ![Mesh subagents](docs/screenshots/mesh-subagents-light.png)<br>Subagents and messages across hosts in the mesh | ![Send Feedback](docs/screenshots/feedback-light.png)<br>Send Feedback with optional chat transcripts |
 
 Code is set in JetBrains Mono, at the size that matches the text around it. Settings → Code Font picks another:
 the open fonts in [fonts/](fonts/README.md) (SIL Open Font License), or macOS's SF Mono and Menlo.
@@ -54,23 +55,14 @@ the open fonts in [fonts/](fonts/README.md) (SIL Open Font License), or macOS's 
 
 | | |
 |---|---|
-| ![Tool calls](docs/screenshots/29-tool-group-open-light.png)<br>Tool calls | ![Command prompt](docs/screenshots/10-permission-bash-light.png)<br>Command approval |
-| ![Edit prompt](docs/screenshots/11-permission-edit-dark.png)<br>Edit approval | ![MCP prompt](docs/screenshots/14-permission-mcp-light.png)<br>MCP tool approval |
+| ![Tool calls and command approval](docs/screenshots/tools-dark.png)<br>Tool calls, diffs, and inline Bash permission prompts | ![Interactive questions](docs/screenshots/permission-question-light.png)<br>Structured multi-choice questions from the agent |
+| ![MCP tool approval](docs/screenshots/permission-mcp-light.png)<br>MCP tool approval prompts | ![Git history](docs/screenshots/git-light.png)<br>Live Git branch graph and commit history |
 
-## Git, Kubernetes, Docker and Databases
+## Databases, Kubernetes and Docker
 
-Inspect repository history, Kubernetes pods and logs, Docker containers, and interactive database entity-relationship diagrams on any host of the mesh without leaving Baude or Record.
+Inspect interactive database entity-relationship diagrams, Kubernetes pods and logs, and Docker containers on any host of the mesh without leaving Baude or Record.
 
-| | |
-|---|---|
-| ![Databases](docs/screenshots/databases-dark.png)<br>Interactive database schema diagram with foreign keys and minimap | ![Git](docs/screenshots/38f-git-light.png)<br>Git history |
-| ![Kubernetes](docs/screenshots/38e-kubernetes-logs-light.png)<br>Kubernetes pods and logs | ![Slash commands](docs/screenshots/43-slash-completer-light.png)<br>Slash commands |
-
-## Feedback
-
-| | |
-|---|---|
-| ![Send Feedback](docs/screenshots/92-feedback-with-capture-light.png)<br>Send Feedback with live window capture | ![Ongoing Feedback](docs/screenshots/96-feedback-ready-light.png)<br>Ongoing Feedback |
+![Databases](docs/screenshots/databases-dark.png)
 
 ## Inbox and Shared docs
 
@@ -231,9 +223,9 @@ from Script Editor.
 
 Record, the second app, keeps notebooks of wiki pages in your own words (with `[[Page]]` links, sub-pages, `@`/`+`/`#` references, `⌘K` search, and bookmarks), with Meta beside them, and reads a Claude Code chat beside your notes.
 
-| | |
-|---|---|
-| ![Record (dark)](docs/screenshots/record-notes-dark.png)<br>Record GPUI: nested pages, wiki links, tabs, and Meta/Files/Git bar | ![Record (light)](docs/screenshots/record-light.png)<br>Record with chat reader beside notes |
+| | | |
+|---|---|---|
+| ![Record (dark)](docs/screenshots/record-notes-dark.png)<br>Record (dark): nested pages, wiki links, tabs, and Meta/Files/Git bar | ![Record (light)](docs/screenshots/record-notes-light.png)<br>Record (light): one-box wiki notes with `[[Page]]` links | ![Record opening a chat](docs/screenshots/record-open-chat-light.png)<br>Open any live Claude Code chat beside your notes |
 
 ## Mobile (Android)
 
@@ -259,7 +251,7 @@ emission [URL] [--profile NAME]
 
 | | |
 |---|---|
-| ![Emission](docs/screenshots/emission-browser-dark.png)<br>Emission standalone browser with profiles and Exit Node | ![A Bot's browser](docs/screenshots/bot-browser-window-light.png)<br>A Bot's browser in its own window, with pointer and accent glow |
+| ![Emission](docs/screenshots/emission-browser-dark.png)<br>Emission standalone browser with profiles and Exit Node | ![A Bot's browser](docs/screenshots/emission-bot-light.png)<br>A Bot's dedicated Emission profile (`Juniper`) in light mode |
 
 A Bot has a browser of its own: its tools (`mcp__emission__…`) drive its own Emission profile, on any host of the
 mesh. On each host its profile is its own there, made when it's first used and named after the Bot. The host process
@@ -328,8 +320,6 @@ chat started on that host. From the command line, `baude-headless link DEST`, `u
 and `--member ID` reaches a member of the mesh in place of `--host`. Right-click a host → Deactivate, and it's left out:
 it isn't reached from here, nor let reach here, and it's grayed with its chats, till you Activate it (or
 `baude-headless deactivate DEST`, `activate DEST`).
-
-![A message from another host's Bot](docs/screenshots/mesh-message-from-bot-dark.png)
 
 Heads start the host process when they need it, so there's nothing to run by hand. With no head attached and no link to
 another host it does nothing: no timers, a session's claude stopped once it's been idle half an hour, and the process

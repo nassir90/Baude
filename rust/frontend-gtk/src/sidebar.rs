@@ -563,6 +563,8 @@ impl Sidebar {
         let meta_chat = shell.meta.chat();
         let meta_chats = shell.settings.current().meta_chats.unwrap_or_default();
         let view = shell.view.borrow();
+        // (the chat a call goes on in: its waves, BaudeInternal#667)
+        let voice_on = shell.voice_owner();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
             let mut groups = desktop::sidebar_groups(app, &view, here.as_ref(), &[]);
@@ -608,6 +610,7 @@ impl Sidebar {
                         dead: row.dead,
                         asleep: row.asleep,
                         tooltip: row.chat.cwd.clone().flatten().unwrap_or_default(),
+                        voice: voice_on.as_ref() == Some(&row.item()),
                     });
                 }
             }
@@ -842,6 +845,7 @@ impl Sidebar {
                 dead,
                 asleep,
                 tooltip,
+                voice,
             } => {
                 let (row, anchor) = if bot {
                     let (row, avatar, frame) = bot_row(&title, dot, asleep);
@@ -860,6 +864,9 @@ impl Sidebar {
                 };
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
+                }
+                if voice {
+                    voice_mark(&row);
                 }
                 // (a right-click → New session not sent yet, desktop::place_pending: grey, there to see, nothing to
                 // open or right-click till it's a chat)
@@ -937,6 +944,8 @@ enum Built {
         dead: bool,
         asleep: bool,
         tooltip: String,
+        /// A call goes on in it (BaudeInternal#667): its waves, in the accent.
+        voice: bool,
     },
 }
 
@@ -1216,6 +1225,24 @@ pub fn sub_bot_row(
     // (its tree lines hang from its picture, and its parent's reaches it there: from its name, after the picture, the
     // line down to its own chats (indented less than that) would run backwards, and wasn't drawn)
     (row, avatar.clone().upcast(), avatar)
+}
+
+/// A chat a call goes on in (BaudeInternal#667): its waves in the accent before its dot, wherever the window's looking.
+fn voice_mark(row: &gtk::ListBoxRow) {
+    let waves = gtk::Image::from_icon_name("audio-volume-high-symbolic");
+    waves.add_css_class("accent");
+    waves.set_tooltip_text(Some(&say("voice.on_here_tip", &[])));
+    // (the row's line: its last child its dot)
+    let mut line = row.child();
+    while let Some(w) = line.clone() {
+        if let Some(b) = w.downcast_ref::<gtk::Box>()
+            && b.orientation() == gtk::Orientation::Horizontal
+        {
+            b.insert_child_after(&waves, b.last_child().and_then(|d| d.prev_sibling()).as_ref());
+            return;
+        }
+        line = w.first_child();
+    }
 }
 
 /// The zzz of a chat whose subscription is disabled (BaudeInternal#625), muted with the row it's on.

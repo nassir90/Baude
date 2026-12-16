@@ -22,6 +22,11 @@ pub(super) struct VoiceUi {
     pub hold: crate::review_bar::HoldHint,
     pub bubble: gtk::Label,
     pub connection: gtk::Label,
+    /// Over its box while a call goes on in another chat (BaudeInternal#667): Voice on <chat>, Go to Call, its end.
+    pub away: gtk::Box,
+    away_title: gtk::Label,
+    away_back: gtk::Button,
+    away_end: gtk::Button,
 }
 
 impl VoiceUi {
@@ -34,11 +39,30 @@ impl VoiceUi {
             .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
             .margin_top(COMPOSER_PAD).margin_bottom(COMPOSER_PAD)
             .margin_end(112).visible(false).build();
+        // (a pill, centred over the box, in the accent: the call's waves, where it is, a step back to it, its end)
+        let away = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).visible(false).css_classes(["voice-away"]).build();
+        let waves = gtk::Image::from_icon_name("audio-volume-high-symbolic");
+        waves.add_css_class("accent");
+        away.append(&waves);
+        let away_title = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build();
+        away.append(&away_title);
+        let away_back = gtk::Button::builder().label(say("voice.go_to_call", &[])).css_classes(["flat", "accent"]).build();
+        away.append(&away_back);
+        let away_end = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(say("voice.stop_tip", &[]))
+            .css_classes(["flat", "circular", "error"])
+            .build();
+        away.append(&away_end);
         Self {
             hold: crate::review_bar::HoldHint::new(),
             bubble,
             connection: gtk::Label::builder().visible(false)
                 .ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build(),
+            away,
+            away_title,
+            away_back,
+            away_end,
         }
     }
 }
@@ -54,6 +78,8 @@ pub(super) struct Voice {
     id: Cell<u64>,
     session: RefCell<Option<SessionVoice>>,
     owner: RefCell<Option<HostItem>>,
+    /// The chat the left bar last marked as the call's (its waves): drawn again as that changes.
+    marked: RefCell<Option<HostItem>>,
     dictating_meta: Cell<bool>,
     dictation_owner: RefCell<Option<HostItem>>,
     dictation: RefCell<Option<baude_voice::Dictation>>,
@@ -87,6 +113,7 @@ impl Voice {
             id: Cell::new(0),
             session: RefCell::default(),
             owner: RefCell::default(),
+            marked: RefCell::default(),
             dictating_meta: Cell::new(false),
             dictation_owner: RefCell::default(),
             dictation: RefCell::default(),
@@ -158,6 +185,37 @@ impl Shell {
             && !v.meta.get()
             && *v.owner.borrow() == self.view.borrow().selected_chat
     }
+    /// The chat a call's going on in (not Meta's), wherever the window's looking (BaudeInternal#667: a call keeps on as
+    /// you look at other chats).
+    pub(crate) fn voice_owner(&self) -> Option<HostItem> {
+        let v = &self.chat().voice;
+        v.owner.borrow().clone().filter(|_| v.active() && !v.meta.get())
+    }
+
+    /// Over the open chat's box while a call goes on in another: Voice on <its chat>, Go to Call, its end; and the
+    /// left bar drawn again as the call's chat changes (its waves).
+    fn refresh_voice_away(&self) {
+        let owner = self.voice_owner();
+        let ui = &self.chat().voice_ui;
+        match owner.as_ref().filter(|o| self.view.borrow().selected_chat.as_ref() != Some(*o)) {
+            Some(owner) => {
+                let name = self
+                    .network
+                    .read(|app| app.session(owner).map(client_core::desktop::chat_title))
+                    .unwrap_or_else(|| owner.id.chars().take(8).collect());
+                ui.away_title.set_text(&say("voice.on_title", &[("chat", name.as_str().into())]));
+                ui.away.set_visible(true);
+            }
+            None => ui.away.set_visible(false),
+        }
+        if *self.chat().voice.marked.borrow() != owner {
+            self.chat().voice.marked.replace(owner);
+            if let Some(shell) = super::shell_for(&self.window) {
+                glib::idle_add_local_once(move || shell.sidebar.fill(&shell));
+            }
+        }
+    }
+
     pub(super) fn voice_button(&self) -> bool {
         self.chat().input.buffer().char_count() == 0 && !self.chat().attached.get_visible()
     }
@@ -210,6 +268,7 @@ impl Shell {
             "voice-idle"
         });
         send.set_opacity(1.);
+        self.refresh_voice_away();
         for class in [
             "voice-listening",
             "voice-stop",
@@ -650,6 +709,21 @@ impl Shell {
     /// The active well's voice buttons wired (its mic, its send held for the voice picker, its box's changes): every
     /// well's, as it's wired (Shell::wire_well).
     pub(super) fn wire_voice_well(self: &Rc<Self>) {
+        // (the pill over another chat's box: Go to Call opens the call's chat, ✕ ends the call)
+        let weak = Rc::downgrade(self);
+        self.chat().voice_ui.away_back.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade()
+                && let Some(owner) = shell.voice_owner()
+            {
+                shell.select(owner);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.chat().voice_ui.away_end.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.stop_voice();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.chat().work_mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {

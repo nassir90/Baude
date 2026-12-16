@@ -653,7 +653,7 @@ impl Shell {
         // (Settings → Full-width text: Meta's column as wide as its page, as the chat's is)
         let mut metrics = metrics;
         if self.area.settings.full_width() {
-            let left = if self.sidebar { self.sidebar_width } else { 0. };
+            let left = self.left_edge();
             let right = match self.panel_width_now() {
                 w if w > 0. => w,
                 _ => 8.,
@@ -993,7 +993,7 @@ impl Shell{
                 }).detach();
             }));
         let hold = self.hold_hint(true, cx);
-        let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
+        let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.listening());
         let send = !self.meta.input.read(cx).value().trim().is_empty() && !dictating && hold.is_none();
         let mic = baude_voice::MicPlacement::composer(active || dictating, send || stop, hold.is_some());
         let submit = send.then(|| {

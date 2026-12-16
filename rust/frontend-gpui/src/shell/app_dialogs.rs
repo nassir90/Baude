@@ -60,6 +60,7 @@ impl Shell {
                 Overlay::OpenRouter(_) => self.openrouter_view(i, look, cx),
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
+                Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),

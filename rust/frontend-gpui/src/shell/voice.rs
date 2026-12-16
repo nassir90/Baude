@@ -381,7 +381,7 @@ impl Shell {
         if key.key == "escape" && self.voice.draft_menu.take().is_some() {
             cx.notify();
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
-            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
+            && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
             // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
             if let Some(d) = self.voice.dictation.as_mut() { d.send(); }
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
@@ -391,14 +391,15 @@ impl Shell {
             // (a Call's turn: Enter sends it, as Space does, when the box is empty)
             call.send_turn();
         } else if key.key == "space" && !ev.is_held && plain
-            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
+            && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
             // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now)
             if let Some(d) = self.voice.dictation.as_mut() { d.press_send(); }
             self.voice.space_down = true;
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
-            || !((self.voice.dictation.is_some() && self.dictation_focused(window, cx))
+            // (a dictation stopped and finishing its last words isn't the box's: its Space types)
+            || !((self.voice.dictation.as_ref().is_some_and(|d| !d.finishing()) && self.dictation_focused(window, cx))
                 || (ev.is_held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
                     && self.composer.read(cx).value().is_empty()
                     && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))

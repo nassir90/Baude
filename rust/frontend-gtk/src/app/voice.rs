@@ -379,8 +379,9 @@ impl Shell {
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
             // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now. In the
             // other box, it's that box's own Space)
-            if meta != v.dictating_meta.get() && d.recording() { return false; }
-            if d.recording() { d.press_send(); }
+            // (stopped, finishing its last words: Space is the box's again)
+            if d.finishing() || (meta != v.dictating_meta.get() && d.listening()) { return false; }
+            if d.listening() { d.press_send(); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
@@ -463,7 +464,7 @@ impl Shell {
                 if changed || !d.label.is_empty() {
                     hint.update(d.label, d.fill, d.expansion);
                 }
-                let listening = d.recording();
+                let listening = d.listening();
                 let ready = d.receiving();
                 let reception_changed = voice.receiving.replace(ready) != ready;
                 let update = (current.as_str() != d.rendered()).then(|| d.rendered().to_owned());
@@ -578,7 +579,7 @@ impl Shell {
             // Shift+Enter still a new line)
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && !state.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK)
-                && let Some(d) = shell.chat().voice.dictation.borrow_mut().as_mut().filter(|d| d.recording())
+                && let Some(d) = shell.chat().voice.dictation.borrow_mut().as_mut().filter(|d| d.listening())
             {
                 d.send();
                 return glib::Propagation::Stop;

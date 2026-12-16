@@ -22,6 +22,12 @@ pub struct Package {
     pub url: String,
     pub size: u64,
     pub sha256: String,
+    /// The commit its release was cut on (40 hex), where the feed says (BaudeInternal#701; older feeds don't).
+    pub commit: Option<String>,
+    /// When its release was published (ISO 8601), its page, and what's new in it, where the feed says.
+    pub published_at: Option<String>,
+    pub release_url: Option<String>,
+    pub notes: Option<String>,
 }
 
 /// An agent for a feed and its packages: 5 minutes for the whole of a download.
@@ -39,6 +45,11 @@ pub fn read(agent: &ureq::Agent, address: &str) -> Option<Value> {
 }
 
 /// The newest package of feed's list (under key) that wanted takes, its file's address resolved against the feed's.
+/// A feed's text field, if it says one (trimmed, not empty).
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 pub fn newest(feed: &Value, address: &str, key: &str, wanted: impl Fn(&Value) -> bool) -> Option<Package> {
     let base = url::Url::parse(address).ok()?;
     feed[key]
@@ -54,6 +65,13 @@ pub fn newest(feed: &Value, address: &str, key: &str, wanted: impl Fn(&Value) ->
                 url: base.join(p["file"].as_str()?).ok()?.to_string(),
                 size: p["size"].as_u64()?,
                 sha256,
+                commit: p["commit"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+                published_at: text(&p["publishedAt"]),
+                release_url: text(&p["releaseUrl"]).filter(|u| u.starts_with("https://")),
+                notes: text(&p["notes"]),
             })
         })
         .max_by_key(|p| p.code)
@@ -231,5 +249,27 @@ mod tests {
         ]});
         let got = newest(&feed, "https://e.com/apps/baude/baude-apps.json", "apps", |p| p["app"] == "gtk").unwrap();
         assert_eq!((got.code, got.url.as_str(), got.name.as_str()), (5, "https://e.com/apps/baude/new.zip", "0.1.5"));
+        // (an older feed: none of what's said of its release)
+        assert_eq!((got.commit, got.published_at, got.release_url, got.notes), (None, None, None, None));
+    }
+
+    #[test]
+    fn what_a_feed_says_of_its_release_is_read_where_it_says_it() {
+        let sha = "b".repeat(64);
+        let commit = "ECABC44B3AB708DAB0D18FB9FC73017C6B9080B9";
+        let feed = serde_json::json!({"apps": [
+            {"app": "gtk", "target": TARGET, "versionCode": 1056, "versionName": "0.1.56", "file": "a.zip", "size": 1,
+             "sha256": sha, "commit": commit, "publishedAt": "2026-12-16T14:00:00Z",
+             "releaseUrl": "https://github.com/nassir90/Baude/releases/tag/rust-v0.1.56", "notes": " Faster updates \n"},
+            {"app": "gpui", "target": TARGET, "versionCode": 1056, "file": "b.zip", "size": 1, "sha256": sha,
+             "commit": "not a commit", "releaseUrl": "http://insecure", "notes": "  "},
+        ]});
+        let gtk = newest(&feed, "https://e.com/f.json", "apps", |p| p["app"] == "gtk").unwrap();
+        assert_eq!(gtk.commit.as_deref(), Some(commit.to_ascii_lowercase().as_str()));
+        assert_eq!(gtk.published_at.as_deref(), Some("2026-12-16T14:00:00Z"));
+        assert_eq!(gtk.release_url.as_deref(), Some("https://github.com/nassir90/Baude/releases/tag/rust-v0.1.56"));
+        assert_eq!(gtk.notes.as_deref(), Some("Faster updates"));
+        let gpui = newest(&feed, "https://e.com/f.json", "apps", |p| p["app"] == "gpui").unwrap();
+        assert_eq!((gpui.commit, gpui.release_url, gpui.notes), (None, None, None));
     }
 }

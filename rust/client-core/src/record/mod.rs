@@ -2,6 +2,7 @@
 //! records.json; the Claude Code chats read beside them; a zip of them (export, the rolling backup). What both of
 //! Record's frontends draw.
 
+pub mod bookmarks;
 pub mod export;
 pub mod hosted;
 pub mod listen;

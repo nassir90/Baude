@@ -278,6 +278,18 @@ impl Dictation {
         self.events.is_some()
     }
 
+    /// Still listening: the microphone on, Space and Enter its. Once stopped (Space, Enter, the mic button) it's
+    /// only finishing its last words: the box is the user's again at once (its send button, its Space), never
+    /// held hostage till the recognizer's done.
+    pub fn listening(&self) -> bool {
+        self.events.is_some() && self.release.is_some()
+    }
+
+    /// Stopped, its last words still coming: the box's own keys work meanwhile.
+    pub fn finishing(&self) -> bool {
+        self.events.is_some() && self.release.is_none()
+    }
+
     /// Retire taps before the next keydown, even if it arrives before the
     /// next animation frame. The native editor already inserted the space.
     pub fn key_up(slot: &mut Option<Self>) -> bool {
@@ -318,7 +330,7 @@ impl Dictation {
 
     /// Space down while dictating: a tap sends (Dictation::key_up), a hold past hold.send-now sends at once (poll).
     pub fn press_send(&mut self) {
-        if self.recording() {
+        if self.listening() {
             self.pressed.press();
         }
     }
@@ -1021,6 +1033,22 @@ fn a_lost_key_up_never_leaves_space_swallowed() {
     assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
     assert_eq!(d.label, "");
     assert!(!d.pending_hold());
+}
+
+#[test]
+fn a_stopped_dictation_gives_the_box_back_at_once() {
+    // Stopped (Space, Enter, the mic button) while its recognizer's still finishing: no longer listening, so the
+    // send button and Space are the box's again, even before its last words come.
+    let (mut d, tx) = recording(Dictation::gesture("typed"));
+    assert!(d.listening() && !d.finishing());
+    d.release();
+    assert!(!d.listening() && d.finishing());
+    // (Space pressed meanwhile starts nothing)
+    d.press_send();
+    assert!(d.pressed.0.is_none());
+    tx.send(Event::Said("late".into())).unwrap();
+    drop(tx);
+    assert_eq!(d.poll_editor("typed"), Some(Ok(SpaceAction::Draft("typed late".into()))));
 }
 
 #[test]

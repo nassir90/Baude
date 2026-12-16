@@ -722,7 +722,8 @@ impl Shell {
 
     /// widget (a well's) made the window's active well as it's pressed (before what's pressed acts) or focused (Tab).
     fn activates_well(self: &Rc<Self>, widget: &gtk::Widget, id: client_core::wells::WellId) {
-        let press = gtk::GestureClick::new();
+        // (any button: a right-click's menu (Bookmark…) is the well's own chat's)
+        let press = gtk::GestureClick::builder().button(0).build();
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         press.connect_pressed(move |_, _, _, _| {
@@ -1429,6 +1430,15 @@ impl Shell {
                 shell.tell_seen();
             }
         });
+        // (Bookmark… on a selection in a Bot's chat: crate::bookmarks)
+        let bookmark = gio::SimpleAction::new("bookmark", None);
+        let weak = Rc::downgrade(self);
+        bookmark.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade() {
+                crate::bookmarks::bookmark_selection(&shell);
+            }
+        });
+        self.window.add_action(&bookmark);
         let theme = gio::SimpleAction::new("theme", None);
         let weak = Rc::downgrade(self);
         theme.connect_activate(move |_, _| {
@@ -5223,6 +5233,14 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
         .build();
     transcript.attach_scroller(&scroller);
     crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
+    // (Bookmark… on a selection's right-click, in a Bot's chat: crate::bookmarks)
+    crate::bookmarks::offer(&scroller, "win.bookmark", || {
+        if let Some(shell) = active_shell()
+            && let Some(action) = shell.window.lookup_action("bookmark").and_downcast::<gio::SimpleAction>()
+        {
+            action.set_enabled(crate::bookmarks::has_keeper(&shell));
+        }
+    });
     let stick = Rc::new(Cell::new(true));
     // (kept at the end as it grows once read all the way down, left where it's scrolled up to: crate::follow)
     let follow = crate::follow::FollowEnd::new(&scroller, Rc::clone(&stick));

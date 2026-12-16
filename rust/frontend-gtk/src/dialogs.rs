@@ -1431,6 +1431,10 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
     body.append(&avatar);
     body.append(&buttons);
     body.append(&entry);
+    // (a Bot's bookmarks, listed: crate::bookmarks)
+    if bot.is_some() {
+        body.append(&crate::bookmarks::list_button(shell, host, session));
+    }
     let (heading, text, save_label) = bot_settings::words(bot.is_some());
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
@@ -2337,7 +2341,7 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
 
 /// A scene's dialog, page or menu opened over the window once it's settled (--open): settings[:subscriptions|
 /// dependencies|telemetry|access], inbox, find:<words>, changelog, mesh, health, feedback, menu, bot-settings:<chat>, chat-access:<chat>,
-/// waiting-for, add-subscription, quit.
+/// waiting-for, add-subscription, quit, bookmark-menu, bookmark, bookmarks:<bot>.
 pub fn open_scene(shell: &Rc<Shell>, what: &str) {
     SCENE.with(|s| s.set(Some(std::time::Instant::now())));
     let (what, arg) = what
@@ -2588,6 +2592,35 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             }
             "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
             "quit" => quit(&shell, false),
+            // (bookmarks: a passage of the open chat selected and right-clicked; its Bookmark… box; a Bot's list)
+            "bookmark-menu" => crate::bookmarks::scene_menu(&shell),
+            "bookmark" => {
+                crate::bookmarks::scene_select(&shell);
+                crate::bookmarks::bookmark_selection(&shell);
+            }
+            "bookmarks" => crate::bookmarks::list(&shell, &host, arg.as_deref().unwrap_or_default()),
+            // (the list, then its first bookmark's bin pressed a moment after it's read)
+            "bookmark-remove" => {
+                crate::bookmarks::list(&shell, &host, arg.as_deref().unwrap_or_default());
+                let weak = Rc::downgrade(&shell);
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let Some(shell) = weak.upgrade() else { return };
+                    let mut stack = vec![shell.window.clone().upcast::<gtk::Widget>()];
+                    while let Some(w) = stack.pop() {
+                        if let Some(b) = w.downcast_ref::<gtk::Button>()
+                            && b.icon_name().as_deref() == Some("user-trash-symbolic")
+                        {
+                            b.emit_clicked();
+                            return;
+                        }
+                        let mut child = w.last_child();
+                        while let Some(c) = child {
+                            child = c.prev_sibling();
+                            stack.push(c);
+                        }
+                    }
+                });
+            }
             _ => eprintln!("baude: no scene {what}"),
         }
     });

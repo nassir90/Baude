@@ -39,6 +39,7 @@ mod app_dialogs;
 mod app_update;
 mod area;
 mod attachments;
+mod bookmarks;
 mod capture;
 mod chat_login;
 mod chat_select;
@@ -327,8 +328,10 @@ fn snapshot_once_settled(
             .await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
+        // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
+        // screen recording permission (a shell, an agent))
         #[cfg(target_os="macos")]
-        if cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
+        if std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_none() && cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
             return cx.update(|cx|cx.quit());
         }
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
@@ -623,6 +626,8 @@ struct Shell {
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
     link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
+    /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
+    sel_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -1024,6 +1029,7 @@ impl Shell {
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
             link_menu: None,
+            sel_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
@@ -2449,6 +2455,32 @@ impl Shell {
                     });
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A chat opened by its session alone (a bookmark's source): on whichever host lists it, the open chat's first;
+    /// none, said.
+    pub(super) fn open_chat_by_id(&mut self, session: String, cx: &mut Context<Self>) {
+        let here = self.view.selected_chat.as_ref().map(|c| c.host.clone());
+        let item = self.network.read(|app| {
+            let mut hosts: Vec<&String> = app.hosts.remotes.keys().collect();
+            hosts.sort_by_key(|h| Some(*h) != here.as_ref());
+            hosts.into_iter().find_map(|h| {
+                let r = &app.hosts.remotes[h];
+                r.chats.iter().any(|c| c.id == session).then(|| HostItem { host: h.clone(), id: session.clone() })
+            })
+        });
+        let Some(item) = item else {
+            self.failure = Some(format!("@{session}: not found"));
+            cx.notify();
+            return;
+        };
+        let window = self.window;
+        cx.spawn(async move |weak, cx| {
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.open_chat(item, window, cx));
             });
         })
         .detach();

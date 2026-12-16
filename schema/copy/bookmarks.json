@@ -1,0 +1,26 @@
+{
+  "description": "Bookmarks (BaudeInternal#621): a passage picked out of a chat, a page or a Record note, with a note, kept on a Bookmarks page (a Bot's docs' Bookmarks.md, or a Record notebook's): the selection's menu item, its box, and the list.",
+  "messages": {
+    "bookmark": "Bookmark…",
+    "heading": "Bookmark",
+    "body": "Kept on {$bot}'s Bookmarks page, which it reads with its docs.",
+    "body_notebook": "Kept on {$notebook}'s Bookmarks page.",
+    "note_hint": "A note (optional)",
+    "added": "Bookmarked on {$bot}'s Bookmarks page",
+    "failed": "Couldn't bookmark it: {$why}",
+    "list": "Bookmarks",
+    "none": "No bookmarks yet: select a passage in one of its chats, right-click it and pick Bookmark…",
+    "from": "From {$source}",
+    "open_chat": "Open Its Chat",
+    "remove_failed": "Couldn't remove the bookmark: {$why}",
+    "from_at": "From {$source}, {$at}",
+    "open_list": "Bookmarks…",
+    "nothing_selected": "Select a passage to bookmark first",
+    "read_failed": "Couldn't read the bookmarks: {$why}",
+    "removed": "Bookmark removed",
+    "gone": "That bookmark isn't on the page any more",
+    "chat_gone": "That chat isn't listed on any host here",
+    "no_notebook": "Open a notebook to keep the bookmark in first",
+    "added_notebook": "Bookmarked on {$notebook}'s Bookmarks page"
+  }
+}

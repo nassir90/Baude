@@ -1092,6 +1092,7 @@ name = "baude-notesync"
 version = "0.1.0"
 dependencies = [
  "baude-wire",
+ "jiff 0.2.46",
  "serde",
  "serde_json",
  "similar",

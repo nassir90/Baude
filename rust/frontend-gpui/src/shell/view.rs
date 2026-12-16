@@ -1767,6 +1767,16 @@ impl Shell {
                                 }),
                         )
                     })
+                    // (the chat a call's on (BaudeInternal#667): its waves, in the accent, wherever the window's looking)
+                    .when(self.voice_owner() == Some(chat), |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("voice:{}:{}", chat.host, chat.id)))
+                                .flex_shrink_0()
+                                .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
+                        )
+                    })
                     // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
                     .when(chat_row.asleep, |el| {
                         el.child(
@@ -2808,6 +2818,8 @@ impl Shell {
                             ),
                         )
                     })
+                    // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
+                    .children(self.voice_away(cx))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

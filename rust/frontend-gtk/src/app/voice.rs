@@ -386,7 +386,7 @@ impl Shell {
             // other box, it's that box's own Space)
             // (stopped, finishing its last words: Space is the box's again)
             if d.finishing() || (meta != v.dictating_meta.get() && d.listening()) { return false; }
-            if d.listening() { d.press_send(); }
+            if d.listening() { d.press_send(hands_free); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
@@ -394,7 +394,7 @@ impl Shell {
         if v.active() && input.buffer().char_count() == 0 && (if meta { v.meta.get() } else { self.voice_here() }) {
             // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
             if let Some(s) = v.session.borrow_mut().as_mut().filter(|s| s.call.manual()) {
-                s.call.press_send();
+                s.call.press_send(hands_free);
                 return true;
             }
             self.stop_voice();
@@ -636,12 +636,11 @@ impl Shell {
                 && held.replace(false)
                 && let Some(shell) = weak.upgrade()
             {
-                if !baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut()) {
-                    let hold = shell.chat().voice.session.borrow_mut().as_mut().and_then(|s| s.call.release_send());
-                    // (a Call's tap: ended, what's been said left in the box to edit)
-                    if hold == Some(baude_voice::SendHold::Edit) {
-                        shell.stop_voice();
-                    }
+                // (a Call's Space let go: its turn sent, or nothing if let go too soon)
+                if !baude_voice::Dictation::key_up(&mut shell.chat().voice.dictation.borrow_mut())
+                    && let Some(s) = shell.chat().voice.session.borrow_mut().as_mut()
+                {
+                    s.call.release_send();
                 }
             }
         });

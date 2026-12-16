@@ -600,6 +600,11 @@ struct Shell {
     draft_sent: Option<String>,
     /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line).
     scene_type: Option<String>,
+    /// ⌘↵ / Ctrl+↵ held in a busy chat's box: since when (or, in the jump-hold scene, how far it's filled); let go
+    /// early, queued as ⌘↵ does; held past review::HOLD_MS (Accept's and GTK's), sent now (queue_jump).
+    jump_hold: Option<JumpHold>,
+    /// The send under way is the jump's: queued, then sent now.
+    jumping: bool,
     scene_type_since: Option<std::time::Instant>,
     /// The scrollprobe scene, while it runs (scroll_probe.rs).
     probe: Option<scroll_probe::Probe>,
@@ -1022,6 +1027,14 @@ impl Shell {
             draft_sent: None,
             scene_type_since: None,
             scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:")).map(|t| t.replace("\\n", "\n")),
+            // (jump-hold:F: ⌘↵ held, filled F of the way, still)
+            jump_hold: launch
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("jump-hold:"))
+                .and_then(|f| f.parse::<f32>().ok())
+                .map(|f| JumpHold { at: std::time::Instant::now(), frozen: Some(f.clamp(0., 1.)) }),
+            jumping: false,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
             older_failed: None,
@@ -1541,8 +1554,14 @@ impl Shell {
             if input.entity_id() != this.composer.entity_id() {
                 return;
             }
+            // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
             if matches!(event, InputEvent::PressEnter { secondary: true }) {
-                this.send(window, cx);
+                if this.jump_hold.is_some() {
+                } else if this.would_queue(cx) {
+                    this.start_jump_hold(window, cx);
+                } else {
+                    this.send(window, cx);
+                }
             }
             // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
             if matches!(event, InputEvent::Change) {
@@ -2923,6 +2942,91 @@ impl Shell {
         .detach();
     }
 
+    /// Whether ⌘↵ would queue what's in the box (the chat at a turn, or asleep), or there's something queued to send
+    /// now with the box empty: a hold to jump the queue. Something attached is sent now anyway.
+    fn would_queue(&self, cx: &mut Context<Self>) -> bool {
+        let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return false };
+        if self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty()) || self.replying.is_some() {
+            return false;
+        }
+        if !(self.chat_busy() || self.chat_asleep(&chat, cx)) {
+            return false;
+        }
+        let typed = self.composer.read(cx).value();
+        if !typed.trim().is_empty() {
+            return client_core::slash::local(&typed).is_none() && client_core::side_panel::side_questions::btw(&typed).is_none();
+        }
+        !self.network.read(|app| client_core::queue::queued(app, &chat)).is_empty()
+    }
+
+    /// ⌘↵ pressed in a busy chat: its hold timed, the chip filling, until it's let go (key_up_jump) or it's held long
+    /// enough (queue_jump).
+    fn start_jump_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = std::time::Instant::now();
+        self.jump_hold = Some(JumpHold { at, frozen: None });
+        let hold = std::time::Duration::from_millis(client_core::review::HOLD_MS);
+        cx.spawn_in(window, async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let go_on = weak
+                    .update_in(cx, |this, window, cx| {
+                        // (let go, or another hold begun since)
+                        if this.jump_hold.as_ref().is_none_or(|h| h.at != at) {
+                            return false;
+                        }
+                        if at.elapsed() >= hold {
+                            this.jump_hold = None;
+                            this.queue_jump(window, cx);
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// ⌘↵ (or ⌘) let go before the hold filled: what's in the box queued, as ⌘↵ does.
+    pub(super) fn key_up_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jump_hold.as_ref().is_some_and(|h| h.frozen.is_none()) {
+            self.jump_hold = None;
+            self.send(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// ⌘↵ held long enough: what's in the box queued and sent now (the turn going interrupted, as a queued message's
+    /// Send now does); the box empty, the last message queued sent now.
+    fn queue_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.composer.read(cx).value().trim().is_empty() {
+            self.jumping = true;
+            self.send(window, cx);
+            self.jumping = false;
+        } else if let Some(chat) = self.view.selected_chat.clone()
+            && let Some(last) = self.network.read(|app| client_core::queue::queued(app, &chat)).pop()
+        {
+            self.queue_change(chat, QueueChange::SendNow(last.id), cx);
+        }
+        cx.notify();
+    }
+
+    /// The ⌘↵ hold's chip's fill, and how far it's grown out (as Space's does).
+    pub(super) fn jump_fill(&self) -> Option<(f32, f32)> {
+        let h = self.jump_hold.as_ref()?;
+        if let Some(f) = h.frozen {
+            return Some((f, 1.));
+        }
+        let held = h.at.elapsed().as_secs_f32();
+        let grown = (held / 0.17).min(1.);
+        Some(((held * 1000. / client_core::review::HOLD_MS as f32).min(1.), grown * grown * (3. - 2. * grown)))
+    }
+
     fn chat_busy(&self) -> bool {
         self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
     }
@@ -3026,7 +3130,7 @@ impl Shell {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
-            self.queue_message(chat, text.trim(), self.voice.dictated_now, cx);
+            self.queue_message(chat, text.trim(), self.voice.dictated_now || self.jumping, cx);
             return;
         }
         self.telemetry_turn_sent(cx);
@@ -3577,3 +3681,8 @@ impl Shell {
     }
 }
 
+/// ⌘↵ held in a busy chat's box (Shell::start_jump_hold): since when; frozen, the scene's fill.
+pub(crate) struct JumpHold {
+    at: std::time::Instant,
+    frozen: Option<f32>,
+}

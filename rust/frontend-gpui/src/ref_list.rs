@@ -186,8 +186,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
     let typed_at = caret.checked_sub(1).and_then(|at| {
         let mark = value.get(at..caret)?.chars().next().filter(|c| marks.contains(*c))?;
         let just_typed = before.is_some_and(|b| b.len() + 1 == value.len() && b == format!("{}{}", &value[..at], &value[caret..]));
-        let word_start = value[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c));
-        (just_typed && (mark == '#' || word_start)).then_some((at, mark))
+        (just_typed && ref_search::mark_starts(value, at, mark)).then_some((at, mark))
     });
     if let Some((at, mark)) = typed_at {
         *this.at_list() = Some(AtList {
@@ -206,7 +205,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         });
     }
     let Some((at, mark)) = this.at_list_ref().map(|l| (l.at, l.mark)) else { return };
-    let Some(q) = mark_word(value, at, caret, mark) else {
+    let Some(q) = ref_search::mark_word(value, at, caret, mark) else {
         *this.at_list() = None;
         return;
     };
@@ -216,11 +215,11 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
     let (found, matched, total) = match mark {
         '+' => {
             let pages = this.at_pages(&q);
-            let n = pages.iter().filter(|p| p.what != "New sub-page").count();
+            let n = ref_search::pages_found(&pages);
             (pages, n, n)
         }
         // (a line's first # with nothing after it yet waits to see: a heading's, as like as not)
-        '#' if q.is_empty() && value[value[..at].rfind('\n').map_or(0, |n| n + 1)..at].trim().is_empty() => (Vec::new(), 0, 0),
+        '#' if ref_search::issue_waits(value, at, &q) => (Vec::new(), 0, 0),
         '#' => {
             let issues = this.at_issues(&q);
             let n = issues.len();
@@ -240,27 +239,6 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         l.pick = 0;
         l.typed = Some(q);
         l.scroll.scroll_to_item(0, ScrollStrategy::Top);
-    }
-}
-
-/// What's been typed after the list's mark at byte at, the caret at caret, if it's still asking (else the list goes):
-/// @'s word (ref_search::at_word); +'s page name (letters, digits, . - _ :); #'s query where issue_query says it
-/// asks, on its line.
-fn mark_word(value: &str, at: usize, caret: usize, mark: char) -> Option<String> {
-    match mark {
-        '+' => {
-            let typed = value.get(at + 1..caret.max(at + 1))?;
-            (value.get(at..at + 1) == Some("+") && typed.chars().all(|c| c.is_alphanumeric() || "_.-:".contains(c)))
-                .then(|| typed.to_owned())
-        }
-        '#' => {
-            let line_start = value[..at].rfind('\n').map_or(0, |n| n + 1);
-            let before = value.get(line_start..caret)?;
-            (value.get(at..at + 1) == Some("#") && caret > at)
-                .then(|| client_core::record::pages::issue_query(before, at - line_start))
-                .flatten()
-        }
-        _ => ref_search::at_word(value, at, caret),
     }
 }
 
@@ -284,12 +262,7 @@ pub fn step<H: AtHost>(this: &mut H, step: isize, cx: &mut Context<H>) {
 pub fn accept<H: AtHost>(this: &mut H, input: &Entity<InputState>, at: usize, window: &mut Window, cx: &mut Context<H>) {
     let Some(list) = this.at_list().take() else { return };
     let Some(row) = list.shown.get(at) else { return };
-    let name = match list.mark {
-        // (a page: as a link from here is written (+Ideas for a sub-page); an issue: its number)
-        '+' => format!("[[{}]] ", row.item.canonical),
-        '#' => format!("{} ", row.item.canonical),
-        _ => ref_search::mention(&row.item),
-    };
+    let name = ref_search::written(list.mark, &row.item);
     input.update(cx, |input, cx| {
         let caret = input.cursor();
         input.replace_range(list.at..caret.max(list.at), name, window, cx);
@@ -370,12 +343,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     .track_scroll(&l.scroll)
     .h(px(height));
     // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
-    let count = match (l.mark, l.matched) {
-        ('+', 0) => "No page named that yet".to_owned(),
-        ('+', 1) => "1 page".to_owned(),
-        ('+', n) => format!("{n} pages"),
-        _ => say("glossary.count", &[("matched", (l.matched as i64).into()), ("total", (l.total as i64).into())]),
-    };
+    let count = ref_search::list_foot(l.mark, l.matched, l.total);
     let pop = kit::column()
         .id("at-pop")
         .w(px(AT_WIDTH))
@@ -415,11 +383,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
 pub fn card(row: &Row, at: Point<Pixels>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let item = &row.item;
-    let about = [item.what.as_str(), item.tip.as_deref().unwrap_or_default()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let about = ref_search::card_about(item);
     deferred(
         anchored().position(point(at.x, at.y + px(14.))).snap_to_window_with_margin(px(8.)).child(
             div()

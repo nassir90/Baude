@@ -11,6 +11,7 @@ use std::{
 
 use client_core::{
     markdown_page::{LinkTo, Tracked},
+    ref_search::RefItem,
     record::{
         HOME,
         pages::{self, short_page},
@@ -43,6 +44,40 @@ pub trait Pages {
     /// Edits waiting on the page decided (accepted: their new text written in the page already, before: its text as
     /// it was): told its host once what's written has reached it.
     fn decide(&self, page: &str, ids: Vec<String>, accept: bool, before: &str);
+    /// What @ lists on a page (B-52): every host's chats and the names the chat read's folder has; the host first.
+    fn at_space(&self) -> (Vec<RefItem>, String) {
+        Default::default()
+    }
+    /// The open notebook's pages and what's on them (+'s list: P277-1).
+    fn page_texts(&self) -> std::collections::BTreeMap<String, String> {
+        Default::default()
+    }
+    /// #'s list: the chat read's folder's GitHub issues and pull requests for what's typed after the #; None while
+    /// they're being asked for (then: called once they're in).
+    fn issues(&self, _query: &str, _then: Rc<dyn Fn()>) -> Option<Vec<RefItem>> {
+        Some(Vec::new())
+    }
+}
+
+/// A page as the names' lists' host (frontend_gtk::palette, Baude's chat box's own): @ names, + the notebook's
+/// pages (links from this page), # the folder's GitHub issues and pull requests.
+struct PageAt(std::rc::Weak<Editor>);
+
+impl frontend_gtk::palette::AtHost for PageAt {
+    fn space(&self) -> (Vec<RefItem>, String) {
+        self.0.upgrade().map(|e| e.host.at_space()).unwrap_or_default()
+    }
+    fn marks(&self) -> &'static str {
+        "@+#"
+    }
+    fn pages(&self, query: &str) -> Vec<RefItem> {
+        let Some(e) = self.0.upgrade() else { return Vec::new() };
+        let page = e.page.borrow().clone();
+        client_core::ref_search::page_items(&e.host.page_texts(), &page, query)
+    }
+    fn issues(&self, query: &str, then: Rc<dyn Fn()>) -> Option<Vec<RefItem>> {
+        self.0.upgrade()?.host.issues(query, then)
+    }
 }
 
 pub struct Editor {
@@ -254,6 +289,10 @@ impl Editor {
             glib::Propagation::Proceed
         });
         me.title.add_controller(title_keys);
+        // (@, + and # lists over the page, and a name's card under the pointer: Baude's own (B-52, P277-1))
+        let at: Rc<dyn frontend_gtk::palette::AtHost> = Rc::new(PageAt(Rc::downgrade(&me)));
+        frontend_gtk::palette::attach_list(&me.page_box.view, Rc::clone(&at));
+        frontend_gtk::palette::attach_name_cards(&me.page_box.view, at);
         me
     }
 
@@ -494,6 +533,21 @@ impl Editor {
         if let Some(column) = self.root.first_child().and_downcast::<libadwaita::Clamp>() {
             column.set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
         }
+    }
+
+    /// written at the page's end, on a line of its own, the caret after it and the page's box focused (To notes:
+    /// B-100); saved as typing is.
+    pub fn write_at_end(&self, written: &str) {
+        let buffer = self.page_box.view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        let line = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let mut end = buffer.end_iter();
+        buffer.begin_user_action();
+        buffer.insert(&mut end, &format!("{line}{written}"));
+        buffer.end_user_action();
+        buffer.place_cursor(&buffer.end_iter());
+        self.page_box.view.grab_focus();
+        self.page_box.view.scroll_mark_onscreen(&buffer.get_insert());
     }
 
     pub fn text(&self) -> String {

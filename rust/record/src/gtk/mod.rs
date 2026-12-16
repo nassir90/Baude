@@ -95,6 +95,12 @@ pub struct Win {
     terminal: RefCell<Option<Rc<frontend_gtk::terminal::view::TerminalView>>>,
     /// ☰ → Kubernetes' and Databases' views (Baude's own, over this window: B-67), made as they're first opened.
     kube: RefCell<Option<Rc<frontend_gtk::resources::kube::KubeView>>>,
+    /// The page of notes shown last (To notes writes there; else Home: B-100).
+    last_note: RefCell<Option<String>>,
+    /// #'s list's names: the chat read's folder's GitHub issues and pull requests (its catalogue's), and the folder
+    /// they were last asked for (once each).
+    issues: RefCell<Option<(String, Vec<client_core::ref_search::RefItem>)>>,
+    issues_asked: RefCell<Option<String>>,
     docker: RefCell<Option<Rc<frontend_gtk::resources::docker::DockerView>>>,
     databases: RefCell<Option<Rc<frontend_gtk::resources::databases::DatabasesView>>>,
     store: RefCell<Store>,
@@ -334,6 +340,28 @@ impl frontend_gtk::side_panel::signal::SignalHost for Names {
             me.toast(text, 4);
         }
     }
+    fn has_notes(&self) -> bool {
+        true
+    }
+    fn to_notes(&self, surface: &str) {
+        if let Some(me) = self.0.upgrade() {
+            me.to_notes(surface);
+        }
+    }
+    /// A tool's, a skill's, a context's card: no Signal page here, so said in a toast for 6 seconds, To notes on it
+    /// (recordhosts.ref_card with no pointer: B-58, B-100).
+    fn show_card(&self, surface: &str) {
+        let Some(me) = self.0.upgrade() else { return };
+        let line = frontend_gtk::side_panel::signal::card_line(surface).unwrap_or_else(|| surface.to_owned());
+        let toast = adw::Toast::builder().title(glib::markup_escape_text(&line)).timeout(6).button_label(frontend_gtk::side_panel::signal::TO_NOTES).build();
+        let (weak, name) = (me.weak(), surface.to_owned());
+        toast.connect_button_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.to_notes(&name);
+            }
+        });
+        me.toasts.add_toast(toast);
+    }
     fn relink(&self) {
         // (the chat shown's, the one Signal's for)
         if let Some(r) = self.0.upgrade().and_then(|me| me.shown_chat()) {
@@ -488,6 +516,34 @@ impl Pages for Host {
         if let Some(w) = self.0.upgrade() {
             w.decide_edits(page, ids, accept, before);
         }
+    }
+
+    fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
+        let Some(w) = self.0.upgrade() else { return Default::default() };
+        let folder = w.read_folder();
+        w.network.read(|app| {
+            let (mut items, host) = client_core::ref_search::space(app, None);
+            if let Some(folder) = folder {
+                items.extend(client_core::ref_search::name_items(&folder, &host));
+            }
+            (items, host)
+        })
+    }
+
+    fn page_texts(&self) -> std::collections::BTreeMap<String, String> {
+        self.0.upgrade().and_then(|w| w.with_current(|n| n.pages.clone())).unwrap_or_default()
+    }
+
+    fn issues(&self, query: &str, then: Rc<dyn Fn()>) -> Option<Vec<client_core::ref_search::RefItem>> {
+        let w = self.0.upgrade()?;
+        let folder = w.read_folder()?;
+        if let Some((f, items)) = &*w.issues.borrow()
+            && *f == folder
+        {
+            return Some(client_core::ref_search::issue_search(items, query));
+        }
+        w.ask_issues(folder, then);
+        None
     }
 
     fn open_citation(&self, url: &str) {
@@ -857,6 +913,9 @@ impl Win {
             over,
             terminal: RefCell::new(None),
             kube: RefCell::new(None),
+            last_note: RefCell::default(),
+            issues: RefCell::default(),
+            issues_asked: RefCell::default(),
             docker: RefCell::new(None),
             databases: RefCell::new(None),
             window,
@@ -2449,6 +2508,44 @@ impl Win {
         }
     }
 
+    /// The folder of the chat read (the one shown, else the one shown last), if it's on this machine: what @'s names
+    /// and #'s issues come from (recordhosts.read_folders).
+    fn read_folder(&self) -> Option<String> {
+        let cwd = self.store.borrow().reading.as_ref().map(|c| c.cwd.clone())?;
+        (!cwd.is_empty() && Path::new(&cwd).is_dir()).then_some(cwd)
+    }
+
+    /// The folder's GitHub issues and pull requests asked of this machine's host (its catalogue), once for that
+    /// folder; then once they're in (#'s list searched again).
+    fn ask_issues(&self, folder: String, then: Rc<dyn Fn()>) {
+        use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
+        if self.issues_asked.borrow().as_deref() == Some(folder.as_str()) {
+            return;
+        }
+        let Some(host) = Resources(self.weak()).here_key() else { return };
+        *self.issues_asked.borrow_mut() = Some(folder.clone());
+        let client = self.network.client(&host);
+        let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
+        let task = runtime().spawn(async move { client_core::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await });
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let Ok(Ok(reply)) = task.await else { return };
+            let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
+            let items = client_core::ref_search::issue_items(&entries, &host);
+            let Some(me) = weak.upgrade() else { return };
+            *me.issues.borrow_mut() = Some((folder, items));
+            then();
+        });
+    }
+
+    /// A name from the chat written into the page of notes shown last (else Home) as "- @name: ", the caret after it
+    /// for what it means to you (recordhosts.diary_ref: B-100).
+    fn to_notes(&self, surface: &str) {
+        let page = self.last_note.borrow().clone().unwrap_or_else(|| client_core::record::HOME.to_owned());
+        let Some(editor) = self.open_note(&page, true) else { return };
+        editor.write_at_end(&format!("- {}: ", client_core::ref_search::mention_text(surface)));
+    }
+
     fn shown_editor(&self) -> Option<Rc<Editor>> {
         let page = self.tabs.selected_page()?;
         self.open
@@ -2694,6 +2791,9 @@ impl Win {
     fn tab_shown(&self) {
         if self.switching.get() {
             return;
+        }
+        if let Some(e) = self.shown_editor() {
+            *self.last_note.borrow_mut() = Some(e.page.borrow().clone());
         }
         self.panel_follow();
         // (the chat read's names linked as Signal links them, in its folder: B-48; only the shown chat's, Signal being

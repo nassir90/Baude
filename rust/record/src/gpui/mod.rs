@@ -3891,24 +3891,8 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 
     fn at_pages(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
-        use client_core::ref_search::{RefItem, RefTarget};
         let (Some(book), Some(page)) = (self.notebook(), self.at_page.as_deref()) else { return Vec::new() };
-        client_core::record::pages::link_items(&book.pages, page, query)
-            .into_iter()
-            .map(|p| RefItem {
-                surface: p.name.clone(),
-                canonical: p.link,
-                icon: Some("page".to_owned()),
-                what: p.what.to_owned(),
-                summary: p.summary,
-                place: p.name,
-                tip: None,
-                at: None,
-                faint: false,
-                host: String::new(),
-                target: RefTarget::Name { kind: "page".to_owned() },
-            })
-            .collect()
+        client_core::ref_search::page_items(&book.pages, page, query)
     }
 
     fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {

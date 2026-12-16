@@ -92,6 +92,88 @@ pub fn issue_search(items: &[RefItem], q: &str) -> Vec<RefItem> {
     items.iter().filter(|i| words.iter().all(|w| i.place.to_lowercase().contains(w))).cloned().collect()
 }
 
+/// The marks a box's list comes up for: @ (names), + (a notebook's pages), # (GitHub's issues and pull requests).
+/// Whether mark, just typed at byte at of value, starts its list: @ and + at a word's start, # anywhere (what's typed
+/// after it says if it asks: issue_query).
+pub fn mark_starts(value: &str, at: usize, mark: char) -> bool {
+    mark == '#' || value[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c))
+}
+
+/// What's been typed after the list's mark at byte at, the caret at caret, if it's still asking (else the list goes):
+/// @'s word (at_word); +'s page name (letters, digits, . - _ :); #'s query where issue_query says it asks, on its line.
+pub fn mark_word(value: &str, at: usize, caret: usize, mark: char) -> Option<String> {
+    match mark {
+        '+' => {
+            let typed = value.get(at + 1..caret.max(at + 1))?;
+            (value.get(at..at + 1) == Some("+") && typed.chars().all(|c| c.is_alphanumeric() || "_.-:".contains(c)))
+                .then(|| typed.to_owned())
+        }
+        '#' => {
+            let line_start = value[..at].rfind('\n').map_or(0, |n| n + 1);
+            let before = value.get(line_start..caret)?;
+            (value.get(at..at + 1) == Some("#") && caret > at)
+                .then(|| crate::record::pages::issue_query(before, at - line_start))
+                .flatten()
+        }
+        _ => at_word(value, at, caret),
+    }
+}
+
+/// A line's first # with nothing typed after it yet: its list waits to see (a heading's, as like as not).
+pub fn issue_waits(value: &str, at: usize, typed: &str) -> bool {
+    typed.is_empty() && value[value[..at].rfind('\n').map_or(0, |n| n + 1)..at].trim().is_empty()
+}
+
+/// +'s list as rows (crate::record::pages::link_items): each item's canonical the link it's written as.
+pub fn page_items(pages: &std::collections::BTreeMap<String, String>, page: &str, query: &str) -> Vec<RefItem> {
+    crate::record::pages::link_items(pages, page, query)
+        .into_iter()
+        .map(|p| RefItem {
+            surface: p.name.clone(),
+            canonical: p.link,
+            icon: Some("page".to_owned()),
+            what: p.what.to_owned(),
+            summary: p.summary,
+            place: p.name,
+            tip: None,
+            at: None,
+            faint: false,
+            host: String::new(),
+            target: RefTarget::Name { kind: "page".to_owned() },
+        })
+        .collect()
+}
+
+/// How many pages +'s list has (not counting a new one), for its foot.
+pub fn pages_found(items: &[RefItem]) -> usize {
+    items.iter().filter(|p| p.what != "New sub-page").count()
+}
+
+/// A list's foot: +'s, how many pages, or that none's named that yet (recordnotes'); the rest, matched out of all.
+pub fn list_foot(mark: char, matched: usize, total: usize) -> String {
+    match (mark, matched) {
+        ('+', 0) => "No page named that yet".to_owned(),
+        ('+', 1) => "1 page".to_owned(),
+        ('+', n) => format!("{n} pages"),
+        _ => say("glossary.count", &[("matched", (matched as i64).into()), ("total", (total as i64).into())]),
+    }
+}
+
+/// What a pick from mark's list writes in place of what was typed: a page, its link ([[+Ideas]]); an issue, its
+/// number; a name, @name (mention). A space after each.
+pub fn written(mark: char, item: &RefItem) -> String {
+    match mark {
+        '+' => format!("[[{}]] ", item.canonical),
+        '#' => format!("{} ", item.canonical),
+        _ => mention(item),
+    }
+}
+
+/// A name's card's line under its row (recordhosts.ref_card): what it is and its full place.
+pub fn card_about(item: &RefItem) -> String {
+    [item.what.as_str(), item.tip.as_deref().unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 const RECENT_STEPS: [f64; 4] = [3600.0, 86400.0, 7.0 * 86400.0, 30.0 * 86400.0];
 const WORD_SEPS: &str = "./_-: \t\n\r";
 
@@ -153,12 +235,13 @@ pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) 
 }
 
 /// The text an item goes in the box as: @name, or @{a name} when it has spaces; a space after.
+/// A name as it's written: @name, or @{a name} with spaces (no space after).
+pub fn mention_text(surface: &str) -> String {
+    if surface.contains(char::is_whitespace) { format!("@{{{surface}}}") } else { format!("@{surface}") }
+}
+
 pub fn mention(item: &RefItem) -> String {
-    if item.surface.contains(char::is_whitespace) {
-        format!("@{{{}}} ", item.surface)
-    } else {
-        format!("@{} ", item.surface)
-    }
+    format!("{} ", mention_text(&item.surface))
 }
 
 /// The @word the caret is in, if a list's on: `at` (where its @ is, a byte offset in text) still an @ at or before

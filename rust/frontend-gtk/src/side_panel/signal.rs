@@ -49,6 +49,11 @@ pub trait SignalHost {
     fn git_hover(&self, _lit: Option<client_core::side_panel::git::GitRef>) {}
     /// A name's card (the Signal page's); where there's none, nothing.
     fn show_card(&self, _surface: &str) {}
+    /// Whether a name's popover has To notes (Record's: B-100), which writes it into the window's notes (to_notes).
+    fn has_notes(&self) -> bool {
+        false
+    }
+    fn to_notes(&self, _surface: &str) {}
     /// What Signal says changed: the header's button and the Signal page, where there are any.
     fn changed(&self) {}
     /// Each change watched, after it's drawn: what the window's scenes ask, tried again.
@@ -1074,6 +1079,19 @@ fn markup_label(markup: &str) -> gtk::Label {
         .build()
 }
 
+/// To notes' label (recordhosts.ref_card's).
+pub const TO_NOTES: &str = "To notes";
+
+/// A name's card in a line (recordhosts.ref_card's toast: "name: what · about"), as Signal has it now.
+pub fn card_line(surface: &str) -> Option<String> {
+    let signal = signal()?;
+    let card = page::card(&signal, surface)?;
+    let what = signal.with(|s| s.refs.get(surface).map(|r| r.kind.clone())).unwrap_or_default();
+    let about = card.facts.first().cloned().or(card.status_line.clone()).unwrap_or_default();
+    let tail = [what.as_str(), about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    Some(if tail.is_empty() { surface.to_owned() } else { format!("{surface}: {tail}") })
+}
+
 /// The names popover (RefPopover): its kind and name over icon buttons (its cluster, its database, Search again,
 /// Open), its status line, a table of its places (each opens), and where it runs.
 fn names_popover(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
@@ -1158,6 +1176,18 @@ fn names_popover_of(
     }
     let again = icon_button("view-refresh-symbolic", &card.again_tip);
     let open = icon_button("baude-open-symbolic", &say("common.open", &[]));
+    // (To notes, where the window keeps notes: the name written at the end of the page shown, B-100)
+    if host.has_notes() {
+        let b = gtk::Button::builder().label(TO_NOTES).valign(gtk::Align::Start).css_classes(["flat"]).build();
+        let (w, n, p) = (Rc::downgrade(host), surface.to_owned(), pop.clone());
+        b.connect_clicked(move |_| {
+            p.popdown();
+            if let Some(host) = w.upgrade() {
+                host.to_notes(&n);
+            }
+        });
+        head.append(&b);
+    }
     column.append(&head);
     if let Some(status) = &card.status_line {
         let line = gtk::Label::builder()

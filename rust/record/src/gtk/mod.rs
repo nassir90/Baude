@@ -203,12 +203,34 @@ pub fn run(launch: Launch) -> ExitCode {
                     let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
                 });
             }
+            // (RECORD_MENU: ☰ opened a moment after it's up, for a shot of the menu)
+            if std::env::var_os("RECORD_MENU").is_some() {
+                let w = win.window.clone();
+                glib::timeout_add_seconds_local_once(2, move || {
+                    let mut stack = vec![w.upcast::<gtk::Widget>()];
+                    while let Some(widget) = stack.pop() {
+                        if let Some(button) = widget.downcast_ref::<gtk::MenuButton>()
+                            && button.icon_name().as_deref() == Some("open-menu-symbolic")
+                        {
+                            button.popup();
+                            return;
+                        }
+                        let mut child = widget.first_child();
+                        while let Some(c) = child {
+                            child = c.next_sibling();
+                            stack.push(c);
+                        }
+                    }
+                });
+            }
             // (RECORD_SHOT: the window drawn to that PNG a few seconds on (after RECORD_ACT's), then closed)
             if let Ok(path) = std::env::var("RECORD_SHOT") {
                 let (w, app) = (win.window.clone(), app.clone());
                 glib::timeout_add_seconds_local_once(5, move || {
                     let shot = gtk::Snapshot::new();
                     gtk::WidgetPaintable::new(Some(&w)).snapshot(&shot, f64::from(w.width()), f64::from(w.height()));
+                    // (an open menu with it: RECORD_MENU's ☰)
+                    frontend_gtk::snapshot_popovers(&w, &shot);
                     if let (Some(node), Some(renderer)) = (shot.to_node(), w.renderer())
                         && let Err(error) = renderer.render_texture(&node, None).save_to_png(&path)
                     {
@@ -533,6 +555,11 @@ impl Win {
         settings.set_attribute_value("accel", Some(&"<primary>comma".to_variant()));
         app_menu.append_item(&settings);
         menu.append_section(None, &app_menu);
+        // (Restart Record, the menu's last: saved, and the process replaced by a fresh Record on the code built now,
+        // which opens the notebook and tabs as they were)
+        let restart = gio::Menu::new();
+        restart.append(Some(&say("code_apart.restart_app", &[("app", "Record".into())])), Some("win.restart"));
+        menu.append_section(None, &restart);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -999,6 +1026,7 @@ impl Win {
             });
             self.window.add_action(&a);
         };
+        add("restart", Box::new(|me| me.restart()));
         add("openchat", Box::new(|me| me.choose_chat()));
         add("copylink", Box::new(|me| me.copy_link(None)));
         add("copyreport", Box::new(|me| me.copy_transcript()));
@@ -2403,6 +2431,18 @@ impl Win {
         self.save_soon();
         self.fill_pages();
         self.toast(&say("bookmarks.added_notebook", &[("notebook", name.into())]), 4);
+    }
+
+    // ---- restarting
+
+    /// Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
+    /// again as it was (its arguments), on the code built now; why not, said, if it couldn't be.
+    fn restart(&self) {
+        self.keep_open();
+        self.save_now();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let error = client_core::restart::exec_self(&args);
+        self.toast(&error.to_string(), 6);
     }
 
     // ---- saving

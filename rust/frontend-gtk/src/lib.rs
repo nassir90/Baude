@@ -3,6 +3,7 @@
 
 #[cfg(feature = "gtk")]
 mod app;
+pub use app::snapshot_popovers;
 #[cfg(feature = "gtk")]
 mod html_links;
 #[cfg(feature="gtk")]

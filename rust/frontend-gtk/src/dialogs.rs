@@ -844,8 +844,6 @@ pub fn waiting_for<A: AppWindow + 'static>(
     dialog.present(Some(&shell.window()));
 }
 
-/// ☰ → Restart Daemon: this machine's host process restarted once nothing runs on it (asked of an older one as it
-/// was then); its toasts as it waits and once it's back.
 /// A toast over the window weak's, while it's there.
 fn say_over<A: AppWindow + ?Sized>(weak: &std::rc::Weak<A>, toast: adw::Toast) {
     if let Some(app) = weak.upgrade() {
@@ -853,6 +851,8 @@ fn say_over<A: AppWindow + ?Sized>(weak: &std::rc::Weak<A>, toast: adw::Toast) {
     }
 }
 
+/// ☰ → Restart Daemon: this machine's host process restarted once nothing runs on it (asked of an older one as it
+/// was then); its toasts as it waits and once it's back.
 pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
     let Some(key) = shell.here() else {
         shell.toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));

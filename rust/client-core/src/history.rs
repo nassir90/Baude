@@ -574,9 +574,31 @@ pub struct ToolImage {
     pub data: std::sync::Arc<[u8]>,
 }
 
+/// An MCP tool an Antigravity chat called as its host kept it before BaudeInternal#699: Bash, with {ServerName,
+/// ToolName, Arguments, description: "MCP Tool <name>"} and no command; as mcp__<server>__<tool> with its arguments,
+/// as the host names one now (daemon toolnames::antigravity_mcp). None for any other call.
+/// (input: the tool's own arguments, free form)
+fn mcp_kept_as_command(name: &str, input: &Value) -> Option<(String, Value)> {
+    let inp = input.as_object().filter(|_| name == "Bash")?;
+    let text = |k: &str| inp.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let (server, tool) = (text("ServerName")?, text("ToolName")?);
+    if inp.contains_key("command") {
+        return None;
+    }
+    let args = match inp.get("Arguments") {
+        Some(Value::Object(args)) => Value::Object(args.clone()),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| serde_json::json!({})),
+        _ => serde_json::json!({}),
+    };
+    Some((format!("mcp__{}__{tool}", baude_toolnames::key(server)), args))
+}
+
 impl ToolCall {
     // (input: the tool's own arguments, free form; only its command is read)
     fn new(id: &str, name: &str, input: &Value) -> Self {
+        // (an MCP tool an Antigravity chat called, kept before its host named it as one: as it'd be named now)
+        let kept = mcp_kept_as_command(name, input);
+        let (name, input) = kept.as_ref().map_or((name, input), |(n, i)| (n.as_str(), i));
         let command = input
             .as_object()
             .and_then(|o| o.get("command"))
@@ -1801,6 +1823,19 @@ pub fn summarize_tool(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BaudeInternal#699: an Antigravity chat's MCP call kept as a command titled "MCP Tool <name>" shows as the MCP
+    /// tool it was.
+    #[test]
+    fn an_antigravity_mcp_call_kept_as_a_command_is_its_tool() {
+        let kept = serde_json::json!({"Arguments": {"host": "Mac"}, "ServerName": "mesh", "ToolName": "chats", "description": "MCP Tool chats"});
+        let call = ToolCall::new("t1", "Bash", &kept);
+        assert_eq!(call.name, "mcp__mesh__chats");
+        assert_eq!(call.input, serde_json::json!({"host": "Mac"}));
+        assert_eq!(tools_said(&[call.name.clone()]), "Mesh / Chats");
+        let command = serde_json::json!({"command": "ls", "ServerName": "mesh", "ToolName": "chats"});
+        assert_eq!(ToolCall::new("t2", "Bash", &command).name, "Bash");
+    }
 
     #[test]
     fn tools_said_names_mcp_tools_as_their_servers_and_titles() {

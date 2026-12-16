@@ -190,7 +190,7 @@ impl Shell {
                                 super::area::Choice::plain("cancel", say("common.cancel", &[])),
                                 super::area::Choice::destructive("go", say("sidebar.rotate_anyway", &[])),
                             ],
-                            action: super::area::AlertAction::RotateAnyway { item, demote },
+                            action: super::area::AlertAction::RotateAnyway { item, demote, asked: Default::default() },
                         });
                     }
                     Ok(Err(e)) => {

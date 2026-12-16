@@ -245,9 +245,12 @@ pub enum AlertAction {
     },
     Quit,
     /// A Bot's Rotate (or Demote) asked again past what it's running in the background.
+    /// What's running is listed under it as the Processes page draws it (BaudeInternal#616); asked: those whose Stop
+    /// was clicked (their Stop gone).
     RotateAnyway {
         item: client_core::state::HostItem,
         demote: bool,
+        asked: std::collections::BTreeSet<String>,
     },
     /// Chats moved to their hosts' trash.
     Trash {

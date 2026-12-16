@@ -2255,7 +2255,17 @@ impl Shell {
         else {
             return div().into_any_element();
         };
-        let (id, heading, body, choices) = (*id, heading.clone(), body.clone(), choices.clone());
+        let (id, heading, mut body, choices) = (*id, heading.clone(), body.clone(), choices.clone());
+        // (Rotate Anyway: what's running, as the Processes page lists it, under a line saying rotating stops them;
+        // the host's own words where it lists none, BaudeInternal#616)
+        let mut extra = None;
+        if let Overlay::Alert { action: AlertAction::RotateAnyway { item, asked, .. }, .. } = &self.area.overlays[i] {
+            let (item, asked) = (item.clone(), asked.clone());
+            extra = super::side_panel::processes::running_rows(self, &item, &asked, i, cx);
+            if extra.is_some() {
+                body = Some(say("sidebar.rotate_anyway_stops", &[]));
+            }
+        }
         let responses = choices
             .into_iter()
             .map(|c| {
@@ -2273,7 +2283,7 @@ impl Shell {
             id,
             heading,
             body.map(Into::into),
-            None,
+            extra,
             responses,
             420.,
             look,
@@ -2351,7 +2361,7 @@ impl Shell {
             (AlertAction::Fixes { what }, "go") => self.fixes_act(what, cx),
             (AlertAction::DockerRemove { id, context, host }, "remove") => self.docker_remove(&id, &context, &host, cx),
             (AlertAction::KubeDelete { name, namespace, context, server, host, force }, "delete") => self.kube_delete(&name, &namespace, &context, &server, &host, force, cx),
-            (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
+            (AlertAction::RotateAnyway { item, demote, .. }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
             (AlertAction::DismissMany { asks, quiet }, "dismiss") => self.dismiss_many(asks, quiet, cx),
             _ => {}

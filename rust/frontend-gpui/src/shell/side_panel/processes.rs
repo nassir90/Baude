@@ -460,3 +460,95 @@ pub fn render(
         )
         .into_any_element()
 }
+
+/// What a Bot's agent runs in the background, as its host lists it (its session's commands): Rotate Anyway's list
+/// (BaudeInternal#616), drawn as this page's rows (a spinner, its command coloured as code, how long ago it started),
+/// each with its Stop where the host takes control, gone once clicked (asked). None where the host lists none.
+pub fn running_rows(
+    shell: &Shell,
+    item: &client_core::state::HostItem,
+    asked: &std::collections::BTreeSet<String>,
+    alert: usize,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let (commands, control) = shell.network.read(|app| {
+        let commands: Vec<_> = app
+            .session(item)
+            .and_then(|s| s.commands.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.background == Some(true))
+            .collect();
+        let control = app
+            .hosts
+            .remotes
+            .get(&item.host)
+            .and_then(|r| r.info.as_ref().and_then(|i| i.ops.clone()))
+            .is_none_or(|ops| ops.iter().any(|o| o == "control"));
+        (commands, control)
+    });
+    if commands.is_empty() {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let metrics = Metrics::of(&shell.package);
+    let rows = commands.into_iter().enumerate().map(|(i, c)| {
+        let id = c.id.clone();
+        let mut suffix = Vec::new();
+        if control && !id.is_empty() && !asked.contains(&id) {
+            let (tid, item) = (id.clone(), item.clone());
+            suffix.push(
+                lists::icon_button(
+                    SharedString::from(format!("rotate-stop:{id}")),
+                    "adwaita/media-playback-stop-symbolic.svg",
+                    say("side_panel.stop_process", &[]),
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(super::super::area::Overlay::Alert {
+                        action: super::super::area::AlertAction::RotateAnyway { asked, .. },
+                        ..
+                    }) = this.area.overlays.get_mut(alert)
+                    {
+                        asked.insert(tid.clone());
+                    }
+                    if let Some(client) = this.network.client(&item.host) {
+                        let (sid, tid) = (item.id.clone(), tid.clone());
+                        this.runtime
+                            .spawn(async move { work::stop_task(&client, &sid, &tid).await });
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        let what = c.what.clone().unwrap_or_default();
+        let line = c
+            .since
+            .as_ref()
+            .and_then(serde_json::Number::as_f64)
+            .map(client_core::side_panel::signal::ago)
+            .unwrap_or_default();
+        lists::list_row(
+            title_text(&what, true, &theme),
+            Some(theme.mono_font_family.clone()),
+            &line,
+            vec![lists::mark(Mark::Running, &theme)],
+            suffix,
+            false,
+            i == 0,
+            metrics,
+            &theme,
+        )
+        .into_any_element()
+    });
+    Some(
+        column()
+            .w_full()
+            .rounded(px(metrics.code))
+            .border_1()
+            .border_color(theme.border)
+            .children(rows)
+            .into_any_element(),
+    )
+}

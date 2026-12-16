@@ -290,11 +290,13 @@ impl Root {
             _ => (None, None),
         };
 
+        // (over the whole window where they're drawn at its bottom (NotificationList::at_bottom), else its top right)
+        let at_bottom = root.read(cx).notification.read(cx).at_bottom;
         Some(
             div()
                 .absolute()
-                .top_0()
-                .right_0()
+                .when(at_bottom, |this| this.inset_0())
+                .when(!at_bottom, |this| this.top_0().right_0())
                 .when_some(mt, |this, offset| this.mt(offset))
                 .when_some(mr, |this, offset| this.mr(offset))
                 .child(root.read(cx).notification.clone()),

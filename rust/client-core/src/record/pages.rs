@@ -231,6 +231,81 @@ pub fn swap_with_sibling(
     Some((new, one, three, moved))
 }
 
+/// A list item's line, as the notes write one (its marker after any indent: - * + • ◦, or 1. 1)): its indent; None if
+/// it isn't one.
+fn item_indent(line: &str) -> Option<usize> {
+    let text = line.trim_start();
+    let indent = line.len() - text.len();
+    let bullet = ["- ", "* ", "+ ", "• ", "◦ "].iter().any(|m| text.starts_with(m));
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    let numbered = digits > 0 && (text[digits..].starts_with(". ") || text[digits..].starts_with(") "));
+    (bullet || numbered).then_some(indent)
+}
+
+/// The first line of the list item line at is in (its own, or one it's continued on), if it's in one.
+pub fn list_item_start(lines: &[&str], at: usize) -> Option<usize> {
+    let mut start = at;
+    loop {
+        if item_indent(lines[start]).is_some() {
+            return Some(start);
+        }
+        if start == 0 || lines[start].trim().is_empty() || !lines[start].starts_with([' ', '\t']) {
+            return None;
+        }
+        start -= 1;
+    }
+}
+
+/// The list item line at is in, and all under it (its continuations, the items nested in it), swapped with its sibling
+/// above (by < 0) or below, as Org's M-up and M-down on an item (composerview.swap_list_item): (the new lines, from,
+/// to: the lines replaced; line at's new line), or None if it isn't in an item or there's no sibling that way.
+pub fn swap_list_item(lines: &[&str], at: usize, by: i32) -> Option<(Vec<String>, usize, usize, usize)> {
+    let start = list_item_start(lines, at)?;
+    let indent = item_indent(lines[start])?;
+    let deeper = |line: &str| match item_indent(line) {
+        Some(i) => i > indent,
+        None => !line.trim().is_empty() && line.len() - line.trim_start().len() > indent,
+    };
+    let end_of = |first: usize| (first + 1..lines.len()).find(|&i| !deeper(lines[i])).unwrap_or(lines.len());
+    let end = end_of(start);
+    let own = |a: usize, b: usize| lines[a..b].iter().map(|l| l.to_string());
+    if by > 0 {
+        if end >= lines.len() || item_indent(lines[end]) != Some(indent) {
+            return None;
+        }
+        let next_end = end_of(end);
+        let new = own(end, next_end).chain(own(start, end)).collect();
+        Some((new, start, next_end, at + (next_end - end)))
+    } else {
+        let above = (0..start).rev().find(|&i| !deeper(lines[i]))?;
+        if item_indent(lines[above]) != Some(indent) {
+            return None;
+        }
+        let new = own(start, end).chain(own(above, start)).collect();
+        Some((new, above, end, at - (start - above)))
+    }
+}
+
+/// The headings on rows one level deeper (by > 0: a # more) or shallower, as Org's M-left and M-right: the new lines,
+/// or None if one would go past 1 to 6 (nothing's done then).
+pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<String>> {
+    let levels = heading_levels(lines);
+    if rows.iter().any(|&r| levels[r] == 0 || !(1..=6).contains(&(levels[r] as i32 + by))) {
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| match (rows.contains(&i), by > 0) {
+                (true, true) => format!("#{line}"),
+                (true, false) => line[1..].to_owned(),
+                _ => line.to_string(),
+            })
+            .collect(),
+    )
+}
+
 /// A name as one part of a path: what a file's name can't hold goes from it.
 pub fn file_part(name: &str) -> String {
     let clean: String = name
@@ -393,6 +468,27 @@ pub fn without_to_learn(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_item_moves_past_its_sibling_with_what_is_under_it() {
+        let lines = ["- one", "  - one.a", "- two", "- three"];
+        let (new, from, to, at) = swap_list_item(&lines, 0, 1).unwrap();
+        assert_eq!((new, from, to, at), (vec!["- two".into(), "- one".into(), "  - one.a".into()], 0, 3, 1));
+        let (new, from, to, at) = swap_list_item(&lines, 3, -1).unwrap();
+        assert_eq!((new, from, to, at), (vec!["- three".into(), "- two".into()], 2, 4, 2));
+        assert!(swap_list_item(&lines, 0, -1).is_none());
+        assert!(swap_list_item(&["text", "- one"], 0, 1).is_none());
+        assert_eq!(list_item_start(&["• one", "  more"], 1), Some(0));
+    }
+
+    #[test]
+    fn headings_go_a_level_deeper_or_shallower_within_one_to_six() {
+        let lines = ["# Top", "text", "## Sub"];
+        assert_eq!(shift_headings(&lines, &[0, 2], 1).unwrap(), vec!["## Top", "text", "### Sub"]);
+        assert_eq!(shift_headings(&lines, &[2], -1).unwrap(), vec!["# Top", "text", "# Sub"]);
+        assert!(shift_headings(&lines, &[0], -1).is_none());
+        assert!(shift_headings(&lines, &[1], 1).is_none());
+    }
+
     use super::*;
 
     fn names(list: &[&str]) -> Vec<String> {

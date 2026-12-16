@@ -108,6 +108,18 @@ impl Reader {
                 me.copy_citation();
                 return glib::Propagation::Stop;
             }
+            // (⌘D / Ctrl+D: the passage selected bookmarked, as its right-click's Bookmark…, record-gpui's too)
+            if primary
+                && !state.contains(gdk::ModifierType::SHIFT_MASK)
+                && (key == gdk::Key::d || key == gdk::Key::D)
+                && let Some(me) = weak.upgrade()
+                && let Some(passage) = me.selected()
+            {
+                if let Some(hand) = &*me.bookmark.borrow() {
+                    hand(&passage);
+                }
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         me.root.add_controller(keys);
@@ -117,7 +129,7 @@ impl Reader {
         let weak = Rc::downgrade(&me);
         bookmark.connect_activate(move |_, _| {
             let Some(me) = weak.upgrade() else { return };
-            match frontend_gtk::bookmarks::picked() {
+            match frontend_gtk::bookmarks::picked().or_else(|| me.selected()) {
                 Some(passage) => {
                     if let Some(hand) = &*me.bookmark.borrow() {
                         hand(&passage);
@@ -134,6 +146,24 @@ impl Reader {
         me.root.insert_action_group("reader", Some(&actions));
         frontend_gtk::bookmarks::offer(&me.root, "reader.bookmark", || {});
         me
+    }
+
+    /// The passage selected in one of its messages, if there is one.
+    fn selected(&self) -> Option<String> {
+        let mut stack: Vec<gtk::Widget> = vec![self.column.clone().upcast()];
+        while let Some(w) = stack.pop() {
+            if let Some(label) = w.downcast_ref::<gtk::Label>()
+                && let Some(passage) = frontend_gtk::bookmarks::label_selection(label)
+            {
+                return Some(passage);
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        None
     }
 
     /// The chat's session (its transcript's name).

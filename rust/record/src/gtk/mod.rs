@@ -245,6 +245,9 @@ pub fn run(launch: Launch) -> ExitCode {
             *held.borrow_mut() = Some((win, style));
         });
     }
+    // (the runtime entered for the whole run, as Baude's is: what's shared with it (Ongoing Feedback's page) spawns
+    // its tasks from the main thread)
+    let _entered = runtime().enter();
     let code = app.run_with_args::<&str>(&[]);
     if let Some((win, _)) = held.borrow().as_ref() {
         win.save_now();

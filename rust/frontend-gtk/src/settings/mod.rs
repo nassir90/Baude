@@ -221,13 +221,15 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
         Flag::Notify,
         |s| s.notify(),
     ));
-    let (title, subtitle) = prefs::version_row();
+    // (what runs, where it came from; then how updates stand, Check for Updates: BaudeInternal#701)
+    let (title, subtitle) = prefs::version_row_for(client_core::app_update::App::Gtk);
     group.add(
         &adw::ActionRow::builder()
             .title(title)
             .subtitle(subtitle)
             .build(),
     );
+    group.add(&crate::app_update::status_row());
     page.add(&group);
     let sizes = adw::PreferencesGroup::builder()
         .title(say("window.size", &[]))

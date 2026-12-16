@@ -1,4 +1,6 @@
 //! Native frame windows keep each pane alive independently of chat selection.
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
     Shell,
     view::{column, row},

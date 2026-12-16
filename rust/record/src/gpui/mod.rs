@@ -263,6 +263,12 @@ pub struct Record {
     feedback: frontend_gpui::feedback_ui::FeedbackState,
     /// ☰ → Ongoing Feedback's page, Baude's (its tab: Tab::Fixes).
     fixes: frontend_gpui::fixes_ui::FixesPage,
+    /// ☰ → Kubernetes and Databases: Baude's views over the window (frontend_gpui::resources, B-67), on this machine's
+    /// host; Baude's settings they keep (settings.json's contexts, filters, folds), as it reads them; the host list's
+    /// search their lists use.
+    res_views: frontend_gpui::resources::ResViews,
+    res_settings: client_core::state::Settings,
+    host_search: Entity<gpui_kit::input::InputState>,
     feedback_shown: Option<frontend_gpui::feedback_ui::Shown>,
     handle: Option<gpui::AnyWindowHandle>,
     export_rows: Vec<(bool, String, Option<String>)>,
@@ -398,6 +404,9 @@ impl Record {
             scene_menu: None,
             feedback: Default::default(),
             fixes: Default::default(),
+            res_views: Default::default(),
+            res_settings: client_core::state::SettingsFile::open_default().map(|f| f.current()).unwrap_or_default(),
+            host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
             export_rows: Vec::new(),
@@ -456,6 +465,16 @@ impl Record {
                 let _ = this.update_in(cx, |this, window, cx| frontend_gpui::feedback_ui::open(this, window, cx));
             })
             .detach();
+        }
+        // (kubernetes, databases: ☰'s view opened once the window's up, for a shot of it)
+        for (scene, action) in [("kubernetes", client_core::main_menu::Action::Kubernetes), ("databases", client_core::main_menu::Action::Databases)] {
+            if launch.scene.iter().any(|s| s == scene) {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.open_resources(action, window, cx));
+                })
+                .detach();
+            }
         }
         // (fixes: ☰ → Ongoing Feedback opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "fixes") {
@@ -1759,6 +1778,16 @@ impl Record {
         }
     }
 
+    /// ☰ → Kubernetes or Databases: Baude's view over the window, on this machine's host.
+    fn open_resources(&mut self, action: client_core::main_menu::Action, window: &mut Window, cx: &mut Context<Self>) {
+        use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
+        let host = self.res_local();
+        match action {
+            client_core::main_menu::Action::Databases => self.open_databases(host, window, cx),
+            _ => self.open_kube(host, None, window, cx),
+        }
+    }
+
     /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
     fn open_fixes(&mut self, cx: &mut Context<Self>) {
         self.selected = match self.tabs.iter().position(|t| matches!(t, Tab::Fixes)) {
@@ -2655,6 +2684,11 @@ impl Record {
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
+        let (kube, databases) = {
+            use frontend_gpui::resources::{databases::DatabasesOps, kube::KubeOps};
+            (self.kube_view(window, cx), self.databases_view(window, cx))
+        };
         // (Send Feedback's dialog or Mark Regions over the window, and the Capture bar at its foot, Baude's own)
         let fb_look = frontend_gpui::prefs_kit::Look::of(cx);
         let feedback = match self.feedback_shown {
@@ -2988,6 +3022,8 @@ impl Render for Record {
             )
             // (☰ → Terminal over the window, while it's shown there)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
+            .children(kube)
+            .children(databases)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(capture_bar)
@@ -3136,7 +3172,7 @@ fn bookmark_chat(uri: &str) -> Option<String> {
 
 /// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
 fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
-    let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
+    let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 10] = [
         ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
         ("Copy Link to This Page", |r, w, cx| {
             let at = r.selected;
@@ -3152,6 +3188,9 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
         }),
         // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
         ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
+        // (Kubernetes and Databases, Baude's own views, on this machine's host: B-67, as Record GTK's)
+        ("Kubernetes", |r, w, cx| r.open_resources(client_core::main_menu::Action::Kubernetes, w, cx)),
+        ("Databases", |r, w, cx| r.open_resources(client_core::main_menu::Action::Databases, w, cx)),
         ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
         ("Export All Notebooks…", |r, w, cx| {
             r.ask_export(true, w, cx)
@@ -3160,7 +3199,7 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
     ];
     let mut menu = menu;
     for (i, (label, f)) in items.into_iter().enumerate() {
-        if matches!(i, 3 | 4 | 5 | 7) {
+        if matches!(i, 3 | 4 | 7 | 9) {
             menu = menu.separator();
         }
         let me = menu_me.clone();
@@ -3170,6 +3209,10 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
             say("meta_settings.full_width", &[])
         } else if label == "Terminal" {
             say("multiplex.terminal_menu", &[])
+        } else if label == "Kubernetes" {
+            client_core::main_menu::Action::Kubernetes.label()
+        } else if label == "Databases" {
+            client_core::main_menu::Action::Databases.label()
         } else if label == "Settings…" {
             say("window.settings_title", &[])
         } else {
@@ -3322,5 +3365,97 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
 
     fn fixes_send_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         frontend_gpui::feedback_ui::open(self, window, cx);
+    }
+}
+
+/// Record's window as the host of Baude's ☰ views (Kubernetes, Databases: B-67): this machine's host, Baude's own
+/// settings.json for what they keep, Record's toasts and alerts, no windows of its own to move them out to.
+impl frontend_gpui::resources::ResourcesHost for Record {
+    fn views(&self) -> &frontend_gpui::resources::ResViews {
+        &self.res_views
+    }
+
+    fn views_mut(&mut self) -> &mut frontend_gpui::resources::ResViews {
+        &mut self.res_views
+    }
+
+    fn res_settings(&self) -> &client_core::state::Settings {
+        &self.res_settings
+    }
+
+    fn res_save_setting(&mut self, change: impl FnOnce(&mut client_core::state::Settings)) {
+        // (Baude's settings.json, as Baude saves it: read again first, so what Baude changed since is kept)
+        if let Ok(file) = client_core::state::SettingsFile::open_default() {
+            if let Err(error) = file.update(change) {
+                eprintln!("record: settings.json: {error}");
+            }
+            self.res_settings = file.current();
+        }
+    }
+
+    fn res_network(&self) -> &client_core::network::Network {
+        &self.network
+    }
+
+    fn res_runtime(&self) -> tokio::runtime::Handle {
+        bots_runtime().handle().clone()
+    }
+
+    fn res_local(&self) -> Option<String> {
+        self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+    }
+
+    fn res_host_for_new(&self) -> Option<String> {
+        self.res_local()
+    }
+
+    fn res_toast(&mut self, said: impl Into<String>, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said.into(), None, 4, cx);
+    }
+
+    fn res_ask(&mut self, _id: &'static str, heading: String, body: String, go: String, ask: frontend_gpui::resources::ResAsk, cx: &mut Context<Self>) {
+        use frontend_gpui::resources::{ResAsk, docker::DockerOps, kube::KubeOps};
+        let Some(handle) = self.handle else { return };
+        let ask = std::rc::Rc::new(ask);
+        // (asked in Record's own alert, which needs the window: once this update's done)
+        let me = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                me.update(cx, |_, cx| {
+                    Self::ask_sure(heading, body, go, window, cx, move |this, _, cx| match &*ask {
+                        ResAsk::DockerRemove { id, context, host } => this.docker_remove(id, context, host, cx),
+                        ResAsk::KubeDelete { name, namespace, context, server, host, force } => {
+                            this.kube_delete(name, namespace, context, server, host, *force, cx)
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn res_host_search(&self) -> &Entity<gpui_kit::input::InputState> {
+        &self.host_search
+    }
+
+    fn res_list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = placeholder.to_owned();
+        self.host_search.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder(placeholder, window, cx);
+        });
+        let focus = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
+        window.focus(&focus, cx);
+    }
+
+    fn res_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.res_focus_back(window, cx);
+    }
+
+    fn res_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (the page shown, if it's a note: its text)
+        if let Some(Tab::Note(n)) = self.tabs.get(self.selected) {
+            let text = n.text.clone();
+            text.update(cx, |t, cx| t.focus(window, cx));
+        }
     }
 }

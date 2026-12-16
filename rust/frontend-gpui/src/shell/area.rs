@@ -11,7 +11,7 @@ use std::{
 use client_core::{
     access_rules,
     connection::Client,
-    feedback, host_ask,
+    feedback,
     host_filter::{self, HostChoice},
     state::{Settings, SettingsFile},
     subscriptions::{HostSubs, SignInCard},
@@ -546,18 +546,8 @@ impl Shell {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
     ) {
-        let client = self.client_for(remote);
-        let task = self
-            .runtime
-            .spawn(async move { host_ask::call::<Q, R>(client, &request).await });
-        cx.spawn(async move |weak, cx| {
-            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = weak.update(cx, |this, cx| {
-                then(this, reply, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        // (one way for every window: frontend_gpui::resources' ResourcesHost, Record's too)
+        frontend_gpui::resources::ResourcesHost::res_call_host(self, remote, request, cx, then);
     }
 
     pub(super) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {

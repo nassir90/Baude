@@ -2,6 +2,8 @@
 //! there (else the host's home), the host's folders listed under it as it's typed (list_dir: client_core::folder_browser);
 //! one clicked is gone into; Open moves the chat there (a New session there starts there).
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use client_core::{copy::say, folder_browser as fb};
 use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::{ActiveTheme, input::{Input, InputEvent, InputState}};

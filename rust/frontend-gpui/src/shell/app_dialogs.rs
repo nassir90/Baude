@@ -3,6 +3,8 @@
 //! forms with their sign-in card, the alerts; ☰'s app section (Restart Baude, Restart Daemon, Quit Baude, Copy
 //! Transcript for an Issue, Open in Record, Read-only session); the toasts.
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{sync::Arc, time::Duration};
 
 use client_core::{

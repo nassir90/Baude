@@ -4,6 +4,8 @@
 #[cfg(feature = "gtk")]
 mod app;
 pub use app::snapshot_popovers;
+pub use dialogs::{FeedbackHost, open_feedback_on};
+pub use fixes_page::FixesPage;
 #[cfg(feature = "gtk")]
 mod html_links;
 #[cfg(feature="gtk")]

@@ -635,6 +635,10 @@ struct TranscriptRow {
     /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// A `_said` this window made up for a Send now's run of several messages (Network::said_now), whose host sends
+    /// it with a uuid of its own: its copy known by its text.
+    #[serde(default, rename = "_local")]
+    local: Option<bool>,
     /// Who began the turn a user row starts: "human" typed; another (a session, a script) started it from outside.
     #[serde(default, rename = "turnOrigin")]
     turn_origin: Option<String>,
@@ -856,6 +860,9 @@ pub struct ChatHistory {
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
+    /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
+    /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
+    local_said: Vec<String>,
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
@@ -1199,6 +1206,14 @@ impl ChatHistory {
         if !uuid.is_empty() && !self.seen.insert(uuid) {
             return;
         }
+        if let Some(text) = match &a.prompt {
+            Some(RowContent::Text(text)) => Some(text.clone()),
+            Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+            None => None,
+        } && self.local_copy(&text)
+        {
+            return;
+        }
         // (another agent's message to this one (a subagent's hand-back, a peer's): folded, quiet, what it said inside)
         let prompt_text = match &a.prompt {
             Some(RowContent::Text(text)) => Some(text.clone()),
@@ -1230,6 +1245,17 @@ impl ChatHistory {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Whether text is a copy of a message said here with no uuid its host knows (local_said): let go of, as it's come.
+    fn local_copy(&mut self, text: &str) -> bool {
+        match self.local_said.iter().position(|t| t == text.trim()) {
+            Some(at) => {
+                self.local_said.remove(at);
+                true
+            }
+            None => false,
         }
     }
 
@@ -1325,6 +1351,19 @@ impl ChatHistory {
             if text.trim().is_empty() && pictures.is_empty() || !self.seen.insert(uuid.clone()) {
                 return;
             }
+            // (a Send now's run of several, said here: left out if its host's word of it came first; its copies known
+            // by text from now on. Its host's word of one said here that way: left out)
+            if row.local == Some(true) {
+                let shown = self.blocks.iter().rev().take(8).any(|b| matches!(b, ChatBlock::User(t) if t.trim() == text.trim()));
+                if !shown {
+                    self.local_said.push(text.trim().to_owned());
+                    self.blocks.push(ChatBlock::User(text));
+                }
+                return;
+            }
+            if self.local_copy(&text) {
+                return;
+            }
             self.said.push(uuid);
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
@@ -1374,6 +1413,21 @@ impl ChatHistory {
             .position(|uuid| row.uuid.as_deref() == Some(uuid.as_str()))
         {
             self.said.remove(at);
+            return;
+        }
+        // (the transcript's copy of a Send now's run said here: by its text, its uuid the host's own)
+        if row.kind == "user"
+            && !self.local_said.is_empty()
+            && let Some(text) = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
+                Some(RowContent::Text(text)) => Some(text.clone()),
+                Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+                None => None,
+            }
+            && self.local_copy(&text)
+        {
+            if let Some(id) = row.uuid.as_deref() {
+                self.seen.insert(id.to_owned());
+            }
             return;
         }
         if id.is_some_and(|id| !self.seen.insert(id.to_owned())) {
@@ -2310,6 +2364,31 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(a), ChatBlock::Pictures(b)] if a.len() == 1 && b.len() == 1), "{:?}", history.blocks);
+    }
+
+    #[test]
+    fn a_send_nows_messages_said_here_are_shown_once_through_their_hosts_word_and_transcript() {
+        // (BaudeInternal#694: one sent now, its host's word of it by its uuid; two joined, by their text)
+        let users = |rows: &[&str]| {
+            let mut transcript = Transcript::default();
+            for row in rows {
+                transcript.push_live(serde_json::from_str(row).unwrap());
+            }
+            ChatHistory::read(&transcript)
+                .blocks
+                .into_iter()
+                .filter_map(|b| match b { ChatBlock::User(t) => Some(t), _ => None })
+                .collect::<Vec<_>>()
+        };
+        let one = r#"{"type":"_said","uuid":"q1","message":{"role":"user","content":"look again"}}"#;
+        let joined = r#"{"type":"_said","uuid":"l1","_local":true,"message":{"role":"user","content":"first\n\nsecond"}}"#;
+        let host_word = r#"{"type":"_said","uuid":"h1","message":{"role":"user","content":"first\n\nsecond"}}"#;
+        let transcript_copy = r#"{"type":"user","uuid":"h1","message":{"role":"user","content":"first\n\nsecond"}}"#;
+        assert_eq!(users(&[one, one]), ["look again"]);
+        assert_eq!(users(&[joined, host_word, transcript_copy]), ["first\n\nsecond"]);
+        assert_eq!(users(&[joined, transcript_copy]), ["first\n\nsecond"]);
+        // (its host's word come first: the one said here left out)
+        assert_eq!(users(&[host_word, joined, transcript_copy]), ["first\n\nsecond"]);
     }
 
     #[test]

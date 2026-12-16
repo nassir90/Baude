@@ -1145,7 +1145,7 @@ impl Page {
         if let Some(shell) = self.shell() {
             dialog.present(Some(&shell.window));
         }
-        crate::widgets::focus_all(&name);
+        name.grab_focus();
     }
 
     fn sign_in_again(self: &Rc<Self>, host: &HostChoice, card: &Card) {

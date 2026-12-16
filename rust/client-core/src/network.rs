@@ -270,6 +270,54 @@ impl Network {
         }
     }
 
+    /// A message this window's queueing in a chat, shown queued till its host answers (queue_added).
+    pub fn queue_adding(&self, host: &str, session: &str, queued: &baude_wire::types::QueuedMessage) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            remote.queue_adding.entry(session.to_owned()).or_default().push(queued.clone());
+            self.shared.changed(&mut inner);
+        }
+    }
+
+    /// Its host has answered for a message queued here (queue_adding): its queue (queue_now) shows it from now, or it
+    /// was sent at once (and told as said), or it was refused.
+    pub fn queue_added(&self, host: &str, session: &str, id: &str) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host)
+            && let Some(adding) = remote.queue_adding.get_mut(session)
+        {
+            adding.retain(|t| t.id != id);
+            if adding.is_empty() {
+                remote.queue_adding.remove(session);
+            }
+            self.shared.changed(&mut inner);
+        }
+    }
+
+    /// A Send now's messages, taken out of the queue and given the chat's agent (queue::sent_now): shown at once as
+    /// said, as a message sent straight is, till the transcript has them. A host keeping its chat's transcript (Codex,
+    /// pi) tells one sent mid-turn only once its agent takes it in, and till then it was in neither the queue nor the
+    /// chat (BaudeInternal#694). Its host's own word of it, and the transcript's copy, are left out as they come: by
+    /// uuid, or for a run of several (sent with a uuid of the host's own) by its text.
+    pub fn said_now(&self, host: &str, session: &str, runs: &[(Option<String>, String)]) {
+        if runs.is_empty() {
+            return;
+        }
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let entry = remote.transcripts.entry(session.to_owned()).or_default();
+            for (uuid, text) in runs {
+                let frame = match uuid {
+                    Some(uuid) => serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": text}}),
+                    None => serde_json::json!({"type": "_said", "uuid": uuid::Uuid::new_v4().to_string(), "_local": true,
+                        "message": {"role": "user", "content": text}}),
+                };
+                entry.push_live(frame);
+            }
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// A chat's queue as its host answered this window's change to it (its other windows are told by the host): kept
     /// unless a later one's been heard already.
     pub fn queue_now(&self, host: &str, session: &str, queue: baude_wire::types::ChatQueue) {

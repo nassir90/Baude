@@ -65,7 +65,7 @@ impl Shell {
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
                 Overlay::Update(_) => self.update_dialog_view(i, look, window, cx),
-                Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
+                Overlay::GroupEditor => frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx).unwrap_or_else(|| div().into_any_element()),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
                 Overlay::HostFolder { .. } => self.host_folder_view(i, look, cx),
@@ -2444,95 +2444,6 @@ impl Shell {
             (AlertAction::DismissMany { asks, quiet }, "dismiss") => self.dismiss_many(asks, quiet, cx),
             _ => {}
         }
-    }
-
-    fn group_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::GroupEditor {
-            host,
-            old,
-            name,
-            picked,
-        } = &self.area.overlays[i]
-        else {
-            return div().into_any_element();
-        };
-        let (host, old, name, picked) = (host.clone(), old.clone(), name.clone(), picked.clone());
-        let state = self
-            .area
-            .pages
-            .access
-            .iter()
-            .find(|a| a.host.key == host.key)
-            .and_then(|a| a.state.clone());
-        let mut rows: Vec<AnyElement> = vec![
-            kit::action_row(
-                "",
-                None,
-                vec![],
-                vec![div().flex_1().child(Input::new(&name)).into_any_element()],
-                look,
-            )
-            .into_any_element(),
-        ];
-        for (id, hname) in state.map(|s| s.hosts).unwrap_or_default() {
-            let on = picked.contains(&id);
-            let id2 = id.clone();
-            let check = div()
-                .size(px(16.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(look.fg.opacity(0.4))
-                .when(on, |d| d.bg(look.accent));
-            rows.push(
-                kit::action_row(hname, None, vec![check.into_any_element()], vec![], look)
-                    .id(SharedString::from(format!("gcheck-{id}")))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Overlay::GroupEditor { picked, .. }) =
-                            this.area.overlays.get_mut(i)
-                        {
-                            if !picked.contains(&id2) {
-                                picked.push(id2.clone());
-                            } else {
-                                picked.retain(|p| *p != id2);
-                            }
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let mut responses = vec![
-            kit::response("group-cancel", say("common.cancel", &[]), Response::Plain)
-                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
-                .into_any_element(),
-        ];
-        if old.is_some() {
-            responses.push(
-                kit::response(
-                    "group-remove",
-                    say("common.remove", &[]),
-                    Response::Destructive,
-                )
-                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
-                .into_any_element(),
-            );
-        }
-        responses.push(
-            kit::response("group-save", say("common.save", &[]), Response::Suggested)
-                .on_click(cx.listener(|this, _, _, cx| this.group_saved(false, cx)))
-                .into_any_element(),
-        );
-        kit::alert(
-            "group-editor",
-            say("access.groups", &[]),
-            None,
-            Some(kit::boxed(rows, look).into_any_element()),
-            responses,
-            420.,
-            look,
-        )
-        .into_any_element()
     }
 
     // ---- Send Feedback

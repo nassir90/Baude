@@ -137,6 +137,16 @@ pub struct HostPages {
     pub access_pick: Option<usize>,
     /// What was typed in the Access field when its pick was made (a change forgets the pick, as GTK's list redrawn).
     pub access_typed: String,
+    /// A host group's editor (Access's), open over Settings.
+    pub group_editor: Option<GroupEditor>,
+}
+
+/// A host group's editor: its host, the group's name as it was (None: a new one), the name's box, the hosts ticked.
+pub struct GroupEditor {
+    pub host: HostChoice,
+    pub old: Option<String>,
+    pub name: Entity<InputState>,
+    pub picked: Vec<String>,
 }
 
 impl Default for HostPages {
@@ -161,6 +171,7 @@ impl Default for HostPages {
             access_text: None,
             access_pick: None,
             access_typed: String::new(),
+            group_editor: None,
         }
     }
 }
@@ -193,8 +204,8 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
     fn hp_account_form(&mut self, host: &HostChoice, kind: FormKind, provider: &str, account: Option<Account>, window: &mut Window, cx: &mut Context<Self>);
     /// A card's Remove: asked first.
     fn hp_remove_account(&mut self, heading: String, host: HostChoice, id: String, cx: &mut Context<Self>);
-    /// A host group's editor (None: a new group).
-    fn hp_edit_group(&mut self, host: &HostChoice, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>);
+    /// The group editor opened or closed (Baude's dialogs' stack keeps its place).
+    fn hp_group_editor(&mut self, _open: bool, _cx: &mut Context<Self>) {}
     /// A chat's Access field changed (the chat's own Access dialog's).
     fn hp_chat_access(&mut self, _rule: &str, _value: Option<client_core::wire::types::AccessRule>, _cx: &mut Context<Self>) {}
 }
@@ -272,6 +283,102 @@ pub trait HostPagesOps: HostPagesHost {
         }
     }
 
+
+    // ---- Access's host groups
+
+    /// A host group's editor opened (None: a new group): its name, the hosts it holds ticked.
+    fn edit_group(&mut self, host: &HostChoice, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone()) else {
+            return;
+        };
+        let picked = name.and_then(|n| state.groups.get(n)).cloned().unwrap_or_default();
+        let entry = input(&say("access.group_name", &[]), name.unwrap_or_default(), window, cx);
+        self.hp_mut().group_editor = Some(GroupEditor { host: host.clone(), old: name.map(str::to_owned), name: entry, picked });
+        self.hp_group_editor(true, cx);
+        cx.notify();
+    }
+
+    /// The group editor closed, unanswered.
+    fn group_closed(&mut self, cx: &mut Context<Self>) {
+        if self.hp_mut().group_editor.take().is_some() {
+            self.hp_group_editor(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The group editor answered (saved, or the group removed): the groups sent.
+    fn group_saved(&mut self, remove: bool, cx: &mut Context<Self>) {
+        let Some(GroupEditor { host, old, name, picked }) = self.hp_mut().group_editor.take() else { return };
+        self.hp_group_editor(false, cx);
+        let Some(state) = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone()) else {
+            return;
+        };
+        let text = name.read(cx).value().trim().to_owned();
+        let save = (!remove).then(|| (text.as_str(), picked.clone()));
+        let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
+        self.access_set(&host, ar::groups_msg(groups), cx);
+        cx.notify();
+    }
+
+    /// The group editor's dialog, while it's open: its name, then each of the host's hosts to tick; Cancel, Remove
+    /// (a group there was), Save.
+    fn group_view(&mut self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.hp().group_editor.as_ref()?;
+        let (host, old, name, picked) = (editor.host.clone(), editor.old.clone(), editor.name.clone(), editor.picked.clone());
+        let state = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone());
+        let mut rows: Vec<AnyElement> = vec![
+            kit::action_row("", None, vec![], vec![div().flex_1().child(Input::new(&name)).into_any_element()], look)
+                .into_any_element(),
+        ];
+        for (id, hname) in state.map(|s| s.hosts).unwrap_or_default() {
+            let on = picked.contains(&id);
+            let id2 = id.clone();
+            let check = div()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(look.fg.opacity(0.4))
+                .when(on, |d| d.bg(look.accent));
+            rows.push(
+                kit::action_row(hname, None, vec![check.into_any_element()], vec![], look)
+                    .id(SharedString::from(format!("gcheck-{id}")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(GroupEditor { picked, .. }) = this.hp_mut().group_editor.as_mut() {
+                            if !picked.contains(&id2) {
+                                picked.push(id2.clone());
+                            } else {
+                                picked.retain(|p| *p != id2);
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let mut responses = vec![
+            kit::response("group-cancel", say("common.cancel", &[]), kit::Response::Plain)
+                .on_click(cx.listener(|this, _, _, cx| this.group_closed(cx)))
+                .into_any_element(),
+        ];
+        if old.is_some() {
+            responses.push(
+                kit::response("group-remove", say("common.remove", &[]), kit::Response::Destructive)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
+                    .into_any_element(),
+            );
+        }
+        responses.push(
+            kit::response("group-save", say("common.save", &[]), kit::Response::Suggested)
+                .on_click(cx.listener(|this, _, _, cx| this.group_saved(false, cx)))
+                .into_any_element(),
+        );
+        Some(
+            kit::alert("group-editor", say("access.groups", &[]), None, Some(kit::boxed(rows, look).into_any_element()), responses, 420., look)
+                .into_any_element(),
+        )
+    }
 
     // ---- the Hosts filter
 
@@ -1038,7 +1145,6 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let client = self.res_network().client(&host.remote);
-        let remote = host.remote.clone();
         let m = msg.clone();
         let task = self.res_runtime().spawn(async move { msg.send(client).await });
         cx.spawn(async move |weak, cx| {
@@ -1495,7 +1601,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .id(SharedString::from(format!("group-{}-{name}", host.key)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.hp_edit_group(&h, Some(&n), window, cx)
+                        this.edit_group(&h, Some(&n), window, cx)
                     }));
                     grows.push(row.into_any_element());
                 }
@@ -1514,7 +1620,7 @@ pub trait HostPagesOps: HostPagesHost {
                                 kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.hp_edit_group(&h, None, window, cx)
+                                this.edit_group(&h, None, window, cx)
                             }))
                             .into_any_element(),
                     );

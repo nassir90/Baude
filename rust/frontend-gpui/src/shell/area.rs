@@ -100,13 +100,8 @@ pub enum Overlay {
         choices: Vec<Choice>,
         action: AlertAction,
     },
-    /// A host group's editor (Access).
-    GroupEditor {
-        host: HostChoice,
-        old: Option<String>,
-        name: Entity<InputState>,
-        picked: Vec<String>,
-    },
+    /// A host group's editor (Access's: frontend_gpui::host_pages keeps it).
+    GroupEditor,
     /// A chat's row's Rename…: its chat, whether it's a Bot's name, the entry.
     RowRename {
         item: client_core::state::HostItem,
@@ -396,18 +391,6 @@ impl Shell {
     /// The hosts there are to pick (Hosts filter), this machine's first.
     pub(super) fn hosts_here(&self) -> Vec<HostChoice> {
         self.network.read(host_filter::hosts_here)
-    }
-
-    /// The host picked beside New session, as the filter's key.
-    pub(super) fn picked_host_key(&self) -> String {
-        let here = self.network.read(|app| {
-            app.hosts
-                .remotes
-                .values()
-                .find(|r| r.mine())
-                .map(|r| r.key.clone())
-        });
-        host_filter::default_key(self.new_host.as_deref(), here.as_deref())
     }
 
     pub(super) fn picked_host(&self) -> HostChoice {

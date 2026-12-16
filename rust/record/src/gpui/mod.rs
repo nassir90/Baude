@@ -703,6 +703,22 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     "settings" => this.settings(window, cx),
+                    // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
+                    "group-editor" => {
+                        use frontend_gpui::host_pages::HostPagesOps as _;
+                        this.settings(window, cx);
+                        this.host_pages.page = frontend_gpui::host_pages::Page::Access;
+                        this.page_shown(window, cx);
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(2)).await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                if let Some(host) = this.host_pages.access.first().map(|a| a.host.clone()) {
+                                    this.edit_group(&host, None, window, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                     // (settings:PAGE: Settings opened on one of its host pages)
                     page if page.starts_with("settings:") => {
                         use frontend_gpui::host_pages::HostPagesOps as _;
@@ -3051,6 +3067,14 @@ impl Render for Record {
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (Access's host group editor over Settings (frontend_gpui::host_pages, Baude's))
+        let group_editor = self
+            .settings_open
+            .then(|| {
+                let look = frontend_gpui::prefs_kit::Look::of(cx);
+                frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx)
+            })
+            .flatten();
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
         let (kube, databases) = {
             use frontend_gpui::resources::{databases::DatabasesOps, kube::KubeOps};
@@ -3431,6 +3455,7 @@ impl Render for Record {
             .children(name_card)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
+            .children(group_editor)
             .children(capture_bar)
             .children(feedback)
             .children(scene_menu)
@@ -4081,7 +4106,8 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 }
 
 /// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state, Record's host picked;
-/// Dependencies and Telemetry so far (Subscriptions and Access, whose dialogs are Baude's still, to come: C-782).
+/// Dependencies, Telemetry and Access (with its host groups' editor) so far (Subscriptions, whose dialogs are Baude's
+/// still, to come: C-782).
 impl frontend_gpui::host_pages::HostPagesHost for Record {
     fn hp(&self) -> &frontend_gpui::host_pages::HostPages {
         &self.host_pages
@@ -4097,10 +4123,10 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
 
     fn hp_offered(&self) -> &'static [frontend_gpui::host_pages::Page] {
         use frontend_gpui::host_pages::Page;
-        &[Page::General, Page::Dependencies, Page::Telemetry]
+        &[Page::General, Page::Dependencies, Page::Telemetry, Page::Access]
     }
 
-    // (Subscriptions' and Access's dialogs: their pages aren't offered here yet)
+    // (Subscriptions' dialogs: its page isn't offered here yet)
     fn hp_add_subscription(&mut self, _at: usize, _cx: &mut Context<Self>) {}
 
     fn hp_account_form(
@@ -4116,7 +4142,6 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
 
     fn hp_remove_account(&mut self, _heading: String, _host: client_core::host_filter::HostChoice, _id: String, _cx: &mut Context<Self>) {}
 
-    fn hp_edit_group(&mut self, _host: &client_core::host_filter::HostChoice, _name: Option<&str>, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Record's Settings as the host of Baude's shared rows (frontend_gpui::settings_ui): settings.json (Baude's), its

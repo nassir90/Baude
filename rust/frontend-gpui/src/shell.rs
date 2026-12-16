@@ -1213,8 +1213,9 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "update-failed") {
             app_update::preview_failed();
         }
-        if launch.scene.iter().any(|s| s == "update-bar") {
-            app_update::preview();
+        // (update-bar-unverified: one whose checksum couldn't be checked)
+        if let Some(s) = launch.scene.iter().find(|s| s.starts_with("update-bar")) {
+            app_update::preview(s != "update-bar-unverified");
         } else if launch.snapshot.is_none() {
             shell.watch_updates(cx);
         }

@@ -209,6 +209,14 @@ pub fn run(launch: Launch) -> ExitCode {
                     let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
                 });
             }
+            // (RECORD_SIGNAL=on: the chat read's Signal switched on (and its links), for a shot of its names linked)
+            if std::env::var("RECORD_SIGNAL").as_deref() == Ok("on") {
+                let w = Rc::clone(&win);
+                glib::timeout_add_seconds_local_once(1, move || {
+                    let host: Rc<dyn frontend_gtk::side_panel::signal::SignalHost> = Rc::new(Names(w.weak()));
+                    frontend_gtk::side_panel::signal::switches(&host, Some(true), Some(true));
+                });
+            }
             // (RECORD_POPUP: a right-click menu opened a moment after it's up, for a shot of it: page, notebook, tab)
             if let Ok(which) = std::env::var("RECORD_POPUP") {
                 let w = Rc::clone(&win);
@@ -269,6 +277,55 @@ pub fn run(launch: Launch) -> ExitCode {
 
 /// A page's host: the window, as its pages ask it things.
 struct Host(Weak<Win>);
+
+/// Record's window as Signal's host (B-48): the chats read drawn again as names are known, its toasts, its Git panel,
+/// its Kubernetes and Databases views; no Signal page or header button of its own.
+struct Names(Weak<Win>);
+
+impl frontend_gtk::side_panel::signal::SignalHost for Names {
+    fn key(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+    fn client(&self, host: &str) -> Option<client_core::connection::Client> {
+        self.0.upgrade()?.network.client(host)
+    }
+    fn toast(&self, text: &str, _show: bool) {
+        if let Some(me) = self.0.upgrade() {
+            me.toast(text, 4);
+        }
+    }
+    fn relink(&self) {
+        if let Some(me) = self.0.upgrade() {
+            for (_, tab) in me.open.borrow().iter() {
+                if let Tab::Chat(r) = tab {
+                    r.redraw();
+                }
+            }
+        }
+    }
+    fn show_git(&self, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
+        if let Some(me) = self.0.upgrade() {
+            me.panel_toggle.set_active(true);
+            me.panel_pages.set_visible_child_name("git");
+            me.panel_git.focus(rev, sha, folder);
+        }
+    }
+    fn git_hover(&self, lit: Option<client_core::side_panel::git::GitRef>) {
+        if let Some(me) = self.0.upgrade() {
+            me.panel_git.hover(lit);
+        }
+    }
+    fn open_kubernetes(&self, context: &str, _namespace: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
+        let Some(me) = self.0.upgrade() else { return false };
+        me.kube().open(None, Some(context.to_owned()));
+        true
+    }
+    fn open_database(&self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
+        let Some(me) = self.0.upgrade() else { return false };
+        me.databases().open(None);
+        true
+    }
+}
 
 /// Record's window as its Kubernetes and Databases views' host (B-67): this machine's host, the keys back to the
 /// tabs (or the notebooks) as they close.
@@ -2425,6 +2482,13 @@ impl Win {
             return;
         }
         self.panel_follow();
+        // (the chat read's names linked as Signal links them, in its folder: B-48)
+        if let Some(r) = self.shown_chat() {
+            let chat = r.chat.borrow().clone();
+            let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+            let item = here.map(|host| client_core::state::HostItem { host, id: r.session() });
+            frontend_gtk::side_panel::signal::attach(Rc::new(Names(self.weak())), item, &chat.cwd);
+        }
         if let Some(e) = self.shown_editor() {
             let page = e.page.borrow().clone();
             let id = self.current.borrow().clone();

@@ -31,11 +31,103 @@ use libadwaita as adw;
 use super::PanelPage;
 use crate::app::Shell;
 
+/// What Signal's links in replies are drawn in (Baude's window, Record's: B-48): the replies drawn again as names are
+/// known, a toast, its host's client (what it asks: running databases, the name catalogue), and where a click goes
+/// (Git, a name's card). Baude's window has its header button and side panel page too; another has none.
+pub trait SignalHost {
+    /// Which window's Signal it is (each its own).
+    fn key(&self) -> usize;
+    /// The client of the host by key (the chat's).
+    fn client(&self, host: &str) -> Option<client_core::connection::Client>;
+    /// A toast; show: with Show (the Signal page) where there's one.
+    fn toast(&self, text: &str, show: bool);
+    /// The replies drawn again (their names linked as known now).
+    fn relink(&self);
+    /// The Git page at a commit or branch.
+    fn show_git(&self, rev: Option<String>, sha: Option<String>, folder: Option<String>);
+    /// A commit's or branch's Git row lit (or none) as the pointer's on its link.
+    fn git_hover(&self, _lit: Option<client_core::side_panel::git::GitRef>) {}
+    /// A name's card (the Signal page's); where there's none, nothing.
+    fn show_card(&self, _surface: &str) {}
+    /// What Signal says changed: the header's button and the Signal page, where there are any.
+    fn changed(&self) {}
+    /// Each change watched, after it's drawn: what the window's scenes ask, tried again.
+    fn tick(&self) {}
+    /// A Kubernetes object opened in the view, or a database's diagram (false: not done here).
+    fn open_kubernetes(&self, _context: &str, _namespace: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
+        false
+    }
+    fn open_database(&self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
+        false
+    }
+}
+
+/// Baude's window as Signal's host: its toasts (Show: the side panel's Signal page), the chat's replies, its Git and
+/// Signal pages, its header button.
+struct ShellSignal(Weak<Shell>);
+
+impl SignalHost for ShellSignal {
+    fn key(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+    fn client(&self, host: &str) -> Option<client_core::connection::Client> {
+        self.0.upgrade()?.network.client(host)
+    }
+    fn toast(&self, text: &str, show: bool) {
+        if let Some(shell) = self.0.upgrade() {
+            toast(&shell, text, show);
+        }
+    }
+    fn relink(&self) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.relink();
+        }
+    }
+    fn show_git(&self, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
+        if let Some(shell) = self.0.upgrade() {
+            show_git(&shell, rev, sha, folder);
+        }
+    }
+    fn git_hover(&self, lit: Option<client_core::side_panel::git::GitRef>) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.panel.pages.git.hover(lit);
+        }
+    }
+    fn show_card(&self, surface: &str) {
+        if let Some(shell) = self.0.upgrade() {
+            show_ref(&shell, surface);
+        }
+    }
+    fn changed(&self) {
+        if let Some(shell) = self.0.upgrade() {
+            sync_header(&shell);
+            shell.panel.pages.signal.changed(&shell);
+        }
+    }
+    fn tick(&self) {
+        if let Some(shell) = self.0.upgrade() {
+            window(&shell);
+        }
+    }
+    fn open_kubernetes(&self, context: &str, namespace: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
+        self.0.upgrade().is_some_and(|shell| super::views::open_kubernetes(&shell, context, namespace, kind, name))
+    }
+    fn open_database(&self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
+        self.0.upgrade().is_some_and(|shell| super::views::open_database(&shell, container, database, schema, table, column))
+    }
+}
+
+/// Baude's window as Signal's host.
+fn host_of(shell: &Rc<Shell>) -> Rc<dyn SignalHost> {
+    Rc::new(ShellSignal(Rc::downgrade(shell)))
+}
+
 // ------------------------------------------------------------------------------------------- the window's Signal --
 
 #[derive(Default)]
 struct Win {
-    shell: Weak<Shell>,
+    /// The window it's drawn in (Baude's, Record's).
+    host: Option<Rc<dyn SignalHost>>,
     /// The chat shown (its key), its folder, its id on its host, and its two switches.
     chat: Option<HostItem>,
     cwd: String,
@@ -70,9 +162,18 @@ fn key_of(shell: &Rc<Shell>) -> usize {
     Rc::as_ptr(shell) as usize
 }
 
+thread_local! {
+    /// Another app's window (Record's), where there's no Baude window: whose Signal's meant then.
+    static ELSEWHERE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// The window's whose Signal's meant: the one being redrawn, else the one being used.
 fn key_now() -> usize {
-    CURRENT.get().or_else(|| crate::app::active_shell().map(|s| key_of(&s))).unwrap_or(0)
+    CURRENT
+        .get()
+        .or_else(|| crate::app::active_shell().map(|s| key_of(&s)))
+        .or_else(|| ELSEWHERE.get())
+        .unwrap_or(0)
 }
 
 /// A window closed: its Signal let go (its watcher stops at its next change).
@@ -82,8 +183,8 @@ pub fn forget(shell: &Rc<Shell>) {
 }
 
 /// shell's window's Signal, whichever window's in use.
-fn with_of<R>(shell: &Rc<Shell>, f: impl FnOnce(&mut Win) -> R) -> R {
-    let _here = Working::on(shell);
+fn with_of<R>(key: usize, f: impl FnOnce(&mut Win) -> R) -> R {
+    let _here = Working::on_key(key);
     with(f)
 }
 
@@ -97,7 +198,10 @@ struct Working(Option<usize>);
 
 impl Working {
     fn on(shell: &Rc<Shell>) -> Self {
-        Self(CURRENT.replace(Some(key_of(shell))))
+        Self::on_key(key_of(shell))
+    }
+    fn on_key(key: usize) -> Self {
+        Self(CURRENT.replace(Some(key)))
     }
 }
 
@@ -107,8 +211,8 @@ impl Drop for Working {
     }
 }
 
-fn shell() -> Option<Rc<Shell>> {
-    with(|w| w.shell.upgrade())
+fn host() -> Option<Rc<dyn SignalHost>> {
+    with(|w| w.host.clone())
 }
 
 fn signal() -> Option<Arc<Signal>> {
@@ -130,7 +234,9 @@ pub fn window(shell: &Rc<Shell>) {
         .and_then(|c| c.cwd.clone().flatten())
         .unwrap_or_else(|| shell.cwd.borrow().to_string_lossy().into_owned());
     let changed = with(|w| {
-        w.shell = Rc::downgrade(shell);
+        if w.host.is_none() {
+            w.host = Some(host_of(shell));
+        }
         let changed = w.chat != item || w.cwd != cwd;
         if changed {
             w.chat = item.clone();
@@ -211,6 +317,36 @@ pub fn window(shell: &Rc<Shell>) {
     }
 }
 
+/// Another app's window's Signal (Record's reader: B-48): host's, for the chat read (its id on the host by key) in
+/// its folder; made again only as the chat or its folder changes, its switches the chat's as Baude keeps them.
+pub fn attach(host: Rc<dyn SignalHost>, chat: Option<HostItem>, cwd: &str) {
+    let key = host.key();
+    ELSEWHERE.set(Some(key));
+    let _here = Working::on_key(key);
+    let changed = with(|w| {
+        w.host = Some(Rc::clone(&host));
+        let changed = w.chat != chat || w.cwd != cwd;
+        if changed {
+            w.chat = chat.clone();
+            w.cwd = cwd.to_owned();
+            w.queued.clear();
+            w.replies.clear();
+            let (on, links) = core::chat_switches(chat.as_ref().map(|i| i.id.as_str()));
+            w.on = on;
+            w.links = links;
+        }
+        changed
+    });
+    if changed {
+        set_signal_in(&host, None, None, false);
+    }
+}
+
+/// The chat's two switches in host's window (None: as they are), kept for the chat as Baude keeps them.
+pub fn switches(host: &Rc<dyn SignalHost>, on: Option<bool>, links: Option<bool>) {
+    set_signal_in(host, on, links, true);
+}
+
 /// Whether Signal's still settling what the scenes asked (a shot waits): looking names up, or a card or popover
 /// asked for not open yet.
 pub fn settling(shell: &Rc<Shell>) -> bool {
@@ -269,7 +405,7 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
             let x = ox as f64 + pos.x() as f64 / gtk::pango::SCALE as f64;
             let y = oy as f64 + (pos.y() + pos.height()) as f64 / gtk::pango::SCALE as f64;
             with(|w| w.pointer = (x, y));
-            open_ref(shell, &signal, name, label);
+            open_ref(&host_of(shell), &signal, name, label);
             return with(|w| w.popover.is_some());
         }
         // (the reply's labels in reading order: its first link to the name)
@@ -288,6 +424,13 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
 /// if either's on (on alone: it looks names up; links alone: what's known is drawn), started or stopped, the replies
 /// drawn again.
 pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save: bool) {
+    let _here = Working::on(shell);
+    set_signal_in(&host_of(shell), on, links, save);
+}
+
+/// set_signal in host's window (Baude's, Record's).
+fn set_signal_in(host: &Rc<dyn SignalHost>, on: Option<bool>, links: Option<bool>, save: bool) {
+    let _here = Working::on_key(host.key());
     let (was_on, chat, cwd) = with(|w| {
         (
             w.on && w.signal.as_ref().is_some_and(|s| !s.halted()),
@@ -312,7 +455,7 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
     // (what it asks the chat's host: the running databases, the name catalogue)
     if let (Some(s), Some(chat)) = (&signal, &chat)
         && let (Some(client), Ok(runtime)) = (
-            shell.network.client(&chat.host),
+            host.client(&chat.host),
             tokio::runtime::Handle::try_current(),
         )
     {
@@ -339,40 +482,39 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
     }
     if save {
         if on && !was_on {
-            toast(shell, &core::switched_toast(true, links, &[]), true);
+            host.toast(&core::switched_toast(true, links, &[]), true);
         } else if !on && was_on {
-            toast(shell, &core::switched_toast(false, links, &stopped), false);
+            host.toast(&core::switched_toast(false, links, &stopped), false);
         }
     }
     if let Some(s) = &signal {
-        watch(shell, s);
+        watch(host, s);
     }
-    sync_header(shell);
-    shell.relink();
-    shell.panel.pages.signal.changed(shell);
+    host.changed();
+    host.relink();
 }
 
 /// Each change Signal says drawn: the replies linked again, the page and the header button (once a frame or so).
-fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
+fn watch(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>) {
     let id = Arc::as_ptr(signal) as usize;
     if with(|w| w.watched == Some(id)) {
         return;
     }
     with(|w| w.watched = Some(id));
     let mut changes = signal.subscribe();
-    let weak = Rc::downgrade(shell);
+    let (host, key) = (Rc::clone(host), host.key());
     glib::spawn_future_local(async move {
         let mut seen_names = 0usize;
         while changes.changed().await.is_ok() {
-            let Some(shell) = weak.upgrade() else { break };
-            // (its own window's Signal looked at: never held over an await, where another window's code runs)
-            if with_of(&shell, |w| w.watched != Some(id)) {
+            // (its own window's Signal looked at: never held over an await, where another window's code runs; a
+            // window gone, or another Signal made since: stopped)
+            if with_of(key, |w| w.watched != Some(id)) {
                 break;
             }
             glib::timeout_future(Duration::from_millis(120)).await;
             let _ = changes.borrow_and_update();
             // (each pass is its own window's Signal's, whichever window's in use)
-            let _here = Working::on(&shell);
+            let _here = Working::on_key(key);
             let Some(signal) = with(|w| w.signal.clone()) else {
                 continue;
             };
@@ -389,13 +531,12 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
             if names != seen_names {
                 seen_names = names;
                 if with(|w| w.links) {
-                    shell.relink();
+                    host.relink();
                 }
             }
-            sync_header(&shell);
-            shell.panel.pages.signal.changed(&shell);
+            host.changed();
             refresh_popover();
-            window(&shell);
+            host.tick();
         }
     });
 }
@@ -724,7 +865,7 @@ fn hover(uri: Option<String>) {
         return;
     }
     with(|w| w.hovered = uri.clone());
-    let (Some(shell), Some(signal)) = (shell(), signal()) else {
+    let (Some(host), Some(signal)) = (host(), signal()) else {
         return;
     };
     let decoded = uri.as_deref().and_then(links::decode);
@@ -735,7 +876,7 @@ fn hover(uri: Option<String>) {
         signal.prefetch_db();
     }
     let lit = decoded.and_then(|(surface, _)| page::hover(&signal, &surface));
-    shell.panel.pages.git.hover(lit);
+    host.git_hover(lit);
 }
 
 /// A Signal link clicked (open_ref): true if it was one.
@@ -743,26 +884,26 @@ pub fn activate(label: &gtk::Label, uri: &str) -> bool {
     let Some((surface, message)) = links::decode(uri) else {
         return false;
     };
-    let (Some(shell), Some(signal)) = (shell(), signal()) else {
+    let (Some(host), Some(signal)) = (host(), signal()) else {
         return true;
     };
     with(|w| w.message = message);
-    open_ref(&shell, &signal, &surface, label);
+    open_ref(&host, &signal, &surface, label);
     true
 }
 
-fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
+fn open_ref(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let message = with(|w| w.message.clone());
     match page::click_in(signal, surface, message.as_deref()) {
         Click::Explain(r) => {
-            names_popover_of(shell, signal, page::card_of(&r, &signal.root), anchor)
+            names_popover_of(host, signal, page::card_of(&r, &signal.root), anchor)
         }
         Click::Nothing => {}
         Click::Open { path, line } => super::views::open_code(anchor, &path, line),
-        Click::Lookup => lookup_popover(shell, signal, surface, anchor),
-        Click::Popover => names_popover(shell, signal, surface, anchor),
-        Click::Schema => open_schema(shell, signal, surface, anchor),
-        Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder),
+        Click::Lookup => lookup_popover(host, signal, surface, anchor),
+        Click::Popover => names_popover(host, signal, surface, anchor),
+        Click::Schema => open_schema(host, signal, surface, anchor),
+        Click::Git { rev, sha, folder } => host.show_git(rev, sha, folder),
         Click::Url(url) => {
             let _ = gtk::UriLauncher::new(&url).launch(
                 anchor.root().and_downcast_ref::<gtk::Window>(),
@@ -770,22 +911,22 @@ fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk
                 |_| {},
             );
         }
-        Click::Card => show_ref(shell, surface),
+        Click::Card => host.show_card(surface),
         Click::CommitFirst => match page::commit_now(signal, surface) {
-            Some(sha) => show_git(shell, None, Some(sha), None),
-            None => lookup_popover(shell, signal, surface, anchor),
+            Some(sha) => host.show_git(None, Some(sha), None),
+            None => lookup_popover(host, signal, surface, anchor),
         },
     }
 }
 
 /// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
 /// (or the database), its popover.
-fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
+fn open_schema(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let message = with(|w| w.message.clone());
     let target = page::db_target(signal, surface, message.as_deref());
     let (s2, weak, name, anchor2) = (
         signal.clone(),
-        Rc::downgrade(shell),
+        Rc::downgrade(host),
         surface.to_owned(),
         anchor.clone(),
     );
@@ -795,8 +936,7 @@ fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &
         move |found| {
             let Some(shell) = weak.upgrade() else { return };
             let opened = found.is_some_and(|(t, c)| {
-                super::views::open_database(
-                    &shell,
+                shell.open_database(
                     &t.container,
                     &t.database,
                     &t.schema,
@@ -935,15 +1075,15 @@ fn markup_label(markup: &str) -> gtk::Label {
 
 /// The names popover (RefPopover): its kind and name over icon buttons (its cluster, its database, Search again,
 /// Open), its status line, a table of its places (each opens), and where it runs.
-fn names_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
+fn names_popover(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let Some(card) = page::card(signal, surface) else {
         return;
     };
-    names_popover_of(shell, signal, card, anchor);
+    names_popover_of(host, signal, card, anchor);
 }
 
 fn names_popover_of(
-    shell: &Rc<Shell>,
+    host: &Rc<dyn SignalHost>,
     signal: &Arc<Signal>,
     card: page::Card,
     anchor: &gtk::Label,
@@ -991,18 +1131,18 @@ fn names_popover_of(
     };
     if let Some(context) = card.kube_context.clone() {
         let b = logo_button("k8s", "Open this cluster in the Kubernetes view");
-        let (weak, pop2) = (Rc::downgrade(shell), pop.clone());
+        let (weak, pop2) = (Rc::downgrade(host), pop.clone());
         b.connect_clicked(move |_| {
             pop2.popdown();
             if let Some(shell) = weak.upgrade() {
-                super::views::open_kubernetes(&shell, &context, None, None, None);
+                shell.open_kubernetes(&context, None, None, None);
             }
         });
     }
     if card.schema {
         let b = logo_button("db", "Show it in its database's schema diagram");
         let (weak, s2, n2, a2, pop2) = (
-            Rc::downgrade(shell),
+            Rc::downgrade(host),
             signal.clone(),
             surface.to_owned(),
             anchor.clone(),
@@ -1080,7 +1220,7 @@ fn names_popover_of(
             list.append(&item);
         }
         let (weak, signal2, surface2, anchor2) = (
-            Rc::downgrade(shell),
+            Rc::downgrade(host),
             signal.clone(),
             surface.to_owned(),
             anchor.clone(),
@@ -1109,11 +1249,11 @@ fn names_popover_of(
         s1.refresh(std::slice::from_ref(&n1));
         p1.popdown();
     });
-    let (w2, n2, p2) = (Rc::downgrade(shell), surface.to_owned(), pop.clone());
+    let (w2, n2, p2) = (Rc::downgrade(host), surface.to_owned(), pop.clone());
     open.connect_clicked(move |_| {
         p2.popdown();
         if let Some(shell) = w2.upgrade() {
-            show_ref(&shell, &n2);
+            shell.show_card(&n2);
         }
     });
     running_rows(&column, card.run_names.clone());
@@ -1124,7 +1264,7 @@ fn names_popover_of(
 /// Where a name runs in your local clusters, added to column once it's known (kube_running_rows): a dim Running
 /// heading and a row per workload; nothing if it runs nowhere or kubectl isn't here.
 fn running_rows(column: &gtk::Box, names: Vec<String>) {
-    let shell = shell();
+    let shell = host();
     if names.is_empty() {
         return;
     }
@@ -1171,8 +1311,7 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
                 let shell = shell.clone();
                 b.connect_clicked(move |_| {
                     if let Some(shell) = &shell {
-                        super::views::open_kubernetes(
-                            shell,
+                        shell.open_kubernetes(
                             &r.context,
                             Some(&r.namespace),
                             Some(&r.kind),
@@ -1190,7 +1329,7 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
 /// A place opened where it is now (open_location): lost, it's marked stale and said; As it was, the version read
 /// when it was looked up.
 fn open_location(
-    shell: &Rc<Shell>,
+    host: &Rc<dyn SignalHost>,
     signal: &Arc<Signal>,
     surface: &str,
     index: usize,
@@ -1198,22 +1337,18 @@ fn open_location(
     anchor: &impl IsA<gtk::Widget>,
 ) {
     if as_it_was {
-        toast(shell, "That version of the file wasn't kept", false);
+        host.toast("That version of the file wasn't kept", false);
         return;
     }
     match signal.open_location(surface, index) {
         Some((path, _line)) => super::files::open_file(anchor, &path),
-        None => toast(
-            shell,
-            "The code there changed and this couldn't be found again",
-            false,
-        ),
+        None => host.toast("The code there changed and this couldn't be found again", false),
     }
 }
 
 /// The lookup popover (LookupPopover): Looking it up… with a spinner, then Found with Open or Not found with Try
 /// Again, drawn again as Signal's answer comes.
-fn lookup_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
+fn lookup_popover(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let pop = gtk::Popover::new();
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1245,7 +1380,7 @@ fn lookup_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor
     column.append(&actions);
     pop.set_child(Some(&column));
     let (weak, signal2, surface2, anchor2, pop2) = (
-        Rc::downgrade(shell),
+        Rc::downgrade(host),
         signal.clone(),
         surface.to_owned(),
         anchor.clone(),
@@ -1867,7 +2002,7 @@ impl View {
                 );
                 b.connect_clicked(move |b| {
                     if let Some(shell) = weak.upgrade() {
-                        open_location(&shell, &s2, &n2, index, false, b);
+                        open_location(&host_of(&shell), &s2, &n2, index, false, b);
                     }
                 });
                 row.append(&b);
@@ -1889,7 +2024,7 @@ impl View {
                     );
                     was.connect_clicked(move |b| {
                         if let Some(shell) = weak.upgrade() {
-                            open_location(&shell, &s2, &n2, index, true, b);
+                            open_location(&host_of(&shell), &s2, &n2, index, true, b);
                         }
                     });
                     row.append(&was);

@@ -166,6 +166,19 @@ impl Reader {
         None
     }
 
+    /// Every message drawn again (Signal's names linked as they're known now).
+    pub fn redraw(&self) {
+        while let Some(c) = self.column.first_child() {
+            self.column.remove(&c);
+        }
+        self.ids.borrow_mut().clear();
+        let items = self.records.borrow().items.clone();
+        for it in &items {
+            self.add(it);
+        }
+        self.shown.set(items.len());
+    }
+
     /// The chat's session (its transcript's name).
     pub fn session(&self) -> String {
         self.path().file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned()
@@ -287,7 +300,8 @@ impl Reader {
                 row.append(&prose);
             }
             Said::Assistant { text, .. } => {
-                let prose = frontend_gtk::chat::markdown(text);
+                // (its names linked as Signal links them, as Baude's chat does: B-48)
+                let prose = frontend_gtk::chat::markdown(&frontend_gtk::side_panel::signal::linked(text));
                 prose.add_css_class("prose");
                 row.add_css_class("reader-assistant");
                 row.append(&prose);

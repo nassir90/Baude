@@ -405,6 +405,13 @@ pub fn checkout() -> PathBuf {
     .clone()
 }
 
+/// The Baude checkout this app runs from, if there's one here: checkout(), if it's a folder with the checkout's
+/// schema/ in it (a site package's build names the CI machine's checkout it was built in, not one on this machine).
+pub fn checkout_dir() -> Option<PathBuf> {
+    let root = checkout();
+    (root.join("schema").is_dir()).then_some(root)
+}
+
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")

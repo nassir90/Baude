@@ -90,6 +90,18 @@ pub struct Installed {
     pub release_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// The suite's apps its package holds (Baude, Record, Emission, Multiplex), as found when it was put in place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+}
+
+/// The suite's apps a package's programs' folder holds, by name (Baude, Record, Emission, Multiplex).
+pub fn suite_apps(dir: &Path, app: App) -> Vec<String> {
+    [("Baude", "baude"), ("Record", "record"), ("Emission", "emission"), ("Multiplex", "multiplex")]
+        .into_iter()
+        .filter(|(_, name)| crate::app_list::suite_bin(dir, name, app == App::Gpui).is_some())
+        .map(|(shown, _)| shown.to_owned())
+        .collect()
 }
 
 fn installed_file(app: App) -> PathBuf {
@@ -360,6 +372,15 @@ pub struct Ready {
     pub commits_ahead: Option<u32>,
     /// It moves this app off a checkout's own build onto the site's package (say so before restarting).
     pub switches_from_checkout: bool,
+    /// The suite's apps it brings (Baude, Record, Emission, Multiplex): suite_apps of its package.
+    pub apps: Vec<String>,
+}
+
+impl Ready {
+    /// What the Update's confirmation says it brings: "Includes Baude, Record, Emission, Multiplex".
+    pub fn apps_said(&self) -> Option<String> {
+        (!self.apps.is_empty()).then(|| crate::copy::say("update_bar.suite_apps", &[("apps", self.apps.join(", ").into())]))
+    }
 }
 
 impl Ready {
@@ -429,7 +450,6 @@ pub fn look(app: App) -> Found {
     let weighed = |i: &Installed| weigh(&this, i.version_code, &i.version_name, i.commit.as_deref(), release_in);
     let ready = |i: &Installed| match app.program_in(&version_folder(app, i.version_code)) {
         Some(program) if weighed(i) == Weighed::Newer => Found::Ready(Ready {
-            program,
             name: i.version_name.clone(),
             code: i.version_code,
             commit: i.commit.clone(),
@@ -443,6 +463,12 @@ pub fn look(app: App) -> Found {
                 This::Code(..) => None,
             },
             switches_from_checkout: checkout,
+            apps: if i.apps.is_empty() {
+                program.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default()
+            } else {
+                i.apps.clone()
+            },
+            program,
         }),
         _ => Found::UpToDate,
     };
@@ -484,10 +510,12 @@ pub fn look(app: App) -> Found {
             return as_is(Some(said("update_bar.why_unreadable")));
         }
     }
-    if app.program_in(&fresh).is_none() {
+    let Some(unpacked) = app.program_in(&fresh) else {
         let _ = std::fs::remove_dir_all(&fresh);
         return as_is(Some(said("update_bar.why_unreadable")));
-    }
+    };
+    // (the suite's apps it holds, as they'll be in place: Baude's own always, its companions where they came)
+    let apps = unpacked.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default();
     // (put in place as a folder of its own, then named the installed one (written whole, then renamed over the last))
     let unwritable = || crate::copy::say("update_bar.why_unwritable", &[("folder", app.folder().display().to_string().into())]);
     let target = version_folder(app, package.code);
@@ -504,12 +532,19 @@ pub fn look(app: App) -> Found {
         published_at: package.published_at.clone(),
         release_url: package.release_url.clone(),
         notes: package.notes.clone(),
+        apps,
     };
     let written = serde_json::to_vec_pretty(&now)
         .ok()
         .and_then(|bytes| crate::files::write_atomic(&installed_file(app), &bytes).ok());
     if written.is_none() {
         return as_is(Some(unwritable()));
+    }
+    // (the commands in ~/.local/bin, and so the launchers in Applications, run the new version's programs before
+    // the one before's let go of: never a command left running a folder that's gone. A checkout's own build's
+    // commands are its own: left.)
+    if !checkout && let Some(dir) = app.program_in(&target).and_then(|p| p.parent().map(Path::to_path_buf)) {
+        let _ = crate::app_list::refresh_bins_from(&dir);
     }
     prune(app, &[package.code, running, have.map_or(0, |i| i.version_code)]);
     ready(&now)
@@ -620,8 +655,22 @@ pub fn verify_after_restart(app: App) -> Option<UpdateOutcome> {
     (now_s() - receipt.at <= RECEIPT_GOOD_S).then(|| outcome(&receipt, &build_info(app)))
 }
 
-/// The version folders let go of but those kept (the installed one, the one running, the one before).
+/// The version folders let go of but those kept (the installed one, the one running, the one before), and any a
+/// command in ~/.local/bin still runs (written by a build that doesn't move them: a checkout's): never a command left
+/// running a folder that's gone.
 fn prune(app: App, keep: &[u64]) {
+    let folder = app.folder();
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let folder_real = real(&folder);
+    let run: Vec<u64> = crate::app_list::commands_targets()
+        .into_iter()
+        .filter_map(|t| {
+            let t = real(&t);
+            let rest = t.strip_prefix(&folder_real).ok()?;
+            rest.components().next()?.as_os_str().to_str()?.parse().ok()
+        })
+        .collect();
+    let keep: Vec<u64> = keep.iter().copied().chain(run).collect();
     for entry in std::fs::read_dir(app.folder()).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(code) = name.to_str().and_then(|n| n.parse::<u64>().ok()) else { continue };
@@ -737,6 +786,7 @@ mod tests {
 
     #[test]
     fn a_receipt_is_read_once_and_an_old_one_not_at_all() {
+        let _one = crate::app_list::ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("baude-receipt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // SAFETY: (this test's own folder; no other test reads BAUDE_APPS_DIR)
@@ -749,6 +799,21 @@ mod tests {
         std::fs::write(receipt_file(App::Gtk), serde_json::to_vec(&old).unwrap()).unwrap();
         assert_eq!(verify_after_restart(App::Gtk), None);
         unsafe { std::env::remove_var("BAUDE_APPS_DIR") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_packages_suite_apps_are_said_by_name() {
+        let dir = std::env::temp_dir().join(format!("baude-suite-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let x = std::env::consts::EXE_SUFFIX;
+        for name in ["frontend-gpui", "record-gpui", "emission-gpui"] {
+            std::fs::write(dir.join(format!("{name}{x}")), b"").unwrap();
+        }
+        assert_eq!(suite_apps(&dir, App::Gpui), ["Baude", "Record", "Emission"]);
+        let ready = Ready { apps: suite_apps(&dir, App::Gpui), ..Ready::preview(PathBuf::from("/x"), "0.1.61", 1061) };
+        assert_eq!(ready.apps_said().as_deref(), Some("Includes Baude, Record, Emission"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

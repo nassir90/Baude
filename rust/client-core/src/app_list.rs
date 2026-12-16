@@ -82,16 +82,16 @@ const APPS: [App; 4] = [
     },
 ];
 
-/// What each command in ~/.local/bin runs: the app itself (this binary), a companion app's binary beside it, or a
-/// subcommand of the daemon. baude-headless is `baude-daemon install`'s own.
+/// What each command in ~/.local/bin runs: one of the suite's apps (found as companion finds it: "baude" is
+/// Baude's own frontend, never whichever app wrote the commands), or a subcommand of the daemon. baude-headless is
+/// `baude-daemon install`'s own.
 enum Runs {
-    This,
     Beside(&'static str),
     Daemon(&'static str),
 }
 
 const BINS: [(&str, Runs); 6] = [
-    ("baude", Runs::This),
+    ("baude", Runs::Beside("baude")),
     ("record", Runs::Beside("record")),
     ("emission", Runs::Beside("emission")),
     ("multiplex", Runs::Beside("multiplex")),
@@ -328,32 +328,196 @@ fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The commands written (bins.install), each running a Rust binary: a file there Baude didn't write is left, a
-/// companion app or the daemon that isn't there isn't written, and a git worktree writes none unless BAUDE_BINS
-/// names another folder.
-fn install_bins() -> io::Result<Vec<PathBuf>> {
-    let root = prefs::checkout();
-    let root = root.canonicalize().unwrap_or(root);
-    if root.join(".git").is_file() && std::env::var_os("BAUDE_BINS").is_none() {
-        return Ok(vec![]);
+// ---- the suite's programs: where each is (BaudeInternal: "open in Record can't find the binary")
+
+/// Whether this process is a GPUI one (its program's file name says so): its companions' GPUI builds first.
+fn prefers_gpui() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .is_some_and(|n| n.contains("gpui"))
+}
+
+/// A suite app's program in a folder: "baude" (Baude's own frontend: frontend-gpui, frontend-gtk), or a companion
+/// (record, emission, multiplex: <name>-gpui, <name>-gtk, <name>), this app's flavour first, with the platform's
+/// suffix (.exe on Windows).
+pub fn suite_bin(dir: &Path, name: &str, prefer_gpui: bool) -> Option<PathBuf> {
+    let stem = if name == "baude" { "frontend" } else { name };
+    let flavours = if prefer_gpui { ["gpui", "gtk"] } else { ["gtk", "gpui"] };
+    let suffix = std::env::consts::EXE_SUFFIX;
+    flavours
+        .iter()
+        .map(|f| format!("{stem}-{f}{suffix}"))
+        .chain((name != "baude").then(|| format!("{name}{suffix}")))
+        .map(|n| dir.join(n))
+        .find(|p| p.is_file())
+}
+
+/// The folders the site's installed packages keep their programs in (app_update's apps folder): this app's
+/// flavour's first.
+fn installed_dirs(prefer_gpui: bool) -> Vec<PathBuf> {
+    use crate::app_update::{App, installed_program};
+    let order = if prefer_gpui { [App::Gpui, App::Gtk] } else { [App::Gtk, App::Gpui] };
+    order.into_iter().filter_map(installed_program).filter_map(|p| p.parent().map(Path::to_path_buf)).collect()
+}
+
+/// What a command Baude wrote in ~/.local/bin runs: the program its `exec` names (None for any other file).
+pub fn wrapper_target(command: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(command).ok()?;
+    if !text.starts_with(MARK) {
+        return None;
+    }
+    let line = text.lines().find_map(|l| l.strip_prefix("exec "))?;
+    let target = match line.strip_prefix('\'') {
+        Some(rest) => {
+            // ('…' with '\'' for each ' in it: shell_quote's)
+            let mut out = String::new();
+            let mut rest = rest;
+            loop {
+                let end = rest.find('\'')?;
+                out.push_str(&rest[..end]);
+                rest = &rest[end + 1..];
+                match rest.strip_prefix("\\''") {
+                    Some(more) => {
+                        out.push('\'');
+                        rest = more;
+                    }
+                    None => break,
+                }
+            }
+            out
+        }
+        None => line.split_whitespace().next()?.to_owned(),
+    };
+    Some(PathBuf::from(target))
+}
+
+/// Whether a command in ~/.local/bin runs a program that's there: a program itself, or a command Baude wrote whose
+/// program's still there (not one a pruned version's folder took away). The program it runs, if so.
+fn runnable_command(command: &Path) -> Option<PathBuf> {
+    if !command.is_file() {
+        return None;
+    }
+    match wrapper_target(command) {
+        Some(target) => target.is_file().then_some(command.to_path_buf()),
+        // (another's file: a program, a script of its own: taken as it is)
+        None => Some(command.to_path_buf()),
+    }
+}
+
+/// Where a suite app's program is, and every place looked: beside this one's (this app's flavour first), in the
+/// site's installed packages, its command in ~/.local/bin (if what it runs is there), on the PATH.
+pub fn companion_looked(name: &str) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let gpui = prefers_gpui();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        dirs.push(here);
+    }
+    dirs.extend(installed_dirs(gpui));
+    find_companion(name, gpui, &dirs, &command(name), which)
+}
+
+/// companion_looked's search: in each folder, then the command (if what it runs is there), then on the PATH (on_path).
+fn find_companion(
+    name: &str,
+    gpui: bool,
+    dirs: &[PathBuf],
+    command: &Path,
+    on_path: impl Fn(&str) -> Option<PathBuf>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut looked = Vec::new();
+    for dir in dirs {
+        if let Some(found) = suite_bin(dir, name, gpui) {
+            return (Some(found), looked);
+        }
+        looked.push(dir.clone());
+    }
+    if let Some(found) = runnable_command(command) {
+        return (Some(found), looked);
+    }
+    looked.push(command.to_path_buf());
+    // (the PATH's, if it runs: never the same command again, nor another whose program's gone)
+    if let Some(found) = on_path(&format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .filter(|p| p != command)
+        .and_then(|p| runnable_command(&p))
+    {
+        return (Some(found), looked);
+    }
+    (None, looked)
+}
+
+/// Where a suite app's program is ("baude", "record", "emission", "multiplex"): companion_looked's, found.
+pub fn companion(name: &str) -> Option<PathBuf> {
+    companion_looked(name).0
+}
+
+/// The programs the commands in ~/.local/bin run (those Baude wrote): what an update mustn't let go of.
+pub fn commands_targets() -> Vec<PathBuf> {
+    BINS.iter().filter_map(|(name, _)| wrapper_target(&command(name))).collect()
+}
+
+/// The places looked for a program, as an error says them (~ for home).
+pub fn looked_said(looked: &[PathBuf]) -> String {
+    let home = home().display().to_string();
+    looked
+        .iter()
+        .map(|p| {
+            let p = p.display().to_string();
+            match p.strip_prefix(&home) {
+                Some(rest) if !home.is_empty() => format!("~{rest}"),
+                _ => p,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The daemon's program: beside this app's, the one the site installed (~/.local/share/baude/daemon), on the PATH
+/// (a macOS app's PATH hasn't ~/.local/bin on it: never relied on alone).
+fn daemon_bin(here: &Path) -> Option<PathBuf> {
+    let name = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
+    [here.join(&name), data_dir().join("baude/daemon").join(&name), bins_folder().join(&name)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(|| which(&name))
+}
+
+/// Whether a program's a checkout's own build (cargo's target/), not a package's.
+fn built_in_checkout(program: &Path) -> bool {
+    let parts: Vec<String> = program.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    // (target/release, or a cross build's target/<triple>/release)
+    parts.iter().enumerate().any(|(i, p)| {
+        p == "target"
+            && (parts.get(i + 1).is_some_and(|n| matches!(n.as_str(), "release" | "debug"))
+                || parts.get(i + 2).is_some_and(|n| matches!(n.as_str(), "release" | "debug")))
+    })
+}
+
+/// The commands written (bins.install), each running a Rust binary: from the programs in from (this app's folder,
+/// else a package just installed), a companion that isn't there taken from the site's installed packages. A file
+/// there Baude didn't write is left; a command running a checkout's own build that's still there isn't moved onto a
+/// package's by a package's app (a checkout build of yours stays what your commands run); a git worktree writes none
+/// unless BAUDE_BINS names another folder.
+fn install_bins_from(from: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+    if let Some(root) = prefs::checkout_dir() {
+        let root = root.canonicalize().unwrap_or(root);
+        if root.join(".git").is_file() && std::env::var_os("BAUDE_BINS").is_none() {
+            return Ok(vec![]);
+        }
     }
     let me = std::env::current_exe()?;
     // (a debug build's never what the commands run: a dev run leaves them as they are)
     if me.components().any(|c| c.as_os_str() == "debug") && std::env::var_os("BAUDE_BINS").is_none() {
         return Ok(vec![]);
     }
-    let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
-    // (a companion app beside this one: the one for this app's frontend (emission-gpui beside Baude GPUI), else the
-    // other's, else one named plainly (an older build))
-    let flavour = if me.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains("gpui")) { ["gpui", "gtk"] } else { ["gtk", "gpui"] };
+    let here = from.map(Path::to_path_buf).unwrap_or_else(|| me.parent().map(Path::to_path_buf).unwrap_or_default());
+    let gpui = prefers_gpui();
+    let packaged = !built_in_checkout(&here);
+    let installed = installed_dirs(gpui);
     let exe = |name: &str| {
-        flavour
-            .iter()
-            .map(|f| here.join(format!("{name}-{f}")))
-            .chain(std::iter::once(here.join(name)))
-            .find(|p| p.is_file())
+        std::iter::once(&here).chain(installed.iter()).find_map(|dir| suite_bin(dir, name, gpui))
     };
-    let daemon = exe("baude-daemon").or_else(|| which("baude-daemon"));
+    let daemon = daemon_bin(&here);
     let folder = bins_folder();
     fs::create_dir_all(&folder)?;
     let mut written = vec![];
@@ -366,9 +530,12 @@ fn install_bins() -> io::Result<Vec<PathBuf>> {
             if !ours {
                 continue;
             }
+            // (a package's app leaves a command that runs your checkout's build, while that's there)
+            if packaged && wrapper_target(&path).is_some_and(|t| t.is_file() && built_in_checkout(&t)) {
+                continue;
+            }
         }
         let run = match runs {
-            Runs::This => format!("exec {} \"$@\"", shell_quote(&me.display().to_string())),
             Runs::Beside(bin) => match exe(bin) {
                 Some(p) => format!("exec {} \"$@\"", shell_quote(&p.display().to_string())),
                 None => continue,
@@ -382,10 +549,94 @@ fn install_bins() -> io::Result<Vec<PathBuf>> {
             },
         };
         let text = format!("{MARK} {name}\n{run}\n");
+        if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            continue;
+        }
         write_mode(&path, text.as_bytes(), 0o755)?;
         written.push(path);
     }
     Ok(written)
+}
+
+/// The commands written from a package just put in place (its programs' folder): what an update does before the
+/// version before is let go of, so no command runs a folder that's gone.
+pub fn refresh_bins_from(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    install_bins_from(Some(dir))
+}
+
+fn install_bins() -> io::Result<Vec<PathBuf>> {
+    install_bins_from(None)
+}
+
+/// One app in the list as it stands: its launcher, its command in ~/.local/bin, the program that runs, and whether
+/// it all opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppHealth {
+    pub name: &'static str,
+    pub launcher_present: bool,
+    pub command_present: bool,
+    pub target: Option<PathBuf>,
+    pub target_exists: bool,
+    pub ok: bool,
+}
+
+/// Every app in the list as it stands (health).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuiteHealth {
+    pub apps: Vec<AppHealth>,
+}
+
+impl SuiteHealth {
+    /// Every app opens.
+    pub fn all_ok(&self) -> bool {
+        self.apps.iter().all(|a| a.ok)
+    }
+
+    /// The apps that don't open.
+    pub fn broken(&self) -> Vec<&'static str> {
+        self.apps.iter().filter(|a| !a.ok).map(|a| a.name).collect()
+    }
+
+    /// What Settings says of them: that every app opens, or which won't.
+    pub fn summary(&self) -> String {
+        let broken = self.broken();
+        if broken.is_empty() {
+            say("install.all_verified", &[])
+        } else {
+            say("install.broken_apps", &[("apps", broken.join(", ").into())])
+        }
+    }
+}
+
+/// Every app in the list (Baude, Record, Emission, Multiplex) as it stands: each launcher there, its command there,
+/// and the program it runs there (never a command left running a version's folder that's gone).
+pub fn health() -> SuiteHealth {
+    SuiteHealth {
+        apps: APPS
+            .iter()
+            .map(|app| {
+                let launcher_present = launchers(app, false)[0].exists();
+                let command = command(app.command[0]);
+                let command_present = command.is_file();
+                let target = if command_present { wrapper_target(&command).or_else(|| Some(command.clone())) } else { None };
+                let target_exists = target.as_deref().is_some_and(Path::is_file);
+                AppHealth {
+                    name: app.name,
+                    launcher_present,
+                    command_present,
+                    target,
+                    target_exists,
+                    ok: launcher_present && command_present && target_exists,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The list put right: the commands written again, then every launcher (in the accent), and how it stands after.
+pub fn repair(accent: Option<&str>) -> io::Result<SuiteHealth> {
+    install_all(accent)?;
+    Ok(health())
 }
 
 fn write_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
@@ -584,9 +835,115 @@ pub fn redraw_logos(accent: Option<&str>) {
     }
 }
 
+/// Tests that set the environment (BAUDE_BINS, BAUDE_LAUNCHERS, BAUDE_APPS_DIR): one at a time, crate-wide.
+#[cfg(test)]
+pub(crate) static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn program(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_mode(path, b"#!/bin/sh\n", 0o755).unwrap();
+    }
+
+    #[test]
+    fn a_suite_app_is_found_by_its_flavour_and_baude_is_its_frontend() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let x = std::env::consts::EXE_SUFFIX;
+        program(&d.join(format!("record-gtk{x}")));
+        program(&d.join(format!("record-gpui{x}")));
+        program(&d.join(format!("multiplex-gpui{x}")));
+        assert_eq!(suite_bin(d, "record", true), Some(d.join(format!("record-gpui{x}"))));
+        assert_eq!(suite_bin(d, "record", false), Some(d.join(format!("record-gtk{x}"))));
+        // ("baude" is Baude's own frontend: never another app of the suite)
+        assert_eq!(suite_bin(d, "baude", true), None);
+        program(&d.join(format!("frontend-gpui{x}")));
+        assert_eq!(suite_bin(d, "baude", false), Some(d.join(format!("frontend-gpui{x}"))));
+        assert_eq!(suite_bin(d, "emission", true), None);
+    }
+
+    #[test]
+    fn a_command_running_a_program_thats_gone_isnt_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let target = d.join("apps/gpui/1061/Baude GPUI.app/Contents/MacOS/record-gpui");
+        let command = d.join("bin/record");
+        write_mode(&command, format!("{MARK} record\nexec {} \"$@\"\n", shell_quote(&target.display().to_string())).as_bytes(), 0o755).unwrap();
+        assert_eq!(wrapper_target(&command), Some(target.clone()));
+        // (its program pruned: not found there, the PATH looked at next, every place said)
+        let (found, looked) = find_companion("record", true, &[d.join("nowhere")], &command, |_| None);
+        assert_eq!(found, None);
+        assert_eq!(looked, vec![d.join("nowhere"), command.clone()]);
+        // (the PATH giving the same command back: still not taken)
+        let same = command.clone();
+        assert_eq!(find_companion("record", true, &[], &command, |_| Some(same.clone())).0, None);
+        // (its program there: the command's taken)
+        program(&target);
+        assert_eq!(find_companion("record", true, &[d.join("nowhere")], &command, |_| None).0, Some(command.clone()));
+        // (beside this app first, the installed package's next)
+        let installed = d.join("apps/gtk/1061/bin");
+        program(&installed.join(format!("record-gtk{}", std::env::consts::EXE_SUFFIX)));
+        assert_eq!(
+            find_companion("record", true, &[d.join("nowhere"), installed.clone()], &command, |_| None).0,
+            Some(installed.join(format!("record-gtk{}", std::env::consts::EXE_SUFFIX)))
+        );
+        // (a quote in its path read back as written)
+        let odd = d.join("it's here/record-gpui");
+        write_mode(&command, format!("{MARK} record\nexec {} \"$@\"\n", shell_quote(&odd.display().to_string())).as_bytes(), 0o755).unwrap();
+        assert_eq!(wrapper_target(&command), Some(odd));
+    }
+
+    #[test]
+    fn the_commands_run_baudes_frontend_whichever_app_writes_them_and_health_says_whats_broken() {
+        let _one = ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        // SAFETY: (ENV held: no other test reads these meanwhile)
+        unsafe {
+            std::env::set_var("BAUDE_BINS", d.join("bin"));
+            std::env::set_var("BAUDE_LAUNCHERS", d.join("launchers"));
+            std::env::set_var("BAUDE_APPS_DIR", d.join("apps"));
+        }
+        let x = std::env::consts::EXE_SUFFIX;
+        let package = d.join("package");
+        for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
+            program(&package.join(format!("{name}{x}")));
+        }
+        refresh_bins_from(&package).unwrap();
+        assert_eq!(wrapper_target(&command("baude")), Some(package.join(format!("frontend-gpui{x}"))));
+        assert_eq!(wrapper_target(&command("multiplex")), Some(package.join(format!("multiplex-gpui{x}"))));
+        // (no launchers yet: not ok, though every command runs)
+        let h = health();
+        assert!(!h.all_ok());
+        assert!(h.apps.iter().all(|a| a.command_present && a.target_exists && !a.launcher_present));
+        for app in &APPS {
+            let path = &launchers(app, false)[0];
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if cfg!(target_os = "macos") { fs::create_dir_all(path).unwrap() } else { fs::write(path, "").unwrap() }
+        }
+        assert!(health().all_ok(), "{:?}", health());
+        assert_eq!(health().summary(), say("install.all_verified", &[]));
+        // (Record's program gone (its version pruned): said as broken, by name)
+        fs::remove_file(package.join(format!("record-gpui{x}"))).unwrap();
+        let h = health();
+        assert_eq!(h.broken(), vec!["Record"]);
+        assert!(h.summary().contains("Record"));
+        // (put back where it is now: the commands written again from there)
+        let newer = d.join("newer");
+        for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
+            program(&newer.join(format!("{name}{x}")));
+        }
+        refresh_bins_from(&newer).unwrap();
+        assert!(health().all_ok(), "{:?}", health());
+        unsafe {
+            std::env::remove_var("BAUDE_BINS");
+            std::env::remove_var("BAUDE_LAUNCHERS");
+            std::env::remove_var("BAUDE_APPS_DIR");
+        }
+    }
 
     #[test]
     fn logo_takes_the_accent() {

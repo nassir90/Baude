@@ -109,6 +109,8 @@ fn look(host: &Host) {
             crate::plain_chats::look(taken, &crate::wording::say("sidebar.desktop_group", &[]));
         }
         let heads_resolved = resolve_head_made(&checkout, uncached_heads);
+        // (claude's flags known before a chat's started under the lock: read off it, once per claude)
+        crate::agent::warm_flags();
         let (snap, last) = {
             let mut server = host.lock().unwrap();
             if heads_resolved {
@@ -1688,6 +1690,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     tokio::task::spawn_blocking(crate::deps::look_for_programs);
+    // (claude's flags read off the lock before a chat's resumed or started: agent.rs)
+    tokio::task::spawn_blocking(crate::agent::warm_flags);
     let me = options.state.join("server.json");
     let mut identity: Identity =
         std::fs::read(&me).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();

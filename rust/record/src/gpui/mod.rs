@@ -50,9 +50,8 @@ use gpui_kit::{
     ActiveTheme, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     notification::Notification,
-    switch::Switch,
     text::TextView,
 };
 
@@ -120,8 +119,9 @@ pub fn run(launch: Launch) -> ExitCode {
                         let follow = (!launch.dark).then(|| package.clone());
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
-                            me.body = body;
+                            me.base_body = body;
                             me.scale = scale;
+                            me.apply_sizes();
                             // (the system's light or dark changed while it's open: the theme's other half drawn)
                             if let Some(package) = follow {
                                 cx.observe_window_appearance(window, move |_, window, cx| {
@@ -246,6 +246,17 @@ pub struct Record {
     /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
     body: f32,
     scale: f32,
+    /// The text's size before Settings' Size group (Text Scale, Global Scale) is taken in, and Baude's settings.json
+    /// those are kept in, shared with Baude (B-76).
+    base_body: f32,
+    settings: Option<client_core::state::SettingsFile>,
+    /// Settings open (drawn over the window, as Baude's), its Markup visibility list open, and its export rows
+    /// (all notebooks, title, size once it's worked out).
+    settings_open: bool,
+    settings_drop: bool,
+    /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
+    scene_menu: Option<Entity<PopupMenu>>,
+    export_rows: Vec<(bool, String, Option<String>)>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
     hosted: hosted::Books,
@@ -371,6 +382,12 @@ impl Record {
             reread_all: false,
             body: 12.,
             scale: 1.,
+            base_body: 12.,
+            settings: client_core::state::SettingsFile::open_default().ok(),
+            settings_open: false,
+            settings_drop: false,
+            scene_menu: None,
+            export_rows: Vec::new(),
             hosted: hosted::Books::new(HERE_HOST),
             parked: Vec::new(),
             wrote_tx,
@@ -419,6 +436,14 @@ impl Record {
         me.meta_connect(cx);
         me.watch_edits(cx);
         // (meta:TEXT: said to Meta once this machine's host is reached)
+        // (settings: Record's Settings opened once the window's up, for a shot of it)
+        if launch.scene.iter().any(|s| s == "settings") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.settings(window, cx));
+            })
+            .detach();
+        }
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
@@ -1619,6 +1644,16 @@ impl Record {
 
     // ---- tabs
 
+    /// ☰ → Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
+    /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open(cx);
+        self.save_now();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let error = client_core::restart::exec_self(&args);
+        self.toast(error.to_string(), window, cx);
+    }
+
     fn keep_open(&mut self, cx: &mut Context<Self>) {
         let pages: Vec<String> = self
             .tabs
@@ -1841,168 +1876,186 @@ impl Record {
     }
 
     /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows, each taken at once and kept, as the gtk-rs window's.
-    fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
-        // (the export rows: this notebook, if one's open, and all of them; their sizes worked out off the main thread)
+    /// The text's size with Settings' Text Scale and Global Scale taken in (settings.json's, as Baude's), at once.
+    fn apply_sizes(&mut self) {
+        use client_core::prefs::{GeneralSettings, Scale};
+        let (text, zoom) = self
+            .settings
+            .as_ref()
+            .map(|f| { let s = f.current(); (s.scale(Scale::Text), s.zoom_default()) })
+            .unwrap_or((1., 1.));
+        self.body = self.base_body * (text * zoom) as f32;
+    }
+
+    /// A Size row's value moved by step (0.1), kept in settings.json (Baude's windows take it too), applied at once.
+    fn step_size(&mut self, scale: client_core::prefs::Scale, step: f64, cx: &mut Context<Self>) {
+        use client_core::prefs::GeneralSettings;
+        let Some(file) = &self.settings else { return };
+        let now = file.current().scale(scale);
+        if let Err(e) = file.update(|s| scale.set(s, now + step)) {
+            eprintln!("record: couldn't keep the size: {e}");
+        }
+        self.apply_sizes();
+        cx.notify();
+    }
+
+    /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
+    /// boxed rows, its switch, drop-down and spin rows; owner, 2026-12-16: "same as Baude"), over Record's window;
+    /// the exports' sizes worked out meanwhile.
+    fn settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let mut wanted: Vec<(bool, String, Vec<Notebook>)> = Vec::new();
         if let Some(n) = self.notebook() {
             wanted.push((false, format!("Export {}…", book(false)), vec![n.clone()]));
         }
-        wanted.push((
-            true,
-            format!("Export All {}…", book(true)),
-            self.store.notebooks.clone(),
-        ));
-        let sizes: Entity<Vec<Option<String>>> = cx.new(|_| vec![None; wanted.len()]);
-        for (at, (_, _, notebooks)) in wanted.iter().enumerate() {
-            let (s, notebooks) = (sizes.clone(), notebooks.clone());
-            let task = cx
-                .background_executor()
-                .spawn(async move { zip_sizes(&notebooks) });
-            cx.spawn(async move |_, cx| {
+        wanted.push((true, format!("Export All {}…", book(true)), self.store.notebooks.clone()));
+        self.export_rows = wanted.iter().map(|(all, title, _)| (*all, title.clone(), None)).collect();
+        for (at, (_, _, notebooks)) in wanted.into_iter().enumerate() {
+            let task = cx.background_executor().spawn(async move { zip_sizes(&notebooks) });
+            cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
                 let said = match whole {
-                    Some(whole) => format!(
-                        "{}, or {} with glossary and chats",
-                        size_text(alone),
-                        size_text(whole)
-                    ),
+                    Some(whole) => format!("{}, or {} with glossary and chats", size_text(alone), size_text(whole)),
                     None => format!("{}; with glossary and chats, not known", size_text(alone)),
                 };
-                let _ = s.update(cx, |x, cx| {
-                    x[at] = Some(said);
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(row) = this.export_rows.get_mut(at) {
+                        row.2 = Some(said);
+                    }
                     cx.notify();
                 });
             })
             .detach();
         }
-        let exports: Vec<(bool, String)> = wanted
-            .into_iter()
-            .map(|(all, title, _)| (all, title))
-            .collect();
-        let (said, when) = crate::version::version();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let Some(this) = me.upgrade() else {
-                return dialog;
-            };
-            let (full, backup_all, markup) = {
-                let r = this.read(cx);
-                (
-                    r.store.full_width,
-                    r.store.backup_all,
-                    r.store.markup.clone(),
-                )
-            };
-            let muted = cx.theme().muted_foreground;
-            let row = |title: SharedString, sub: Option<String>, end: gpui::AnyElement| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(title)
-                            .children(sub.map(|s| div().text_sm().text_color(muted).child(s))),
-                    )
-                    .child(end)
-            };
-            let t1 = this.clone();
-            let t2 = this.clone();
-            let marks = client_core::record::store::MARKUP_MODES
+        self.settings_open = true;
+        self.settings_drop = false;
+        cx.notify();
+    }
+
+    /// Record's Settings as Baude's draws its General page: a dialog over the window (its header, its close), then
+    /// groups of boxed rows: Full-width text and Markup visibility; the version and the backup; Size (Text, Icon and
+    /// Global Scale, Baude's settings.json's); the exports.
+    fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use client_core::prefs::{GeneralSettings, Scale};
+        use frontend_gpui::prefs_kit as kit;
+        let look = kit::Look::of(cx);
+        let close = kit::round_button("record-settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
+            this.settings_open = false;
+            cx.notify();
+        }));
+        let header = kit::header(
+            vec![],
+            kit::window_title(say("window.settings_title", &[]), None, look).into_any_element(),
+            vec![close.into_any_element()],
+        );
+        // (a switch row, as Baude's switch_row)
+        let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
+            let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                set(this, !on);
+                this.save_now();
+                cx.notify();
+            }));
+            kit::action_row(title, subtitle.map(Into::into), vec![], vec![sw.into_any_element()], look).into_any_element()
+        };
+        let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
+        // (Markup visibility: a drop-down row, as Baude's drop_row)
+        let picked = client_core::record::store::MARKUP_MODES
+            .iter()
+            .find(|(k, _)| *k == self.store.markup)
+            .map(|(_, said)| said.to_string())
+            .unwrap_or_default();
+        let face = kit::drop_face_arrow("drop-markup", picked, None, true, look).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            this.settings_drop = !this.settings_drop;
+            cx.notify();
+        }));
+        let list = self.settings_drop.then(|| {
+            let rows: Vec<gpui::AnyElement> = client_core::record::store::MARKUP_MODES
                 .iter()
-                .map(|(key, said)| {
-                    let t = this.clone();
+                .enumerate()
+                .map(|(i, (key, said))| {
                     let key = key.to_string();
-                    Button::new(SharedString::from(format!("markup-{key}")))
-                        .label(*said)
-                        .small()
-                        .when(markup == key, |b| b.primary())
-                        .on_click(move |_, _, cx| {
-                            t.update(cx, |this, cx| {
-                                this.store.markup = key.clone();
-                                this.save_now();
-                                cx.notify();
-                            })
-                        })
-                });
-            let sized = sizes.read(cx).clone();
-            let export_rows = exports.iter().enumerate().map(|(at, (all, title))| {
-                let (t, all) = (this.clone(), *all);
+                    kit::option_row(SharedString::from(format!("opt-markup-{i}")), *said, None, self.store.markup == key, look)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings_drop = false;
+                            this.store.markup = key.clone();
+                            this.save_now();
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(rows, look, 320.))).with_priority(2)
+        });
+        let markup = kit::action_row(
+            "Markup visibility",
+            None,
+            vec![],
+            vec![div().relative().child(face).children(list).into_any_element()],
+            look,
+        )
+        .into_any_element();
+        let (said, when) = crate::version::version();
+        let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
+        let backup = switch_row(
+            "backup",
+            "Include glossary and chats in backup".into(),
+            Some(short_dir(&backup_zip().to_string_lossy())),
+            self.store.backup_all,
+            cx,
+            |r, v| r.store.backup_all = v,
+        );
+        // (Size: Baude's spin rows, a tenth a step, settings.json's: B-76)
+        let now = self.settings.as_ref().map(|f| f.current()).unwrap_or_default();
+        let spin_row = |id: &'static str, title: String, scale: Scale, cx: &mut Context<Self>| {
+            let value = now.scale(scale);
+            let (face, down, up) = kit::spin(id, value, look);
+            let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, -0.1, cx)));
+            let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, 0.1, cx)));
+            kit::action_row(title, None, vec![], vec![face.into_any_element(), minus.into_any_element(), plus.into_any_element()], look)
+                .into_any_element()
+        };
+        let sizes = vec![
+            spin_row("text", say("meta_settings.text_scale", &[]), Scale::Text, cx),
+            spin_row("icon", say("meta_settings.icon_scale", &[]), Scale::Icon, cx),
+            spin_row("global", say("meta_settings.global_scale", &[]), Scale::Zoom, cx),
+        ];
+        // (the exports: rows opening their alert, each its size as it's known)
+        let exports: Vec<gpui::AnyElement> = self
+            .export_rows
+            .clone()
+            .into_iter()
+            .enumerate()
+            .map(|(at, (all, title, size))| {
                 div()
                     .id(("export", at))
-                    .rounded(px(6.))
-                    .hover(|el| el.bg(cx.theme().list_hover))
                     .cursor_pointer()
-                    .child(row(
-                        title.clone().into(),
-                        Some(
-                            sized
-                                .get(at)
-                                .cloned()
-                                .flatten()
-                                .unwrap_or_else(|| "Working out size…".into()),
-                        ),
-                        gpui_kit::Icon::empty().path("adwaita/pan-end-symbolic.svg")
-                            .size(px(16.))
-                            .into_any_element(),
+                    .child(kit::action_row(
+                        title,
+                        Some(size.unwrap_or_else(|| "Working out size…".into()).into()),
+                        vec![],
+                        vec![kit::icon("adwaita/pan-end-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
+                        look,
                     ))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        t.update(cx, |this, cx| this.ask_export(all, window, cx));
-                    })
-            });
-            dialog
-                .title(say("window.settings_title", &[]))
-                .w(px(820.))
-                .child(row(
-                    say("meta_settings.full_width", &[]).into(),
-                    None,
-                    Switch::new("full")
-                        .checked(full)
-                        .on_click(move |v, _, cx| {
-                            t1.update(cx, |this, cx| {
-                                this.store.full_width = *v;
-                                this.save_now();
-                                cx.notify();
-                            })
-                        })
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Markup visibility".into(),
-                    None,
-                    div().flex().gap_1().children(marks).into_any_element(),
-                ))
-                .child(row(
-                    said.clone().into(),
-                    Some(when.clone()),
-                    div().into_any_element(),
-                ))
-                .child(row(
-                    "Include glossary and chats in backup".into(),
-                    Some(short_dir(&backup_zip().to_string_lossy())),
-                    Switch::new("backup")
-                        .checked(backup_all)
-                        .on_click(move |v, _, cx| {
-                            t2.update(cx, |this, cx| {
-                                this.store.backup_all = *v;
-                                this.save_now();
-                                cx.notify();
-                            })
-                        })
-                        .into_any_element(),
-                ))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .mt_2()
-                        .pt_2()
-                        .children(export_rows),
-                )
-        });
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_open = false;
+                        this.ask_export(all, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let page = kit::column()
+            .id("record-settings-page")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(32.))
+            .py(px(24.))
+            .gap(px(24.))
+            .child(kit::group(None, None, vec![full, markup], look))
+            .child(kit::group(None, None, vec![version, backup], look))
+            .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
+            .child(kit::group(None, None, exports, look));
+        let height = f32::from(window.viewport_size().height) - 48.;
+        kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
     }
 
     // ---- drawing
@@ -2538,6 +2591,13 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (the menu scene: ☰'s menu, open under its button, the same items its button opens)
+        if self.scene_menu.is_none() && self.scene.iter().any(|s| s == "menu") {
+            let me = cx.entity();
+            self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me)));
+        }
+        let scene_menu = self.scene_menu.clone().map(|m| div().absolute().top(px(52.)).right(px(12.)).child(m));
         if self.reread {
             self.reread_notes(window, cx);
         }
@@ -2684,52 +2744,7 @@ impl Render for Record {
         let menu = Button::new("menu")
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
-            .dropdown_menu(move |menu, _, _| {
-                let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
-                    ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
-                    ("Copy Link to This Page", |r, w, cx| {
-                        let at = r.selected;
-                        r.copy_link(at, w, cx)
-                    }),
-                    ("Copy Transcript for an Issue", |r, w, cx| {
-                        r.copy_transcript(w, cx)
-                    }),
-                    ("Full-width text", |r, _, cx| {
-                        r.store.full_width = !r.store.full_width;
-                        r.save_now();
-                        cx.notify();
-                    }),
-                    // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
-                    ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
-                    ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
-                    ("Export All Notebooks…", |r, w, cx| {
-                        r.ask_export(true, w, cx)
-                    }),
-                    ("Settings…", |r, w, cx| r.settings(w, cx)),
-                ];
-                let mut menu = menu;
-                for (i, (label, f)) in items.into_iter().enumerate() {
-                    if matches!(i, 3 | 4 | 5 | 7) {
-                        menu = menu.separator();
-                    }
-                    let me = menu_me.clone();
-                    let label = if label == "Copy Transcript for an Issue" {
-                        say("window.copy_transcript", &[])
-                    } else if label == "Full-width text" {
-                        say("meta_settings.full_width", &[])
-                    } else if label == "Terminal" {
-                        say("multiplex.terminal_menu", &[])
-                    } else if label == "Settings…" {
-                        say("window.settings_title", &[])
-                    } else {
-                        label.to_string()
-                    };
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| f(this, window, cx))
-                    }));
-                }
-                menu
-            });
+            .dropdown_menu(move |menu, _, _| fill_menu(menu, menu_me.clone()));
         let title = match &self.dress.title_font {
             Some(font) => div()
                 .text_color(head_ink)
@@ -2894,6 +2909,9 @@ impl Render for Record {
             )
             // (☰ → Terminal over the window, while it's shown there)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
+            // (Settings over the window, drawn as Baude's)
+            .children(settings)
+            .children(scene_menu)
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
     }
@@ -3033,4 +3051,59 @@ fn said_id(chat: &str, i: usize) -> gpui::ElementId {
 fn bookmark_chat(uri: &str) -> Option<String> {
     let source = client_core::record::bookmarks::Source { label: String::new(), link: Some(uri.trim().to_owned()) };
     source.session().map(str::to_owned)
+}
+
+/// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
+fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
+    let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
+        ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
+        ("Copy Link to This Page", |r, w, cx| {
+            let at = r.selected;
+            r.copy_link(at, w, cx)
+        }),
+        ("Copy Transcript for an Issue", |r, w, cx| {
+            r.copy_transcript(w, cx)
+        }),
+        ("Full-width text", |r, _, cx| {
+            r.store.full_width = !r.store.full_width;
+            r.save_now();
+            cx.notify();
+        }),
+        // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
+        ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
+        ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
+        ("Export All Notebooks…", |r, w, cx| {
+            r.ask_export(true, w, cx)
+        }),
+        ("Settings…", |r, w, cx| r.settings(w, cx)),
+    ];
+    let mut menu = menu;
+    for (i, (label, f)) in items.into_iter().enumerate() {
+        if matches!(i, 3 | 4 | 5 | 7) {
+            menu = menu.separator();
+        }
+        let me = menu_me.clone();
+        let label = if label == "Copy Transcript for an Issue" {
+            say("window.copy_transcript", &[])
+        } else if label == "Full-width text" {
+            say("meta_settings.full_width", &[])
+        } else if label == "Terminal" {
+            say("multiplex.terminal_menu", &[])
+        } else if label == "Settings…" {
+            say("window.settings_title", &[])
+        } else {
+            label.to_string()
+        };
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| f(this, window, cx))
+        }));
+    }
+    // (Restart Record, the menu's last, in a section of its own: saved, and started again as it was on the code built
+    // now: B-71, C-766, as Record GTK's)
+    let me = menu_me.clone();
+    let menu = menu.separator().item(
+        PopupMenuItem::new(say("code_apart.restart_app", &[("app", "Record".into())]))
+            .on_click(move |_, window, cx| me.update(cx, |this, cx| this.restart(window, cx))),
+    );
+    menu
 }

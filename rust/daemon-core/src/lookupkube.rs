@@ -7,16 +7,21 @@
 
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::{Mutex, OnceLock},
     time::Instant,
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::{lookupgit::output, wording::say};
+use crate::{
+    hostkube::kubeconfig::{KubeContext, kube_contexts},
+    lookupgit::output,
+    wording::say,
+};
 
 pub(crate) const KUBE_NAME: &str = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?";
 
@@ -581,159 +586,6 @@ fn kubeconfig_stamp() -> String {
         .join("\n")
 }
 
-#[derive(Default, Clone)]
-struct Entries {
-    contexts: Vec<Map<String, Value>>,
-    clusters: Vec<Map<String, Value>>,
-    current: Option<String>,
-    partial: bool,
-    unended: bool,
-}
-
-/// A kubeconfig's contexts and clusters by name, and its current context. Only those keys are read.
-fn kubeconfig_entries(path: &Path) -> Entries {
-    let mut out = Entries::default();
-    let Ok(bytes) = std::fs::read(path) else {
-        return out;
-    };
-    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(2 * 1024 * 1024)]).into_owned();
-    let keep = ["cluster", "namespace", "user", "server"];
-    if str::trim(&text).is_empty() {
-        out.partial = true;
-    } else if !text.ends_with('\n') && !rstrip(&text).ends_with('}') {
-        out.unended = true;
-    }
-    let mut users_seen = 0;
-    if lstrip(&text).starts_with('{') {
-        let Ok(doc) = serde_json::from_str::<Value>(&text) else {
-            out.partial = true;
-            return out;
-        };
-        for (section, inner) in [("contexts", "context"), ("clusters", "cluster")] {
-            for e in doc[section].as_array().into_iter().flatten() {
-                if let Some(name) = e["name"].as_str() {
-                    let mut item = Map::new();
-                    item.insert("name".into(), json!(name));
-                    item.insert("line".into(), Value::Null);
-                    for (k, v) in e[inner].as_object().into_iter().flatten() {
-                        if keep.contains(&k.as_str()) && v.is_string() {
-                            item.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if section == "contexts" {
-                        out.contexts.push(item)
-                    } else {
-                        out.clusters.push(item)
-                    }
-                }
-            }
-        }
-        out.current = doc["current-context"].as_str().map(str::to_owned);
-    } else {
-        let lines = crate::text::splitlines(&text);
-        let (mut section, mut item_indent, mut block): (
-            Option<&str>,
-            Option<usize>,
-            Option<usize>,
-        ) = (None, None, None);
-        let mut has_item = false;
-        for (n0, line) in lines.iter().enumerate() {
-            let n = n0 + 1;
-            if str::trim(line).is_empty() || lstrip(line).starts_with('#') {
-                continue;
-            }
-            let ind = indent(line);
-            if let Some(b) = block
-                && ind > b
-            {
-                continue;
-            }
-            block = None;
-            if ind == 0 && !line.starts_with('-') {
-                let (key, value) = line.split_once(':').unwrap_or((line, ""));
-                let key = str::trim(key);
-                section = ["contexts", "clusters", "users"]
-                    .into_iter()
-                    .find(|s| *s == key);
-                has_item = false;
-                item_indent = None;
-                if key == "current-context" {
-                    let v = scalar(value);
-                    out.current = (!v.is_empty()).then_some(v);
-                }
-                continue;
-            }
-            let Some(sec) = section else { continue };
-            let (mut s, mut col) = (str::trim(line).to_owned(), ind);
-            if s.starts_with('-') && item_indent.is_none_or(|i| ind <= i) {
-                has_item = true;
-                item_indent = Some(ind);
-                let mut item = Map::new();
-                item.insert("line".into(), json!(n));
-                match sec {
-                    "contexts" => out.contexts.push(item),
-                    "clusters" => out.clusters.push(item),
-                    _ => users_seen += 1,
-                }
-                s = str::trim(&s[1..]).to_owned();
-                col = ind + 2;
-            }
-            let Some(m) = re(r"^([\w-]+)\s*:\s*(.*)$").captures(&s) else {
-                continue;
-            };
-            if !has_item || m[2].is_empty() {
-                continue;
-            }
-            let (key, raw) = (m[1].to_owned(), m[2].to_owned());
-            let mut value = scalar(&raw);
-            if raw.starts_with('|') || raw.starts_with('>') {
-                block = Some(col);
-                if !(key == "name" || keep.contains(&key.as_str()) && sec != "users") {
-                    continue;
-                }
-                value = lines[n..]
-                    .iter()
-                    .take_while(|x| str::trim(x).is_empty() || indent(x) > col)
-                    .map(|x| str::trim(x))
-                    .filter(|x| !x.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-            }
-            if sec == "users" {
-                continue;
-            }
-            let item = if sec == "contexts" {
-                out.contexts.last_mut()
-            } else {
-                out.clusters.last_mut()
-            };
-            let Some(item) = item else { continue };
-            if key == "name" && col <= item_indent.unwrap_or(0) + 2 && !item.contains_key("name") {
-                item.insert("name".into(), json!(value));
-                item.insert("line".into(), json!(n));
-            } else if keep.contains(&key.as_str()) && !item.contains_key(&key) {
-                item.insert(key, json!(value));
-            }
-        }
-    }
-    let _ = users_seen;
-    for c in &mut out.clusters {
-        if let Some(server) = c
-            .get("server")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            let cleaned = re(r"//[^/@\s]*@").replace_all(server, "//").into_owned();
-            c.insert("server".into(), json!(cleaned));
-        }
-    }
-    out.contexts
-        .retain(|e| e.get("name").is_some_and(crate::state::truthy));
-    out.clusters
-        .retain(|e| e.get("name").is_some_and(crate::state::truthy));
-    out
-}
-
 const MADE_BY: &[(&str, &str, &str)] = &[
     ("k3d", "k3d.cluster", "6443/tcp"),
     ("kind", "io.x-k8s.kind.cluster", "6443/tcp"),
@@ -840,8 +692,8 @@ pub(crate) fn local(server: Option<&str>) -> bool {
 }
 
 /// The name a kubeconfig context's cluster was made with, as the tool that made it records it: (tool, name).
-pub(crate) fn made_as(c: &Map<String, Value>) -> Option<(String, String)> {
-    let server = c.get("server").and_then(Value::as_str).unwrap_or("");
+pub(crate) fn made_as(c: &KubeContext) -> Option<(String, String)> {
+    let server = c.server.as_deref().unwrap_or("");
     let parts = url::Url::parse(server).ok();
     if local(Some(server)) {
         let port = parts
@@ -854,8 +706,8 @@ pub(crate) fn made_as(c: &Map<String, Value>) -> Option<(String, String)> {
         .as_ref()
         .and_then(|p| p.host_str().map(str::to_owned))
         .unwrap_or_default();
-    for n in [c.get("cluster"), c.get("name")] {
-        let n = n.and_then(Value::as_str).unwrap_or("");
+    for n in [c.cluster.as_deref(), Some(c.name.as_str())] {
+        let n = n.unwrap_or("");
         if let Some(m) = re(r"^arn:aws[\w-]*:eks:([\w-]+):\d{12}:cluster/([\w.-]+)$").captures(n)
             && host.ends_with(&format!(".{}.eks.amazonaws.com", &m[1]))
         {
@@ -863,108 +715,6 @@ pub(crate) fn made_as(c: &Map<String, Value>) -> Option<(String, String)> {
         }
     }
     None
-}
-
-fn changing(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map(|t| t.elapsed().map_or(true, |e| e.as_secs_f64() < 1.0))
-        .unwrap_or(true)
-}
-
-/// Every kubeconfig context kubectl would see, with its cluster's server; the clusters no context names too.
-pub(crate) fn contexts() -> Vec<Map<String, Value>> {
-    static KEPT: Mutex<Option<(String, Vec<Map<String, Value>>)>> = Mutex::new(None);
-    static GOOD: OnceLock<Mutex<HashMap<PathBuf, Entries>>> = OnceLock::new();
-    let good = GOOD.get_or_init(Default::default);
-    let mut out = Vec::new();
-    let mut key = String::new();
-    let mut whole = true;
-    for _ in 0..5 {
-        key = kubeconfig_stamp();
-        if let Some((k, v)) = &*KEPT.lock().unwrap()
-            && *k == key
-        {
-            return v.clone();
-        }
-        out.clear();
-        whole = true;
-        let mut current: Option<String> = None;
-        for p in kubeconfig_paths() {
-            let mut got = None;
-            for i in 0..10 {
-                if i > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                let e = kubeconfig_entries(&p);
-                if (e.partial || e.unended) && changing(&p) {
-                    got = Some((e, false));
-                    continue;
-                }
-                good.lock().unwrap().insert(p.clone(), e.clone());
-                got = Some((e, true));
-                break;
-            }
-            let (mut e, read) = got.unwrap_or_default();
-            if !read && let Some(g) = good.lock().unwrap().get(&p) {
-                e = g.clone();
-            }
-            whole &= read;
-            current = current.or(e.current.clone());
-            let servers: HashMap<String, Value> = e
-                .clusters
-                .iter()
-                .map(|c| {
-                    (
-                        c["name"].as_str().unwrap_or("").to_owned(),
-                        c.get("server").cloned().unwrap_or(Value::Null),
-                    )
-                })
-                .collect();
-            for c in &e.contexts {
-                let mut c = c.clone();
-                let server = c
-                    .get("cluster")
-                    .and_then(Value::as_str)
-                    .and_then(|n| servers.get(n))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                c.insert("server".into(), server);
-                c.insert("kubeconfig".into(), json!(p.display().to_string()));
-                out.push(c);
-            }
-            let named: Vec<&Value> = e.contexts.iter().filter_map(|c| c.get("cluster")).collect();
-            for c in &e.clusters {
-                if named.contains(&&c["name"]) {
-                    continue;
-                }
-                let mut item = Map::new();
-                item.insert("name".into(), c["name"].clone());
-                item.insert("cluster".into(), c["name"].clone());
-                item.insert(
-                    "server".into(),
-                    c.get("server").cloned().unwrap_or(Value::Null),
-                );
-                item.insert("kubeconfig".into(), json!(p.display().to_string()));
-                item.insert("line".into(), c.get("line").cloned().unwrap_or(Value::Null));
-                item.insert("cluster_only".into(), json!(true));
-                out.push(item);
-            }
-            for c in &mut out {
-                c.insert(
-                    "current".into(),
-                    json!(Some(c["name"].as_str().unwrap_or("")) == current.as_deref()),
-                );
-            }
-        }
-        if kubeconfig_stamp() == key {
-            break;
-        }
-    }
-    if whole && kubeconfig_stamp() == key {
-        *KEPT.lock().unwrap() = Some((key, out.clone()));
-    }
-    out
 }
 
 /// kubectl or helm: $BAUDE_KUBECTL / $BAUDE_HELM, else the one on PATH.
@@ -1002,19 +752,83 @@ const RUNS: &[(&str, &str, &str)] = &[
 ];
 
 fn local_contexts() -> Vec<String> {
-    contexts()
-        .into_iter()
-        .filter(|c| {
-            !c.get("cluster_only").is_some_and(crate::state::truthy)
-                && local(c.get("server").and_then(Value::as_str))
-        })
-        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+    kube_contexts()
+        .iter()
+        .filter(|c| !c.cluster_only && local(c.server.as_deref()))
+        .map(|c| c.name.clone())
         .collect()
 }
 
-/// Where workloads run in your local clusters (every one): [{context, namespace, kind, resource, name, state, ok}].
-pub(crate) fn running() -> Vec<Value> {
-    static RUNNING: OnceLock<Mutex<HashMap<String, (Instant, Vec<Value>)>>> = OnceLock::new();
+/// A workload as kubectl lists it (a Deployment, StatefulSet, DaemonSet or CronJob), as far as Baude reads it:
+/// read leniently (a field that isn't what Kubernetes says it is: as if it weren't there).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Workload {
+    /// Its kind (RUNS'), as it was asked for: kubectl's lists don't say it of each item.
+    #[serde(skip)]
+    kind: &'static str,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    metadata: WorkloadMeta,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    spec: WorkloadSpec,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    status: WorkloadStatus,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct WorkloadMeta {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    namespace: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct WorkloadSpec {
+    #[serde(deserialize_with = "crate::given::whole")]
+    replicas: Option<i64>,
+    #[serde(deserialize_with = "crate::given::truthy")]
+    suspend: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct WorkloadStatus {
+    #[serde(deserialize_with = "crate::given::whole")]
+    ready_replicas: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    desired_number_scheduled: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    number_ready: Option<i64>,
+    #[serde(deserialize_with = "crate::given::text")]
+    last_schedule_time: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct WorkloadList {
+    #[serde(default, deserialize_with = "crate::given::every")]
+    items: Vec<Workload>,
+}
+
+/// A workload running in one of your local clusters: where, what, its state in a few words, whether it's all up,
+/// and (a CronJob's) when it last ran (seconds since 1970).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Running {
+    pub context: String,
+    pub namespace: String,
+    pub kind: &'static str,
+    pub resource: &'static str,
+    pub name: String,
+    pub state: String,
+    pub ok: bool,
+    pub at: Option<f64>,
+}
+
+/// Where workloads run in your local clusters (every one), each context's by kind, namespace and name.
+pub(crate) fn running() -> Vec<Running> {
+    static RUNNING: OnceLock<Mutex<HashMap<String, (Instant, Vec<Workload>)>>> = OnceLock::new();
     let kept = RUNNING.get_or_init(Default::default);
     let contexts = local_contexts();
     let stale: Vec<String> = {
@@ -1028,7 +842,7 @@ pub(crate) fn running() -> Vec<Value> {
             .cloned()
             .collect()
     };
-    let fetched: Mutex<HashMap<String, Vec<Value>>> =
+    let fetched: Mutex<HashMap<String, Vec<Workload>>> =
         Mutex::new(stale.iter().map(|c| (c.clone(), vec![])).collect());
     std::thread::scope(|scope| {
         for c in &stale {
@@ -1037,17 +851,12 @@ pub(crate) fn running() -> Vec<Value> {
                 scope.spawn(move || {
                     let items = kube_get(c, &["--raw", path, "--request-timeout=5s"], 10)
                         .ok()
-                        .and_then(|t| {
-                            serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok()
-                        })
-                        .and_then(|v| v["items"].as_array().cloned())
+                        .and_then(|t| serde_json::from_str::<WorkloadList>(if t.is_empty() { "{}" } else { &t }).ok())
+                        .map(|l| l.items)
                         .unwrap_or_default();
                     let mut f = fetched.lock().unwrap();
                     let mine = f.get_mut(c).unwrap();
-                    for mut o in items {
-                        o["kind"] = json!(kind);
-                        mine.push(o);
-                    }
+                    mine.extend(items.into_iter().map(|o| Workload { kind, ..o }));
                 });
             }
         }
@@ -1059,33 +868,35 @@ pub(crate) fn running() -> Vec<Value> {
         }
     }
     let k = kept.lock().unwrap();
+    let now = crate::state::now();
     let mut out = Vec::new();
     for c in &contexts {
-        let mut mine: Vec<Value> = k
+        let mut mine: Vec<Running> = k
             .get(c)
             .map(|(_, items)| items.as_slice())
             .unwrap_or(&[])
             .iter()
             .map(|o| {
-                let resource = RUNS.iter().find(|(_, kind, _)| o["kind"] == *kind).map_or("", |(r, _, _)| r);
-                let mut row = json!({"context": c, "namespace": o["metadata"]["namespace"].as_str().unwrap_or(""),
-                                     "kind": o["kind"], "resource": resource, "name": o["metadata"]["name"]});
-                for (key, v) in run_state(o) {
-                    row[key] = v;
+                let resource = RUNS.iter().find(|(_, kind, _)| o.kind == *kind).map_or("", |(r, _, _)| r);
+                let (state, ok, at) = run_state(o, now);
+                Running {
+                    context: c.clone(),
+                    namespace: o.metadata.namespace.clone().unwrap_or_default(),
+                    kind: o.kind,
+                    resource,
+                    name: o.metadata.name.clone().unwrap_or_default(),
+                    state,
+                    ok,
+                    at,
                 }
-                row
             })
             .collect();
-        let order = |r: &Value| {
-            RUNS.iter()
-                .position(|(n, _, _)| r["resource"] == *n)
-                .unwrap_or(9)
-        };
+        let order = |r: &Running| RUNS.iter().position(|(n, _, _)| r.resource == *n).unwrap_or(9);
         mine.sort_by(|a, b| {
             order(a)
                 .cmp(&order(b))
-                .then(a["namespace"].as_str().cmp(&b["namespace"].as_str()))
-                .then(a["name"].as_str().cmp(&b["name"].as_str()))
+                .then(a.namespace.cmp(&b.namespace))
+                .then(a.name.cmp(&b.name))
         });
         out.extend(mine);
     }
@@ -1093,13 +904,8 @@ pub(crate) fn running() -> Vec<Value> {
 }
 
 /// Seconds since an RFC 3339 time, or None.
-fn seconds_since(ts: &Value, now: f64) -> Option<f64> {
-    let ts: String = ts
-        .as_str()
-        .filter(|t| !t.is_empty())?
-        .chars()
-        .take(19)
-        .collect();
+fn seconds_since(ts: Option<&str>, now: f64) -> Option<f64> {
+    let ts: String = ts.filter(|t| !t.is_empty())?.chars().take(19).collect();
     let when = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", &ts).ok()?;
     let when = when
         .to_zoned(jiff::tz::TimeZone::UTC)
@@ -1122,68 +928,26 @@ pub(crate) fn fmt_age(s: Option<f64>) -> String {
     }
 }
 
-/// A workload's state in a few words, and whether it's all up.
-fn run_state(o: &Value) -> Vec<(&'static str, Value)> {
-    let num = |v: &Value, default: i64| {
-        if v.is_null() {
-            default
-        } else {
-            v.as_i64().unwrap_or(default)
+/// A workload's state in a few words, whether it's all up, and (a CronJob's) when it last ran.
+fn run_state(o: &Workload, now: f64) -> (String, bool, Option<f64>) {
+    if o.kind == "CronJob" {
+        if o.spec.suspend {
+            return (say("lookup.kube_suspended", &[]), false, None);
         }
-    };
-    if o["kind"] == "CronJob" {
-        if crate::state::truthy(&o["spec"]["suspend"]) {
-            return vec![
-                ("state", json!(say("lookup.kube_suspended", &[]))),
-                ("ok", json!(false)),
-            ];
-        }
-        let now = crate::state::now();
-        return match seconds_since(&o["status"]["lastScheduleTime"], now) {
-            Some(last) => vec![
-                (
-                    "state",
-                    json!(say(
-                        "lookup.kube_last_ran",
-                        &[("ago", json!(fmt_age(Some(last))))]
-                    )),
-                ),
-                ("ok", json!(true)),
-                ("at", json!(now - last)),
-            ],
-            None => vec![
-                ("state", json!(say("lookup.kube_not_run_yet", &[]))),
-                ("ok", json!(true)),
-            ],
+        return match seconds_since(o.status.last_schedule_time.as_deref(), now) {
+            Some(last) => (say("lookup.kube_last_ran", &[("ago", json!(fmt_age(Some(last))))]), true, Some(now - last)),
+            None => (say("lookup.kube_not_run_yet", &[]), true, None),
         };
     }
-    let (want, ready) = if o["kind"] == "DaemonSet" {
-        (
-            num(&o["status"]["desiredNumberScheduled"], 0),
-            num(&o["status"]["numberReady"], 0),
-        )
+    let (want, ready) = if o.kind == "DaemonSet" {
+        (o.status.desired_number_scheduled.unwrap_or(0), o.status.number_ready.unwrap_or(0))
     } else {
-        (
-            num(&o["spec"]["replicas"], 1),
-            num(&o["status"]["readyReplicas"], 0),
-        )
+        (o.spec.replicas.unwrap_or(1), o.status.ready_replicas.unwrap_or(0))
     };
     if want == 0 {
-        return vec![
-            ("state", json!(say("lookup.kube_scaled_to_0", &[]))),
-            ("ok", json!(false)),
-        ];
+        return (say("lookup.kube_scaled_to_0", &[]), false, None);
     }
-    vec![
-        (
-            "state",
-            json!(say(
-                "lookup.kube_ready",
-                &[("ready", json!(ready)), ("want", json!(want))]
-            )),
-        ),
-        ("ok", json!(ready >= want)),
-    ]
+    (say("lookup.kube_ready", &[("ready", json!(ready)), ("want", json!(want))]), ready >= want, None)
 }
 
 // ---- the databases running here
@@ -1611,16 +1375,5 @@ mod tests {
         );
         assert_eq!(name_pattern("{{ .Release.Name }}-x").1, 2);
         assert_eq!(fmt_age(Some(185.0)), "3m05s");
-    }
-
-    #[test]
-    fn kubeconfig_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("config");
-        std::fs::write(&p, "apiVersion: v1\nclusters:\n- cluster:\n    server: https://u:p@127.0.0.1:6443\n  name: k3d-dev\ncontexts:\n- context:\n    cluster: k3d-dev\n    user: admin\n  name: k3d-dev\ncurrent-context: k3d-dev\n").unwrap();
-        let e = kubeconfig_entries(&p);
-        assert_eq!(e.contexts[0]["name"], "k3d-dev");
-        assert_eq!(e.clusters[0]["server"], "https://127.0.0.1:6443");
-        assert_eq!(e.current.as_deref(), Some("k3d-dev"));
     }
 }

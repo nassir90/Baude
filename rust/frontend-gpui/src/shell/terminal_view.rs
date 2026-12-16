@@ -3,11 +3,7 @@
 
 use std::rc::Rc;
 
-use client_core::connection::{Endpoint, Identity};
-use frontend_gpui::{
-    term::{Hosted, Run},
-    term_view::{Runs, TermView, TermViewEvent},
-};
+use frontend_gpui::term_view::{Runs, TermView, TermViewEvent};
 use gpui::{AppContext, Context, Window};
 
 use super::Shell;

@@ -77,16 +77,6 @@ impl ResourcesHost for Shell {
         self.host_list_closed(window, cx);
     }
 
-    fn res_call_host<Q: client_core::wire::Message + Send + Sync + 'static, R: client_core::wire::Message + Send + 'static>(
-        &mut self,
-        remote: &str,
-        request: Q,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
-    ) {
-        self.call_host(remote, request, cx, then);
-    }
-
     fn res_open_view_window(&mut self, kind: &str, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         self.open_view_window(kind, host, window, cx)
     }

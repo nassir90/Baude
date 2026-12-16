@@ -80,14 +80,25 @@ pub trait ResourcesHost: Sized + 'static {
     fn res_list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>);
     /// A list closed: the focus back where typing goes.
     fn res_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// request sent to the host remote, its answer to then.
+    /// request sent to the host remote (typed, on the wire), its answer to then on the window's thread.
     fn res_call_host<Q: client_core::wire::Message + Send + Sync + 'static, R: client_core::wire::Message + Send + 'static>(
         &mut self,
         remote: &str,
         request: Q,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
-    );
+    ) {
+        let client = self.res_network().client(remote);
+        let task = self.res_runtime().spawn(async move { client_core::host_ask::call::<Q, R>(client, &request).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                then(this, reply, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     /// The view moved out into a window of its own (kind: "docker", "kubernetes"); a window with none says so.
     fn res_open_view_window(&mut self, _kind: &str, _host: String, _window: &mut Window, _cx: &mut Context<Self>) -> Result<(), String> {
         Err(String::new())

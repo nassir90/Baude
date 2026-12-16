@@ -691,7 +691,7 @@ struct Shell {
     /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
     meta: meta_page::MetaPage,
     /// ☰ → Ongoing Feedback's page (fixes_page).
-    fixes: fixes_page::FixesPage,
+    fixes: frontend_gpui::fixes_ui::FixesPage,
     /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// ☰ → Docker, once it's been opened (resources::docker).

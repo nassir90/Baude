@@ -145,7 +145,7 @@ fn fixes_refresh<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
             return;
         };
         let _ = weak.update(cx, |this, cx| {
-            let f = &mut this.fixes;
+            let f = this.fixes();
             f.loading = false;
             f.read_once = true;
             f.read_at = Some(Instant::now());
@@ -193,7 +193,7 @@ fn fixes_show_all<H: FixesHost>(this: &mut H, all: bool, cx: &mut Context<H>) {
     if !all && this.fixes().current().is_some_and(|i| !i.ongoing()) {
         this.fixes().selected = None;
     }
-    let f = &mut self.fixes;
+    let f = this.fixes();
     if f.selected.is_none() {
         f.selected = fp::listed(&f.items, f.show_all, None).first().map(|i| i.key.clone());
         f.reply_clear = true;
@@ -201,32 +201,27 @@ fn fixes_show_all<H: FixesHost>(this: &mut H, all: bool, cx: &mut Context<H>) {
     cx.notify();
 }
 
-/// Merge or Discard, asked first.
-fn fixes_confirm<H: FixesHost>(this: &mut H, what: &'static str, cx: &mut Context<H>) {
+/// Merge or Discard, asked first (in the window's own confirmation).
+fn fixes_confirm<H: FixesHost>(this: &mut H, what: &'static str, window: &mut Window, cx: &mut Context<H>) {
     let Some(item) = this.fixes().current().cloned() else { return };
     let number = (item.pr.as_ref().map_or(0, |p| p.number) as i64).into();
     let issue = item.github_location();
-    let (heading, body, choice) = if what == "merge" {
+    let (heading, body, go, destructive) = if what == "merge" {
         (
             say("fixes.merge_heading", &[("issue", issue.as_str().into())]),
             say("fixes.merge_body", &[("number", number)]),
-            Choice { id: "go", label: say("fixes.merge", &[]), kind: super::prefs_kit::Response::Suggested },
+            say("fixes.merge", &[]),
+            false,
         )
     } else {
         (
             say("fixes.discard_heading", &[("issue", issue.as_str().into())]),
             say("fixes.discard_body", &[("number", number)]),
-            Choice::destructive("go", say("common.discard", &[])),
+            say("common.discard", &[]),
+            true,
         )
     };
-    self.area.overlays.push(Overlay::Alert {
-        id: "fixes-confirm",
-        heading,
-        body: Some(body),
-        choices: vec![Choice::plain("cancel", say("common.cancel", &[])), choice],
-        action: AlertAction::Fixes { what },
-    });
-    cx.notify();
+    this.fixes_ask(heading, body, go, destructive, what, window, cx);
 }
 
 /// Something done to the one selected, on the host; then read again, and a moment later too (a round's first
@@ -622,7 +617,7 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
     let theme = cx.theme().clone();
     match this.fixes().images.get(&key) {
         Some(Slot::Ready(data, image)) => {
-            let shown = Shown { data: Arc::clone(data), name, path, url: None };
+            let data = Arc::clone(data);
             div()
                 .id(SharedString::from(format!("fix-shot:{id}")))
                 .border_1()
@@ -630,7 +625,7 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
                 .cursor(gpui_kit::text::PICTURE_CURSOR)
                 .child(gpui::img(gpui::ImageSource::Image(Arc::clone(image))).w_full().max_h(px(360.)).object_fit(gpui::ObjectFit::Contain))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_picture_among(&shown, Some(vec![shown.clone()]), None, window, cx);
+                    this.fixes_open_picture(Arc::clone(&data), name.clone(), path.clone(), window, cx);
                 }))
                 .into_any_element()
         }
@@ -684,9 +679,9 @@ fn fixes_bar<H: FixesHost>(this: &mut H, reply: &Entity<InputState>, theme: &gpu
             .when(!writes, |d| d.opacity(0.5))
             .when_some(tip, |d, tip| d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
             .when(writes, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| match act {
-                    Act::Do(what) => act(this, what, cx),
-                    Act::Confirm(what) => fixes_confirm(this, what, cx),
+                d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| match act {
+                    Act::Do(what) => crate::fixes_ui::act(this, what, cx),
+                    Act::Confirm(what) => fixes_confirm(this, what, window, cx),
                 }))
             })
             .child(word)
@@ -749,7 +744,7 @@ enum Act {
 fn pill(status: &str, theme: &gpui_kit::Theme) -> AnyElement {
     let amber: Hsla = gpui::rgb(0xc88800).into();
     let (bg, fg) = match status {
-        fp::WORKING => (theme.primary.opacity(0.14), frontend_gpui::theme::accent_text_of(theme)),
+        fp::WORKING => (theme.primary.opacity(0.14), crate::theme::accent_text_of(theme)),
         fp::READY => (amber.opacity(0.16), amber),
         fp::MERGED | fp::RESOLVED => (theme.success.opacity(0.14), theme.success),
         fp::REJECTED => (theme.danger.opacity(0.14), theme.danger),

@@ -2592,6 +2592,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             }
             "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
             "quit" => quit(&shell, false),
+            "update-ready" | "update-dialog" | "update-failed" => crate::app_update::scene(&shell, &what, arg.as_deref()),
             // (bookmarks: a passage of the open chat selected and right-clicked; its Bookmark… box; a Bot's list)
             "bookmark-menu" => crate::bookmarks::scene_menu(&shell),
             "bookmark" => {

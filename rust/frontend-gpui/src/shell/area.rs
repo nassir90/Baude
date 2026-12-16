@@ -612,6 +612,27 @@ impl Shell {
         })
     }
 
+    /// A Rename box (BaudeInternal#692): its name in it all selected, and focused, so typing replaces it and Enter
+    /// renames; focused again as the next frame's drawn, the click that opened it (a menu's) done with by then.
+    pub(super) fn rename_entry(
+        &self,
+        placeholder: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let entry = self.input(placeholder, text, window, cx);
+        entry.update(cx, |s, cx| {
+            s.select_all_text(cx);
+            s.focus(window, cx);
+        });
+        let again = entry.clone();
+        window.on_next_frame(move |window, cx| {
+            again.update(cx, |s, cx| s.focus(window, cx))
+        });
+        entry
+    }
+
     /// A scene's --open, once the window's ready: what it names opened, the ready file written once it's settled.
     pub(super) fn area_ready(
         &mut self,

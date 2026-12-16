@@ -325,7 +325,7 @@ impl Shell {
                                                     .and_then(|r| r.alias.clone())
                                             })
                                             .unwrap_or_default();
-                                        let entry = this.input("", &alias, window, cx);
+                                        let entry = this.rename_entry("", &alias, window, cx);
                                         this.area.overlays.push(Overlay::MeshRename {
                                             key: k1.clone(),
                                             entry,
@@ -593,7 +593,7 @@ impl Shell {
                     .unwrap_or_default(),
             )
         });
-        let (k, e) = (key.clone(), entry.clone());
+        let (k, e, entry_field) = (key.clone(), entry.clone(), entry.clone());
         let responses = vec![
             kit::response("rename-cancel", say("common.cancel", &[]), Response::Plain)
                 .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
@@ -610,7 +610,18 @@ impl Shell {
             "mesh-rename",
             say("mesh_versions.rename_heading", &[("host", label.into())]),
             Some(say("mesh_versions.rename_body", &[("name", own.into())]).into()),
-            Some(Input::new(&entry).into_any_element()),
+            // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
+            Some(
+                div()
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
+                        let text = entry.read(cx).value().to_string();
+                        this.network.rename(&key, &text);
+                        this.close_overlay(cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(Input::new(&entry_field))
+                    .into_any_element(),
+            ),
             responses,
             400.,
             look,
@@ -1751,7 +1762,12 @@ impl Shell {
         let code = self.input(&say("sign_in.code_hint", &[]), "", window, cx);
         // (the first box focused as it opens: the name, or the token where there's no name)
         match kind {
-            FormKind::Add | FormKind::Rename => name.update(cx, |s, cx| s.focus(window, cx)),
+            FormKind::Add => name.update(cx, |s, cx| s.focus(window, cx)),
+            // (its name all selected, so typing replaces it: BaudeInternal#692)
+            FormKind::Rename => name.update(cx, |s, cx| {
+                s.select_all_text(cx);
+                s.focus(window, cx);
+            }),
             FormKind::Token => text.update(cx, |s, cx| s.focus(window, cx)),
             FormKind::SignInAgain => {}
         }
@@ -1822,7 +1838,17 @@ impl Shell {
             ),
         };
         let mut extra = kit::column().gap(px(8.)).w(px(360.));
-        if matches!(form.kind, FormKind::Add | FormKind::Rename) {
+        if form.kind == FormKind::Rename {
+            // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
+            extra = extra.child(
+                div()
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
+                        this.form_submit(i, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(Input::new(&form.name).tab_index(1)),
+            );
+        } else if form.kind == FormKind::Add {
             extra = extra.child(Input::new(&form.name).tab_index(1));
         }
         if form.kind == FormKind::Add && words.sources.len() > 1 {

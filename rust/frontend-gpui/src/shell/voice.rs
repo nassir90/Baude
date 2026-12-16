@@ -59,6 +59,9 @@ pub(super) struct Voice {
     /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
     /// mic button is Call →.
     pub(super) manual_call: bool,
+    /// Space went down for voice (a hold, Space while dictating or in a Call): its repeats swallowed till its
+    /// key-up, even once what it began is over (a hold abandoned, a send done).
+    pub(super) space_down: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -266,6 +269,9 @@ impl Shell {
     }
 
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.voice.space_down = false;
+        }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
         } else if ev.keystroke.key == "space"
@@ -281,16 +287,37 @@ impl Shell {
         }
     }
 
+    /// Whether the box the dictation writes into has the focus (the chat's box, Meta's, or an Inbox / Feedback box):
+    /// Space anywhere else is that field's own, dictating or not.
+    fn dictation_focused(&self, window: &Window, cx: &App) -> bool {
+        let focused = |e: &Entity<InputState>| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window);
+        match self.voice.draft_target {
+            Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback_note.iter())
+                .any(|e| e.entity_id() == id && focused(e)),
+            None if self.voice.dictating_meta => focused(&self.meta.input),
+            None => focused(&self.composer),
+        }
+    }
+
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &ev.keystroke;
+        // (a fresh Space (not a repeat) with a hold still pending: its key-up was lost; dropped, doing nothing, never
+        // left swallowing every Space after or firing what it reached on the next)
+        if key.key == "space" && !ev.is_held {
+            // (a fresh press: whatever the last one began, its key-up was seen or lost)
+            self.voice.space_down = false;
+            if baude_voice::Dictation::drop_stale(&mut self.voice.dictation) {
+                cx.notify();
+            }
+        }
         // (Space, or Shift+Space: a hold that dictates and sends by itself after a pause)
         let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
         if key.key == "escape" && self.voice.draft_menu.take().is_some() {
             cx.notify();
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
-            && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
+            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
             // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
-            d.send();
+            if let Some(d) = self.voice.dictation.as_mut() { d.send(); }
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
             && self.voice.dictation.is_none() && self.composer.read(cx).value().is_empty() && self.voice_here()
             && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
@@ -298,18 +325,19 @@ impl Shell {
             // (a Call's turn: Enter sends it, as Space does, when the box is empty)
             call.send_turn();
         } else if key.key == "space" && !ev.is_held && plain
-            && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
-            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
-            // sent at once; the mic button stops, keeping it; Escape drops it)
-            d.press_send();
+            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
+            // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now)
+            if let Some(d) = self.voice.dictation.as_mut() { d.press_send(); }
+            self.voice.space_down = true;
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
-            || !(self.voice.dictation.is_some()
-                || (ev.is_held && (self.voice.menu || (self.voice.call.as_ref().is_some_and(|c| c.manual())
+            || !((self.voice.dictation.is_some() && self.dictation_focused(window, cx))
+                || (ev.is_held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
                     && self.composer.read(cx).value().is_empty()
                     && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))
-                || (!ev.is_held && self.hold_space(None, key.modifiers.shift, window, cx))) {
+                // (never a new hold over a dictation going in another box)
+                || (!ev.is_held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
         window.prevent_default();
@@ -331,6 +359,7 @@ impl Shell {
             // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
             if let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
                 call.press_send();
+                self.voice.space_down = true;
                 return true;
             }
             self.keep_heard();
@@ -355,6 +384,7 @@ impl Shell {
         let mut ready = false;
         let started = gesture.started();
         self.voice.dictation = Some(gesture);
+        self.voice.space_down = !click;
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()

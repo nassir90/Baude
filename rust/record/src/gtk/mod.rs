@@ -209,6 +209,11 @@ pub fn run(launch: Launch) -> ExitCode {
                     let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
                 });
             }
+            // (RECORD_POPUP: a right-click menu opened a moment after it's up, for a shot of it: page, notebook, tab)
+            if let Ok(which) = std::env::var("RECORD_POPUP") {
+                let w = Rc::clone(&win);
+                glib::timeout_add_seconds_local_once(2, move || w.scene_popup(&which));
+            }
             // (RECORD_MENU: ☰ opened a moment after it's up, for a shot of the menu)
             if std::env::var_os("RECORD_MENU").is_some() {
                 let w = win.window.clone();
@@ -899,10 +904,7 @@ impl Win {
                 me.tab_menu_for(page);
             }
         });
-        let tab_menu = gio::Menu::new();
-        tab_menu.append(Some("Copy Link"), Some("tab.copylink"));
-        tab_menu.append(Some(&say("common.rename", &[])), Some("tab.rename"));
-        me.tabs.set_menu_model(Some(&tab_menu));
+        me.tabs.set_menu_model(Some(&tab_menu()));
         me.actions(app);
         let weak = Rc::downgrade(&me);
         me.window.connect_close_request(move |_| {
@@ -1307,11 +1309,7 @@ impl Win {
                     let r = row.clone();
                     click.connect_pressed(move |_, _, x, y| {
                         if let Some(me) = weak.upgrade() {
-                            me.notebook_list.select_row(Some(&r));
-                            let menu = gio::Menu::new();
-                            menu.append(Some(&say("common.rename", &[])), Some("win.rename"));
-                            menu.append(Some(&say("common.delete", &[])), Some("win.delete"));
-                            popup_menu(&menu, &r, x, y);
+                            me.notebook_menu(&r, x, y);
                         }
                     });
                     row.add_controller(click);
@@ -1986,6 +1984,49 @@ impl Win {
 
     /// A page's menu (right-click in the list): New Page… (one under it), then Rename… and Delete…; Home's has only
     /// the first.
+    /// A notebook's right-click menu: Rename…, Delete… (the notebook picked first).
+    fn notebook_menu(&self, row: &gtk::ListBoxRow, x: f64, y: f64) {
+        self.notebook_list.select_row(Some(row));
+        let menu = gio::Menu::new();
+        menu.append(Some(&say("common.rename", &[])), Some("win.rename"));
+        menu.append(Some(&say("common.delete", &[])), Some("win.delete"));
+        popup_menu(&menu, row, x, y);
+    }
+
+    /// RECORD_POPUP's (for a shot): the first page's (or page:NAME's), the first notebook's or the tab shown's right-click
+    /// menu.
+    fn scene_popup(&self, which: &str) {
+        match which {
+            "page" => {
+                if let Some(row) = self.pages_list.row_at_index(0) {
+                    self.page_menu(&row, HOME, 60., 12.);
+                }
+            }
+            // (page:NAME: that page's, at the row it's listed at)
+            named if named.starts_with("page:") => {
+                let name = &named["page:".len()..];
+                let at = self.page_rows().0.iter().position(|p| p == name);
+                if let Some(row) = at.and_then(|i| self.pages_list.row_at_index(i as i32)) {
+                    self.page_menu(&row, name, 60., 12.);
+                }
+            }
+            "notebook" => {
+                if let Some(row) = self.notebook_list.row_at_index(0) {
+                    self.notebook_menu(&row, 60., 12.);
+                }
+            }
+            "tab" => {
+                let page = self.tabs.selected_page();
+                self.tab_menu_for(page.as_ref());
+                if let Some(page) = page {
+                    let child = page.child();
+                    popup_menu(&tab_menu(), &child, 120., 4.);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn page_menu(&self, row: &gtk::ListBoxRow, page: &str, x: f64, y: f64) {
         let group = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
@@ -2708,6 +2749,14 @@ fn keyed(menu: &gio::Menu) -> gio::Menu {
     labels(menu.upcast_ref(), &mut all);
     let keys = client_core::menu_keys::menu_keys(&all.iter().map(String::as_str).collect::<Vec<_>>());
     rebuilt(menu.upcast_ref(), &mut keys.into_iter())
+}
+
+/// A tab's right-click menu: Copy Link, Rename… (a chat's only).
+fn tab_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append(Some("Copy Link"), Some("tab.copylink"));
+    menu.append(Some(&say("common.rename", &[])), Some("tab.rename"));
+    menu
 }
 
 fn popup_menu(menu: &gio::Menu, on: &impl IsA<gtk::Widget>, x: f64, y: f64) {

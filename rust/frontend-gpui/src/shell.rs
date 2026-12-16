@@ -1197,6 +1197,9 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        if launch.scene.iter().any(|s| s == "update-failed") {
+            app_update::preview_failed();
+        }
         if launch.scene.iter().any(|s| s == "update-bar") {
             app_update::preview();
         } else if launch.snapshot.is_none() {

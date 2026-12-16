@@ -29,6 +29,18 @@ thread_local! {
     static USED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The version an automatic restart last went for: not gone for again by itself if that didn't take (Update can).
     static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
+    /// A look asked for (Check for Updates, Retry) going on now.
+    static CHECKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What the last look found.
+pub(super) fn found() -> Found {
+    FOUND.with_borrow(Clone::clone)
+}
+
+/// A look asked for is going on.
+pub(super) fn checking() -> bool {
+    CHECKING.get()
 }
 
 /// Someone used a window (an automatic restart waits on a minute without).
@@ -114,6 +126,173 @@ impl Shell {
         .detach();
     }
 
+    /// Check for Updates (Settings) or Retry (the bar): the site looked at now, off the window's thread, every window
+    /// drawn again as it's found (its bar, Settings' status); a version found ready, its confirmation opened.
+    pub(super) fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if CHECKING.replace(true) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let found = cx.background_executor().spawn(async { app_update::look(App::Gpui) }).await;
+            FOUND.set(found.clone());
+            CHECKING.set(false);
+            let _ = weak.update(cx, |this, cx| {
+                if let Found::Ready(ready) = found {
+                    this.ask_update(ready, cx);
+                }
+                cx.notify();
+            });
+            let _ = cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+
+    /// Update to <version> pressed: what it'd move from and to asked first (BaudeInternal#701), never a restart unasked.
+    pub(super) fn ask_update(&mut self, ready: app_update::Ready, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
+        self.area.overlays.push(super::area::Overlay::Update(ready));
+        cx.notify();
+    }
+
+    /// Restart & Update: what it goes for written down (checked as it starts again), then restarted onto it; back here,
+    /// it didn't go.
+    fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
+        let _ = app_update::record_update_intent(App::Gpui, &app_update::build_info(App::Gpui), &ready);
+        self.restart_onto(Some(ready.program.clone()), window, cx);
+        app_update::forget_update_intent(App::Gpui);
+        cx.notify();
+    }
+
+    /// The update's confirmation (BaudeInternal#701): the build running, the version offered (its commits, when it was
+    /// published), that its download's checksum was checked (and its size), what's new with a link to its release, and,
+    /// off a checkout's own build, that it moves off it; Later and Restart & Update.
+    pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, cx: &mut Context<Self>) -> AnyElement {
+        use super::prefs_kit::{self as kit, Response};
+        let Some(super::area::Overlay::Update(ready)) = self.area.overlays.get(i) else {
+            return div().into_any_element();
+        };
+        let ready = ready.clone();
+        let built = app_update::build_info(App::Gpui);
+        let field = |label: String, value: AnyElement| {
+            kit::row()
+                .w_full()
+                .items_start()
+                .gap(px(12.))
+                .child(div().w(px(120.)).flex_none().text_color(look.dim).child(label))
+                .child(div().flex_1().min_w_0().child(value))
+                .into_any_element()
+        };
+        let mut new_version = vec![div().child(ready.label()).into_any_element()];
+        let mut said = Vec::new();
+        if let Some(n) = ready.commits_ahead {
+            said.push(say("update_bar.commits_ahead", &[("n", (n as i64).into())]));
+        }
+        if let Some(at) = ready.published_at.as_deref().filter(|a| !a.is_empty()) {
+            said.push(at.get(..10).unwrap_or(at).to_owned());
+        }
+        if !said.is_empty() {
+            new_version.push(kit::dim(said.join(" · "), look).into_any_element());
+        }
+        let mut rows = vec![
+            field(say("update_bar.current_build", &[]), div().child(built.label()).into_any_element()),
+            field(say("update_bar.new_version", &[]), kit::column().gap(px(2.)).children(new_version).into_any_element()),
+        ];
+        if ready.sha256.is_some() || ready.size.is_some() {
+            let mut badge = vec![say("update_bar.sha_verified", &[])];
+            if let Some(sha) = ready.sha256.as_deref() {
+                badge.push(sha.get(..12).unwrap_or(sha).to_owned());
+            }
+            if let Some(size) = ready.size {
+                badge.push(format!("{:.1} MB", size as f64 / 1_000_000.));
+            }
+            rows.push(field(
+                String::new(),
+                kit::row()
+                    .gap(px(6.))
+                    .text_color(look.dim)
+                    .child(kit::icon("adwaita/object-select-symbolic.svg", 14.).text_color(look.accent))
+                    .child(badge.join(" · "))
+                    .into_any_element(),
+            ));
+        }
+        if ready.notes.as_deref().is_some_and(|n| !n.trim().is_empty()) || ready.release_url.is_some() {
+            let mut whats = kit::column().gap(px(6.));
+            if let Some(notes) = ready.notes.as_deref().filter(|n| !n.trim().is_empty()) {
+                whats = whats.child(
+                    div()
+                        .id("update-notes")
+                        .max_h(px(140.))
+                        .overflow_y_scroll()
+                        .text_color(look.dim)
+                        .child(notes.trim().to_owned()),
+                );
+            }
+            if let Some(url) = ready.release_url.clone() {
+                whats = whats.child(
+                    div()
+                        .id("update-release-notes")
+                        .text_color(look.accent)
+                        .cursor_pointer()
+                        .child(say("update_bar.release_notes", &[]))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+            }
+            rows.push(field(say("update_bar.whats_new", &[]), whats.into_any_element()));
+        }
+        if ready.switches_from_checkout {
+            let folder = match &built.source {
+                // (home as ~, as a folder's said everywhere else)
+                app_update::BuildSource::Checkout { top, .. } => {
+                    let top = top.to_string_lossy().into_owned();
+                    match std::env::var("HOME").ok().filter(|h| !h.is_empty() && top.starts_with(h.as_str())) {
+                        Some(home) => format!("~{}", &top[home.len()..]),
+                        None => top,
+                    }
+                }
+                _ => String::new(),
+            };
+            rows.push(
+                kit::row()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(look.warning.opacity(0.12))
+                    .text_color(look.warning)
+                    .child(kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(look.warning))
+                    .child(div().flex_1().min_w_0().child(say("update_bar.switch_warning", &[("folder", folder.as_str().into())])))
+                    .into_any_element(),
+            );
+        }
+        let go = ready.clone();
+        let responses = vec![
+            kit::response("update-later", say("update_bar.later", &[]), Response::Plain)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
+                    cx.notify();
+                }))
+                .into_any_element(),
+            kit::response("update-go", say("update_bar.restart_update", &[]), Response::Suggested)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.restart_update(go.clone(), window, cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "update-dialog",
+            say("update_bar.dialog_title", &[]),
+            None,
+            Some(kit::column().w_full().gap(px(12.)).children(rows).into_any_element()),
+            responses,
+            520.,
+            look,
+        )
+        .into_any_element()
+    }
+
     /// One of its own overlays open (a menu, the frame picker, the large view): an automatic restart waits.
     fn has_overlay(&self) -> bool {
         self.menu.is_some() || self.pick_frame || self.lightbox.is_some()
@@ -127,7 +306,16 @@ impl Shell {
         let inside: AnyElement = match found {
             Found::UpToDate | Found::AheadOfRelease { .. } => return None,
             Found::Ready(ready) => {
-                let tip = say("update_bar.ready_version", &[("version", ready.label().into())]);
+                // (what it moves to under it, muted: its new commits for a checkout's build, else that its download
+                // was checked; its tooltip from what to what)
+                let from = app_update::build_info(App::Gpui).label();
+                let tip = format!("{from} → {}", ready.label());
+                let sub = match (ready.commits_ahead, ready.sha256.is_some()) {
+                    (Some(n), _) => Some(say("update_bar.commits_ahead", &[("n", (n as i64).into())])),
+                    (None, true) => Some(say("update_bar.sha_verified", &[])),
+                    _ => None,
+                };
+                let asked = ready.clone();
                 div()
                     .id("update-bar")
                     .mx(px(6.))
@@ -138,21 +326,56 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .child(say("update_bar.update_to", &[("version", ready.name.as_str().into())]))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.restart_onto(ready_program(), window, cx);
-                        // (back here: the restart didn't go)
-                        app_update::forget_update_intent(App::Gpui);
-                    }))
+                    .child(div().text_color(theme.primary).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
+                    .children(sub.map(|s| div().text_xs().text_color(theme.muted_foreground).child(s)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_update(asked.clone(), cx)))
                     .into_any_element()
             }
-            Found::Failed(why) => div().px(px(12.)).py(px(8.)).text_xs().text_color(theme.muted_foreground).child(why).into_any_element(),
+            // (why it couldn't be had, and Retry: looked at again now)
+            Found::Failed(why) => div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(why))
+                .child(
+                    div()
+                        .id("update-retry")
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .cursor_pointer()
+                        .child(if checking() { say("update_bar.checking", &[]) } else { say("update_bar.retry", &[]) })
+                        .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+                )
+                .into_any_element(),
         };
         Some(div().flex().flex_col().flex_shrink_0().border_t_1().border_color(theme.border).child(inside).into_any_element())
     }
 }
 
-/// The update-bar scene: a new version shown as ready (nothing downloaded, nothing restarted onto).
+/// The update scenes' version shown as ready (nothing downloaded, nothing restarted onto), as a feed says one: its
+/// commit, checksum, size, date, page and notes; checkout: off a checkout's own build, its new commits.
+pub(super) fn preview_ready(checkout: bool) -> app_update::Ready {
+    app_update::Ready {
+        commit: Some("9e7909d0d4292f1b77d5d98c0d767d9d1939be0e".into()),
+        sha256: Some("3f2a91c07be45d1e8a6f0c2b9d7e41a5c6b8f0e2d4a1c3b5e7f9a0b2c4d6e8f0".into()),
+        size: Some(48_312_064),
+        published_at: Some("2026-12-16T14:02:11Z".into()),
+        release_url: Some("https://github.com/nassir90/Baude/releases/tag/rust-v0.1.57".into()),
+        notes: Some("- Tables in replies wrap inside their columns and scroll sideways when wide\n- A call goes on as you look at other chats\n- Bookmark a passage of a Bot's chat".into()),
+        commits_ahead: checkout.then_some(12),
+        switches_from_checkout: checkout,
+        ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)
+    }
+}
+
+/// The update-bar scene: a new version shown as ready.
 pub(super) fn preview() {
-    FOUND.set(Found::Ready(app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.26", 1_026)));
+    FOUND.set(Found::Ready(preview_ready(false)));
+}
+
+/// The update-failed scene: why one couldn't be had, with Retry.
+pub(super) fn preview_failed() {
+    FOUND.set(Found::Failed(say("update_bar.why_mismatched", &[("version", "0.1.57".into())])));
 }

@@ -436,7 +436,11 @@ fn find_companion(
         return (Some(found), looked);
     }
     looked.push(command.to_path_buf());
-    if let Some(found) = on_path(&format!("{name}{}", std::env::consts::EXE_SUFFIX)) {
+    // (the PATH's, if it runs: never the same command again, nor another whose program's gone)
+    if let Some(found) = on_path(&format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .filter(|p| p != command)
+        .and_then(|p| runnable_command(&p))
+    {
         return (Some(found), looked);
     }
     (None, looked)
@@ -445,6 +449,11 @@ fn find_companion(
 /// Where a suite app's program is ("baude", "record", "emission", "multiplex"): companion_looked's, found.
 pub fn companion(name: &str) -> Option<PathBuf> {
     companion_looked(name).0
+}
+
+/// The programs the commands in ~/.local/bin run (those Baude wrote): what an update mustn't let go of.
+pub fn commands_targets() -> Vec<PathBuf> {
+    BINS.iter().filter_map(|(name, _)| wrapper_target(&command(name))).collect()
 }
 
 /// The places looked for a program, as an error says them (~ for home).
@@ -476,7 +485,12 @@ fn daemon_bin(here: &Path) -> Option<PathBuf> {
 /// Whether a program's a checkout's own build (cargo's target/), not a package's.
 fn built_in_checkout(program: &Path) -> bool {
     let parts: Vec<String> = program.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    parts.windows(2).any(|w| w[0] == "target" && matches!(w[1].as_str(), "release" | "debug"))
+    // (target/release, or a cross build's target/<triple>/release)
+    parts.iter().enumerate().any(|(i, p)| {
+        p == "target"
+            && (parts.get(i + 1).is_some_and(|n| matches!(n.as_str(), "release" | "debug"))
+                || parts.get(i + 2).is_some_and(|n| matches!(n.as_str(), "release" | "debug")))
+    })
 }
 
 /// The commands written (bins.install), each running a Rust binary: from the programs in from (this app's folder,
@@ -863,6 +877,9 @@ mod tests {
         let (found, looked) = find_companion("record", true, &[d.join("nowhere")], &command, |_| None);
         assert_eq!(found, None);
         assert_eq!(looked, vec![d.join("nowhere"), command.clone()]);
+        // (the PATH giving the same command back: still not taken)
+        let same = command.clone();
+        assert_eq!(find_companion("record", true, &[], &command, |_| Some(same.clone())).0, None);
         // (its program there: the command's taken)
         program(&target);
         assert_eq!(find_companion("record", true, &[d.join("nowhere")], &command, |_| None).0, Some(command.clone()));

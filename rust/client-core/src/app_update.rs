@@ -655,8 +655,22 @@ pub fn verify_after_restart(app: App) -> Option<UpdateOutcome> {
     (now_s() - receipt.at <= RECEIPT_GOOD_S).then(|| outcome(&receipt, &build_info(app)))
 }
 
-/// The version folders let go of but those kept (the installed one, the one running, the one before).
+/// The version folders let go of but those kept (the installed one, the one running, the one before), and any a
+/// command in ~/.local/bin still runs (written by a build that doesn't move them: a checkout's): never a command left
+/// running a folder that's gone.
 fn prune(app: App, keep: &[u64]) {
+    let folder = app.folder();
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let folder_real = real(&folder);
+    let run: Vec<u64> = crate::app_list::commands_targets()
+        .into_iter()
+        .filter_map(|t| {
+            let t = real(&t);
+            let rest = t.strip_prefix(&folder_real).ok()?;
+            rest.components().next()?.as_os_str().to_str()?.parse().ok()
+        })
+        .collect();
+    let keep: Vec<u64> = keep.iter().copied().chain(run).collect();
     for entry in std::fs::read_dir(app.folder()).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(code) = name.to_str().and_then(|n| n.parse::<u64>().ok()) else { continue };

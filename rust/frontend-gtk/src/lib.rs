@@ -30,7 +30,7 @@ mod fixes_page;
 #[cfg(feature = "gtk")]
 mod host_draft;
 #[cfg(feature = "gtk")]
-mod palette;
+pub mod palette;
 #[cfg(feature = "gtk")]
 mod transcript_search;
 #[cfg(feature = "gtk")]

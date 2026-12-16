@@ -5,7 +5,9 @@
 //! before kept),
 //! and the app restarts onto it: Update at the sidebar's foot, or by itself once idle with Settings → Auto update on
 //! (owner, 2026-12-13: "Baude should automatically pull the baude-daemon, baude-gtk, baude-gpui… and restart my
-//! processes"; no local builds). An app run from somewhere else (a checkout's build) is offered the installed one too.
+//! processes"; no local builds). A release's build run from anywhere is weighed by its version; a checkout's build only
+//! by whether its commit has the release in it: one built from the latest main is never offered an update
+//! (BaudeInternal#701).
 
 use std::path::{Path, PathBuf};
 
@@ -110,6 +112,77 @@ pub fn running_code(app: App) -> u64 {
         .unwrap_or(0)
 }
 
+/// What this process is, as an update's weighed against it (BaudeInternal#701).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum This {
+    /// A version of the site's: run from the apps folder, or a release's build run from anywhere (BAUDE_RELEASE).
+    Code(u64),
+    /// Built in a checkout (cargo build, its target/): its commit, and the checkout's folder.
+    Checkout { commit: String, top: PathBuf },
+}
+
+/// A release's version code (0.1.N: 1000 + N, as the site's feed has it: site/build_shots.ts); a -dev build's none.
+fn release_code(release: &str) -> Option<u64> {
+    release.strip_prefix("0.1.")?.parse::<u64>().ok().map(|n| 1000 + n)
+}
+
+/// What this process is: the apps folder's version it runs, else the release it was built as, else the checkout it
+/// was built in, else a build from nowhere known (0: anything's newer).
+fn this(app: App) -> This {
+    let code = running_code(app);
+    if code > 0 {
+        return This::Code(code);
+    }
+    if let Some(code) = option_env!("BAUDE_RELEASE").and_then(release_code) {
+        return This::Code(code);
+    }
+    match (option_env!("BAUDE_BUILT_COMMIT"), option_env!("BAUDE_BUILT_CHECKOUT")) {
+        (Some(commit), Some(top)) => This::Checkout { commit: commit.to_owned(), top: PathBuf::from(top) },
+        _ => This::Code(0),
+    }
+}
+
+/// Whether a version (its code and name) is newer than this: by code for the site's; for a checkout's build, if its
+/// release (rust-v<name>, cut on main's commit) isn't in the commit it was built from. A build from the latest main
+/// has it, or will once it's cut (BaudeInternal#701); not known (no git, the tag not to be had): not offered, a
+/// checkout's own build never pressed to be replaced on a guess.
+fn newer(this: &This, code: u64, name: &str, has: impl Fn(&Path, &str, &str) -> Option<bool>) -> bool {
+    match this {
+        This::Code(running) => code > *running,
+        This::Checkout { commit, top } => has(top, commit, name) == Some(false),
+    }
+}
+
+/// Whether the checkout at top's commit has release name's commit in it (rust-v<name> an ancestor of it, or it): the
+/// tag looked for in the checkout, fetched from its origin if it's not there yet; None if it can't be told.
+fn release_in(top: &Path, commit: &str, name: &str) -> Option<bool> {
+    static TOLD: std::sync::Mutex<std::collections::BTreeMap<(String, String), bool>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let key = (commit.to_owned(), name.to_owned());
+    if let Some(told) = TOLD.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(*told);
+    }
+    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(top).args(args).output().ok();
+    let tag = format!("refs/tags/rust-v{name}");
+    let tagged = || {
+        let out = git(&["rev-parse", "-q", "--verify", &format!("{tag}^{{commit}}")])?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let release = match tagged() {
+        Some(found) => found,
+        None => {
+            git(&["fetch", "-q", "--no-tags", "origin", &format!("{tag}:{tag}")])?;
+            tagged()?
+        }
+    };
+    let told = match git(&["merge-base", "--is-ancestor", &release, commit])?.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return None,
+    };
+    TOLD.lock().unwrap_or_else(|e| e.into_inner()).insert(key, told);
+    Some(told)
+}
+
 /// What a look at the site found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -129,8 +202,11 @@ const MISMATCHES: u32 = 3;
 /// what this process can restart onto. Blocking (downloads): run off the main thread.
 pub fn look(app: App) -> Found {
     let running = running_code(app);
+    let this = this(app);
     let ready = |i: &Installed| match app.program_in(&version_folder(app, i.version_code)) {
-        Some(program) if i.version_code > running => Found::Ready { program, name: i.version_name.clone(), code: i.version_code },
+        Some(program) if newer(&this, i.version_code, &i.version_name, release_in) => {
+            Found::Ready { program, name: i.version_name.clone(), code: i.version_code }
+        }
         _ => Found::UpToDate,
     };
     let have = installed(app);
@@ -148,7 +224,7 @@ pub fn look(app: App) -> Found {
         // (the site not reachable, or offering nothing for this machine)
         return as_is(None);
     };
-    if have.as_ref().is_some_and(|i| i.version_code >= package.code) || package.code <= running {
+    if have.as_ref().is_some_and(|i| i.version_code >= package.code) || !newer(&this, package.code, &package.name, release_in) {
         return as_is(None);
     }
     let said = |key: &str| crate::copy::say(key, &[("version", package.name.as_str().into())]);
@@ -214,6 +290,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_site_build_is_offered_newer_releases_only() {
+        let never = |_: &Path, _: &str, _: &str| -> Option<bool> { panic!("a site build isn't weighed by its commit") };
+        // (an older one's offered the newer; the current one, or a newer, isn't)
+        assert!(newer(&This::Code(1051), 1052, "0.1.52", never));
+        assert!(!newer(&This::Code(1052), 1052, "0.1.52", never));
+        assert!(!newer(&This::Code(1053), 1052, "0.1.52", never));
+        assert_eq!(release_code("0.1.52"), Some(1052));
+        assert_eq!(release_code("0.1.53-dev"), None);
+    }
+
+    #[test]
+    fn a_checkout_build_is_offered_a_release_only_if_its_commit_lacks_it() {
+        let built = This::Checkout { commit: "abc".into(), top: PathBuf::from("/src/Baude") };
+        let asked = |name: &'static str, answer: Option<bool>| {
+            move |top: &Path, commit: &str, n: &str| {
+                assert_eq!((top, commit, n), (Path::new("/src/Baude"), "abc", name));
+                answer
+            }
+        };
+        // (built from the latest main: the release is in it, its code whatever it is)
+        assert!(!newer(&built, 1052, "0.1.52", asked("0.1.52", Some(true))));
+        // (built from an older main: a release since is offered)
+        assert!(newer(&built, 1052, "0.1.52", asked("0.1.52", Some(false))));
+        // (can't be told (no git, no network): never offered on a guess)
+        assert!(!newer(&built, 1052, "0.1.52", asked("0.1.52", None)));
+    }
+
+    #[test]
+    fn a_checkout_has_the_releases_cut_on_its_commit_and_before() {
+        // (a checkout of its own: A tagged rust-v0.1.1, then B tagged rust-v0.1.2; no origin to fetch from)
+        let top = std::env::temp_dir().join(format!("baude-release-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&top)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        };
+        if git(&["init", "-q"]).is_none() {
+            return; // (no git here)
+        }
+        git(&["commit", "-q", "--allow-empty", "-m", "A"]).unwrap();
+        git(&["tag", "rust-v0.1.1"]).unwrap();
+        let a = git(&["rev-parse", "HEAD"]).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "B"]).unwrap();
+        git(&["tag", "rust-v0.1.2"]).unwrap();
+        let b = git(&["rev-parse", "HEAD"]).unwrap();
+        // (built from B, the latest: both releases in it; built from A: the later one isn't)
+        assert_eq!(release_in(&top, &b, "0.1.2"), Some(true));
+        assert_eq!(release_in(&top, &b, "0.1.1"), Some(true));
+        assert_eq!(release_in(&top, &a, "0.1.2"), Some(false));
+        // (a release not cut yet, nowhere to fetch it from: not known)
+        assert_eq!(release_in(&top, &b, "0.1.3"), None);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
     fn a_bundle_program_is_found_inside_it() {
         let dir = std::env::temp_dir().join(format!("baude-app-update-{}", std::process::id()));
         let macos = dir.join("Baude GTK.app/Contents/MacOS");
@@ -225,7 +364,8 @@ mod tests {
     }
 
     /// A feed's package downloaded, checked, put in place and offered (BAUDE_APPS_FEED and BAUDE_APPS_DIR set: run by
-    /// hand against a local feed).
+    /// hand against a local feed; built as an older release, BAUDE_RELEASE=0.1.0, as a checkout's build is offered
+    /// only releases its commit lacks).
     #[test]
     #[ignore]
     fn a_feeds_package_is_installed_and_offered() {

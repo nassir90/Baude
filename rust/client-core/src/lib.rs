@@ -74,6 +74,10 @@ pub mod mesh_card;
 /// What in a reply's text is a link: web addresses, and paths of files that exist.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod links;
+/// An HTML file linked in a chat opened as a page: this machine's in the browser, another host's served here
+/// through it and opened in Emission (BaudeInternal#695).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod html_links;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;

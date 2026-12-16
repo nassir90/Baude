@@ -2525,7 +2525,29 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             }
             view.upcast()
         }
-        InputView::Shell(command) => code_block("bash", &command).upcast(),
+        InputView::Shell { command, tools } => {
+            let block = code_block("bash", &command);
+            if tools.is_empty() {
+                return block.upcast();
+            }
+            // (the MCP tools it runs as commands, BaudeInternal#688: under it, each once, as the chat names a tool)
+            let view = column(6);
+            view.append(&block);
+            let calls = gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .column_spacing(4)
+                .row_spacing(4)
+                .max_children_per_line(64)
+                .css_classes(["shell-calls"])
+                .build();
+            calls.append(&gtk::Label::builder().label(say("tool_calls.shell_calls", &[])).css_classes(["dim-label"]).build());
+            for t in &tools {
+                let chip = gtk::Label::builder().label(&t.label).tooltip_text(&t.name).css_classes(["shell-call"]).build();
+                calls.append(&chip);
+            }
+            view.append(&calls);
+            view.upcast()
+        }
         // (anything else, an MCP tool's say: its arguments as a table, names in words, not JSON)
         InputView::Table(rows) => kv_grid(&rows).map_or_else(|| code_block("json", &tool.body).upcast(), |g| g.upcast()),
         InputView::Json(json) => code_block("json", &json).upcast(),

@@ -2265,6 +2265,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 );
             }
             crate::tasks::agent_gone(server, &sid);
+            crate::shellmcp::release(&sid);
             session.process = None;
             session.busy = false;
             session.acting = false;

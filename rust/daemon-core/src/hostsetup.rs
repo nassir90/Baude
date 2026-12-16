@@ -626,7 +626,9 @@ pub(crate) fn spawn_adapter(
                     vec![]
                 },
             };
-            let (command, wire) = crate::codex::spawn(start, &session.environment)?;
+            let (mut command, wire) = crate::codex::spawn(start, &session.environment)?;
+            // (its tools as commands in its shell: shellmcp)
+            command.envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
             crate::agent::Agent::run(
                 command,
                 Box::new(wire),
@@ -648,9 +650,10 @@ pub(crate) fn spawn_adapter(
                     .as_ref()
                     .map(|t| crate::antigravity::mcp_servers(&t.servers))
                     .unwrap_or_default(),
-                allowed_tools: tools.map(|t| t.rules).unwrap_or_default(),
+                allowed_tools: tools.as_ref().map(|t| t.rules.clone()).unwrap_or_default(),
             };
-            let (command, wire) = crate::antigravity::spawn(start, &session.environment)?;
+            let (mut command, wire) = crate::antigravity::spawn(start, &session.environment)?;
+            command.envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
             crate::agent::Agent::run(
                 command,
                 Box::new(wire),

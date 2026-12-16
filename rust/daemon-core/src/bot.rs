@@ -617,6 +617,14 @@ pub(crate) fn told(
             ));
         }
     }
+    // (its tools as commands in its shell: shellmcp, BaudeInternal#688)
+    if crate::shellmcp::here(session) && crate::agenttools::supports_tools(session) {
+        let said = crate::shellmcp::TOLD;
+        told = Some(match told {
+            Some(t) => format!("{t}\n\n{said}"),
+            None => said.to_owned(),
+        });
+    }
     if matches!(program, "claude" | "pi" | "codex" | "antigravity")
         && !session.meta.ephemeral
         && let Some(said) = crate::shared::told(server)

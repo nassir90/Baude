@@ -4,6 +4,7 @@
     "diff": "Diff",
     "denied": "denied",
     "mcp": "MCP",
+    "shell_calls": "Calls",
     "answered_task": "Answered {$task}",
     "image_not_decoded": "[image could not be decoded]",
     "cut_chars": "… ({$n} chars)",

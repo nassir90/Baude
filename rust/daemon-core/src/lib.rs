@@ -53,6 +53,7 @@ mod lookupgit;
 mod lookupkube;
 mod machine;
 mod mcpcall;
+pub mod shellmcp;
 mod mcprelay;
 mod mesh;
 mod meta;

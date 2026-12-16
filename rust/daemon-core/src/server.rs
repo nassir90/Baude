@@ -109,12 +109,13 @@ fn look(host: &Host) {
             crate::plain_chats::look(taken, &crate::wording::say("sidebar.desktop_group", &[]));
         }
         let heads_resolved = resolve_head_made(&checkout, uncached_heads);
-        let snap = {
+        let (snap, last) = {
             let mut server = host.lock().unwrap();
             if heads_resolved {
                 server.info_dirty = true;
             }
-            server.tick_prepare(notes, ready, scanned)
+            let snap = server.tick_prepare(notes, ready, scanned);
+            (snap, server.last_sessions.clone())
         };
         if let Some((dir, entries)) = snap {
             let mut listing: Vec<wire::Session> = entries
@@ -126,9 +127,65 @@ fn look(host: &Host) {
             listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
             let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
             listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-            host.lock().unwrap().tick_publish(listing);
+            // (compared with the last off the lock; what's sent to whom decided under it, made and sent off it)
+            let changed = listing != *last;
+            let listing = Arc::new(listing);
+            let publish = host.lock().unwrap().tick_publish(listing.clone(), &last, changed);
+            if let Some(publish) = publish {
+                publish.send(&listing);
+            }
         }
     });
+}
+
+/// What the look sends of a listing, decided under the host's lock (tick_publish): this host's Info, and each head
+/// subscribed that's to be told, with the chats it may see.
+struct Publish {
+    info: wire::Info,
+    to: Vec<PublishTo>,
+}
+
+struct PublishTo {
+    tx: Sender,
+    /// The chats (else only the Info, changed).
+    sessions: bool,
+    archived: bool,
+    /// The chats it may see by id (a member's head's); None: every one.
+    visible: Option<std::collections::HashSet<String>>,
+}
+
+impl Publish {
+    /// Each head sent its message, made off the lock: those that see the same, one message made once.
+    fn send(self, listing: &[wire::Session]) {
+        let mut made: Vec<((bool, bool), Value)> = Vec::new();
+        for to in self.to {
+            let line = if !to.sessions {
+                Outgoing::from(wire::Sessions { server: Some(self.info.clone()), ..Default::default() }).to_json()
+            } else if to.visible.is_none()
+                && let Some((_, line)) = made.iter().find(|(k, _)| *k == (to.archived, true))
+            {
+                line.clone()
+            } else {
+                let sessions: Vec<wire::Session> = listing
+                    .iter()
+                    .filter(|s| to.visible.as_ref().is_none_or(|v| v.contains(&s.id)))
+                    .filter(|s| to.archived || s.archived != Some(true))
+                    .cloned()
+                    .collect();
+                let line = Outgoing::from(wire::Sessions {
+                    sessions: Some(sessions),
+                    server: Some(self.info.clone()),
+                    ..Default::default()
+                })
+                .to_json();
+                if to.visible.is_none() {
+                    made.push(((to.archived, true), line.clone()));
+                }
+                line
+            };
+            let _ = to.tx.send(line);
+        }
+    }
 }
 
 /// work run on a blocking thread, off the host's lock, unless the last one asked for with the same flag is still
@@ -264,7 +321,8 @@ pub(crate) struct Server {
     exit: Duration,
     last_connection: Instant,
     last_ping: Instant,
-    last_sessions: Vec<wire::Session>,
+    /// The listing last published (shared: the look compares the next with it off the lock).
+    last_sessions: Arc<Vec<wire::Session>>,
     last_info: Option<wire::Info>,
 }
 
@@ -674,46 +732,43 @@ impl Server {
     }
 
     /// Phase 2 of one look (under a brief lock): diff the listing built off-lock and broadcast updates.
-    fn tick_publish(&mut self, listing: Vec<wire::Session>) {
+    /// The look's listing taken as the last published, and what's to be sent of it decided (to whom, which of its
+    /// chats each may see), under the lock; made and sent off it (Publish::send). changed: it isn't the last.
+    fn tick_publish(&mut self, listing: Arc<Vec<wire::Session>>, last: &Arc<Vec<wire::Session>>, changed: bool) -> Option<Publish> {
         if self.stopped {
-            return;
+            return None;
         }
-        self.dirty |= listing != self.last_sessions;
+        // (compared with the last as the look took it; a head subscribing since made a newer last: compared with that)
+        self.dirty |= if Arc::ptr_eq(last, &self.last_sessions) { changed } else { *listing != *self.last_sessions };
+        let mut publish = None;
         if self.dirty || self.info_dirty {
             let info = self.info();
+            let mut to = Vec::new();
             for (&id, conn) in &self.connections {
                 if !conn.subscribed {
                     continue;
                 }
                 if self.dirty {
-                    let visible = self.listing_for(id, &listing);
-                    let visible: Vec<_> = visible
-                        .into_iter()
-                        .filter(|s| conn.archived || s.archived != Some(true))
-                        .collect();
-                    self.send(
-                        id,
-                        Outgoing::from(wire::Sessions {
-                            sessions: Some(visible),
-                            server: Some(info.clone()),
-                            ..Default::default()
-                        }),
-                    );
+                    // (a member's head sees the chats its rules let it read; this machine's, every one)
+                    let visible = conn.origin.is_some().then(|| {
+                        listing
+                            .iter()
+                            .filter(|v| self.allowed(id, "manage_read", self.sessions.get(&v.id)))
+                            .map(|v| v.id.clone())
+                            .collect()
+                    });
+                    to.push(PublishTo { tx: conn.tx.clone(), sessions: true, archived: conn.archived, visible });
                 } else if Some(&info) != self.last_info.as_ref() {
-                    self.send(
-                        id,
-                        Outgoing::from(wire::Sessions {
-                            server: Some(info.clone()),
-                            ..Default::default()
-                        }),
-                    );
+                    to.push(PublishTo { tx: conn.tx.clone(), sessions: false, archived: conn.archived, visible: None });
                 }
             }
-            self.last_info = Some(info);
+            self.last_info = Some(info.clone());
+            publish = Some(Publish { info, to });
         }
         self.last_sessions = listing;
         self.dirty = false;
         self.info_dirty = false;
+        publish
     }
 
     fn restart_state(&self) -> Option<wire::RestartState> {
@@ -1116,7 +1171,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock)
             let listing = server.listing(archived);
-            server.last_sessions = server.listing(true);
+            server.last_sessions = Arc::new(server.listing(true));
             Some(Outgoing::from(wire::Sessions {
                 req,
                 sessions: Some(server.listing_for(conn, &listing)),
@@ -1645,7 +1700,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         exit: options.exit,
         last_connection: Instant::now(),
         last_ping: Instant::now(),
-        last_sessions: Vec::new(),
+        last_sessions: Arc::default(),
         last_info: None,
     }));
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;

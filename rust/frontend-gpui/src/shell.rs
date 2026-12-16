@@ -77,6 +77,7 @@ mod transcript_search;
 use frontend_gpui::skin;
 mod view;
 mod voice;
+mod voice_widget;
 mod wells;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -452,6 +453,9 @@ struct Shell {
     focus_box: bool,
     /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
     scene_queued_asleep: bool,
+    /// The voice-widget:STATE scene: the call's widget drawn over the window's corner (listening, speaking, thinking,
+    /// muted), as it floats on its own.
+    scene_voice_widget: Option<String>,
     /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell); and when
     /// a telling last failed (the next tried a few seconds on, not every frame).
     seen_told: std::collections::HashMap<HostItem, String>,
@@ -622,6 +626,8 @@ struct Shell {
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
     scene_ask_tints: bool,
+    /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
+    scene_inbox_dismissed: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
@@ -870,6 +876,7 @@ impl Shell {
             opened_to_ask: Default::default(),
             focus_box: launch.chat.is_some() && launch.open.is_none(),
             scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
+            scene_voice_widget: launch.scene.iter().find_map(|s| s.strip_prefix("voice-widget:")).map(str::to_owned),
             seen_told: Default::default(),
             seen_failed: None,
             backgrounding: BTreeSet::new(),
@@ -1027,6 +1034,7 @@ impl Shell {
             replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
+            scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
             group_menu: None,
             link_menu: None,
             sel_menu: None,
@@ -1197,6 +1205,14 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (inbox-dismissed:open: the Inbox's Dismissed section opened)
+        if launch.scene.iter().any(|s| s == "inbox-dismissed:open") {
+            shell.view.dismissed_inbox_open = true;
+        }
+        // (tables-unwrapped: tables start with each cell on one line, their wrap button shown)
+        if launch.scene.iter().any(|s| s == "tables-unwrapped") {
+            gpui_kit::text::set_tables_unwrapped(true);
+        }
         if launch.scene.iter().any(|s| s == "update-failed") {
             app_update::preview_failed();
         }

@@ -12,6 +12,13 @@
     "on_title": "Voice on {$chat}",
     "on_body": "Listening, through {$host}",
     "go_to_call": "Go to Call",
-    "on_here_tip": "On a call: voice goes on here while you look at other chats"
+    "on_here_tip": "On a call: voice goes on here while you look at other chats",
+    "widget_listening": "Listening",
+    "widget_speaking": "Speaking",
+    "widget_thinking": "Working on it",
+    "widget_muted": "Microphone muted",
+    "widget_mute": "Mute Microphone",
+    "widget_unmute": "Unmute Microphone",
+    "widget_open": "Open Baude"
   }
 }

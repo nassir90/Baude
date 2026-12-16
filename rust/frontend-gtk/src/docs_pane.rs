@@ -380,6 +380,7 @@ impl DocsPane {
                 *a == "pages"
                     || *a == "host:gone"
                     || *a == "doc-accept"
+                    || *a == "follow-chat"
                     || ["pick:", "crumb-menu:", "hold:", "doc-write:"]
                         .iter()
                         .any(|p| a.starts_with(p))
@@ -444,6 +445,19 @@ impl DocsPane {
             self.next_scene();
             return;
         }
+        // (follow-chat: the shown page's last chat: link followed, as a click on it is)
+        if ask == "follow-chat" {
+            let text = self.core.borrow().tracked().kept.clone();
+            let link = text.split("](").skip(1).filter_map(|rest| {
+                let uri = rest.split(')').next()?;
+                crate::bookmarks::chat_link(uri).map(|_| uri.to_owned())
+            }).last();
+            match link {
+                Some(uri) => self.follow(LinkTo::Uri(uri)),
+                None => self.scene.borrow_mut().insert(0, ask),
+            }
+            return;
+        }
         if ask == "pages" {
             self.show_pages(true);
             let weak = Rc::downgrade(self);
@@ -480,7 +494,8 @@ impl DocsPane {
         self.draw(true);
     }
 
-    /// A link followed: a doc page it names, else a web address opened; an @name or other path said not found.
+    /// A link followed: a doc page it names, a bookmark's chat (chat:SESSION) opened, else a web address opened; an
+    /// @name or other path said not found.
     fn follow(self: &Rc<Self>, to: LinkTo) {
         let page = {
             let core = self.core.borrow();
@@ -494,6 +509,17 @@ impl DocsPane {
             return self.pick(&page);
         }
         match to {
+            // (a bookmark's source, its chat (BaudeInternal#621): opened in the window, on whichever host has it)
+            LinkTo::Uri(uri) if crate::bookmarks::chat_link(&uri).is_some() => {
+                let chat = crate::bookmarks::chat_link(&uri).unwrap_or_default();
+                let prefer = self.core.borrow().target().map(|t| t.host.clone());
+                let opened = crate::app::shell_for(&self.root)
+                    .or_else(crate::app::active_shell)
+                    .is_some_and(|shell| crate::bookmarks::open_chat(&shell, &chat, prefer.as_deref()));
+                if !opened {
+                    self.root.add_toast(adw::Toast::new(&say("bookmarks.chat_gone", &[])));
+                }
+            }
             LinkTo::Uri(uri) if uri.contains("://") => {
                 let launcher = gtk::UriLauncher::new(&uri);
                 let window = self.root.root().and_downcast::<gtk::Window>();

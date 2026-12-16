@@ -316,6 +316,12 @@ button.access-more { border-radius: 99px; min-height: 22px; padding: 1px 10px; b
 .gallery-tile-pic { border-radius: 6px; }
 .gallery-folder { padding: 4px 10px; }
 .md-table-scroll { margin: 2px 0; }
+/* (a table's wrap button: 24 px round, its icon 12 px, as the chat's revert; the accent colour while unwrapped) */
+.table-wrap { min-width: 24px; min-height: 24px; padding: 0; background: alpha(@view_bg_color, 0.92);
+              border: 1px solid @baude_rule; color: alpha(@view_fg_color, 0.6); }
+.table-wrap image { -gtk-icon-size: 12px; }
+.table-wrap:hover { background: mix(@view_bg_color, @view_fg_color, 0.12); }
+.table-wrap.unwrapped { color: @accent_color; }
 .md-table { border: 1px solid @baude_rule; border-radius: 8px; }
 .md-table .md-head { background: @baude_raised; padding: 5px 12px;
                      border-bottom: 1px solid @baude_rule; }
@@ -510,6 +516,16 @@ button.chat-folder:not(:hover) { color: inherit; }
 .voice-surface, .voice-badge { border-radius: 6px; box-shadow: none; }
 .voice-badge { padding: 3px; }
 .voice-widget { background: transparent; }
+/* (the voice widget's card (BaudeInternal#667): a popover's surface, its waves the accent colour, grey while muted) */
+.voice-widget-card { background: @popover_bg_color; color: @popover_fg_color; border: 1px solid @baude_rule;
+                     border-radius: 22px; padding: 10px; margin: 8px; box-shadow: 0 4px 14px alpha(black, 0.28); }
+.voice-widget-waves { color: @accent_color; }
+.voice-widget-waves.muted { color: alpha(@view_fg_color, 0.45); }
+.voice-widget-button { min-width: 28px; min-height: 28px; padding: 0; color: alpha(@view_fg_color, 0.75); }
+.voice-widget-button image { -gtk-icon-size: 16px; }
+.voice-widget-button.muted { color: @destructive_color; background: alpha(@destructive_bg_color, 0.18); }
+.voice-widget-end { color: @destructive_color; background: alpha(@destructive_bg_color, 0.18); }
+.voice-widget-end:hover, .voice-widget-button.muted:hover { background: alpha(@destructive_bg_color, 0.26); }
 /* The gutter between outlined wells doubles as the resize target. */
 .frame-grid, paned.frame-split { background: transparent; }
 paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: transparent; border: none; box-shadow: none; }

@@ -94,7 +94,17 @@ impl Launch {
                     launch.page = Some(value()?.to_string_lossy().into_owned());
                     launch.panel = true;
                 }
-                Some("--scene") => launch.scene.push(value()?.to_string_lossy().into_owned()),
+                Some("--scene") => {
+                    let scene = value()?.to_string_lossy().into_owned();
+                    // (tables-unwrapped: tables start with each cell on one line, their wrap button shown)
+                    if scene == "tables-unwrapped" {
+                        crate::chat::set_tables_unwrapped(true);
+                    }
+                    if scene == "tables-hover" {
+                        crate::chat::set_tables_hovered(true);
+                    }
+                    launch.scene.push(scene);
+                }
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
                 Some("--open") => launch.open = Some(value()?.to_string_lossy().into_owned()),
@@ -4075,7 +4085,7 @@ impl Shell {
                             }
                         });
                     }
-                    "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
+                    "widget"|"widget-speaking"|"widget-working"|"widget-muted"=>shell.widget_scene(state),
                     "quad" | "quad-meta" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
                         // Never include an unsent draft in preview exports.
                         shell.chat().input.set_opacity(0.);

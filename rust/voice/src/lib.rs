@@ -271,6 +271,17 @@ impl Call {
     pub fn silence(&self) {
         self.output.clear()
     }
+    /// The microphone muted or not (its samples sent as silence meanwhile; the call goes on).
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.output.mic_muted.store(muted, Ordering::Relaxed);
+    }
+    pub fn mic_muted(&self) -> bool {
+        self.output.mic_muted.load(Ordering::Relaxed)
+    }
+    /// How loud the microphone is now, 0 to about 1 (none while muted).
+    pub fn mic_level(&self) -> f32 {
+        f32::from_bits(self.output.mic_level.load(Ordering::Relaxed))
+    }
 }
 #[cfg(feature = "desktop")]
 impl Drop for Call {
@@ -291,6 +302,10 @@ struct Playback {
     epoch: Arc<AtomicU64>,
     muted: Arc<std::sync::atomic::AtomicBool>,
     audible: Arc<Mutex<Option<std::time::Instant>>>,
+    /// The microphone muted by the person (its samples sent as silence, the call kept: BaudeInternal#667's widget).
+    mic_muted: Arc<std::sync::atomic::AtomicBool>,
+    /// How loud the microphone is now (its last buffer's RMS, as f32 bits): the widget's waves.
+    mic_level: Arc<std::sync::atomic::AtomicU32>,
 }
 impl Playback {
     fn realtime_onset(&self) {
@@ -344,7 +359,7 @@ fn devices(
     output: Playback,
     events: Events,
 ) -> Result<(cpal::Stream, cpal::Stream)> {
-    let capture = microphone(mic, events.clone(), output.received.clone())?;
+    let capture = microphone(mic, events.clone(), output.received.clone(), output.mic_muted.clone(), output.mic_level.clone())?;
     let speaker = cpal::default_host()
         .default_output_device()
         .context("No audio output")?;
@@ -425,6 +440,8 @@ fn microphone(
     mic: mpsc::Sender<Vec<f32>>,
     events: Events,
     received: Arc<std::sync::atomic::AtomicBool>,
+    muted: Arc<std::sync::atomic::AtomicBool>,
+    level: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<cpal::Stream> {
     #[cfg(target_os = "macos")]
     microphone_macos::authorize()?;
@@ -455,8 +472,17 @@ fn microphone(
                 if !heard.load(Ordering::Relaxed) && data.iter().any(|v| *v != 0.) {
                     heard.store(true, Ordering::Relaxed);
                 }
+                // (muted: silence sent in its place, its level none; the stream and the call go on)
+                let silent = muted.load(Ordering::Relaxed);
+                let rms = if silent || data.is_empty() {
+                    0.
+                } else {
+                    (data.iter().map(|v| v * v).sum::<f32>() / data.len() as f32).sqrt()
+                };
+                level.store(rms.to_bits(), Ordering::Relaxed);
                 for frame in data.chunks_exact(inch) {
-                    resample(&frame[..1], ir, 48000, &mut phase, |x| {
+                    let first = if silent { [0f32] } else { [frame[0]] };
+                    resample(&first, ir, 48000, &mut phase, |x| {
                         pending.push(x);
                         if pending.len() == 960 {
                             let _ = mic

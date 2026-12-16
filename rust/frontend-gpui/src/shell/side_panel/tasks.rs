@@ -225,8 +225,16 @@ pub fn render(
                 .collect(),
         );
     }
+    // (the tasks-sample scene: a Bot's Tasks page with scripts run once, finished and going, each its line and the chat
+    // that ran it (C-706), none of what's really run; nothing asked of a host)
+    let sample = shell.side.scene.iter().any(|s| s == "tasks-sample");
+    if sample && shell.side.tasks.view.inline.is_empty() {
+        shell.side.tasks.view.inline = sample_runs(item.as_ref().map(|i| i.id.clone()));
+    }
     let state = &mut shell.side.tasks;
-    let asks = if state.view.target() != target.as_ref() {
+    let asks = if sample {
+        Vec::new()
+    } else if state.view.target() != target.as_ref() {
         state.view.show(target, bot)
     } else if state.busy && !busy {
         state.view.refresh()
@@ -2082,4 +2090,26 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
         }
     };
     send(shell, asks, cx);
+}
+
+/// The tasks-sample scene's runs: scripts run once, three over (one done with its line, one failed with its line, one
+/// with none) and one going, each run from the open chat.
+fn sample_runs(from: Option<String>) -> Vec<core::Run> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
+    let run = |id: &str, status: &str, ago: f64, took: Option<f64>, description: Option<&str>| core::Run {
+        id: id.into(),
+        kind: "manual".into(),
+        status: status.into(),
+        started: now - ago,
+        ended: took.map(|t| now - ago + t),
+        description: description.map(str::to_owned),
+        from: from.clone(),
+        ..Default::default()
+    };
+    vec![
+        run("s4", "running", 40., None, Some("Watch the nightly build and say when it's green")),
+        run("s1", "done", 600., Some(12.), Some("Collect last night's crash reports onto the Bookmarks page")),
+        run("s2", "failed", 2400., Some(3.), Some("Check the release feed has 0.1.57's checksums")),
+        run("s3", "done", 7200., Some(1.), None),
+    ]
 }

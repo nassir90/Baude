@@ -465,7 +465,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 Dictation(ctx, chat, text = { text }, write = { text = it }, send = { sendRef[0]() }) { why -> why?.let { toast(it) } }.start()
                 keyboardBack()
             }
-            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()); keyboardBack() } else Unit
+            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through(), auto = false); keyboardBack() } else Unit
             Hold.Configure -> voiceOptions = true
             Hold.Tap -> Unit
         }

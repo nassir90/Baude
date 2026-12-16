@@ -257,7 +257,7 @@ fn families() -> &'static Families {
 
 /// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
 /// A host's models: its claude's (its initialize, else the catalog it last heard) and its other providers'.
-fn host_models(info: &baude_wire::types::Info) -> Vec<RawModel> {
+pub(crate) fn host_models(info: &baude_wire::types::Info) -> Vec<RawModel> {
     let mut listed = Vec::new();
     if let Some(init) = info.init.as_ref().and_then(Option::as_ref) {
         listed.extend(models_from_init(init));

@@ -25,6 +25,44 @@ pub const PROVIDERS: [(&str, &str, &str); 3] = [
     ("codex", "programs.codex", "openai"),
     ("antigravity", "programs.antigravity", "gemini"),
 ];
+/// OpenRouter (BaudeInternal#655): an OpenAI-compatible endpoint, added with its key; its models are run by pi and
+/// listed as openai/openrouter/<model>.
+pub const OPENROUTER: &str = "openrouter";
+pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1";
+
+/// Whether a host has OpenRouter: it lists OpenRouter's models.
+pub fn openrouter_on(info: &baude_wire::types::Info) -> bool {
+    crate::models::host_models(info)
+        .iter()
+        .any(|m| m.value.starts_with(&format!("openai/{OPENROUTER}/")))
+}
+
+/// Whether a host takes Add OpenRouter (its hello lists endpoint_add; an older host's list without it doesn't).
+pub fn takes_openrouter(info: &baude_wire::types::Info) -> bool {
+    info.ops
+        .as_ref()
+        .is_none_or(|ops| ops.iter().any(|o| o == "endpoint_add"))
+}
+
+/// OpenRouter added with key (an API key, or $NAME for one in the host's environment), or its key replaced.
+pub fn openrouter_add(key: &str) -> baude_wire::types::EndpointAdd {
+    baude_wire::types::EndpointAdd {
+        id: OPENROUTER.into(),
+        url: OPENROUTER_URL.into(),
+        name: Some(Some(say("subscriptions.openrouter", &[]))),
+        key: Some(Some(key.trim().to_owned())),
+        ..Default::default()
+    }
+}
+
+/// OpenRouter taken off a host.
+pub fn openrouter_remove() -> baude_wire::types::EndpointRemove {
+    baude_wire::types::EndpointRemove {
+        id: OPENROUTER.into(),
+        ..Default::default()
+    }
+}
+
 /// How often a shown page reads its subscriptions' usage again, in seconds.
 pub const USAGE_S: u64 = 30;
 /// How soon to list again while the host is still checking Antigravity's CLI default, in seconds.

@@ -773,6 +773,22 @@ object Mesh {
         }
     }
 
+    /** A permission handed to a Codex chat (Circumvent, BaudeInternal#632): the host starts a Codex chat under it in its
+     * folder and answers the permission no itself, saying where it went; refused (no Codex there, or no longer
+     * waiting), the permission's shown again with why. */
+    fun circumvent(chat: Chat, ask: Ask) {
+        val c = conns[chat.hostId] ?: return
+        chat.asks.remove(ask)
+        c.request(Msg.Circumvent(session = chat.sid, request = ask.rid).json()) { r ->
+            if (r.optString("op") == Op.ERROR) main.post {
+                val why = Wording.Circumvent.refused(why = Msg.Error.from(r).said.orEmpty())
+                chat.said.value = why
+                toast(why)
+                if (isOpen(chat) && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
+            }
+        }
+    }
+
     /** A permission's answer sent: claude's control_response for rid, as sid's input. One whose connection went, or
      * wasn't up, before the host had it is kept (unsent) and sent again as that host next lists the ask still
      * waiting (resend): a phone's connection goes as it sleeps or changes network, and an answer with it was lost,

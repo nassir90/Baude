@@ -744,9 +744,16 @@ fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Cla
                 Mesh.answer(chat, ask, allow = true, always = true)
             }
             Button(Wording.Common.deny, destructive = true, enabled = writes) { Mesh.answer(chat, ask, allow = false) }
+            if (circumventable(chat)) Button(Wording.Circumvent.button, enabled = writes) { Mesh.circumvent(chat, ask) }
         }
     }
 }
+
+/** Whether a permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes circumvent and
+ * lists Codex models, and the chat isn't on Codex already. */
+fun circumventable(chat: Chat): Boolean =
+    takes(chat.hostId, "circumvent") && models(chat.hostId).any { program(it.value) == "codex" } &&
+        program(Mesh.session(chat.hostId, chat.sid)?.model?.ifBlank { null }) != "codex"
 
 /** claude's questions (AskUserQuestion), as Baude's QuestionForm: each its options (one picked, or several if it
  * says so) and Other, to write your own. Answer sends {question: what's picked, comma-joined}; Skip, none. */

@@ -198,6 +198,10 @@ impl Shell {
         if !said.is_empty() {
             new_version.push(kit::dim(said.join(" · "), look).into_any_element());
         }
+        // (what comes with it: every app of the suite, updated together (C-773))
+        if let Some(apps) = ready.apps_said() {
+            new_version.push(kit::dim(apps, look).into_any_element());
+        }
         let mut rows = vec![
             field(say("update_bar.current_build", &[]), div().child(built.label()).into_any_element()),
             field(say("update_bar.new_version", &[]), kit::column().gap(px(2.)).children(new_version).into_any_element()),
@@ -378,6 +382,7 @@ pub(super) fn preview_ready(checkout: bool, verified: bool) -> app_update::Ready
         release_url: Some("https://github.com/nassir90/Baude/releases/tag/rust-v0.1.57".into()),
         notes: Some("## What's changed\n\n- **Tables** in replies wrap inside their columns and scroll sideways when wide\n- A call goes on as you look at other chats\n- Bookmark a passage of a Bot's chat with `⌘D`\n- Record: ☰ → **Send Feedback** (`⌘.`)\n\nFull list on [the release page](https://github.com/nassir90/Baude/releases).".into()),
         commits_ahead: checkout.then_some(12),
+        apps: ["Baude", "Record", "Emission", "Multiplex"].map(String::from).to_vec(),
         switches_from_checkout: checkout,
         ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)
     }

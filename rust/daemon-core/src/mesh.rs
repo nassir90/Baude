@@ -1039,106 +1039,65 @@ impl Mesh {
         if let Some(Some(p)) = &server.mesh.proxy {
             p.reached(reached);
         }
-        let proxy = json!(view.proxy.clone().flatten());
-        let keep = [
-            "value",
-            "displayName",
-            "id",
-            "window",
-            "version",
-            "digest",
-            "tools",
-            "input",
-            "thinking",
-        ];
-        // (the endpoints file other programs read: its JSON written from the members' providers)
-        let members = json!(view.members.clone().unwrap_or_default());
-        let agents: Vec<Value> = members
-            .as_array()
-            .into_iter()
-            .flatten()
+        use crate::meshfile::{EndpointsFile, Me, MeshAgents, MeshEndpoint, MeshModel};
+        let proxy: Option<wire::Proxy> = view.proxy.clone().flatten();
+        let members = view.members.clone().unwrap_or_default();
+        let providers = |m: &wire::Member| m.providers.clone().unwrap_or_default();
+        // (those that serve no API (Apple's): their models run there as agents)
+        let agents: Vec<MeshAgents> = members
+            .iter()
             .flat_map(|m| {
-                m["providers"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| !crate::state::truthy(&p["http"]))
-                    .map(move |p| {
-                        let models: Vec<Value> = p["models"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|x| {
-                                let mut out = serde_json::Map::new();
-                                for k in keep {
-                                    if let Some(v) = x.get(k) {
-                                        out.insert(k.into(), v.clone());
-                                    }
-                                }
-                                Value::Object(out)
-                            })
-                            .collect();
-                        json!({"provider": p["id"], "provider_name": p["name"], "host": m["id"],
-                               "host_name": m["name"], "models": models})
-                    })
+                providers(m).into_iter().filter(|p| p.http != Some(true)).map(move |p| MeshAgents {
+                    provider: Some(p.id.clone()),
+                    provider_name: p.name.clone(),
+                    host: m.id.clone(),
+                    host_name: m.name.clone(),
+                    models: p.models.iter().flatten().map(MeshModel::of).collect(),
+                })
             })
             .collect();
-        let endpoints: Vec<Value> = if proxy.is_null() {
-            vec![]
-        } else {
-            members
-                .as_array()
-                .into_iter()
-                .flatten()
+        // (those that serve HTTP: endpoints here, through the proxy, if there's one)
+        let endpoints: Vec<MeshEndpoint> = match &proxy {
+            None => vec![],
+            Some(proxy) => members
+                .iter()
                 .flat_map(|m| {
-                    let proxy = &proxy;
-                    m["providers"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|p| crate::state::truthy(&p["http"]))
-                        .map(move |p| {
-                            let (member, provider) = (
-                                m["id"].as_str().unwrap_or_default(),
-                                p["id"].as_str().unwrap_or_default(),
-                            );
-                            const QUOTE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-                                .remove(b'-')
-                                .remove(b'.')
-                                .remove(b'_')
-                                .remove(b'~');
-                            let quoted = percent_encoding::utf8_percent_encode(provider, QUOTE);
-                            let models: Vec<Value> = p["models"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .map(|x| {
-                                    let mut out = serde_json::Map::new();
-                                    for k in ["id", "displayName", "window", "digest", "tools", "input", "thinking"] {
-                                        if let Some(v) = x.get(k) {
-                                            out.insert(k.into(), v.clone());
-                                        }
-                                    }
-                                    Value::Object(out)
-                                })
-                                .collect();
-                            json!({"id": crate::meshproxy::endpoint_id(member, provider),
-                                   "name": format!("{} on {}", crate::text::str_of(&p["name"]), crate::text::str_of(&m["name"])),
-                                   "provider": p["id"], "provider_name": p["name"], "host": m["id"],
-                                   "host_name": m["name"],
-                                   "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
-                                   "key": proxy["key"], "models": models})
-                        })
+                    providers(m).into_iter().filter(|p| p.http == Some(true)).map(move |p| {
+                        const QUOTE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                            .remove(b'-')
+                            .remove(b'.')
+                            .remove(b'_')
+                            .remove(b'~');
+                        let quoted = percent_encoding::utf8_percent_encode(&p.id, QUOTE);
+                        MeshEndpoint {
+                            id: crate::meshproxy::endpoint_id(&m.id, &p.id),
+                            name: Some(format!(
+                                "{} on {}",
+                                p.name.as_deref().unwrap_or("None"),
+                                m.name.as_deref().unwrap_or("None")
+                            )),
+                            provider: Some(p.id.clone()),
+                            provider_name: p.name.clone(),
+                            host: Some(m.id.clone()),
+                            host_name: m.name.clone(),
+                            url: format!("{}/{}/{quoted}", proxy.url.as_deref().unwrap_or_default(), m.id),
+                            key: proxy.key.clone(),
+                            models: p.models.iter().flatten().map(MeshModel::served).collect(),
+                        }
+                    })
                 })
-                .collect()
+                .collect(),
         };
-        let told = json!({"endpoints": endpoints, "agents": agents, "proxy": proxy});
+        let told = EndpointsFile { pid: None, endpoints, agents, proxy, me: None };
         if server.endpoints_told.as_ref() == Some(&told) {
             return;
         }
+        let body = EndpointsFile {
+            pid: i32::try_from(std::process::id()).ok(),
+            me: Some(Me { id: server.id().to_owned(), name: server.name().to_owned() }),
+            ..told.clone()
+        };
         server.endpoints_told = Some(told);
-        let body = json!({"pid": std::process::id(), "endpoints": endpoints, "agents": agents, "proxy": proxy,
-                          "me": {"id": server.id(), "name": server.name()}});
         let options = crate::atomic::Options {
             mode: Some(0o600),
             strict: false,

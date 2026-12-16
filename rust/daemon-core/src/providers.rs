@@ -1008,52 +1008,8 @@ pub(crate) struct Resolved {
     pub error: Option<String>,
 }
 
-/// Another member's provider that serves HTTP, as an endpoint here (its host process's proxy), as the host process
-/// tells what runs here of them in mesh-endpoints.json.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(default)]
-pub(crate) struct MeshEndpoint {
-    pub id: String,
-    pub name: Option<String>,
-    pub provider_name: Option<String>,
-    pub host_name: Option<String>,
-    pub url: String,
-    pub key: Option<String>,
-    pub models: Vec<MeshModel>,
-}
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(default)]
-pub(crate) struct MeshModel {
-    pub id: Option<String>,
-    pub value: Option<String>,
-    pub window: Option<i64>,
-    pub tools: Option<bool>,
-    pub input: Option<Vec<String>>,
-    /// Whether it thinks (only true says so).
-    #[serde(deserialize_with = "crate::given::flag")]
-    pub thinking: Option<bool>,
-}
-
-/// Another member's provider that serves no API (Apple's), its models run there as agents.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(default)]
-pub(crate) struct MeshAgents {
-    pub provider: Option<String>,
-    pub provider_name: Option<String>,
-    pub host: String,
-    pub host_name: Option<String>,
-}
-
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct MeshKept {
-    pid: Option<i32>,
-    #[serde(deserialize_with = "crate::given::each")]
-    endpoints: Vec<MeshEndpoint>,
-    #[serde(deserialize_with = "crate::given::each")]
-    agents: Vec<MeshAgents>,
-}
+pub(crate) use crate::meshfile::{MeshAgents, MeshEndpoint};
+use crate::meshfile::EndpointsFile as MeshKept;
 
 /// mesh-endpoints.json in this machine's runtime folder, while the host process that keeps it is alive.
 fn mesh_kept() -> MeshKept {

@@ -102,6 +102,7 @@ fn open_profile(name: &str) {
     let exe = std::env::current_exe()
         .ok()
         .filter(|e| e.file_stem().is_some_and(|s| s.to_string_lossy().starts_with("emission")))
+        .or_else(|| client_core::app_list::companion("emission"))
         .unwrap_or_else(|| client_core::app_list::command("emission"));
     match std::process::Command::new(exe).args(["--frontend", "gpui", "--profile", name]).spawn() {
         Ok(mut child) => {
@@ -403,6 +404,7 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
     let exe = std::env::current_exe()
         .ok()
         .filter(|e| e.file_stem().is_some_and(|s| s.to_string_lossy().starts_with("emission")))
+        .or_else(|| client_core::app_list::companion("emission"))
         .unwrap_or_else(|| client_core::app_list::command("emission"));
     let mut command = std::process::Command::new(exe);
     command.args(["--frontend", "gpui", "--bot", bot_id, "--agent"]).stdin(std::process::Stdio::null());

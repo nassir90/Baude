@@ -84,16 +84,14 @@ pub fn open_in_emission(url: &str) -> Result<(), String> {
         let _ = call::<_, OkReply>(&pid, &OpenRequest { op: "show".into(), urls: Vec::new() }, std::time::Duration::from_secs(5));
         return Ok(());
     }
-    let beside = std::env::current_exe().ok().and_then(|exe| {
-        let gpui = exe.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains("gpui"));
-        let dir = exe.parent()?.to_path_buf();
-        // (the one for this app's frontend first: emission-gpui beside Baude GPUI)
-        let names = if gpui { ["emission-gpui", "emission-gtk"] } else { ["emission-gtk", "emission-gpui"] };
-        names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
-    });
-    let installed = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/emission")).filter(|p| p.is_file());
-    let exe = beside.or(installed).ok_or_else(|| crate::copy::say("html_links.no_emission", &[]))?;
-    std::process::Command::new(exe).arg(url).spawn().map(drop).map_err(|e| e.to_string())
+    // (the suite's Emission, wherever it is: app_list::companion)
+    let exe = match crate::app_list::companion_looked("emission") {
+        (Some(found), _) => found,
+        (None, looked) => {
+            return Err(crate::copy::say("html_links.no_emission_looked", &[("looked", crate::app_list::looked_said(&looked).into())]));
+        }
+    };
+    std::process::Command::new(&exe).arg(url).spawn().map(drop).map_err(|e| format!("{e} ({})", exe.display()))
 }
 
 /// A path asked for under a served folder (a request's, %-escaped), as a path under it: None if it'd leave it (..),

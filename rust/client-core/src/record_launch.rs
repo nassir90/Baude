@@ -122,34 +122,32 @@ pub fn open(what: Open) -> Result<Option<Child>, String> {
     start(what).map(Some)
 }
 
-/// Record started on what (its binary beside this app's, else its command in ~/.local/bin).
+/// Record's program: BAUDE_RECORD_BIN, else the suite's (app_list::companion: beside this app's, the site's installed
+/// package, its command in ~/.local/bin if what that runs is there, the PATH); or what to say, with where it looked.
+pub fn program() -> Result<PathBuf, String> {
+    if let Some(given) = std::env::var_os("BAUDE_RECORD_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Ok(given);
+    }
+    match crate::app_list::companion_looked("record") {
+        (Some(found), _) => Ok(found),
+        (None, looked) => Err(say("window.record_missing", &[("looked", crate::app_list::looked_said(&looked).into())])),
+    }
+}
+
+/// Where a Record started from here starts: this checkout, if there's one here, else home (never a folder that isn't
+/// there: a site package's build names the CI machine's checkout, and starting in it failed as "No such file").
+fn start_dir() -> PathBuf {
+    start_dir_in(prefs::checkout_dir())
+}
+
+fn start_dir_in(checkout: Option<PathBuf>) -> PathBuf {
+    checkout.filter(|c| c.is_dir()).unwrap_or_else(home)
+}
+
+/// Record started on what (program()'s).
 pub fn start(what: Open) -> Result<Child, String> {
-    let root = prefs::checkout();
-    let bins = std::env::var_os("BAUDE_BINS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/bin"));
-    let command = bins.join("record");
-    let ours = std::fs::read_to_string(&command).is_ok_and(|t| {
-        t.contains(&format!("root={}", root.display()))
-            || t.contains(&format!("root='{}'", root.display()))
-    });
-    // (Record beside this app (a release's, a build's), else BAUDE_RECORD_BIN, else ~/.local/bin's)
-    let beside = std::env::current_exe().ok().and_then(|e| {
-        let gpui = e.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains("gpui"));
-        let dir = e.parent()?.to_path_buf();
-        // (the one for this app's frontend first: record-gpui beside Baude GPUI)
-        let names = if gpui { ["record-gpui", "record-gtk", "record"] } else { ["record-gtk", "record-gpui", "record"] };
-        names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
-    });
-    let _ = ours;
-    let exe = beside
-        .or_else(|| std::env::var_os("BAUDE_RECORD_BIN").map(PathBuf::from))
-        .or_else(|| command.is_file().then(|| command.clone()))
-        .ok_or_else(|| {
-            "Record isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"
-                .to_owned()
-        })?;
-    let mut cmd = Command::new(exe);
+    let exe = program()?;
+    let mut cmd = Command::new(&exe);
     cmd.args(what.args());
     let log = log_path();
     if let Some(dir) = log.parent() {
@@ -161,7 +159,7 @@ pub fn start(what: Open) -> Result<Child, String> {
         .open(&log)
         .map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
-    cmd.current_dir(&root)
+    cmd.current_dir(start_dir())
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -169,7 +167,7 @@ pub fn start(what: Open) -> Result<Child, String> {
         .map_err(|e| {
             say(
                 "window.record_not_started",
-                &[("why", e.to_string().into())],
+                &[("why", format!("{e} ({})", exe.display()).into())],
             )
         })
 }
@@ -190,4 +188,20 @@ pub fn died(child: &mut Child) -> Option<String> {
             )],
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A site package's build names the CI machine's checkout (/Users/runner/work/Baude/Baude): Record's started in
+    /// home, not there (which failed as "No such file or directory" though Record was right beside Baude).
+    #[test]
+    fn record_starts_in_a_folder_thats_there() {
+        assert_eq!(start_dir_in(Some(PathBuf::from("/Users/runner/work/Baude/Baude/nowhere"))), home());
+        assert_eq!(start_dir_in(None), home());
+        let here = std::env::temp_dir();
+        assert_eq!(start_dir_in(Some(here.clone())), here);
+        assert!(start_dir().is_dir() || home().as_os_str().is_empty());
+    }
 }

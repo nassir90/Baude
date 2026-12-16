@@ -20,7 +20,8 @@ companions=()
 for c in emission multiplex record; do
   [ "$app" = daemon ] && [ "$c" = record ] && continue
   # (each built for this app's frontend, named for it: emission-gtk beside Baude GTK, emission-gpui beside Baude GPUI)
-  for name in "$c-$app" "$c"; do
+  # (Windows' with .exe: a companion that's built is never left out of its package)
+  for name in "$c-$app" "$c" "$c-$app.exe" "$c.exe"; do
     [ -f "target/release/$name" ] && { companions+=("target/release/$name"); break; }
   done
 done
@@ -60,6 +61,8 @@ case $target in
   *-windows-*)
     mkdir -p "$stage/bin"
     cp "target/release/$crate.exe" "$stage/bin/"
+    # (Record, Emission and Multiplex beside it in bin\, as on macOS and Linux: where Baude and the daemon look)
+    for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/bin/"; done
     [ "$app" = gtk ] && "$here/windows-gtk-runtime.sh" "$stage"
     [ "$app" = gtk ] && cp -R ../schema/icons "$stage/bin/icons"
     (cd "$(dirname "$stage")" && 7z a -tzip -bd "$dist/$stem.zip" "$stem" >/dev/null) ;;

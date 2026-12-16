@@ -90,6 +90,16 @@ pub(crate) fn said<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     Ok(crate::text::str_of(&any(d)?))
 }
 
+/// Any value given, as text (said's): a map's values read so.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Said(pub String);
+
+impl<'de> Deserialize<'de> for Said {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        said(d).map(Said)
+    }
+}
+
 /// said, none for null.
 pub(crate) fn said_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(match any(d)? {

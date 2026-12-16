@@ -28,6 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const DECIDE: Duration = Duration::from_secs(baude_wire::constants::INFER_S as u64);
 
 #[derive(Clone, PartialEq)]
+#[derive(serde::Serialize)]
 struct Entry {
     id: String,
     name: String,
@@ -296,13 +297,9 @@ impl Deciders {
     }
 
     fn save(&self, kept: &[Entry]) -> std::io::Result<()> {
-        let all: Vec<Value> = kept
-            .iter()
-            .map(|e| json!({"id": e.id, "name": e.name, "url": e.url}))
-            .collect();
         crate::atomic::write_json(
             &self.path,
-            &json!(all),
+            kept,
             Some(1),
             crate::atomic::Options::default(),
         )

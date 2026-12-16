@@ -3298,12 +3298,17 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else { return };
         let network = self.network.clone();
         let moving = if self.offers_background() && self.history.borrow().0.as_ref() == Some(&item) { self.history.borrow().1.backgroundable(&self.chat().transcript.asks()) } else { Vec::new() };
+        // (the queue as it's pressed: what its host's answer took out of it is shown said at once, as its host may tell
+        // a message sent mid-turn only once its agent takes it in: BaudeInternal#694)
+        let before = self.network.read(|app| client_core::queue::queued(app, &item));
         let task = tokio::spawn(async move {
             // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
             for tool_use_id in moving {
                 let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
             }
             let queue = client.queue_send_now(&item.id, &id).await?;
+            // (said before the queue's let go of them: no frame without them)
+            network.said_now(&item.host, &item.id, &client_core::queue::sent_now(&before, &id, &queue));
             network.queue_now(&item.host, &item.id, queue);
             Ok(())
         });
@@ -3656,15 +3661,39 @@ impl Shell {
         let queued = client_core::queue::message(&text);
         // (Space held while dictating: once queued, sent now by the queued message's own Send now)
         let now = self.chat().voice.dictated_now.get().then(|| (item.clone(), queued.id.clone()));
+        // (shown queued from the moment it's sent, before its host answers, never out of sight between: BaudeInternal#694)
+        self.network.queue_adding(&item.host, &item.id, &queued);
+        let (back, back_to) = (text, item.clone());
         let task = tokio::spawn(async move {
-            let queue = client.queue_add(&item.id, queued).await?;
-            network.queue_now(&item.host, &item.id, queue);
-            Ok(())
+            let id = queued.id.clone();
+            let result = client.queue_add(&item.id, queued).await.map(|queue| network.queue_now(&item.host, &item.id, queue));
+            // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
+            network.queue_added(&item.host, &item.id, &id);
+            result
         });
-        self.finish(task, move |shell, ()| {
-            shell.refresh();
-            if let Some((item, id)) = now { shell.queue_send_now_turn(item, id); }
-        });
+        self.finish_or(
+            task,
+            move |shell, ()| {
+                shell.refresh();
+                if let Some((item, id)) = now { shell.queue_send_now_turn(item, id); }
+            },
+            move |shell| {
+                // (its host wouldn't queue it: never lost. Back in its box, before anything written since; its chat left
+                // meanwhile, in what that chat keeps for its box)
+                if shell.view.borrow().selected_chat.as_ref() == Some(&back_to) {
+                    let now = shell.draft();
+                    let text = if now.trim().is_empty() { back.clone() } else { format!("{back}\n\n{now}") };
+                    shell.chat().input.buffer().set_text(&text);
+                } else {
+                    let key = Some(back_to.clone());
+                    let mut drafts = shell.drafts.borrow_mut();
+                    let kept = drafts.get(&key).cloned().unwrap_or_default();
+                    let text = if kept.trim().is_empty() { back.clone() } else { format!("{back}\n\n{kept}") };
+                    drafts.insert(key, text);
+                }
+                shell.refresh();
+            },
+        );
         true
     }
 

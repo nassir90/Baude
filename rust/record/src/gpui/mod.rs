@@ -261,6 +261,11 @@ pub struct Record {
     scene_at: Option<(f32, f32)>,
     /// The window's toasts set to come over its bottom (once its Root's there).
     toasts_placed: bool,
+    /// @'s list over the page being written (frontend_gpui::ref_list), the page it's on, and the box as it was last
+    /// seen (its text, its caret), to tell what's just been typed.
+    at_list: Option<frontend_gpui::ref_list::AtList>,
+    at_page: Option<String>,
+    at_last: Option<(String, usize)>,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
@@ -406,6 +411,9 @@ impl Record {
             scene_menu: None,
             scene_at: None,
             toasts_placed: false,
+            at_list: None,
+            at_page: None,
+            at_last: None,
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
@@ -1828,6 +1836,25 @@ impl Record {
         }
     }
 
+    /// @'s list followed as the page's box changes (frontend_gpui::ref_list::follow); another page shown, a list of
+    /// the last one's gone.
+    fn at_follow(&mut self, text: &Entity<InputState>, page: &str, cx: &mut Context<Self>) {
+        let (value, caret) = {
+            let t = text.read(cx);
+            (t.value().to_string(), t.cursor())
+        };
+        if self.at_page.as_deref() != Some(page) {
+            self.at_page = Some(page.to_owned());
+            self.at_list = None;
+            self.at_last = None;
+        }
+        if self.at_last.as_ref().is_some_and(|(v, c)| *v == value && *c == caret) {
+            return;
+        }
+        let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
+        frontend_gpui::ref_list::follow(self, &value, caret, before.as_deref(), None);
+    }
+
     /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
     fn open_fixes(&mut self, cx: &mut Context<Self>) {
         self.selected = match self.tabs.iter().position(|t| matches!(t, Tab::Fixes)) {
@@ -2525,6 +2552,21 @@ impl Record {
                         t.focus(window, cx);
                     });
                 }
+                // (at:QUERY, after edit:LINE: an @ typed at the caret, then QUERY after it, as typing would: @'s list up)
+                else if let Some(at) = self.scene.iter().position(|s| s.starts_with("at:")) {
+                    let query = self.scene.remove(at)["at:".len()..].to_owned();
+                    let text = text.clone();
+                    cx.spawn_in(window, async move |_, cx| {
+                        for piece in ["@".to_owned(), query] {
+                            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                            let _ = text.update_in(cx, |t, window, cx| {
+                                let at = t.cursor();
+                                t.replace_range(at..at, piece, window, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 // (heading-key:KEY[:shift], after edit:LINE: what Alt and that arrow does there (page_editor::heading_key),
                 // for a shot of it: a snapshot's window never has the keyboard, so a key sent it reaches nothing)
                 else if let Some(at) = self.scene.iter().position(|s| s.starts_with("heading-key:")) {
@@ -2538,9 +2580,15 @@ impl Record {
                     });
                 }
                 let me = cx.entity().downgrade();
+                // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
+                self.at_follow(&text, &page, cx);
+                let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
                 let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
+                let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
+                    .children(at_pop)
+                    .into_any_element();
                 // (the edits waiting on it, over its text: what each would change, Accept and Reject)
                 let body = div().flex().flex_col().gap(px(8.)).children(self.edit_cards(&page, cx)).child(body);
                 // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
@@ -3581,5 +3629,28 @@ impl frontend_gpui::resources::ResourcesHost for Record {
             let text = n.text.clone();
             text.update(cx, |t, cx| t.focus(window, cx));
         }
+    }
+}
+
+/// Record's pages as @'s list's host (frontend_gpui::ref_list, Baude's own): every host's chats, and the names the
+/// folder of the chat read beside the notes has looked up (recordnotes' @, B-52).
+impl frontend_gpui::ref_list::AtHost for Record {
+    fn at_list(&mut self) -> &mut Option<frontend_gpui::ref_list::AtList> {
+        &mut self.at_list
+    }
+
+    fn at_list_ref(&self) -> Option<&frontend_gpui::ref_list::AtList> {
+        self.at_list.as_ref()
+    }
+
+    fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
+        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone());
+        self.network.read(|app| {
+            let (mut items, host) = client_core::ref_search::space(app, None);
+            if let Some(folder) = folder.filter(|f| !f.is_empty()) {
+                items.extend(client_core::ref_search::name_items(&folder, &host));
+            }
+            (items, host)
+        })
     }
 }

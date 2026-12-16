@@ -59,7 +59,14 @@ fn quiet() -> bool {
 impl Shell {
     /// Looked at now and every hour (one loop for the whole app), and every 10 s whether an automatic restart can go.
     pub(super) fn watch_updates(&mut self, cx: &mut Context<Self>) {
-        if WATCHING.replace(true) || !client_core::prefs::updates_allowed() {
+        if WATCHING.replace(true) {
+            return;
+        }
+        // (a restart onto an update that started this: said how it went, a warning if it isn't what it went for)
+        if let Some(outcome) = app_update::verify_after_restart(App::Gpui) {
+            self.toast(outcome.said(), cx);
+        }
+        if !client_core::prefs::updates_allowed() {
             return;
         }
         // (its start counted as use: one found as it opens doesn't restart it at once)
@@ -98,6 +105,8 @@ impl Shell {
                         TRIED.set(Some(code));
                         let handle = shell.read(cx).window;
                         let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.restart_onto(ready_program(), window, cx)));
+                        // (back here: the restart didn't go)
+                        app_update::forget_update_intent(App::Gpui);
                     });
                 }
             }
@@ -130,7 +139,11 @@ impl Shell {
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .child(say("update_bar.update_to", &[("version", ready.name.as_str().into())]))
-                    .on_click(cx.listener(|this, _, window, cx| this.restart_onto(ready_program(), window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.restart_onto(ready_program(), window, cx);
+                        // (back here: the restart didn't go)
+                        app_update::forget_update_intent(App::Gpui);
+                    }))
                     .into_any_element()
             }
             Found::Failed(why) => div().px(px(12.)).py(px(8.)).text_xs().text_color(theme.muted_foreground).child(why).into_any_element(),

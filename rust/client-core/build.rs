@@ -45,7 +45,8 @@ fn built_from() {
         let out = std::process::Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
-    let release = given("BAUDE_RELEASE");
+    // (a release's only as main's are named, 0.1.N; any other (a -dev build's) built as the checkout it's in)
+    let release = given("BAUDE_RELEASE").filter(|r| r.strip_prefix("0.1.").is_some_and(|n| n.parse::<u64>().is_ok()));
     if let Some(release) = &release {
         println!("cargo:rustc-env=BAUDE_BUILT_RELEASE={release}");
     }

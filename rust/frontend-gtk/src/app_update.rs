@@ -136,10 +136,16 @@ pub(crate) fn attach(shell: &Rc<Shell>) {
 
 /// Looked at now and every hour (one timer for the whole app), and every 10 s whether an automatic restart can go.
 pub(crate) fn start(shell: &Rc<Shell>) {
-    if WATCHING.replace(true) || !client_core::prefs::updates_allowed() {
+    if WATCHING.replace(true) {
         return;
     }
-    let _ = shell;
+    // (a restart onto an update that started this: said how it went, a warning if it isn't what it went for)
+    if let Some(outcome) = app_update::verify_after_restart(App::Gtk) {
+        crate::dialogs::toast(&shell.window, &outcome.said());
+    }
+    if !client_core::prefs::updates_allowed() {
+        return;
+    }
     // (as if just used: a version found as it starts doesn't restart it under the person who opened it)
     USED.set(Some(Instant::now()));
     look();
@@ -187,4 +193,6 @@ pub(crate) fn preview(shell: &Rc<Shell>) {
 fn restart_now(shell: &Rc<Shell>) {
     let Some(program) = ready_program() else { return };
     crate::dialogs::restart_onto(shell, Some(&program));
+    // (back here: the restart didn't go)
+    app_update::forget_update_intent(App::Gtk);
 }

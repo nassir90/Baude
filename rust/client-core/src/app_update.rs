@@ -223,7 +223,10 @@ pub fn build_info(app: App) -> BuildInfo {
 
 /// The app this process is, by its program's name (the GPUI app's has "gpui" in it; else GTK's).
 pub fn this_app() -> App {
-    let name = crate::restart::program_path().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // (its file's name only: a folder's (a worktree "wt-gpui-…") says nothing of which app it is)
+    let name = crate::restart::program_path()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
     if name.contains("gpui") { App::Gpui } else { App::Gtk }
 }
 
@@ -557,6 +560,12 @@ pub fn record_update_intent(app: App, from: &BuildInfo, to: &Ready) -> std::io::
     };
     std::fs::create_dir_all(app.folder())?;
     crate::files::write_atomic(&receipt_file(app), &serde_json::to_vec_pretty(&receipt).map_err(std::io::Error::other)?)
+}
+
+/// A restart that didn't go (restart_onto came back: its exec failed, or its windows couldn't be kept): its receipt
+/// taken away, so a later start isn't told of a restart that never was.
+pub fn forget_update_intent(app: App) {
+    let _ = std::fs::remove_file(receipt_file(app));
 }
 
 /// How a restart onto a new version went.

@@ -116,6 +116,8 @@ thread_local! {
     static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
     /// A look under way (Settings says Looking for updates…; Retry and Check greyed).
     static CHECKING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the site's been looked at yet (till then Settings says nothing of how updates stand).
+    static LOOKED: Cell<bool> = const { Cell::new(false) };
     /// Settings' status rows open now, each told as things change.
     static STATUS: RefCell<Vec<(glib::WeakRef<adw::ActionRow>, glib::WeakRef<gtk::Button>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -154,8 +156,10 @@ fn show_status(row: &adw::ActionRow, check: &gtk::Button) {
     let checking = CHECKING.get();
     let said = if checking {
         say("update_bar.checking", &[])
-    } else {
+    } else if LOOKED.get() {
         FOUND.with_borrow(|found| app_update::status_summary(App::Gtk, found))
+    } else {
+        String::new()
     };
     row.set_subtitle(&glib::markup_escape_text(&said));
     check.set_sensitive(!checking);
@@ -242,6 +246,7 @@ fn look() {
         let found = gtk::gio::spawn_blocking(|| app_update::look(App::Gtk)).await;
         CHECKING.set(false);
         if let Ok(found) = found {
+            LOOKED.set(true);
             FOUND.set(found);
         }
         show_all();
@@ -280,7 +285,7 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
             said.push(format!("{:.1} MB", size as f64 / 1_000_000.0));
         }
         let verified = row(&say("update_bar.sha_verified", &[]), &said.join(" · "));
-        verified.add_prefix(&gtk::Image::from_icon_name("emblem-ok-symbolic"));
+        verified.add_prefix(&gtk::Image::from_icon_name("object-select-symbolic"));
     }
     let notes = ready.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
     if notes.is_some() || ready.release_url.is_some() {
@@ -326,6 +331,7 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
         .default_response("update")
         .close_response("later")
         .build();
+    dialog.set_prefer_wide_layout(true);
     dialog.add_response("later", &say("update_bar.later", &[]));
     dialog.add_response("update", &say("update_bar.restart_update", &[]));
     dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
@@ -344,7 +350,7 @@ pub(crate) fn preview(shell: &Rc<Shell>) {
     FOUND.with_borrow(|found| shell.sidebar.update_bar.show(found));
 }
 
-/// The update scenes (--open update-ready, update-dialog[:checkout], update-failed): a version ready as the feed
+/// The update scenes (--open update-ready, update-dialog[:checkout], update-failed[:settings]): a version ready as the feed
 /// says it (its commit, checksum, size, date, notes; off a checkout's build, with checkout), or one that couldn't be
 /// had; shown, and with update-dialog its confirmation opened. Nothing downloaded or restarted onto.
 pub(crate) fn scene(shell: &Rc<Shell>, what: &str, arg: Option<&str>) {
@@ -364,9 +370,14 @@ pub(crate) fn scene(shell: &Rc<Shell>, what: &str, arg: Option<&str>) {
         })
     };
     FOUND.set(found);
+    LOOKED.set(true);
     show_all();
     if what == "update-dialog" {
         confirm(shell);
+    }
+    // (with settings: Settings opened at its Updates row, saying how things stand)
+    if arg == Some("settings") {
+        crate::settings::open(shell, Some("updates"));
     }
 }
 

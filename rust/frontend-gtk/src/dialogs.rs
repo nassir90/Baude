@@ -169,7 +169,7 @@ pub fn window_logo(window: &adw::ApplicationWindow, accent: Option<&str>) {
 }
 
 /// ☰ → Changelog (update.changelog_dialog): the running version's commits (or commit's), 50 then Show N more.
-pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
+pub fn changelog<A: AppWindow + ?Sized>(shell: &Rc<A>, commit: Option<String>) {
     let commit = commit.or_else(prefs::started);
     let entries = prefs::changelog(commit.as_deref());
     let page = crate::settings::wide_page("", "");
@@ -228,7 +228,7 @@ pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
         .content_height(720)
         .child(&view)
         .build();
-    dialog.present(Some(&shell.window));
+    dialog.present(Some(&shell.window()));
 }
 
 fn version_subtitle(commit: Option<&str>) -> String {
@@ -247,7 +247,7 @@ fn version_subtitle(commit: Option<&str>) -> String {
 
 /// ☰ → Mesh (meshui.mesh_dialog): a group per machine, its daemon and apps a line each, Update where it's behind,
 /// ⋮ Rename… and Remove…; looked at again every 2 s while it's open.
-pub fn mesh(shell: &Rc<Shell>) {
+pub fn mesh<A: AppWindow + 'static>(shell: &Rc<A>) {
     let view = adw::ToolbarView::new();
     let bar = adw::HeaderBar::new();
     view.add_top_bar(&bar);
@@ -281,7 +281,7 @@ pub fn mesh(shell: &Rc<Shell>) {
             let (Some(shell), Some(key)) = (weak.upgrade(), m.ask.clone()) else {
                 return;
             };
-            let client = shell.network.client(&key);
+            let client = shell.network().client(&key);
             let (toasts, name, pending, showing, weak) = (
                 toasts.clone(),
                 m.name.clone(),
@@ -315,7 +315,7 @@ pub fn mesh(shell: &Rc<Shell>) {
         let (weak, update) = (Rc::downgrade(shell), Rc::clone(&update));
         update_all.connect_clicked(move |_| {
             let Some(shell) = weak.upgrade() else { return };
-            if let Some((_, machines)) = shell.network.read(mesh_versions::machines) {
+            if let Some((_, machines)) = shell.network().read(mesh_versions::machines) {
                 for m in machines.iter().filter(|m| m.can_update()) {
                     update(m);
                 }
@@ -336,7 +336,7 @@ pub fn mesh(shell: &Rc<Shell>) {
             let (Some(shell), Some(view)) = (weak.upgrade(), view.upgrade()) else {
                 return;
             };
-            let got = shell.network.read(mesh_versions::machines);
+            let got = shell.network().read(mesh_versions::machines);
             let said = format!("{got:?}");
             if shown.borrow().as_deref() == Some(said.as_str()) {
                 return;
@@ -404,7 +404,7 @@ pub fn mesh(shell: &Rc<Shell>) {
         });
     }
     dialog.connect_closed(move |_| open.set(false));
-    dialog.present(Some(&shell.window));
+    dialog.present(Some(&shell.window()));
 }
 
 fn machine_menu(
@@ -531,8 +531,8 @@ fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
 }
 
 /// A daemon's or app's line: what it is, its commit (a link to its changelog), where that stands.
-fn version_row(
-    shell: &Rc<Shell>,
+fn version_row<A: AppWindow + 'static>(
+    shell: &Rc<A>,
     title: &str,
     code: &mesh_versions::Code,
     newest: &mesh_versions::Newest,
@@ -599,8 +599,8 @@ fn version_row(
     row
 }
 
-fn show_update_blockers(
-    shell: &Rc<Shell>,
+fn show_update_blockers<A: AppWindow + 'static>(
+    shell: &Rc<A>,
     pending: &Rc<RefCell<Vec<(String, client_core::wire::types::RestartState)>>>,
     showing: &Rc<Cell<bool>>,
 ) {
@@ -626,8 +626,8 @@ fn show_update_blockers(
 
 /// Waiting For (meshui.restart_dialog): what a host's restart waits for, held while open; Restart (once nothing's
 /// running), Force Restart (now); See Thread on a row opens it. own: what the app restarting with it stops besides.
-pub fn waiting_for(
-    shell: &Rc<Shell>,
+pub fn waiting_for<A: AppWindow + 'static>(
+    shell: &Rc<A>,
     host: Option<String>,
     initial: Option<client_core::wire::types::RestartState>,
     own: Vec<String>,
@@ -685,7 +685,7 @@ pub fn waiting_for(
             let state = host
                 .as_ref()
                 .and_then(|h| {
-                    shell.network.read(|app| {
+                    shell.network().read(|app| {
                         app.hosts
                             .remotes
                             .get(h)
@@ -696,7 +696,7 @@ pub fn waiting_for(
                 .or_else(|| initial.clone());
             let hostkey = host.clone().unwrap_or_default();
             let chat = |id: &str| {
-                shell.network.read(|app| {
+                shell.network().read(|app| {
                     let s = app
                         .hosts
                         .remotes
@@ -750,7 +750,7 @@ pub fn waiting_for(
                             .show_initials(true)
                             .valign(gtk::Align::Center)
                             .build();
-                        let stamp = shell.network.read(|app| {
+                        let stamp = shell.network().read(|app| {
                             app.hosts
                                 .remotes
                                 .get(bhost)?
@@ -766,9 +766,7 @@ pub fn waiting_for(
                                 .map(|p| p.to_string())
                         });
                         if let Some(stamp) = stamp {
-                            shell
-                                .sidebar
-                                .load_bot_picture(&shell, bhost, bsid, &stamp, &avatar);
+                            shell.bot_picture(bhost, bsid, &stamp, &avatar);
                         }
                         row.add_prefix(&avatar);
                     }
@@ -792,7 +790,7 @@ pub fn waiting_for(
                             d.force_close();
                         }
                         if let Some(shell) = weak.upgrade() {
-                            shell.open(HostItem {
+                            shell.open_chat(HostItem {
                                 host: host.clone(),
                                 id: session.clone(),
                             });
@@ -813,7 +811,7 @@ pub fn waiting_for(
             glib::ControlFlow::Break
         }
     });
-    let client = host.as_ref().and_then(|h| shell.network.client(h));
+    let client = host.as_ref().and_then(|h| shell.network().client(h));
     if let Some(client) = client.clone() {
         glib::spawn_future_local(async move {
             let _ = tokio::spawn(async move {
@@ -843,17 +841,17 @@ pub fn waiting_for(
         let _ = weak.upgrade();
         finished();
     });
-    dialog.present(Some(&shell.window));
+    dialog.present(Some(&shell.window()));
 }
 
 /// ☰ → Restart Daemon: this machine's host process restarted once nothing runs on it (asked of an older one as it
 /// was then); its toasts as it waits and once it's back.
-pub fn restart_daemon(shell: &Rc<Shell>) {
+pub fn restart_daemon<A: AppWindow + 'static>(shell: &Rc<A>) {
     let Some(key) = shell.here() else {
         window_toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
         return;
     };
-    let client = shell.network.client(&key);
+    let client = shell.network().client(&key);
     let weak = Rc::downgrade(shell);
     glib::spawn_future_local(async move {
         let reply = tokio::spawn({
@@ -898,7 +896,7 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
         }
         // (its pending restart toasted with Details while it waits; once it's back, said)
         let Some(shell) = weak.upgrade() else { return };
-        let state = shell.network.read(|app| {
+        let state = shell.network().read(|app| {
             app.hosts
                 .remotes
                 .get(&key)
@@ -919,7 +917,7 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
             });
             window_toast(t);
         }
-        let mut changes = shell.network.changes();
+        let mut changes = shell.network().changes();
         drop(shell);
         let mut gone = false;
         while changes.changed().await.is_ok() {
@@ -1489,6 +1487,44 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
     });
     dialog.present(Some(&shell.window));
     entry.grab_focus();
+}
+
+// ---- the window a dialog's over
+
+/// What a dialog shared by Baude's and Record's windows needs of the one it's over (Changelog, Mesh, Restart Daemon
+/// and its Waiting For: Record's ☰ too, P244-2, P344-2, P393-2): the window, the network, this machine's host; and,
+/// where there are chats to open, opening one and a Bot's picture.
+pub trait AppWindow {
+    fn window(&self) -> gtk::Window;
+    fn network(&self) -> client_core::network::Network;
+    /// This machine's host, by its key.
+    fn here(&self) -> Option<String>;
+    /// A chat opened (Waiting For's See Thread); where there are none to open, nothing.
+    fn open_chat(&self, _item: HostItem) {}
+    /// A Bot's picture put in avatar (Waiting For's rows); where there are none, its initials stay.
+    fn bot_picture(&self, _host: &str, _id: &str, _stamp: &str, _avatar: &adw::Avatar) {}
+}
+
+impl AppWindow for Shell {
+    fn window(&self) -> gtk::Window {
+        self.window.clone().upcast()
+    }
+    fn network(&self) -> client_core::network::Network {
+        self.network.clone()
+    }
+    fn here(&self) -> Option<String> {
+        Shell::here(self)
+    }
+    fn open_chat(&self, item: HostItem) {
+        if let Some(shell) = crate::app::desktops().into_iter().find(|s| std::ptr::eq(s.as_ref(), self)) {
+            shell.open(item);
+        }
+    }
+    fn bot_picture(&self, host: &str, id: &str, stamp: &str, avatar: &adw::Avatar) {
+        if let Some(shell) = crate::app::desktops().into_iter().find(|s| std::ptr::eq(s.as_ref(), self)) {
+            self.sidebar.load_bot_picture(&shell, host, id, stamp, avatar);
+        }
+    }
 }
 
 // ---- Send Feedback

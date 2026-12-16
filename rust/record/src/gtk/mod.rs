@@ -202,6 +202,20 @@ pub fn run(launch: Launch) -> ExitCode {
             }
             let win = Win::new(app, &launch);
             win.window.present();
+            // (its notes and chats drawn at the zoom settings.json keeps, Baude's Global Scale (and its ⌘+ and ⌘−),
+            // following it as it changes: B-76)
+            if let Ok(file) = client_core::state::SettingsFile::open_default() {
+                use client_core::prefs::GeneralSettings;
+                frontend_gtk::widgets::set_text_zoom(file.current().zoom());
+                let mut changes = file.subscribe();
+                glib::spawn_future_local(async move {
+                    let _file = file;
+                    while changes.changed().await.is_ok() {
+                        let zoom = changes.borrow_and_update().zoom();
+                        frontend_gtk::widgets::set_text_zoom(zoom);
+                    }
+                });
+            }
             // (RECORD_ACT: one of the window's actions done a moment after it's up, for the screenshot drivers)
             if let Ok(act) = std::env::var("RECORD_ACT") {
                 let w = win.window.clone();
@@ -216,6 +230,12 @@ pub fn run(launch: Launch) -> ExitCode {
                     let host: Rc<dyn frontend_gtk::side_panel::signal::SignalHost> = Rc::new(Names(w.weak()));
                     frontend_gtk::side_panel::signal::switches(&host, Some(true), Some(true));
                 });
+            }
+            // (RECORD_ORG=LINE:up|down|left|right[:shift]: the caret put on that line of the page shown, then Alt and that
+            // arrow, as Org mode's keys (B-45), for a shot of what they do)
+            if let Ok(ask) = std::env::var("RECORD_ORG") {
+                let w = Rc::clone(&win);
+                glib::timeout_add_seconds_local_once(2, move || w.scene_org(&ask));
             }
             // (RECORD_POPUP: a right-click menu opened a moment after it's up, for a shot of it: page, notebook, tab)
             if let Ok(which) = std::env::var("RECORD_POPUP") {
@@ -2045,6 +2065,26 @@ impl Win {
         menu.append(Some(&say("common.rename", &[])), Some("win.rename"));
         menu.append(Some(&say("common.delete", &[])), Some("win.delete"));
         popup_menu(&menu, row, x, y);
+    }
+
+    /// RECORD_ORG's (for a shot): LINE:KEY[:shift] on the page shown.
+    fn scene_org(&self, ask: &str) {
+        use client_core::record::pages::OrgKey;
+        let mut parts = ask.split(':');
+        let line: i32 = parts.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+        let key = match parts.next() {
+            Some("up") => OrgKey::Up,
+            Some("down") => OrgKey::Down,
+            Some("left") => OrgKey::Left,
+            _ => OrgKey::Right,
+        };
+        let shift = parts.next() == Some("shift");
+        let Some(editor) = self.shown_editor() else { return };
+        let buffer = editor.page_box.view.buffer();
+        if let Some(at) = buffer.iter_at_line(line) {
+            buffer.place_cursor(&at);
+        }
+        editor.page_box.org_key(key, shift);
     }
 
     /// RECORD_POPUP's (for a shot): the first page's (or page:NAME's), the first notebook's or the tab shown's right-click

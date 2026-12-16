@@ -1919,14 +1919,7 @@ impl Shell {
         if !self.changed("zoom", (zoom * 100.0).round() as i64) {
             return;
         }
-        thread_local!(static ZOOM_CSS: gtk::CssProvider = {
-            let css = gtk::CssProvider::new();
-            if let Some(display) = gdk::Display::default() {
-                gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER + 30);
-            }
-            css
-        });
-        ZOOM_CSS.with(|css| css.load_from_string(&format!(".zoomable {{ font-size: {zoom:.2}em; }}")));
+        crate::widgets::set_text_zoom(zoom);
     }
 
     /// Ctrl/⌘ + − 0: the chat's text zoomed a step, or back to the Global Scale (windowview.set_zoom), kept, and said

@@ -304,6 +304,10 @@ pub fn settings(win: &Rc<Win>) {
     });
     group.add(&backup);
     page.add(&group);
+    // (Size: Text, Icon and Global Scale, kept in settings.json as Baude's are: Baude's own group, B-76)
+    if let Ok(file) = client_core::state::SettingsFile::open_default() {
+        page.add(&frontend_gtk::size_group(Rc::new(file)));
+    }
     let exports = adw::PreferencesGroup::new();
     let mut wanted: Vec<(String, &str, Vec<Notebook>)> = Vec::new();
     if let Some(n) = win.with_current(|n| n.clone()) {

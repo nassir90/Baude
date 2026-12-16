@@ -85,6 +85,7 @@ mod meta_page;
 pub mod scene;
 #[cfg(feature = "gtk")]
 mod settings;
+pub use settings::size_group;
 #[cfg(feature = "gtk")]
 pub mod side_panel;
 #[cfg(feature = "gtk")]

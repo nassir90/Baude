@@ -215,7 +215,7 @@ fn switch_row(
 
 /// A size row, 1.0 the usual, in steps of 0.1 (theming.settings_size).
 fn size_row(
-    shell: &Rc<Shell>,
+    file: &Rc<client_core::state::SettingsFile>,
     title: &str,
     scale: Scale,
     read: fn(&Settings) -> f64,
@@ -226,22 +226,49 @@ fn size_row(
     row.set_title(title);
     let syncing = Rc::new(Cell::new(false));
     let quiet = Rc::clone(&syncing);
-    let weak = Rc::downgrade(shell);
+    let saving = Rc::clone(file);
     row.connect_value_notify(move |row| {
-        if !quiet.get()
-            && let Some(shell) = weak.upgrade()
-        {
+        if !quiet.get() {
             let value = row.value();
-            save(&shell, |s| scale.set(s, value));
+            if let Err(error) = saving.update(|s| scale.set(s, value)) {
+                eprintln!("baude: settings.json: {error}");
+            }
         }
     });
-    let shown = row.downgrade();
-    follow(shell, &row, syncing, move |settings| {
-        if let Some(row) = shown.upgrade() {
-            row.set_value(read(settings));
+    // (another app's change, or Baude's ⌘+ and ⌘−, shown as it comes)
+    let run = {
+        let (shown, syncing) = (row.downgrade(), Rc::clone(&syncing));
+        move |settings: &Settings| {
+            if let Some(row) = shown.upgrade() {
+                syncing.set(true);
+                row.set_value(read(settings));
+                syncing.set(false);
+            }
+        }
+    };
+    run(&file.current());
+    let mut changes = file.subscribe();
+    let weak = row.downgrade();
+    glib::spawn_future_local(async move {
+        while changes.changed().await.is_ok() {
+            if weak.upgrade().is_none() {
+                break;
+            }
+            let settings = changes.borrow_and_update().clone();
+            run(&settings);
         }
     });
     row
+}
+
+/// Settings' Size group (Text Scale, Icon Scale, Global Scale, each a stepper 0.1 a step), kept in settings.json: Baude's
+/// and Record's (B-76), on their own handle on the file.
+pub fn size_group(file: Rc<client_core::state::SettingsFile>) -> adw::PreferencesGroup {
+    let sizes = adw::PreferencesGroup::builder().title(say("window.size", &[])).build();
+    sizes.add(&size_row(&file, &say("meta_settings.text_scale", &[]), Scale::Text, |s| s.scale(Scale::Text)));
+    sizes.add(&size_row(&file, &say("meta_settings.icon_scale", &[]), Scale::Icon, |s| s.scale(Scale::Icon)));
+    sizes.add(&size_row(&file, &say("meta_settings.global_scale", &[]), Scale::Zoom, |s| s.zoom_default()));
+    sizes
 }
 
 fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -283,28 +310,9 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     );
     group.add(&crate::app_update::status_row());
     page.add(&group);
-    let sizes = adw::PreferencesGroup::builder()
-        .title(say("window.size", &[]))
-        .build();
-    sizes.add(&size_row(
-        shell,
-        &say("meta_settings.text_scale", &[]),
-        Scale::Text,
-        |s| s.scale(Scale::Text),
-    ));
-    sizes.add(&size_row(
-        shell,
-        &say("meta_settings.icon_scale", &[]),
-        Scale::Icon,
-        |s| s.scale(Scale::Icon),
-    ));
-    sizes.add(&size_row(
-        shell,
-        &say("meta_settings.global_scale", &[]),
-        Scale::Zoom,
-        |s| s.zoom_default(),
-    ));
-    page.add(&sizes);
+    if let Ok(file) = client_core::state::SettingsFile::open_default() {
+        page.add(&size_group(Rc::new(file)));
+    }
     let group = adw::PreferencesGroup::new();
     let feedback = adw::ButtonRow::builder()
         .title(say("fixes.send_feedback", &[]))

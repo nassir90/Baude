@@ -102,6 +102,36 @@ impl PageBox {
         *self.link.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Alt and an arrow as Org mode's on a heading or a list item (client_core::record::pages::org_key, both heads'):
+    /// true if it was one of those where it applies (done, or nothing to do), else the box's own as ever. One step to
+    /// undo.
+    pub fn org_key(&self, key: client_core::record::pages::OrgKey, shift: bool) -> bool {
+        let buffer = self.view.buffer();
+        let value = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+        // (the buffer counts characters, the page's text bytes)
+        let byte = |iter: &gtk::TextIter| value.char_indices().nth(iter.offset() as usize).map_or(value.len(), |(b, _)| b);
+        let cursor = byte(&buffer.iter_at_mark(&buffer.get_insert()));
+        let picked = buffer.selection_bounds().map(|(a, b)| byte(&a)..byte(&b));
+        match client_core::record::pages::org_key(&value, cursor, picked, key, shift) {
+            None => false,
+            Some(None) => true,
+            Some(Some(edit)) => {
+                let chars = |text: &str, byte: usize| text[..byte].chars().count() as i32;
+                let (from, to) = (chars(&value, edit.head), chars(&value, value.len() - edit.tail));
+                buffer.begin_user_action();
+                let (mut start, mut end) = (buffer.iter_at_offset(from), buffer.iter_at_offset(to));
+                buffer.delete(&mut start, &mut end);
+                let mut at = buffer.iter_at_offset(from);
+                buffer.insert(&mut at, &edit.put);
+                buffer.end_user_action();
+                let now = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+                buffer.place_cursor(&buffer.iter_at_offset(chars(&now, edit.caret.min(now.len()))));
+                self.view.scroll_mark_onscreen(&buffer.get_insert());
+                true
+            }
+        }
+    }
+
     /// The page's Markdown (its bullets "-" again).
     pub fn text(&self) -> String {
         crate::markdown_input::text(&self.view)

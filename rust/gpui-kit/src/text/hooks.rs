@@ -16,6 +16,10 @@ thread_local! {
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+    /// A table's wrap button's tooltips: (wrap it, unwrap it).
+    /// Tables start unwrapped (a scene's, for a shot of that and its button).
+    static TABLES_UNWRAPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TABLE_WORDS: RefCell<(String, String)> = RefCell::new(("Wrap".into(), "Don't wrap".into()));
     /// A picture clicked (not a link's): whether the app opens it (its address), and opening it.
     static PICTURES: RefCell<Option<(Wants, Opener)>> = const { RefCell::new(None) };
 }
@@ -76,6 +80,24 @@ pub(super) fn link_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &
         }
     });
     done
+}
+
+/// A table's wrap button's tooltips, in the app's words: (to wrap its text, to keep each cell on one line).
+pub fn set_table_words(wrap: String, unwrap: String) {
+    TABLE_WORDS.with_borrow_mut(|w| *w = (wrap, unwrap));
+}
+
+/// Tables start unwrapped (the tables-unwrapped scene).
+pub fn set_tables_unwrapped(on: bool) {
+    TABLES_UNWRAPPED.set(on);
+}
+
+pub(super) fn tables_unwrapped() -> bool {
+    TABLES_UNWRAPPED.get()
+}
+
+pub(super) fn table_words() -> (String, String) {
+    TABLE_WORDS.with_borrow(Clone::clone)
 }
 
 pub(super) fn code_colours(code: &str, lang: &str, dark: bool) -> Option<Vec<(Range<usize>, Hsla)>> {

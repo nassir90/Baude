@@ -1197,6 +1197,10 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (tables-unwrapped: tables start with each cell on one line, their wrap button shown)
+        if launch.scene.iter().any(|s| s == "tables-unwrapped") {
+            gpui_kit::text::set_tables_unwrapped(true);
+        }
         if launch.scene.iter().any(|s| s == "update-failed") {
             app_update::preview_failed();
         }

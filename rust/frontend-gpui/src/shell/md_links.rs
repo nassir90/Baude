@@ -134,6 +134,11 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             .collect()
     });
     gpui_kit::text::set_link_finder(find);
+    // (a table's wrap button's tooltips)
+    gpui_kit::text::set_table_words(
+        client_core::copy::say("code_view.wrap_table", &[]),
+        client_core::copy::say("code_view.unwrap_table", &[]),
+    );
     // (pictures clicked: the Inbox's large among theirs, the web's fetched and shown large)
     super::inbox::install_picture_opener();
     // (each window's own shell: a link clicked opens through the window it's in, ⌘N's windows each theirs)

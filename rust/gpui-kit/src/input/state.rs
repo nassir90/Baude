@@ -706,6 +706,11 @@ impl InputState {
     }
 
     /// Whether some text is selected.
+    /// The selection's bytes (start..end, the cursor where it's empty).
+    pub fn selection_range(&self) -> std::ops::Range<usize> {
+        self.selected_range.start.min(self.selected_range.end)..self.selected_range.start.max(self.selected_range.end)
+    }
+
     pub fn has_selection(&self) -> bool {
         self.selected_range.start != self.selected_range.end
     }

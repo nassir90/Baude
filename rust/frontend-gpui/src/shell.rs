@@ -39,6 +39,7 @@ mod app_dialogs;
 mod app_update;
 mod area;
 mod attachments;
+mod bookmarks;
 mod capture;
 mod chat_login;
 mod chat_select;
@@ -623,6 +624,8 @@ struct Shell {
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
     link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
+    /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
+    sel_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -1024,6 +1027,7 @@ impl Shell {
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
             link_menu: None,
+            sel_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {

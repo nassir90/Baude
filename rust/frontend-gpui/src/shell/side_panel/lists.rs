@@ -13,7 +13,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     side_panel::{
         Page,
-        rows::{Clock, Mark, Row, tree_lines},
+        rows::{Clock, Row, tree_lines},
         side_questions::ChatQuestions,
         work::{self, Subagents, Work},
     },
@@ -24,11 +24,11 @@ use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     div, prelude::FluentBuilder, px, relative,
 };
-use gpui_kit::{ActiveTheme, Theme, input::InputState, spinner::Spinner};
+use gpui_kit::{ActiveTheme, Theme, input::InputState};
 
+pub use frontend_gpui::ui::{inside, mark};
 use super::super::{
     Shell,
-    skin::Skin,
     view::{Metrics, column, icon, row},
 };
 
@@ -299,30 +299,6 @@ pub fn scene_values<'a>(scene: &'a [String], prefix: &str) -> Vec<&'a str> {
 
 // ------------------------------------------------------------------------------------------------- row pieces --
 
-/// A row's status mark in its 16px slot: a spinner while it runs, ✓, grey ✕ (interrupted) or red ✕.
-pub fn mark(mark: Mark, theme: &Theme) -> AnyElement {
-    let slot = div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center();
-    match mark {
-        Mark::Running => slot
-            .child(Spinner::new().color(theme.muted_foreground))
-            .into_any_element(),
-        Mark::Done => slot
-            .child(icon("adwaita/object-select-symbolic.svg").text_color(theme.success))
-            .into_any_element(),
-        Mark::Interrupted => slot
-            .child(icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground))
-            .into_any_element(),
-        Mark::Failed => slot
-            .child(icon("adwaita/window-close-symbolic.svg").text_color(theme.danger))
-            .into_any_element(),
-    }
-}
-
 /// How far in a nested row is per level (TreeList.INDENT).
 pub const INDENT: f32 = 18.;
 
@@ -499,19 +475,6 @@ pub fn icon_button(
         .child(icon(path).text_color(theme.foreground))
 }
 
-/// The darker inside (a chat's): where a subagent's or side question's thread is set, as the main chat is.
-pub fn inside(skin: &Skin, theme: &Theme) -> gpui::Div {
-    let pane = skin.look.glass.filter(|_| skin.scened()).map(|g| g.pane);
-    column()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border)
-        .overflow_hidden()
-        .bg(match pane {
-            Some(pane) => theme.list.opacity(pane),
-            None => theme.list,
-        })
-}
 
 /// A transcript's blocks drawn as the main chat draws them (view::transcript_item), from base on in its disclosure
 /// keys (so they're its own, not the main chat's), width wide.

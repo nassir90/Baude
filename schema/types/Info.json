@@ -26,9 +26,9 @@
     "models": {
       "type": "array",
       "items": {
-        "type": "object"
+        "$ref": "ListedModel.json"
       },
-      "description": "Every model it can run: {value, displayName}, a Codex model's as its catalogue has it."
+      "description": "Every model it can run: Claude's by value and name, Codex's and Antigravity's as their catalogues have them, this machine's providers'."
     },
     "host": {
       "type": "string",

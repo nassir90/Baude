@@ -635,6 +635,19 @@ pub(crate) struct Choice {
     pub description: Option<String>,
 }
 
+impl Choice {
+    /// As a host's Info lists it.
+    pub(crate) fn listed(&self) -> baude_wire::types::ListedModel {
+        baude_wire::types::ListedModel {
+            value: self.value.clone(),
+            display_name: Some(self.display_name.clone()),
+            resolved_model: self.resolved_model.clone(),
+            description: self.description.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 pub(crate) fn native(mode: &str) -> Option<&'static str> {
     NATIVE.iter().find(|(m, _)| *m == mode).map(|(_, n)| *n)
 }

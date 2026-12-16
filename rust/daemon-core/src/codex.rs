@@ -1555,6 +1555,23 @@ pub(crate) struct Choice {
     is_default: Option<bool>,
 }
 
+impl Choice {
+    /// As a host's Info lists it.
+    pub(crate) fn listed(&self) -> baude_wire::types::ListedModel {
+        baude_wire::types::ListedModel {
+            value: self.value.clone(),
+            display_name: Some(self.display_name.clone()),
+            resolved_model: self.resolved_model.clone(),
+            description: self.description.clone(),
+            supports_effort: self.supports_effort,
+            supported_effort_levels: self.supported_effort_levels.clone(),
+            default_effort: self.default_effort.clone(),
+            is_default: self.is_default,
+            supports_fast_mode: None,
+        }
+    }
+}
+
 fn default_choice() -> Choice {
     Choice {
         value: "codex/default".into(),

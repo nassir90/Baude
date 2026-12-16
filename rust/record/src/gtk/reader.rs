@@ -33,6 +33,9 @@ pub struct Reader {
     pub copied: RefCell<Option<Box<dyn Fn(&str)>>>,
     /// A passage picked to bookmark (its right-click's Bookmark…: frontend_gtk::bookmarks), handed on with it.
     pub bookmark: RefCell<Option<Box<dyn Fn(&str)>>>,
+    /// Its replies' names linked as Signal links them: only the chat shown's (Signal's the window's, one chat's at a
+    /// time).
+    pub linking: Cell<bool>,
 }
 
 impl Reader {
@@ -68,6 +71,7 @@ impl Reader {
             at_end: Cell::new(true),
             copied: RefCell::new(None),
             bookmark: RefCell::new(None),
+            linking: Cell::new(false),
         });
         me.read_on();
         let weak = Rc::downgrade(&me);
@@ -164,6 +168,30 @@ impl Reader {
             }
         }
         None
+    }
+
+    /// Every message drawn again (Signal's names linked as they're known now).
+    pub fn redraw(&self) {
+        let items = self.records.borrow().items.clone();
+        // (nothing said yet: its status page left as it is)
+        if items.is_empty() {
+            return;
+        }
+        // (where it's scrolled to kept: drawn again in place, not sent back to its top)
+        let adj = self.scroll.vadjustment();
+        let (at, at_end) = (adj.value(), self.at_end.get());
+        while let Some(c) = self.column.first_child() {
+            self.column.remove(&c);
+        }
+        self.ids.borrow_mut().clear();
+        for it in &items {
+            self.add(it);
+        }
+        self.shown.set(items.len());
+        if !at_end {
+            self.at_end.set(false);
+            glib::idle_add_local_once(move || adj.set_value(at));
+        }
     }
 
     /// The chat's session (its transcript's name).
@@ -287,7 +315,9 @@ impl Reader {
                 row.append(&prose);
             }
             Said::Assistant { text, .. } => {
-                let prose = frontend_gtk::chat::markdown(text);
+                // (its names linked as Signal links them, as Baude's chat does: B-48)
+                let drawn = if self.linking.get() { frontend_gtk::side_panel::signal::linked(text) } else { text.clone() };
+                let prose = frontend_gtk::chat::markdown(&drawn);
                 prose.add_css_class("prose");
                 row.add_css_class("reader-assistant");
                 row.append(&prose);

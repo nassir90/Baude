@@ -1596,6 +1596,12 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         self.chat().transcript.set_link_base(base);
+        let selected = self.view.borrow().selected_chat.clone();
+        let remote = match (self.current_chat(), selected) {
+            (Some(chat), Some(item)) if !self.is_here(&item.host) => Some((item.host.clone(), item.id.clone(), chat.cwd.clone().flatten().map(PathBuf::from))),
+            _ => None,
+        };
+        self.chat().transcript.set_remote(remote);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();

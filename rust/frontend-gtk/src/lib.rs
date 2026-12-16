@@ -3,6 +3,7 @@
 
 #[cfg(feature = "gtk")]
 mod app;
+mod html_links;
 #[cfg(feature="gtk")]
 mod frames;
 #[cfg(feature="gtk")]

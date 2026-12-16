@@ -4,6 +4,7 @@
     "open_in_your_browser": "Open in Your Browser",
     "open_in_internal_browser": "Open in Internal Browser",
     "no_emission": "Emission, Baude's browser, isn't installed here (it comes with Baude's desktop)",
-    "not_opened": "Couldn't open {$path} from {$host}: {$why}"
+    "not_opened": "Couldn't open {$path} from {$host}: {$why}",
+    "not_connected": "Baude isn't connected to it now"
   }
 }

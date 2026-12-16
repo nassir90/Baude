@@ -137,6 +137,8 @@ pub enum Overlay {
     },
     /// An Add account, Rename, Replace Token or Sign In Again form.
     AccountForm(AccountForm),
+    /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
+    OpenRouter(OpenRouterForm),
     /// A plain alert: heading, body, responses; what each does is its action's (alert_answered).
     Alert {
         id: &'static str,
@@ -203,6 +205,15 @@ pub struct AccountForm {
     pub account: Option<client_core::wire::types::Account>,
 }
 
+pub struct OpenRouterForm {
+    pub host: HostChoice,
+    pub key: Entity<InputState>,
+    pub _change: gpui::Subscription,
+    pub on: bool,
+    pub status: Option<String>,
+    pub busy: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum AlertAction {
     /// ☰ → Kubernetes' Delete or Force delete, asked first: the pod, and the cluster and host it was asked on.
@@ -234,9 +245,12 @@ pub enum AlertAction {
     },
     Quit,
     /// A Bot's Rotate (or Demote) asked again past what it's running in the background.
+    /// What's running is listed under it as the Processes page draws it (BaudeInternal#616); asked: those whose Stop
+    /// was clicked (their Stop gone).
     RotateAnyway {
         item: client_core::state::HostItem,
         demote: bool,
+        asked: std::collections::BTreeSet<String>,
     },
     /// Chats moved to their hosts' trash.
     Trash {

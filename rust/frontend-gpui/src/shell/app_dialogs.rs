@@ -57,6 +57,7 @@ impl Shell {
                 Overlay::ChatAccess { .. } => self.chat_access_view(i, look, cx),
                 Overlay::AddKind { .. } => self.add_kind_view(i, look, cx),
                 Overlay::AccountForm(_) => self.form_view(i, look, cx),
+                Overlay::OpenRouter(_) => self.openrouter_view(i, look, cx),
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
@@ -1502,6 +1503,39 @@ impl Shell {
                 rows.push(row.when(off, |r| r.opacity(0.5)).into_any_element());
             }
         }
+        // (OpenRouter, BaudeInternal#655: an OpenAI-compatible endpoint added with its key, its models pi's)
+        if let Some(h) = picked.clone() {
+            let (takes, on) = self.openrouter_state(&h);
+            if takes {
+                let sub = if on {
+                    say("subscriptions.openrouter_added", &[("host", h.name.clone().into())])
+                } else {
+                    say("subscriptions.openrouter_tip", &[])
+                };
+                let row = kit::action_row(
+                    say("subscriptions.openrouter", &[]),
+                    Some(sub.into()),
+                    vec![
+                        kit::icon("adwaita/web-browser-symbolic.svg", 16.)
+                            .text_color(look.fg)
+                            .into_any_element(),
+                    ],
+                    vec![
+                        kit::icon("adwaita/go-next-symbolic.svg", 16.)
+                            .text_color(look.fg)
+                            .into_any_element(),
+                    ],
+                    look,
+                )
+                .id("kind-openrouter")
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.area.overlays.pop();
+                    this.openrouter_form(&h, on, window, cx);
+                }));
+                rows.push(row.into_any_element());
+            }
+        }
         let responses = vec![
             kit::response("add-cancel", say("common.cancel", &[]), Response::Plain)
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
@@ -1517,6 +1551,165 @@ impl Shell {
             look,
         )
         .into_any_element()
+    }
+
+    /// Whether host supports endpoint_add and whether OpenRouter is already added there.
+    fn openrouter_state(&self, host: &host_filter::HostChoice) -> (bool, bool) {
+        self.network
+            .read(|s| {
+                s.hosts
+                    .remotes
+                    .get(&host.remote)
+                    .and_then(|r| r.info.as_ref())
+                    .map(|info| (subs::takes_openrouter(info), subs::openrouter_on(info)))
+            })
+            .unwrap_or((true, false))
+    }
+
+    /// Add OpenRouter (or replace/remove its key) on a host (BaudeInternal#655).
+    fn openrouter_form(
+        &mut self,
+        host: &host_filter::HostChoice,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = say("subscriptions.openrouter_key_hint", &[]);
+        let key = cx.new(|cx| {
+            gpui_kit::input::InputState::new(window, cx)
+                .placeholder(placeholder)
+                .masked(true)
+        });
+        let _change = cx.subscribe(&key, |_, _, ev, cx| {
+            if matches!(ev, gpui_kit::input::InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        key.update(cx, |s, cx| s.focus(window, cx));
+        self.area.overlays.push(Overlay::OpenRouter(super::area::OpenRouterForm {
+            host: host.clone(),
+            key,
+            _change,
+            on,
+            status: None,
+            busy: false,
+        }));
+        cx.notify();
+    }
+
+    fn openrouter_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Overlay::OpenRouter(form) = &self.area.overlays[i] else {
+            return div().into_any_element();
+        };
+        let heading = say(
+            "subscriptions.openrouter_heading",
+            &[("host", form.host.name.clone().into())],
+        );
+        let button = if form.on {
+            say("subscriptions.openrouter_replace", &[])
+        } else {
+            say("subscriptions.openrouter_add", &[])
+        };
+        let key_empty = form.key.read(cx).value().trim().is_empty();
+        let (on, busy, status, key_input) = (form.on, form.busy, form.status.clone(), form.key.clone());
+        let mut extra = kit::column().gap(px(8.)).w(px(360.)).child(
+            div()
+                .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
+                    this.openrouter_submit(i, cx);
+                    cx.stop_propagation();
+                }))
+                .child(Input::new(&key_input).mask_toggle().tab_index(1)),
+        );
+        if let Some(status) = status {
+            extra = extra.child(div().text_color(look.warning).child(status));
+        }
+        extra = extra.child(
+            kit::suggested("openrouter-submit", button)
+                .tab_index(2)
+                .disabled(busy || key_empty)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_submit(i, cx))),
+        );
+        if on {
+            extra = extra.child(
+                gpui_kit::button::ButtonVariants::danger(kit::text_button(
+                    "openrouter-remove",
+                    say("subscriptions.openrouter_remove", &[]),
+                ))
+                .tab_index(3)
+                .disabled(busy)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_send(i, None, cx))),
+            );
+        }
+        let responses = vec![
+            kit::response("openrouter-close", say("common.close", &[]), Response::Plain)
+                .tab_index(4)
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "openrouter-form",
+            heading,
+            None,
+            Some(extra.into_any_element()),
+            responses,
+            420.,
+            look,
+        )
+        .into_any_element()
+    }
+
+    fn openrouter_submit(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(Overlay::OpenRouter(form)) = self.area.overlays.get(i) else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        let key = form.key.read(cx).value().trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        self.openrouter_send(i, Some(key), cx);
+    }
+
+    fn openrouter_send(&mut self, i: usize, key: Option<String>, cx: &mut Context<Self>) {
+        let remote = match self.area.overlays.get_mut(i) {
+            Some(Overlay::OpenRouter(f)) if !f.busy => {
+                f.busy = true;
+                f.status = None;
+                f.host.remote.clone()
+            }
+            _ => return,
+        };
+        let finish = |this: &mut Self, reply: Result<client_core::wire::types::EndpointsReply, String>, _: &mut Context<Self>| match reply {
+            Ok(_) => {
+                if matches!(this.area.overlays.last(), Some(Overlay::OpenRouter(_))) {
+                    this.area.overlays.pop();
+                }
+            }
+            Err(e) => {
+                if let Some(Overlay::OpenRouter(f)) = this.area.overlays.last_mut() {
+                    f.busy = false;
+                    f.status = Some(e);
+                }
+            }
+        };
+        match key {
+            Some(k) => self.call_host::<_, client_core::wire::types::EndpointsReply>(
+                &remote,
+                subs::openrouter_add(&k),
+                cx,
+                finish,
+            ),
+            None => self.call_host::<_, client_core::wire::types::EndpointsReply>(
+                &remote,
+                subs::openrouter_remove(),
+                cx,
+                finish,
+            ),
+        }
     }
 
     /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
@@ -2062,7 +2255,17 @@ impl Shell {
         else {
             return div().into_any_element();
         };
-        let (id, heading, body, choices) = (*id, heading.clone(), body.clone(), choices.clone());
+        let (id, heading, mut body, choices) = (*id, heading.clone(), body.clone(), choices.clone());
+        // (Rotate Anyway: what's running, as the Processes page lists it, under a line saying rotating stops them;
+        // the host's own words where it lists none, BaudeInternal#616)
+        let mut extra = None;
+        if let Overlay::Alert { action: AlertAction::RotateAnyway { item, asked, .. }, .. } = &self.area.overlays[i] {
+            let (item, asked) = (item.clone(), asked.clone());
+            extra = super::side_panel::processes::running_rows(self, &item, &asked, i, cx);
+            if extra.is_some() {
+                body = Some(say("sidebar.rotate_anyway_stops", &[]));
+            }
+        }
         let responses = choices
             .into_iter()
             .map(|c| {
@@ -2080,7 +2283,7 @@ impl Shell {
             id,
             heading,
             body.map(Into::into),
-            None,
+            extra,
             responses,
             420.,
             look,
@@ -2096,6 +2299,7 @@ impl Shell {
         };
         match &self.area.overlays[i] {
             Overlay::AccountForm(_) => self.form_submit(i, cx),
+            Overlay::OpenRouter(_) => self.openrouter_submit(i, cx),
             Overlay::Feedback => self.save_feedback(cx),
             Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
@@ -2157,7 +2361,7 @@ impl Shell {
             (AlertAction::Fixes { what }, "go") => self.fixes_act(what, cx),
             (AlertAction::DockerRemove { id, context, host }, "remove") => self.docker_remove(&id, &context, &host, cx),
             (AlertAction::KubeDelete { name, namespace, context, server, host, force }, "delete") => self.kube_delete(&name, &namespace, &context, &server, &host, force, cx),
-            (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
+            (AlertAction::RotateAnyway { item, demote, .. }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
             (AlertAction::DismissMany { asks, quiet }, "dismiss") => self.dismiss_many(asks, quiet, cx),
             _ => {}

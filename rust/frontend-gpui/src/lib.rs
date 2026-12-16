@@ -68,6 +68,8 @@ pub mod signal_ui;
 pub mod settings_ui;
 /// The model palette (a search over the models by family): Baude's header's and both apps' Settings → Meta.
 pub mod model_palette;
+/// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
+pub mod host_pages;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
 #[cfg(feature = "gpui")]

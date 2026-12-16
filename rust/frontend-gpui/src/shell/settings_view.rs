@@ -481,23 +481,39 @@ impl Shell {
                 cx,
             ),
         );
-        // Show in Applications
-        let installed = app_list::installed();
+        // Show in Applications: on, whether every app in it opens (read as it's drawn), and Repair when one won't (C-773)
+        let health = suite_health();
+        let installed = health.is_some();
         let launcher = kit::switch("sw-launcher", installed, look).cursor_pointer().on_click(cx.listener(
             move |this, _, _, cx| {
                 let said = this.launcher_toggled(!installed);
                 this.toast(said, cx);
             },
         ));
+        let mut suffix = vec![];
+        if health.as_ref().is_some_and(|h| !h.all_ok()) {
+            suffix.push(
+                kit::text_button("launcher-repair", say("install.repair", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let said = match app_list::repair(this.area.settings.accent()) {
+                            Ok(h) if h.all_ok() => say("install.repaired", &[]),
+                            Ok(h) => h.summary(),
+                            Err(e) => format!("{}: {e}", say("install.repair", &[])),
+                        };
+                        this.toast(said, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        suffix.push(launcher.into_any_element());
+        let subtitle = health.map(|h| {
+            let color = if h.all_ok() { look.dim } else { look.warning };
+            div().text_size(px(13.)).text_color(color).child(h.summary()).into_any_element()
+        });
         rows.push(
-            kit::action_row(
-                say("window.show_in", &[("where", app_list::place().into())]),
-                None,
-                vec![],
-                vec![launcher.into_any_element()],
-                look,
-            )
-            .into_any_element(),
+            kit::action_row_el(say("window.show_in", &[("where", app_list::place().into())]), subtitle, vec![], suffix, look)
+                .into_any_element(),
         );
         let (sub, can) = prefs::auto_restart_row();
         rows.push(self.switch_row(
@@ -806,4 +822,31 @@ fn desktop_made(settings: &client_core::state::Settings) -> (Vec<String>, Vec<St
         settings.group_names.clone().unwrap_or_default(),
         settings.chat_groups.clone().unwrap_or_default().into_values().collect(),
     )
+}
+
+thread_local! {
+    /// The suite scenes' health (suite:ok, suite:broken): Show in Applications shown on, as that says.
+    pub(super) static SUITE_SCENE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Show in Applications' apps as they stand, if it's on (a suite scene's, in one).
+fn suite_health() -> Option<app_list::SuiteHealth> {
+    let Some(ok) = SUITE_SCENE.get() else {
+        return app_list::installed().then(app_list::health);
+    };
+    let apps = ["Baude", "Record", "Emission", "Multiplex"]
+        .into_iter()
+        .map(|name| {
+            let fine = ok || name != "Record";
+            app_list::AppHealth {
+                name,
+                launcher_present: true,
+                command_present: true,
+                target: None,
+                target_exists: fine,
+                ok: fine,
+            }
+        })
+        .collect();
+    Some(app_list::SuiteHealth { apps })
 }

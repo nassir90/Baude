@@ -1220,6 +1220,10 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "update-failed") {
             app_update::preview_failed();
         }
+        // (suite:ok, suite:broken: Show in Applications on, every app opening, or Record not)
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("suite:")) {
+            settings_view::SUITE_SCENE.set(Some(state == "ok"));
+        }
         // (update-bar-unverified: one whose checksum couldn't be checked)
         if let Some(s) = launch.scene.iter().find(|s| s.starts_with("update-bar")) {
             app_update::preview(s != "update-bar-unverified");

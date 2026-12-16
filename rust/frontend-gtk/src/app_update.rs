@@ -66,9 +66,10 @@ impl Bar {
 
     fn show(&self, found: &Found) {
         match found {
-            Found::Ready { name, .. } => {
+            Found::Ready(ready) => {
                 self.button.set_visible(true);
-                self.button.set_tooltip_text(Some(&say("update_bar.ready_version", &[("version", name.as_str().into())])));
+                self.button.set_label(&say("update_bar.update_to", &[("version", ready.name.as_str().into())]));
+                self.button.set_tooltip_text(Some(&say("update_bar.ready_version", &[("version", ready.label().into())])));
                 self.reason.set_visible(false);
             }
             Found::Failed(why) => {
@@ -76,7 +77,7 @@ impl Bar {
                 self.reason.set_text(why);
                 self.reason.set_visible(true);
             }
-            Found::UpToDate => {
+            Found::UpToDate | Found::AheadOfRelease { .. } => {
                 self.button.set_visible(false);
                 self.reason.set_visible(false);
             }
@@ -97,17 +98,16 @@ thread_local! {
 
 /// The program the Update restarts onto, if there's one.
 fn ready_program() -> Option<PathBuf> {
-    FOUND.with_borrow(|f| match f {
-        Found::Ready { program, .. } => Some(program.clone()),
-        _ => None,
+    FOUND.with_borrow(|f| {
+        let ready = f.ready()?;
+        // (what the restart goes for, written down first: checked once it's started again, BaudeInternal#701)
+        let _ = app_update::record_update_intent(App::Gtk, &app_update::build_info(App::Gtk), ready);
+        Some(ready.program.clone())
     })
 }
 
 fn ready_code() -> Option<u64> {
-    FOUND.with_borrow(|f| match f {
-        Found::Ready { code, .. } => Some(*code),
-        _ => None,
-    })
+    FOUND.with_borrow(|f| f.ready().map(|r| r.code))
 }
 
 /// Every window's bar as things stand.
@@ -152,6 +152,8 @@ pub(crate) fn start(shell: &Rc<Shell>) {
             && let Some(code) = ready_code()
             && TRIED.get() != Some(code)
             && shell.settings.current().auto_update()
+            // (never by itself off a checkout's own build: it follows its checkout, BaudeInternal#701)
+            && app_update::can_auto_update(App::Gtk)
             && idle()
         {
             TRIED.set(Some(code));
@@ -177,7 +179,7 @@ fn look() {
 
 /// The update-bar scene: a new version shown as ready (nothing downloaded, nothing restarted onto).
 pub(crate) fn preview(shell: &Rc<Shell>) {
-    FOUND.set(Found::Ready { program: PathBuf::from("/nonexistent"), name: "0.1.26".into(), code: 1_026 });
+    FOUND.set(Found::Ready(app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.26", 1_026)));
     FOUND.with_borrow(|found| shell.sidebar.update_bar.show(found));
 }
 

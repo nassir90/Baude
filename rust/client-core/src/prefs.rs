@@ -418,11 +418,17 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The commit this process's code is, as it started (update.STARTED).
+/// The commit this process's code is: the one it was built from (embedded as it was built), never what the checkout
+/// it was started from is at now (a site package started from a checkout said that checkout's HEAD:
+/// BaudeInternal#701); the checkout's HEAD as it started only for a build that says nothing of itself.
 pub fn started() -> Option<String> {
     static STARTED: OnceLock<Option<String>> = OnceLock::new();
     STARTED
-        .get_or_init(|| git(&checkout(), &["rev-parse", "HEAD"]))
+        .get_or_init(|| {
+            crate::app_update::build_info(crate::app_update::this_app())
+                .commit
+                .or_else(|| git(&checkout(), &["rev-parse", "HEAD"]))
+        })
         .clone()
 }
 
@@ -481,28 +487,48 @@ pub fn made_when(stamp: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The Version row: (title, subtitle) (update.version_row).
+/// The Version row of the app this process is: version_row_for's.
 pub fn version_row() -> (String, String) {
-    match version(started().as_deref()) {
-        Some((short, made)) => (
-            say("updates.version", &[("commit", short.into())]),
-            made_when(made),
-        ),
-        None => (
-            say("updates.version_unknown", &[]),
-            say("updates.not_checkout", &[]),
-        ),
-    }
+    version_row_for(crate::app_update::this_app())
 }
 
-/// The Auto restart row: (subtitle, whether it can be switched): "From origin/main", or why not.
+/// The Version row: (title, subtitle): what this binary is, as it was built (BaudeInternal#701): "Version 0.1.56
+/// (ecabc44)" · "Site package · 16 December 2026, 14:03", or "Local build 4e07238" · "Built in ~/projects/Baude · …".
+pub fn version_row_for(app: crate::app_update::App) -> (String, String) {
+    use crate::app_update::BuildSource;
+    let built = crate::app_update::build_info(app);
+    let made = built.built_at.map(made_when).filter(|m| !m.is_empty());
+    let title = match built.source {
+        BuildSource::Packaged { .. } => say("updates.version", &[("commit", built.label().into())]),
+        _ => built.label(),
+    };
+    let subtitle = match (&built.source, made) {
+        (BuildSource::Packaged { .. }, Some(made)) => say("updates.source_site", &[("made", made.into())]),
+        (BuildSource::Packaged { .. }, None) => say("updates.source_site_undated", &[]),
+        (BuildSource::Checkout { top, .. }, made) => {
+            let folder = crate::record::short_dir(&top.to_string_lossy());
+            match made {
+                Some(made) => say("updates.source_checkout", &[("folder", folder.into()), ("made", made.into())]),
+                None => say("updates.source_checkout_undated", &[("folder", folder.into())]),
+            }
+        }
+        (BuildSource::Unknown, made) => made.unwrap_or_default(),
+    };
+    (title, subtitle)
+}
+
+/// The Auto update row of the app this process is: auto_restart_row_for's.
 pub fn auto_restart_row() -> (String, bool) {
-    match upstream() {
-        Some(up) => (
-            say("updates.auto_restart_from", &[("upstream", up.into())]),
-            true,
-        ),
-        None => (say("updates.no_upstream", &[]), false),
+    auto_restart_row_for(crate::app_update::this_app())
+}
+
+/// The Auto update row: (subtitle, whether it can be switched): a site package's updated from the site; a checkout's
+/// build never (it follows its checkout: Restart on binary change), so it can't be switched on (BaudeInternal#701).
+pub fn auto_restart_row_for(app: crate::app_update::App) -> (String, bool) {
+    if crate::app_update::build_info(app).is_checkout() {
+        (say("updates.local_rebuilds", &[]), false)
+    } else {
+        (say("updates.from_site", &[]), updates_allowed())
     }
 }
 

@@ -10,6 +10,26 @@
     "ready_version": "Baude {$version} is ready: restart onto it",
     "why_mismatched": "Baude {$version} didn't download whole (not the size and checksum the site says): tried again in an hour",
     "why_unreadable": "Baude {$version} from the site couldn't be unpacked",
-    "why_unwritable": "Couldn't put the new version in {$folder}"
+    "why_unwritable": "Couldn't put the new version in {$folder}",
+    "update_to": "Update to {$version}",
+    "up_to_date": "Up to date",
+    "up_to_date_as": "Up to date · {$version}",
+    "ahead_of": "{$build} · ahead of release {$version}",
+    "check": "Check for Updates",
+    "checking": "Looking for updates…",
+    "retry": "Retry",
+    "dialog_title": "Update Baude",
+    "current_build": "Current build",
+    "new_version": "New version",
+    "sha_verified": "SHA-256 verified",
+    "whats_new": "What's new",
+    "release_notes": "Open release notes",
+    "commits_ahead": ".input {$n :number} .match $n one {{{$n} new commit}} * {{{$n} new commits}}",
+    "switch_warning": "This moves Baude off your local build in {$folder} onto the site's package: Restart on binary change stops following your checkout until you start your build again.",
+    "restart_update": "Restart & Update",
+    "later": "Later",
+    "updated": "Updated Baude to {$version}",
+    "updated_commits": ".input {$n :number} .match $n one {{Updated Baude to {$version}: {$n} new commit}} * {{Updated Baude to {$version}: {$n} new commits}}",
+    "mismatch": "Restarted, but still running {$actual} instead of {$expected}"
   }
 }

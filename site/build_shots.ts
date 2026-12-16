@@ -444,6 +444,56 @@ interface AppEntry {
   file: string;
   size: number;
   sha256: string;
+  /** What's said of its release, so an app can say what it's updating to (BaudeInternal#701; optional: older apps
+   * read the feed without them): the commit it was cut on (40 hex), when it was published, its page, what's new. */
+  commit?: string;
+  publishedAt?: string;
+  releaseUrl?: string;
+  notes?: string;
+}
+
+/** The most of a release's notes the feed carries. */
+const NOTES_MOST = 600;
+
+/** What's new in a release, in short: its own notes (GitHub's), else the subjects of the commits since the release
+ * before it (git, where this checkout has both tags), at most NOTES_MOST characters; undefined for none. */
+function releaseNotes(body: string | undefined, tag: string): string | undefined {
+  // (CI's notes: a "## Merged since rust-v0.1.M" list, then a table of the builds: the list only, unless it's empty)
+  const merged = /^##\s*Merged since[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(body ?? "");
+  let notes = (merged ? merged[1] : (body ?? "")).trim();
+  if (/^-?\s*No PRs merged\.?$/i.test(notes) || notes.includes("| App |")) notes = "";
+  if (!notes) {
+    try {
+      const tags = execFileSync("git", ["tag", "--list", "rust-v*", "--sort=-v:refname", "--merged", tag], { encoding: "utf8" })
+        .split("\n").map((t) => t.trim()).filter((t) => t && t !== tag);
+      const range = tags[0] ? `${tags[0]}..${tag}` : tag;
+      notes = execFileSync("git", ["log", "--no-merges", "--format=- %s", "-n", "5", range], { encoding: "utf8" }).trim();
+    } catch {
+      notes = "";
+    }
+  }
+  if (!notes) return undefined;
+  return notes.length > NOTES_MOST ? `${notes.slice(0, NOTES_MOST - 1).trimEnd()}…` : notes;
+}
+
+/** The commit a release's tag is on (40 hex): GitHub's word for it, else this checkout's; undefined if neither says. */
+async function releaseCommit(tag: string, api: string): Promise<string | undefined> {
+  const repo = api.replace(/\/releases\/tags\/?$/, "");
+  try {
+    const res = await fetch(`${repo}/commits/${encodeURIComponent(tag)}`, { signal: AbortSignal.timeout(30_000) });
+    if (res.ok) {
+      const sha = String(((await res.json()) as { sha?: string }).sha ?? "").toLowerCase();
+      if (/^[0-9a-f]{40}$/.test(sha)) return sha;
+    }
+  } catch {
+    // (GitHub not reachable for it: the checkout's tag asked instead)
+  }
+  try {
+    const sha = execFileSync("git", ["rev-parse", `${tag}^{commit}`], { encoding: "utf8" }).trim().toLowerCase();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The desktop apps of release tag (rust-v0.1.N): each baude-<gtk|gpui>-<version>-<target> package with its .sha256
@@ -455,14 +505,24 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
   const version = `${m[1]}.${m[2]}.${m[3]}`;
   const versionCode = Number(m[1]) * 1_000_000 + Number(m[2]) * 1_000 + Number(m[3]);
   let assets: { name: string; size: number; browser_download_url: string }[];
+  let release: { published_at?: string; html_url?: string; body?: string } = {};
   try {
     const res = await fetch(`${api}/${tag}`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    assets = ((await res.json()) as { assets: typeof assets }).assets;
+    release = (await res.json()) as typeof release & { assets: typeof assets };
+    assets = (release as { assets: typeof assets }).assets;
   } catch (e) {
     die(`not publishing the apps of ${tag}: couldn't list its packages: ${e}`);
   }
   const named = new Map(assets.map((a) => [a.name, a]));
+  // (what's said of the release, the same for each of its packages: what an app shows as it offers it)
+  const said: Pick<AppEntry, "commit" | "publishedAt" | "releaseUrl" | "notes"> = {};
+  const commit = await releaseCommit(tag, api);
+  if (commit) said.commit = commit;
+  if (release.published_at) said.publishedAt = release.published_at;
+  if (release.html_url?.startsWith("https://")) said.releaseUrl = release.html_url;
+  const notes = releaseNotes(release.body, tag);
+  if (notes) said.notes = notes;
   const apps: AppEntry[] = [];
   const pattern = new RegExp(`^baude-(gtk|gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
   for (const a of assets) {
@@ -478,7 +538,7 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
     } catch (e) {
       die(`not publishing the apps of ${tag}: ${a.name}.sha256: ${e}`);
     }
-    apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256 });
+    apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256, ...said });
   }
   // (a release without the apps' checksums (before they were written): the feed left as it was, not emptied)
   if (apps.length === 0) {

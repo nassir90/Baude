@@ -32,28 +32,43 @@ fn main() -> std::io::Result<()> {
     page_scripts()
 }
 
-/// What this build is (app_update.rs reads it, BaudeInternal#701): a release's (BAUDE_RELEASE 0.1.N, set by CI), or,
-/// built in a checkout, its commit and its folder (BAUDE_BUILT_COMMIT, BAUDE_BUILT_CHECKOUT): built again as its
-/// HEAD moves (a pull, a commit, a checkout).
+/// What this build is (app_update.rs reads it, BaudeInternal#701), always embedded: a release's (BAUDE_RELEASE 0.1.N,
+/// set by CI: BAUDE_BUILT_RELEASE) and its commit (BAUDE_COMMIT, CI's), or, built in a checkout, its commit, whether it
+/// had uncommitted changes as it was built, and its folder (BAUDE_BUILT_COMMIT, BAUDE_BUILT_DIRTY,
+/// BAUDE_BUILT_CHECKOUT); and when its commit was made (BAUDE_BUILT_AT, seconds). Built again as the checkout's HEAD
+/// moves (a pull, a commit, a checkout).
 fn built_from() {
     println!("cargo:rerun-if-env-changed=BAUDE_RELEASE");
     println!("cargo:rerun-if-env-changed=BAUDE_COMMIT");
-    if env::var_os("BAUDE_COMMIT").is_some_and(|c| !c.is_empty()) {
-        return;
-    }
+    let given = |name: &str| env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|s| !s.is_empty())
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
-    let (Some(commit), Some(top), Some(dir)) = (
-        git(&["rev-parse", "HEAD"]),
-        git(&["rev-parse", "--show-toplevel"]),
-        git(&["rev-parse", "--absolute-git-dir"]),
-    ) else {
+    let release = given("BAUDE_RELEASE");
+    if let Some(release) = &release {
+        println!("cargo:rustc-env=BAUDE_BUILT_RELEASE={release}");
+    }
+    let Some(commit) = given("BAUDE_COMMIT").or_else(|| git(&["rev-parse", "HEAD"]).filter(|c| !c.is_empty())) else {
         return;
     };
     println!("cargo:rustc-env=BAUDE_BUILT_COMMIT={commit}");
+    if let Some(at) = git(&["log", "-1", "--format=%ct", &commit]).filter(|a| a.parse::<i64>().is_ok()) {
+        println!("cargo:rustc-env=BAUDE_BUILT_AT={at}");
+    }
+    if release.is_some() {
+        return;
+    }
+    let (Some(top), Some(dir)) = (
+        git(&["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty()),
+        git(&["rev-parse", "--absolute-git-dir"]).filter(|d| !d.is_empty()),
+    ) else {
+        return;
+    };
     println!("cargo:rustc-env=BAUDE_BUILT_CHECKOUT={top}");
+    // (as it was when this was built: what's changed since without a commit isn't watched, or every edit rebuilt it)
+    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    println!("cargo:rustc-env=BAUDE_BUILT_DIRTY={}", if dirty { "1" } else { "0" });
     // (HEAD's log moves with every commit, pull and checkout; a path that isn't there would build this every time)
     for file in ["HEAD", "logs/HEAD"] {
         let path = Path::new(&dir).join(file);

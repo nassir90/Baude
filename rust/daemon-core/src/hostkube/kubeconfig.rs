@@ -921,9 +921,16 @@ static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Seconds since an RFC 3339 time (2026-10-22T09:00:00Z), or None.
+// (a field of any object's of kubectl's: any JSON, its text read)
 pub(crate) fn kube_seconds(ts: Option<&Value>, now: f64) -> Option<f64> {
     let ts = ts.filter(|t| py::truthy(t))?;
-    let text: String = py::str_of(ts).chars().take(19).collect();
+    kube_seconds_at(Some(&py::str_of(ts)), now)
+}
+
+/// How long ago an RFC 3339 time (text) was, in seconds (0 for one to come); None for none or not one.
+pub(crate) fn kube_seconds_at(ts: Option<&str>, now: f64) -> Option<f64> {
+    let ts = ts.filter(|t| !t.is_empty())?;
+    let text: String = ts.chars().take(19).collect();
     let m = RFC3339.captures(&text)?;
     let n = |i: usize| m[i].parse::<i64>().unwrap_or(-1);
     let (y, mo, d, h, mi, s) = (n(1), n(2), n(3), n(4), n(5), n(6));

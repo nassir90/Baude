@@ -71,6 +71,25 @@ pub fn open(shell: &Rc<Shell>, page: Option<&str>) -> adw::PreferencesDialog {
     ));
     dialog.add_controller(close);
     dialog.present(Some(&shell.window));
+    // (settings-at:N: the page shown scrolled N px down, for a scene's shot of what's below its first screen)
+    if let Some(at) = shell.scene.iter().find_map(|s| s.strip_prefix("settings-at:")?.parse::<f64>().ok()) {
+        let dialog = dialog.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || {
+            let Some(page) = dialog.visible_page() else { return };
+            let mut stack = vec![page.upcast::<gtk::Widget>()];
+            while let Some(w) = stack.pop() {
+                if let Some(scroller) = w.downcast_ref::<gtk::ScrolledWindow>() {
+                    scroller.vadjustment().set_value(at);
+                    return;
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+        });
+    }
     // (the settings:updates scene: General scrolled to its version and update rows)
     if page == Some("updates") {
         let dialog = dialog.clone();

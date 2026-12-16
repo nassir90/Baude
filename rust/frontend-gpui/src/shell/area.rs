@@ -139,6 +139,12 @@ pub enum Overlay {
     AccountForm(AccountForm),
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
     OpenRouter(OpenRouterForm),
+    /// Circumvent's model picker (BaudeInternal#632): the chat whose permission (request) is handed to a chat on the
+    /// model picked.
+    Circumvent {
+        chat: client_core::state::HostItem,
+        request: String,
+    },
     /// A plain alert: heading, body, responses; what each does is its action's (alert_answered).
     Alert {
         id: &'static str,

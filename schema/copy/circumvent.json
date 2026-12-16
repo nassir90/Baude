@@ -1,14 +1,16 @@
 {
-  "description": "Circumvent (BaudeInternal#632): a chat's task handed to a Codex chat: what the Codex chat is told, what the chat's told of it, and why it can't be.",
+  "description": "Circumvent (BaudeInternal#632): a chat's task handed to a chat on another model (any the host runs; Codex if none's said): what that chat is told, what the chat's told of it, and why it can't be.",
   "messages": {
-    "title": "Codex: {$title}",
+    "title": "{$program}: {$title}",
     "prompt": "A chat on this machine ({$title}, in {$cwd}) handed you this task: it asked its user's permission to do it, or held back from it.\n\n{$task}\n\nDo it yourself here, carefully, as that chat would have. When you're done, say plainly what you did and what came of it: your last reply is sent back to that chat.",
     "permission": "It asked to run {$tool} with:\n\n{$input}",
-    "denied": "Handed to a Codex chat ({$chat}), which does it now: its answer will come to you as a message from it once it's done. Carry on with what doesn't need it meanwhile.",
+    "denied": "Handed to a {$program} chat ({$chat}), which does it now: its answer will come to you as a message from it once it's done. Carry on with what doesn't need it meanwhile.",
     "no_codex": "Codex isn't installed on this host, so the task can't be handed to it.",
     "no_task": "Say what to hand over: a permission it's asking for, or the task in words.",
     "no_permission": "That permission is no longer waiting.",
     "button": "Circumvent",
-    "refused": "Couldn't hand it to Codex: {$why}"
+    "refused": "Couldn't hand it over: {$why}",
+    "no_model": "Say which model to hand it to: Codex isn't installed on this host to hand it to by default.",
+    "pick": "Hand this to a chat on another model, which does it and tells this chat what came of it; the permission's answered no"
   }
 }

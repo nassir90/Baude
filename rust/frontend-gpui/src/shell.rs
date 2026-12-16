@@ -2120,24 +2120,37 @@ impl Shell {
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
     /// says it takes circumvent and lists a Codex model, and the chat isn't on Codex already.
+    /// Whether the open chat's permissions can be handed to a chat on another model (Circumvent, BaudeInternal#632):
+    /// its host says it takes circumvent and lists models to hand to (any: owner, 2026-12-16, "it should be able to go
+    /// to any model", not only Codex).
     fn offers_circumvent(&self) -> bool {
         let Some(item) = self.view.selected_chat.as_ref() else { return false };
-        if self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::models::program(&m) == "codex") {
-            return false;
-        }
         self.network.read(|app| {
             app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).is_some_and(|info| {
                 info.ops.as_ref().is_some_and(|ops| ops.iter().any(|o| o == "circumvent"))
-                    && info.models.as_ref().is_some_and(|models| {
-                        models.iter().any(|m| m.get("value").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("codex/")))
-                    })
+                    && info.models.as_ref().is_some_and(|models| !models.is_empty())
             })
         })
     }
 
-    /// Circumvent (BaudeInternal#632): the permission handed to a new Codex chat its host starts under this one, which
-    /// does it and sends back what came of it; the host answers the permission no. A refusal said, its buttons back.
-    fn circumvent(&mut self, chat: HostItem, request: String, cx: &mut Context<Self>) {
+    /// Circumvent pressed: which model to hand it to asked first (the model palette, the chat's host's models).
+    fn circumvent_pick(&mut self, chat: HostItem, request: String, cx: &mut Context<Self>) {
+        // (its search emptied and typed into at once, as the header's palette)
+        let search = self.model_search.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            search.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            })
+        });
+        self.area.overlays.push(area::Overlay::Circumvent { chat, request });
+        cx.notify();
+    }
+
+    /// Circumvent (BaudeInternal#632): the permission handed to a new chat on model its host starts under this one,
+    /// which does it and sends back what came of it; the host answers the permission no. A refusal said, its buttons
+    /// back.
+    pub(super) fn circumvent(&mut self, chat: HostItem, request: String, model: String, cx: &mut Context<Self>) {
         self.answered_asks.insert((chat.clone(), request.clone()));
         let message = client_core::wire::types::Circumvent {
             op: Default::default(),
@@ -2146,7 +2159,7 @@ impl Shell {
             session: chat.id.clone(),
             request: Some(Some(request.clone())),
             task: None,
-            model: None,
+            model: Some(Some(model)),
         };
         let host = chat.host.clone();
         self.call_host::<_, client_core::wire::types::Circumvented>(&host, message, cx, move |this, reply, cx| {
@@ -2270,7 +2283,7 @@ impl Shell {
     fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
         use client_core::inbox::PermissionAnswer;
         if matches!(how, tool_cards::AskHow::Circumvent) {
-            return self.circumvent(chat, request, cx);
+            return self.circumvent_pick(chat, request, cx);
         }
         let Some(client) = self.network.client(&chat.host) else { return };
         self.answered_asks.insert((chat.clone(), request.clone()));

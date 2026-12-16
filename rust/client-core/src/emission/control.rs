@@ -197,9 +197,8 @@ struct Kept {
     reads: HashMap<String, (String, String)>,
     /// The tab an agent's at.
     acted: Option<String>,
-    /// Input waiting its turn.
-    queue: VecDeque<u64>,
-    next: u64,
+    /// Input waiting its turn, and the one being done.
+    queue: InputQueue,
     /// What the Bot last did with the mouse, numbered (emissionpointer.BotPointer's log: watchers play it).
     pointer: VecDeque<PointerEvent>,
     pointer_seq: u64,
@@ -207,6 +206,49 @@ struct Kept {
 
 /// The Bot's pointer's moves kept for watchers.
 const POINTER_KEPT: usize = 8;
+
+/// Input (what changes a page) done in the order it came, one at a time (emissioncontrol.Control's queue): each a
+/// ticket, its turn once those before it are done, or let go of (go_on) once what was asked is done and only its
+/// answer waits on the page (settle): a page loading never holds up the input after it (a streamed tab's switch).
+#[derive(Debug, Default)]
+struct InputQueue {
+    waiting: VecDeque<u64>,
+    next: u64,
+    doing: Option<u64>,
+}
+
+impl InputQueue {
+    /// A ticket for input come now: last in line.
+    fn ticket(&mut self) -> u64 {
+        self.next += 1;
+        self.waiting.push_back(self.next);
+        self.next
+    }
+
+    /// Whether it's t's turn (it's first in line): t is then the one being done.
+    fn turn(&mut self, t: u64) -> bool {
+        let first = self.waiting.front() == Some(&t);
+        if first {
+            self.doing = Some(t);
+        }
+        first
+    }
+
+    /// The one being done let go of before it's answered: the next one's turn.
+    fn go_on(&mut self) {
+        if let Some(t) = self.doing.take() {
+            self.waiting.retain(|q| *q != t);
+        }
+    }
+
+    /// t done (answered, or failed): out of line, if it's still in it.
+    fn done(&mut self, t: u64) {
+        self.waiting.retain(|q| *q != t);
+        if self.doing == Some(t) {
+            self.doing = None;
+        }
+    }
+}
 
 pub struct Control<B: Browser> {
     pub win: Rc<B>,
@@ -498,17 +540,9 @@ impl<B: Browser + 'static> Control<B> {
         Box::pin(async move {
             let op = msg.op.clone();
             let input = INPUT.contains(&op.as_str());
-            let ticket = if input {
-                let mut kept = me.kept.borrow_mut();
-                kept.next += 1;
-                let t = kept.next;
-                kept.queue.push_back(t);
-                Some(t)
-            } else {
-                None
-            };
+            let ticket = input.then(|| me.kept.borrow_mut().queue.ticket());
             if let Some(t) = ticket {
-                while me.kept.borrow().queue.front() != Some(&t) {
+                while !me.kept.borrow_mut().queue.turn(t) {
                     me.win.sleep(Duration::from_millis(5)).await;
                 }
             }
@@ -518,7 +552,7 @@ impl<B: Browser + 'static> Control<B> {
                 me.op(&op, &msg).await
             };
             if let Some(t) = ticket {
-                me.kept.borrow_mut().queue.retain(|q| *q != t);
+                me.kept.borrow_mut().queue.done(t);
             }
             match result {
                 Ok(v) => v,
@@ -704,6 +738,8 @@ impl<B: Browser + 'static> Control<B> {
         started: Instant,
     ) -> Res {
         if !msg.from_pane {
+            // (what was asked is done: the input after it isn't held while only its answer waits on the page)
+            self.kept.borrow_mut().queue.go_on();
             loop {
                 let waited = started.elapsed().as_secs_f64();
                 let loading = t.alive() && t.state().loading;
@@ -1678,6 +1714,32 @@ fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::InputQueue;
+
+    #[test]
+    fn input_goes_in_turn_and_a_page_loading_doesnt_hold_up_the_next() {
+        let mut q = InputQueue::default();
+        let (a, b, c) = (q.ticket(), q.ticket(), q.ticket());
+        assert!(q.turn(a));
+        assert!(!q.turn(b), "b waits behind a");
+        // (a's done, its page still loading: let go of; b's turn at once)
+        q.go_on();
+        assert!(q.turn(b));
+        assert!(!q.turn(c));
+        q.done(a); // (a answered once its page has loaded: nothing more to let go of)
+        assert!(!q.turn(c), "c still waits behind b");
+        q.done(b);
+        assert!(q.turn(c));
+        q.go_on();
+        q.go_on(); // (let go of twice: nothing more)
+        q.done(c);
+        assert!(q.waiting.is_empty() && q.doing.is_none());
+        // (each runs once: a ticket done is never first in line again)
+        let d = q.ticket();
+        assert!(q.turn(d));
+        q.done(d);
+        assert!(!q.turn(d));
+    }
     use super::*;
 
     fn cookie(domain: &str) -> Cookie {

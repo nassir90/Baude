@@ -1387,7 +1387,12 @@ fn installed_companion(names: &[String]) -> Option<PathBuf> {
     for app in ["gpui", "gtk"] {
         let folder = apps.join(app);
         let Ok(text) = fs::read_to_string(folder.join("installed.json")) else { continue };
-        let Some(code) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["version_code"].as_u64()) else { continue };
+        // (the apps' installed.json: client-core app_update's Installed, its version code read)
+        #[derive(serde::Deserialize)]
+        struct Installed {
+            version_code: u64,
+        }
+        let Some(code) = serde_json::from_str::<Installed>(&text).ok().map(|i| i.version_code) else { continue };
         let version = folder.join(code.to_string());
         let mut dirs = vec![version.clone()];
         for entry in fs::read_dir(&version).into_iter().flatten().flatten() {
@@ -1414,8 +1419,9 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     {
         return Some(p);
     }
-    // (its builds' names: emission-gtk, emission-gpui; a plain name an older build's)
-    let names = [format!("{name}-gtk"), format!("{name}-gpui"), name.to_owned()];
+    // (its builds' names: emission-gtk, emission-gpui; a plain name an older build's; .exe on Windows)
+    let x = std::env::consts::EXE_SUFFIX;
+    let names = [format!("{name}-gtk{x}"), format!("{name}-gpui{x}"), format!("{name}{x}")];
     if let Some(dir) = own_exe().parent()
         && let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
     {
@@ -1430,6 +1436,53 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     // (a launcher of Python's ~/.local/bin commands runs a .py: not the Rust app)
     let text = std::fs::read(&on_path).ok()?;
     let script = String::from_utf8_lossy(&text[..text.len().min(4096)]).into_owned();
-    (!text.starts_with(b"#!") || !(script.contains(".py") || script.contains("python")))
-        .then_some(on_path)
+    if text.starts_with(b"#!") && (script.contains(".py") || script.contains("python")) {
+        return None;
+    }
+    // (a command Baude wrote (# baude:) whose program's gone, a version an update let go of: not one to start)
+    (!script.starts_with("#!/bin/sh\n# baude:") || wrapper_runs(&script)).then_some(on_path)
+}
+
+/// Whether a command Baude wrote in ~/.local/bin runs a program that's there: its exec's program (as app_list's
+/// shell_quote wrote it: '…' with '\'' for a ', or a bare word).
+fn wrapper_runs(script: &str) -> bool {
+    let Some(line) = script.lines().find_map(|l| l.strip_prefix("exec ")) else { return false };
+    let program = match line.strip_prefix('\'') {
+        Some(rest) => {
+            let mut out = String::new();
+            let mut rest = rest;
+            loop {
+                let Some(end) = rest.find('\'') else { return false };
+                out.push_str(&rest[..end]);
+                rest = &rest[end + 1..];
+                match rest.strip_prefix("\\''") {
+                    Some(more) => {
+                        out.push('\'');
+                        rest = more;
+                    }
+                    None => break out,
+                }
+            }
+        }
+        None => line.split_whitespace().next().unwrap_or_default().to_owned(),
+    };
+    Path::new(&program).is_file()
+}
+
+#[cfg(test)]
+mod companion_tests {
+    use super::wrapper_runs;
+
+    #[test]
+    fn a_baude_command_counts_only_if_its_program_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("it's here/emission-gpui");
+        std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+        std::fs::write(&there, b"").unwrap();
+        let quoted = format!("'{}'", there.display().to_string().replace('\'', "'\\''"));
+        assert!(wrapper_runs(&format!("#!/bin/sh\n# baude: emission\nexec {quoted} \"$@\"\n")));
+        let gone = dir.path().join("pruned/emission-gpui");
+        assert!(!wrapper_runs(&format!("#!/bin/sh\n# baude: emission\nexec '{}' \"$@\"\n", gone.display())));
+        assert!(!wrapper_runs("#!/bin/sh\n# baude: emission\n"));
+    }
 }

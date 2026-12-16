@@ -1190,7 +1190,6 @@ impl Node {
         } else {
             widths.clone()
         };
-        let total: f32 = widths.iter().sum();
         let total_least: f32 = least.iter().sum();
         // (each table its own scroll, kept by where it is in its document: never another table's)
         let key = ElementId::Name(SharedString::from(format!("md-table-{:p}", table as *const Table)));

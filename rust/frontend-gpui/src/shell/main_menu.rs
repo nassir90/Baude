@@ -136,8 +136,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.capture_pending {
-            self.take_capture(cx);
+        if self.area.feedback.capturing {
+            self.take_capture(window, cx);
         } else {
             self.open_feedback(window, cx);
         }

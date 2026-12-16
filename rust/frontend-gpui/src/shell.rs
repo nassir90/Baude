@@ -328,8 +328,10 @@ fn snapshot_once_settled(
             .await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
+        // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
+        // screen recording permission (a shell, an agent))
         #[cfg(target_os="macos")]
-        if cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
+        if std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_none() && cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
             return cx.update(|cx|cx.quit());
         }
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));

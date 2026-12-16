@@ -69,6 +69,9 @@ pub(crate) fn add(dir: &Path, meta: &crate::meta::SessionMeta, asked: &wire::Boo
     };
     let folder = bot_dir(dir, meta);
     let docs = crate::docs::docs_folder(&folder)?;
+    // (the person's own bookmark: not put to them to accept as a change of the Bot's; made to what they've accepted
+    // before it's written, as what's there's taken as accepted when nothing's been yet)
+    crate::docs::accepted_too(&docs, bookmarks::DOC, |seen| bookmarks::add(seen, &bookmark))?;
     let text = bookmarks::add(&page(&docs)?, &bookmark);
     let write = wire::BotDocs {
         session: asked.session.clone(),
@@ -133,6 +136,20 @@ mod tests {
         .unwrap();
         assert_eq!(read.text.as_deref(), Some(second.text.as_str()));
         assert!(second.text.starts_with("# Bookmarks\n\n## Second\n"));
+        // (the person's own: not a change of the Bot's for them to accept)
+        let docs = crate::docs::docs_folder(&crate::state::bot_dir(dir.path(), &meta)).unwrap();
+        let listed = crate::docs::bot_docs(
+            dir.path(),
+            &meta,
+            &wire::BotDocs { session: meta.id.clone(), action: wire::BotDocsAction::List, review: Some(true), ..Default::default() },
+        )
+        .unwrap();
+        assert!(
+            !listed.changes.clone().unwrap_or_default().contains_key("Bookmarks.md"),
+            "{:?} ({})",
+            listed.changes,
+            docs.display()
+        );
         let listed = list(dir.path(), &meta, &wire::Bookmarks { session: meta.id.clone(), ..Default::default() }).unwrap();
         assert_eq!(listed.bookmarks, second.bookmarks);
     }

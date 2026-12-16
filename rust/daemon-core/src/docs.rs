@@ -351,6 +351,15 @@ pub(crate) fn reviewed_from_now(docs: &Path) -> Result<(), Said> {
     Review::new(docs).map(|_| ())
 }
 
+/// A change the person made themselves to a page (a bookmark they added): made to what they've accepted of it too
+/// (change: the page as accepted, "" if none, to the same with their change), so it isn't put to them as the Bot's.
+pub(crate) fn accepted_too(docs: &Path, name: &str, change: impl FnOnce(&str) -> String) -> Result<(), Said> {
+    let mut review = Review::new(docs)?;
+    let seen = change(review.seen.get(name).map_or("", String::as_str));
+    review.seen.insert(name.to_owned(), seen);
+    review.save()
+}
+
 struct Review {
     docs: PathBuf,
     snapshot: PathBuf,

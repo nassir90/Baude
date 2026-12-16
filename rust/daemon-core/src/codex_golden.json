@@ -1369,7 +1369,16 @@
           "mode": "auto"
         }
       },
-      "write": [],
+      "write": [
+        {
+          "id": 5,
+          "method": "turn/interrupt",
+          "params": {
+            "threadId": "th1",
+            "turnId": "tu1"
+          }
+        }
+      ],
       "emit": [
         {
           "type": "control_response",
@@ -1578,7 +1587,7 @@
       },
       "write": [
         {
-          "id": 5,
+          "id": 6,
           "method": "turn/interrupt",
           "params": {
             "threadId": "th1",
@@ -1603,7 +1612,7 @@
     {
       "step": "out",
       "given": {
-        "id": 5,
+        "id": 6,
         "error": {
           "message": "no turn to interrupt"
         }
@@ -1698,7 +1707,7 @@
       },
       "write": [
         {
-          "id": 6,
+          "id": 7,
           "method": "turn/start",
           "params": {
             "threadId": "th1",
@@ -1733,7 +1742,7 @@
     {
       "step": "out",
       "given": {
-        "id": 6,
+        "id": 7,
         "error": {
           "code": -32000,
           "message": "model overloaded"
@@ -1771,7 +1780,7 @@
       },
       "write": [
         {
-          "id": 7,
+          "id": 8,
           "method": "turn/start",
           "params": {
             "threadId": "th1",
@@ -1892,7 +1901,7 @@
       },
       "write": [
         {
-          "id": 8,
+          "id": 9,
           "method": "turn/start",
           "params": {
             "threadId": "th1",

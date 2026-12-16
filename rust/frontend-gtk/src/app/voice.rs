@@ -318,8 +318,9 @@ impl Shell {
     fn hold_space(self: &Rc<Self>, meta: bool, hands_free: bool) -> bool {
         let v = &self.chat().voice;
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
-            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
-            // sent at once; the mic button stops, keeping it)
+            // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now. In the
+            // other box, it's that box's own Space)
+            if meta != v.dictating_meta.get() && d.recording() { return false; }
             if d.recording() { d.press_send(); }
             return true;
         }
@@ -339,12 +340,6 @@ impl Shell {
             || (!meta && (self.pending.get() || self.chat().attached.get_visible() || !self.voice_allowed(&owner)))
         {
             return false;
-        }
-        // (its models not installed: said where to install them, in the box's own page, not started to fail quietly)
-        let wanted = Settings::load(if meta { client_core::voice_route::preference(None, true, false) } else { self.voice_preference(false) });
-        if let Err(why) = baude_voice::models_ready(wanted) {
-            if meta { self.meta.noted(why.to_string()) } else { self.noted(why.to_string()) }
-            return true;
         }
         let buffer = input.buffer();
         let draft = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
@@ -370,9 +365,20 @@ impl Shell {
             let buffer = input.buffer();
             let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             if d.needs_input() {
-                d.set_input(Settings::load(if meta {
+                let wanted = Settings::load(if meta {
                     client_core::voice_route::preference(None, true, false)
-                } else { shell.voice_preference(false) }).input);
+                } else { shell.voice_preference(false) });
+                // (a Dictate hold let go, its models not installed: said where to install them, in the box's own page,
+                // nothing started to fail quietly; asked only now, never on each Space typed)
+                if let Err(why) = baude_voice::models_ready(wanted) {
+                    slot.take();
+                    drop(slot);
+                    shell.clear_hold();
+                    if meta { shell.meta.noted(why.to_string()) } else { shell.noted(why.to_string()) }
+                    shell.refresh_voice_button(shell.is_busy());
+                    return glib::ControlFlow::Break;
+                }
+                d.set_input(wanted.input);
             }
             let pending = if meta { shell.meta.pending() } else { shell.pending.get() };
             let done = if voice.active()
@@ -496,6 +502,7 @@ impl Shell {
             }
         });
         let down = held.clone();
+        let last = Rc::new(Cell::new(std::time::Instant::now()));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -528,16 +535,28 @@ impl Shell {
                 s.call.send_turn();
                 return glib::Propagation::Stop;
             }
-            if key == gdk::Key::space && down.get() {
-                return glib::Propagation::Stop;
+            if key == gdk::Key::space {
+                // (GTK doesn't mark a key's repeats: a press while Space is down within a repeat's reach is one; one
+                // after a longer gap means its key-up was lost (another window had it), never left swallowing Space)
+                let repeat = down.get() && last.get().elapsed() < Duration::from_millis(2500);
+                last.set(std::time::Instant::now());
+                if repeat {
+                    return glib::Propagation::Stop;
+                }
+                down.set(false);
             }
+            // (only the chat's box and Meta's: Space typed anywhere else is that field's own, dictating or not)
             if key == gdk::Key::space
-                && (shell.chat().input.has_focus() || shell.meta.input.has_focus() || shell.chat().voice.dictating.get())
+                && (shell.chat().input.has_focus() || shell.meta.input.has_focus())
                 && !state.difference(gdk::ModifierType::SHIFT_MASK).intersects(gtk::accelerator_get_default_mod_mask())
             {
                 let meta = shell.meta.input.has_focus();
                 // Let the editor insert the first space. Only a hold reclaims it.
                 let voice = &shell.chat().voice;
+                // (a hold still pending from a press whose key-up was lost: dropped first, so this press isn't eaten)
+                if baude_voice::Dictation::drop_stale(&mut voice.dictation.borrow_mut()) {
+                    shell.clear_hold();
+                }
                 let consume = voice.dictation.borrow().is_some() || voice.active();
                 if shell.hold_space(meta, state.contains(gdk::ModifierType::SHIFT_MASK)) {
                     down.set(true);

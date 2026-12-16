@@ -139,6 +139,12 @@ pub enum Overlay {
     AccountForm(AccountForm),
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
     OpenRouter(OpenRouterForm),
+    /// Circumvent's model picker (BaudeInternal#632): the chat whose permission (request) is handed to a chat on the
+    /// model picked.
+    Circumvent {
+        chat: client_core::state::HostItem,
+        request: String,
+    },
     /// A plain alert: heading, body, responses; what each does is its action's (alert_answered).
     Alert {
         id: &'static str,
@@ -610,6 +616,27 @@ impl Shell {
             state.set_value(text, window, cx);
             state
         })
+    }
+
+    /// A Rename box (BaudeInternal#692): its name in it all selected, and focused, so typing replaces it and Enter
+    /// renames; focused again as the next frame's drawn, the click that opened it (a menu's) done with by then.
+    pub(super) fn rename_entry(
+        &self,
+        placeholder: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let entry = self.input(placeholder, text, window, cx);
+        entry.update(cx, |s, cx| {
+            s.select_all_text(cx);
+            s.focus(window, cx);
+        });
+        let again = entry.clone();
+        window.on_next_frame(move |window, cx| {
+            again.update(cx, |s, cx| s.focus(window, cx))
+        });
+        entry
     }
 
     /// A scene's --open, once the window's ready: what it names opened, the ready file written once it's settled.

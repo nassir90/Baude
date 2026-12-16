@@ -626,6 +626,8 @@ struct Shell {
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
     scene_ask_tints: bool,
+    /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
+    scene_inbox_dismissed: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
@@ -1032,6 +1034,7 @@ impl Shell {
             replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
+            scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
             group_menu: None,
             link_menu: None,
             sel_menu: None,
@@ -1202,6 +1205,10 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (inbox-dismissed:open: the Inbox's Dismissed section opened)
+        if launch.scene.iter().any(|s| s == "inbox-dismissed:open") {
+            shell.view.dismissed_inbox_open = true;
+        }
         // (tables-unwrapped: tables start with each cell on one line, their wrap button shown)
         if launch.scene.iter().any(|s| s == "tables-unwrapped") {
             gpui_kit::text::set_tables_unwrapped(true);

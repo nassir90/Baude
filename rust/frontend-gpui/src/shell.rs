@@ -2115,7 +2115,48 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, elide_thinking: self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::history::elides_thinking(&m)) }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, elide_thinking: self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::history::elides_thinking(&m)), circumvent: self.offers_circumvent() }
+    }
+
+    /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
+    /// says it takes circumvent and lists a Codex model, and the chat isn't on Codex already.
+    fn offers_circumvent(&self) -> bool {
+        let Some(item) = self.view.selected_chat.as_ref() else { return false };
+        if self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::models::program(&m) == "codex") {
+            return false;
+        }
+        self.network.read(|app| {
+            app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).is_some_and(|info| {
+                info.ops.as_ref().is_some_and(|ops| ops.iter().any(|o| o == "circumvent"))
+                    && info.models.as_ref().is_some_and(|models| {
+                        models.iter().any(|m| m.get("value").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("codex/")))
+                    })
+            })
+        })
+    }
+
+    /// Circumvent (BaudeInternal#632): the permission handed to a new Codex chat its host starts under this one, which
+    /// does it and sends back what came of it; the host answers the permission no. A refusal said, its buttons back.
+    fn circumvent(&mut self, chat: HostItem, request: String, cx: &mut Context<Self>) {
+        self.answered_asks.insert((chat.clone(), request.clone()));
+        let message = client_core::wire::types::Circumvent {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: chat.id.clone(),
+            request: Some(Some(request.clone())),
+            task: None,
+            model: None,
+        };
+        let host = chat.host.clone();
+        self.call_host::<_, client_core::wire::types::Circumvented>(&host, message, cx, move |this, reply, cx| {
+            if let Err(why) = reply {
+                this.answered_asks.remove(&(chat, request));
+                this.failure = Some(say("circumvent.refused", &[("why", why.as_str().into())]));
+            }
+            this.refresh(cx);
+        });
+        cx.notify();
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
@@ -2228,6 +2269,9 @@ impl Shell {
     /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
     fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
         use client_core::inbox::PermissionAnswer;
+        if matches!(how, tool_cards::AskHow::Circumvent) {
+            return self.circumvent(chat, request, cx);
+        }
         let Some(client) = self.network.client(&chat.host) else { return };
         self.answered_asks.insert((chat.clone(), request.clone()));
         let (asked, asked_chat) = (request.clone(), chat.clone());
@@ -2237,6 +2281,7 @@ impl Shell {
             tool_cards::AskHow::Deny => (PermissionAnswer::Deny, None),
             tool_cards::AskHow::Skip => (PermissionAnswer::Skip, None),
             tool_cards::AskHow::Answered(input) => (PermissionAnswer::Answered(input), None),
+            tool_cards::AskHow::Circumvent => return,
         };
         // (Always: its host allows the tool whenever this chat's agent asks for it, a window attached or not; refused,
         // said, and this call allowed all the same)

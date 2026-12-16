@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat's task handed to a Codex chat (BaudeInternal#632, Circumvent): a permission it's asking for, or a task it held back on (task), given to a new Codex chat started under it in its folder, with the chat's own words for what was asked; the permission is answered no, with where it went; the Codex chat's answer comes back to the chat as a message from it once its turn ends. Needs the spawn rule, and managing the chat.",
+  "description": "A chat's task handed to a Codex chat (BaudeInternal#632, Circumvent): a permission it's asking for, or a task it held back on (task), given to a new chat on another model (any the host runs; Codex if none's said) started under it in its folder, with the chat's own words for what was asked; the permission is answered no, with where it went; that chat's answer comes back to the chat as a message from it once its turn ends. Needs the spawn rule, and managing the chat.",
   "properties": {
     "op": {
       "const": "circumvent",
@@ -41,7 +41,7 @@
         "string",
         "null"
       ],
-      "description": "The Codex model (codex/default if none)."
+      "description": "The model the chat's started on: any the host runs (its Info's models). None: codex/default, where Codex is installed."
     }
   },
   "required": [

@@ -2610,6 +2610,8 @@ impl Render for Record {
             .ghost()
             .selected(self.side) // (pressed while the bar's shown, as the gtk-rs window's toggle)
             .icon(gpui_kit::Icon::empty().path("adwaita/sidebar-show-symbolic.svg"))
+            // (its key said, as GTK's (C-580))
+            .tooltip(if cfg!(target_os = "macos") { "Notebooks and pages (⌘B)" } else { "Notebooks and pages (Ctrl+B)" })
             .on_click(move |_, _, cx| {
                 m.update(cx, |this, cx| {
                     this.side = !this.side;
@@ -2789,6 +2791,12 @@ impl Render for Record {
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
                     ("n", false) => this.new_notebook(window, cx),
+                    // (the notebooks and pages shown or hidden, as its toggle's tip says: even in a page, as GTK's
+                    // window-wide shortcut, C-580)
+                    ("b", false) => {
+                        this.side = !this.side;
+                        cx.notify();
+                    }
                     ("l", true) => {
                         let at = this.selected;
                         this.copy_link(at, window, cx);

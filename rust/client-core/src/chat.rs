@@ -98,12 +98,16 @@ pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem) -
 }
 
 impl ChatOptions {
-    /// A new chat's: claude's own model and effort, its mode not the last one's (default_mode).
+    /// A new chat's: claude's own model and effort, its mode not the last one's: none picked, so it starts in its
+    /// model's (default_mode: Codex's Manual, else Auto), as decided once its model is (BaudeInternal#697: a new
+    /// Codex chat started in Auto, the mode fixed before its model was picked).
     pub fn new_chat() -> Self {
-        Self {
-            mode: Some(default_mode(None).into()),
-            ..Self::default()
-        }
+        Self::default()
+    }
+
+    /// The mode it starts in, or is shown in before one's picked: the one picked, else its model's (default_mode).
+    pub fn mode_or_default(&self) -> String {
+        self.mode.clone().unwrap_or_else(|| default_mode(self.model.as_deref()).into())
     }
 
     pub fn from_session(chat: &Session) -> Self {
@@ -119,7 +123,13 @@ impl ChatOptions {
     pub fn apply(&mut self, setting: ChatSetting) {
         match setting {
             ChatSetting::Model(value) => {
-                self.model = (value != "default").then_some(value);
+                let model = (value != "default").then_some(value);
+                // (a model of another kind (Codex, Antigravity, Claude): a mode picked for the old one isn't one for
+                // it, and Auto means another thing there: the new one's own, unless one's picked again)
+                if permission_modes(model.as_deref()) != permission_modes(self.model.as_deref()) {
+                    self.mode = None;
+                }
+                self.model = model;
                 self.effort = None;
                 self.fast = false;
             }
@@ -1094,5 +1104,30 @@ mod child_tests {
         assert_eq!(p.spawned_by, "plain");
         assert!(p.bot_of.is_none());
         assert_eq!(p.account.as_deref(), Some(""), "the CLI's own sign-in, said");
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    /// BaudeInternal#697: a new chat's mode is its model's (Codex's Manual, Claude's Auto), not fixed before its
+    /// model's picked; a model of another kind drops a mode picked for the old one.
+    #[test]
+    fn a_new_chat_starts_in_its_models_mode() {
+        let mut draft = ChatOptions::new_chat();
+        assert_eq!(draft.mode, None);
+        assert_eq!(draft.mode_or_default(), "auto");
+        draft.apply(ChatSetting::Model("codex/gpt-6.3-astra".into()));
+        assert_eq!(draft.mode_or_default(), "default");
+        draft.apply(ChatSetting::Mode("bypassPermissions".into()));
+        draft.apply(ChatSetting::Model("codex/o3".into()));
+        assert_eq!(draft.mode.as_deref(), Some("bypassPermissions"), "kept on a model of the same kind");
+        draft.apply(ChatSetting::Model("opus".into()));
+        assert_eq!(draft.mode, None);
+        assert_eq!(draft.mode_or_default(), "auto");
+        draft.apply(ChatSetting::Mode("acceptEdits".into()));
+        draft.apply(ChatSetting::Model("codex/default".into()));
+        assert_eq!(draft.mode_or_default(), "default");
     }
 }

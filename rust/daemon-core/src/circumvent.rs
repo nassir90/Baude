@@ -1,7 +1,9 @@
-//! Circumvent (BaudeInternal#632): a chat's task handed to a Codex chat. A permission the chat is asking its user for
-//! (or a task it held back on, said in words) is given to a new Codex chat started under it in its folder, told what
-//! was asked in the chat's own words; the permission is answered no, saying where it went; and the Codex chat's answer
-//! comes back to the chat as a message from it once its turn ends (a notify wait the host follows: waits.rs).
+//! Circumvent (BaudeInternal#632): a chat's task handed to a chat on another model: any the host runs, the one asked
+//! for (Codex's default if none's said; owner, 2026-12-16: "it should be able to go to any model"). A permission the
+//! chat is asking its user for (or a task it held back on, said in words) is given to a new chat started under it in its
+//! folder on that model, told what was asked in the chat's own words; the permission is answered no, saying where it
+//! went; and that chat's answer comes back to the chat as a message from it once its turn ends (a notify wait the host
+//! follows: waits.rs).
 
 use baude_wire::{Outgoing, types as wire};
 use serde_json::{Value, json};
@@ -11,10 +13,10 @@ use crate::{
     wording::{say, say_with},
 };
 
-/// How much of a permission's input the Codex chat's told (the rest cut).
+/// How much of a permission's input the chat it's handed to is told (the rest cut).
 const INPUT_MOST: usize = 6000;
 
-/// circumvent: the Codex chat started, or why not.
+/// circumvent: the chat it's handed to started, or why not.
 pub(crate) fn op(server: &mut Server, conn: u64, asked: &wire::Circumvent, msg: &Value) -> Outgoing {
     let req = asked.req.clone();
     match run(server, conn, asked, msg) {
@@ -32,9 +34,16 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
     if !server.allowed(conn, "manage_write", Some(source)) {
         return Ok(crate::server::denied(asked.req.clone(), "manage_write").into());
     }
-    if crate::codex::exe().is_none() {
+    // (the model asked for, any the host runs (a start refuses one it doesn't); none: Codex's default, if it's here)
+    let model = match asked.model.clone().flatten().map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()) {
+        Some(model) => model,
+        None if crate::codex::exe().is_some() => "codex/default".to_owned(),
+        None => return Err(say("circumvent.no_model", &[])),
+    };
+    if crate::sessions::program(Some(&model)) == "codex" && crate::codex::exe().is_none() {
         return Err(say("circumvent.no_codex", &[]));
     }
+    let program = program_name(crate::sessions::program(Some(&model)));
     let rid = asked.request.clone().flatten().filter(|r| !r.is_empty());
     let task = match &rid {
         Some(rid) => {
@@ -67,8 +76,7 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
         "circumvent.prompt",
         &[("title", title.as_str().into()), ("cwd", cwd.as_str().into()), ("task", task.into())],
     );
-    let model = asked.model.clone().flatten().filter(|m| m.starts_with("codex/")).unwrap_or_else(|| "codex/default".into());
-    let chat_title = say_with("circumvent.title", &[("title", title.as_str().into())]);
+    let chat_title = say_with("circumvent.title", &[("program", program.into()), ("title", title.as_str().into())]);
     let start = wire::Start {
         prompt: Some(prompt.clone()),
         title: Some(Some(chat_title.clone())),
@@ -117,7 +125,7 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
             if let Some(proc) = &source.process {
                 proc.send(crate::sessions::control(
                     &ask["request_id"],
-                    json!({"behavior": "deny", "message": say_with("circumvent.denied", &[("chat", chat.as_str().into())])}),
+                    json!({"behavior": "deny", "message": say_with("circumvent.denied", &[("program", program.into()), ("chat", chat.as_str().into())])}),
                 ));
             }
         }
@@ -128,6 +136,18 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
     }
     crate::waits::follow(&sid, wait);
     server.dirty = true;
-    eprintln!("baude-server: {sid}: its task handed to the Codex chat {chat}");
+    eprintln!("baude-server: {sid}: its task handed to the {program} chat {chat}");
     Ok(wire::Circumvented { req: asked.req.clone(), session: sid, chat, ..Default::default() }.into())
+}
+
+/// A program as its chats are named after it ("Codex: …"): its own name, as its makers write it.
+fn program_name(program: &str) -> &'static str {
+    match program {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "apple" => "Apple",
+        "pi" => "pi",
+        _ => "another model",
+    }
 }

@@ -2333,7 +2333,8 @@ impl Shell {
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .hover(|s| s.bg(fg.opacity(0.08)))
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                            .child(tinted("adwaita/view-refresh-symbolic.svg", fg.opacity(0.6)).into_any_element())
+                            // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
+                            .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
                             });

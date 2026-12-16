@@ -591,6 +591,17 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, _, cx| this.chat_select_all(cx)))
+            // (⌘↵ let go, or ⌘ let go while ↵ is held, before the hold filled: queued as ⌘↵ does)
+            .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
+                if ev.keystroke.key == "enter" {
+                    this.key_up_jump(window, cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
+                if !ev.modifiers.secondary(cx) {
+                    this.key_up_jump(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
@@ -2223,13 +2234,18 @@ impl Shell {
 
     /// A held key's chip: the mic, what letting go does, its sweep to the next.
     fn hold_chip(label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        Self::hold_chip_of("adwaita/audio-input-microphone-symbolic.svg", label, fill, expansion, cx)
+    }
+
+    /// A held key's chip with its icon (the mic for Space, ↵ for ⌘↵).
+    fn hold_chip_of(icon: &'static str, label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         if label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let radius = px(8.);
         Some(row().relative().justify_center().gap(px(5. * expansion))
             .w(px(28. + 80. * expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
             .bg(color.opacity(0.14)).text_color(color)
-            .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color))
+            .child(tinted(icon, color))
             .child(div().flex_none().max_w(px(80. * expansion)).overflow_hidden()
                 .whitespace_nowrap().opacity(expansion).child(label))
             .child(super::docs_pane::hold_fill(fill).rounded_tl(radius).rounded_bl(radius))
@@ -2432,7 +2448,11 @@ impl Shell {
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
         let stopping = working || if self.voice_here() {self.voice.controls.stopping} else {self.scene_busy};
         use baude_voice::MicPlacement;
-        let hold = self.hold_hint(false, cx);
+        // (⌘↵ held in a busy chat: the same chip as a held Space, ↵ and Send now, filling: Shell::start_jump_hold)
+        let hold = self.hold_hint(false, cx).or_else(|| {
+            let (fill, grown) = self.jump_fill()?;
+            Self::hold_chip_of("baude/baude-return-symbolic.svg", "Send now", fill, grown, cx)
+        });
         let holding = hold.is_some();
         // (voice is the active well's: another drawn shows its mic at rest)
         let dictating = !self.drawing_inactive && self.voice.draft_target.is_none() && !self.voice.dictating_meta

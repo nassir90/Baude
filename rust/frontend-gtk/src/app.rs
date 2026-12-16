@@ -5362,6 +5362,7 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
     reply_bar.append(&gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["reply-subject", "caption"]).build());
     reply_bar.append(&gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(say("inbox.reply_off", &[])).css_classes(["flat", "circular", "reply-off"]).build());
     composer_column.append(&reply_bar);
+    composer_column.append(&voice_ui.away);
     composer_column.append(&composer);
     root.append(&composer_column);
 

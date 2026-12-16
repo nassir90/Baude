@@ -868,6 +868,9 @@ fn session_request(
             let meta = &mut session.meta;
             meta.archived = archive;
             meta.bot_child_archive_at = None;
+            if archive {
+                meta.waits_on.clear();
+            }
             if !archive && std::mem::take(&mut meta.bot_child_done) {
                 meta.bot_child_reused = true;
             }

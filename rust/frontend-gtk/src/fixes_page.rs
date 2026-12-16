@@ -20,7 +20,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 
-use crate::app::Shell;
+use crate::dialogs::FeedbackHost;
 
 #[derive(Default)]
 struct State {
@@ -41,6 +41,9 @@ struct State {
 
 pub struct FixesPage {
     pub root: gtk::Box,
+    /// The app it's in (its host's client, its window, its toasts, Send Feedback): Record's, set; else the Baude window
+    /// it's shown in.
+    host: RefCell<Option<Rc<dyn FeedbackHost>>>,
     state: RefCell<State>,
     rows: gtk::ListBox,
     empty: gtk::Label,
@@ -161,6 +164,7 @@ impl FixesPage {
         root.append(&split);
         let page = Rc::new(Self {
             root,
+            host: RefCell::default(),
             state: RefCell::default(),
             rows,
             empty,
@@ -192,6 +196,19 @@ impl FixesPage {
         page
     }
 
+    /// The app it's in, for one that isn't Baude's window (Record: B-70).
+    pub fn set_host(&self, host: Rc<dyn FeedbackHost>) {
+        *self.host.borrow_mut() = Some(host);
+    }
+
+    /// The app it's in: the one set, else the Baude window it's shown in.
+    fn host(&self) -> Option<Rc<dyn FeedbackHost>> {
+        if let Some(host) = self.host.borrow().clone() {
+            return Some(host);
+        }
+        crate::app::shell_for(&self.root).map(|shell| crate::dialogs::shell_feedback(&shell))
+    }
+
     fn wire(self: &Rc<Self>, send: &gtk::Button) {
         let me = Rc::downgrade(self);
         self.ongoing.connect_toggled(move |b| {
@@ -212,15 +229,16 @@ impl FixesPage {
             }
             me.select(Some(row.widget_name().to_string()));
         });
-        send.connect_clicked(|b| {
-            if let Some(shell) = crate::app::shell_for(b) {
-                crate::dialogs::open_feedback(&shell);
+        let me = Rc::downgrade(self);
+        send.connect_clicked(move |_| {
+            if let Some(host) = me.upgrade().and_then(|me| me.host()) {
+                crate::dialogs::open_feedback_on(host);
             }
         });
         let me = Rc::downgrade(self);
-        self.refresh_btn.connect_clicked(move |b| {
-            if let (Some(me), Some(shell)) = (me.upgrade(), crate::app::shell_for(b)) {
-                me.refresh(&shell);
+        self.refresh_btn.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.refresh();
             }
         });
         let me = Rc::downgrade(self);
@@ -231,35 +249,38 @@ impl FixesPage {
         });
         for (button, what) in [(&self.reply_btn, "reply"), (&self.stop, "stop"), (&self.reopen, "reopen"), (&self.fix, "fix")] {
             let me = Rc::downgrade(self);
-            button.connect_clicked(move |b| {
-                let (Some(me), Some(shell)) = (me.upgrade(), crate::app::shell_for(b)) else { return };
-                me.act(&shell, what);
+            button.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.act(what);
+                }
             });
         }
         let me = Rc::downgrade(self);
-        self.reply.connect_activate(move |e| {
-            let (Some(me), Some(shell)) = (me.upgrade(), crate::app::shell_for(e)) else { return };
-            me.act(&shell, "reply");
+        self.reply.connect_activate(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.act("reply");
+            }
         });
         for (button, what) in [(&self.merge, "merge"), (&self.discard, "discard")] {
             let me = Rc::downgrade(self);
-            button.connect_clicked(move |b| {
-                let (Some(me), Some(shell)) = (me.upgrade(), crate::app::shell_for(b)) else { return };
-                me.confirm(&shell, what);
+            button.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.confirm(what);
+                }
             });
         }
         // (read while it's shown: at once, then every 15 seconds while a round runs, every minute otherwise)
         let me = Rc::downgrade(self);
-        self.root.connect_map(move |root| {
-            let (Some(me), Some(shell)) = (me.upgrade(), crate::app::shell_for(root)) else { return };
-            me.refresh(&shell);
-            let (weak, shell_w) = (Rc::downgrade(&me), Rc::downgrade(&shell));
+        self.root.connect_map(move |_| {
+            let Some(me) = me.upgrade() else { return };
+            me.refresh();
+            let weak = Rc::downgrade(&me);
             let tick = glib::timeout_add_seconds_local(fp::POLL_WORKING_S as u32, move || {
-                let (Some(me), Some(shell)) = (weak.upgrade(), shell_w.upgrade()) else { return glib::ControlFlow::Break };
+                let Some(me) = weak.upgrade() else { return glib::ControlFlow::Break };
                 let working = me.state.borrow().items.iter().any(|i| i.status == fp::WORKING);
                 let stale = me.state.borrow().read_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(fp::POLL_S));
                 if working || stale {
-                    me.refresh(&shell);
+                    me.refresh();
                 }
                 glib::ControlFlow::Continue
             });
@@ -284,11 +305,11 @@ impl FixesPage {
     }
 
     /// What's on this machine's host read again, the notes saved here with it.
-    pub fn refresh(self: &Rc<Self>, shell: &Rc<Shell>) {
+    pub fn refresh(self: &Rc<Self>) {
         if self.state.borrow().loading {
             return;
         }
-        let client = shell.here().and_then(|host| shell.network.client(&host));
+        let client = self.host().and_then(|host| host.client());
         self.state.borrow_mut().loading = true;
         self.refresh_btn.set_sensitive(false);
         let task = tokio::spawn(async move {
@@ -300,7 +321,8 @@ impl FixesPage {
             Ok::<_, client_core::connection::Error>((listed, notes))
         });
         let me = Rc::downgrade(self);
-        shell.finish(task, move |_, (listed, notes)| {
+        glib::spawn_future_local(async move {
+            let Ok(Ok((listed, notes))) = task.await else { return };
             if let Some(me) = me.upgrade() {
                 me.was_read(listed, notes);
             }
@@ -480,7 +502,7 @@ impl FixesPage {
                     l.set_wrap(true);
                     column.append(&l);
                 }
-                Some(path) => column.append(&host_image(path)),
+                Some(path) => column.append(&host_image(self.host().and_then(|h| h.client()), path)),
             }
             sides.append(&column);
         }
@@ -532,7 +554,8 @@ impl FixesPage {
         self.rule.set_visible(shown);
     }
 
-    fn confirm(self: &Rc<Self>, shell: &Rc<Shell>, what: &'static str) {
+    fn confirm(self: &Rc<Self>, what: &'static str) {
+        let Some(host) = self.host() else { return };
         let Some(item) = self.current() else { return };
         let number = (item.pr.as_ref().map_or(0, |p| p.number) as i64).into();
         let (heading, body, verb, destructive) = if what == "merge" {
@@ -544,46 +567,52 @@ impl FixesPage {
         dialog.add_response("cancel", &say("common.cancel", &[]));
         dialog.add_response("go", &verb);
         dialog.set_response_appearance("go", if destructive { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested });
-        let (me, shell_w) = (Rc::downgrade(self), Rc::downgrade(shell));
+        let me = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
             if response == "go"
-                && let (Some(me), Some(shell)) = (me.upgrade(), shell_w.upgrade())
+                && let Some(me) = me.upgrade()
             {
-                me.act(&shell, what);
+                me.act(what);
             }
         });
-        dialog.present(Some(&shell.window));
+        dialog.present(Some(&host.window()));
     }
 
     /// Something done to the one selected, on the host; then read again, and a moment later too (a round's first
     /// comment takes a few seconds).
-    fn act(self: &Rc<Self>, shell: &Rc<Shell>, what: &'static str) {
+    fn act(self: &Rc<Self>, what: &'static str) {
         let Some(item) = self.current() else { return };
         let text = (what == "reply").then(|| self.reply.text().trim().to_owned());
         if self.state.borrow().busy || text.as_deref() == Some("") || what == "reply" && !(item.status == fp::READY && item.ours()) {
             return;
         }
-        let Some(client) = shell.here().and_then(|host| shell.network.client(&host)) else { return };
+        let Some(host) = self.host() else { return };
+        let Some(client) = host.client() else { return };
         self.state.borrow_mut().busy = true;
         self.sync_bar();
         let task = tokio::spawn(async move { Ok::<_, client_core::connection::Error>(client.fixes_do(what, &item, text.as_deref()).await) });
         let me = Rc::downgrade(self);
-        shell.finish(task, move |shell, done: Result<(), String>| {
+        glib::spawn_future_local(async move {
+            let done: Result<(), String> = match task.await {
+                Ok(Ok(done)) => done,
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
             let Some(me) = me.upgrade() else { return };
             me.state.borrow_mut().busy = false;
             match done {
-                Err(why) => shell.toasts.add_toast(adw::Toast::builder().title(why.lines().next().unwrap_or_default()).timeout(10).build()),
+                Err(why) => host.toast(adw::Toast::builder().title(glib::markup_escape_text(why.lines().next().unwrap_or_default())).timeout(10).build()),
                 Ok(()) if what == "reply" => me.reply.set_text(""),
                 Ok(()) => {}
             }
             me.sync_bar();
-            me.refresh(shell);
+            me.refresh();
             if me.again.borrow().is_none() {
-                let (weak, shell_w) = (Rc::downgrade(&me), Rc::downgrade(shell));
+                let weak = Rc::downgrade(&me);
                 let source = glib::timeout_add_seconds_local_once(6, move || {
-                    if let (Some(me), Some(shell)) = (weak.upgrade(), shell_w.upgrade()) {
+                    if let Some(me) = weak.upgrade() {
                         me.again.take();
-                        me.refresh(&shell);
+                        me.refresh();
                     }
                 });
                 me.again.replace(Some(source));
@@ -668,8 +697,7 @@ fn image_slot(read: impl std::future::Future<Output = Option<Vec<u8>>> + Send + 
 }
 
 /// A round's image, read from the host as its shot names it.
-fn host_image(path: &str) -> gtk::Box {
-    let client = crate::app::active_shell().and_then(|shell| shell.here().and_then(|host| shell.network.client(&host)));
+fn host_image(client: Option<client_core::connection::Client>, path: &str) -> gtk::Box {
     let at = path.to_owned();
     image_slot(async move { client?.fixes_shot(&at).await.ok() }, path.to_owned(), None)
 }

@@ -73,6 +73,8 @@ const BOOKS_WIDTH: i32 = 200;
 enum Tab {
     Note(Rc<Editor>),
     Chat(Rc<Reader>),
+    /// ☰ → Ongoing Feedback: Baude's own page (frontend_gtk::FixesPage), Record its host (B-70).
+    Feedback(Rc<frontend_gtk::FixesPage>),
 }
 
 impl Tab {
@@ -80,6 +82,7 @@ impl Tab {
         match self {
             Tab::Note(e) => e.root.clone().upcast(),
             Tab::Chat(r) => r.root.clone().upcast(),
+            Tab::Feedback(f) => f.root.clone().upcast(),
         }
     }
 }
@@ -255,6 +258,50 @@ pub fn run(launch: Launch) -> ExitCode {
 
 /// A page's host: the window, as its pages ask it things.
 struct Host(Weak<Win>);
+
+/// Record's window as Send Feedback's host (frontend_gtk's one dialog, B-69): the note says the notebook, the chat read
+/// in the tab shown and its folder; Attach sends that chat.
+struct Feedback(Weak<Win>);
+
+impl frontend_gtk::FeedbackHost for Feedback {
+    fn window(&self) -> gtk::Window {
+        self.0.upgrade().map(|w| w.window.clone().upcast()).unwrap_or_default()
+    }
+    fn context(&self) -> Vec<String> {
+        let Some(me) = self.0.upgrade() else { return vec![] };
+        let mut lines = vec!["- app: Record".to_owned()];
+        if let Some(name) = me.with_current(|n| client_core::record::base_name(&n.name)) {
+            lines.push(format!("- notebook: {name}"));
+        }
+        let folder = match me.shown_chat() {
+            Some(r) => {
+                let chat = r.chat.borrow().clone();
+                lines.push(format!("- session: {} ({})", r.session(), chat.title));
+                chat.cwd
+            }
+            None => std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+        };
+        lines.push(say("report.folder_line", &[("folder", folder.into())]));
+        lines
+    }
+    fn has_chat(&self) -> bool {
+        self.0.upgrade().is_some_and(|me| me.shown_chat().is_some())
+    }
+    fn transcript(&self) -> Option<String> {
+        let chat = self.0.upgrade()?.shown_chat()?.chat.borrow().clone();
+        Some(client_core::record::transcripts::chat_text(Path::new(&chat.path), &chat.title, &chat.cwd))
+    }
+    fn toast(&self, toast: adw::Toast) {
+        if let Some(me) = self.0.upgrade() {
+            me.toasts.add_toast(toast);
+        }
+    }
+    fn client(&self) -> Option<client_core::connection::Client> {
+        let me = self.0.upgrade()?;
+        let here = me.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))?;
+        me.network.client(&here)
+    }
+}
 
 impl Pages for Host {
     fn page_names(&self) -> Vec<String> {
@@ -557,6 +604,13 @@ impl Win {
         menu.append_section(None, &app_menu);
         // (Restart Record, the menu's last: saved, and the process replaced by a fresh Record on the code built now,
         // which opens the notebook and tabs as they were)
+        // (Send Feedback… (⌘.), Baude's own dialog over Record's window, and Ongoing Feedback, its page in a tab: B-69, B-70)
+        let feedback = gio::Menu::new();
+        let send = gio::MenuItem::new(Some(&client_core::main_menu::Action::Feedback.label()), Some("win.feedback"));
+        send.set_attribute_value("accel", Some(&"<primary>period".to_variant()));
+        feedback.append_item(&send);
+        feedback.append(Some(&client_core::main_menu::Action::OngoingFeedback.label()), Some("win.fixes"));
+        menu.append_section(None, &feedback);
         let restart = gio::Menu::new();
         restart.append(Some(&say("code_apart.restart_app", &[("app", "Record".into())])), Some("win.restart"));
         menu.append_section(None, &restart);
@@ -1027,6 +1081,8 @@ impl Win {
             self.window.add_action(&a);
         };
         add("restart", Box::new(|me| me.restart()));
+        add("feedback", Box::new(|me| frontend_gtk::open_feedback_on(Rc::new(Feedback(me.weak())))));
+        add("fixes", Box::new(|me| me.open_feedback_tab()));
         add("openchat", Box::new(|me| me.choose_chat()));
         add("copylink", Box::new(|me| me.copy_link(None)));
         add("copyreport", Box::new(|me| me.copy_transcript()));
@@ -1093,6 +1149,7 @@ impl Win {
         app.set_accels_for_action("win.new", &["<primary>n"]);
         app.set_accels_for_action("win.copylink", &["<primary><shift>l"]);
         app.set_accels_for_action("win.settings", &["<primary>comma"]);
+        app.set_accels_for_action("win.feedback", &["<primary>period"]);
         let keys = gtk::ShortcutController::new();
         keys.set_scope(gtk::ShortcutScope::Global);
         let weak = Rc::downgrade(self);
@@ -2182,6 +2239,26 @@ impl Win {
         reader
     }
 
+    /// ☰ → Ongoing Feedback: its tab shown, made if there's none (Baude's own page, Record its host: B-70).
+    fn open_feedback_tab(&self) {
+        let open = self.open.borrow().iter().find_map(|(p, t)| matches!(t, Tab::Feedback(_)).then(|| p.clone()));
+        if let Some(page) = open {
+            self.tabs.set_selected_page(&page);
+            return;
+        }
+        let fixes = frontend_gtk::FixesPage::new();
+        fixes.set_host(Rc::new(Feedback(self.weak())));
+        let tab = Tab::Feedback(fixes);
+        let page = self.tabs.append(&tab.widget());
+        page.set_title(&client_core::main_menu::Action::OngoingFeedback.label());
+        page.set_icon(Some(&gio::ThemedIcon::new("mail-send-symbolic")));
+        self.open.borrow_mut().push((page.clone(), tab));
+        self.tabs.set_selected_page(&page);
+        if self.current.borrow().is_none() {
+            self.content.set_visible_child_name("tabs");
+        }
+    }
+
     fn choose_chat(&self) {
         let weak = self.weak();
         dialogs::choose_chat(&self.window, move |path| {
@@ -2324,7 +2401,7 @@ impl Win {
                     .map(|p| p.to_string_lossy().into_owned())
             }
             Some(Tab::Chat(r)) => Some(r.chat.borrow().path.clone()),
-            None => None,
+            Some(Tab::Feedback(_)) | None => None,
         };
         match link {
             Some(link) => {
@@ -2335,22 +2412,18 @@ impl Win {
         }
     }
 
+    /// The chat read in the tab shown, if a chat's is.
+    fn shown_chat(&self) -> Option<Rc<Reader>> {
+        let page = self.tabs.selected_page()?;
+        self.open.borrow().iter().find(|(p, _)| *p == page).and_then(|(_, t)| match t {
+            Tab::Chat(r) => Some(Rc::clone(r)),
+            _ => None,
+        })
+    }
+
     /// Copy Transcript for an Issue: the chat being read, with a header.
     fn copy_transcript(&self) {
-        let reader = self.tabs.selected_page().and_then(|page| {
-            self.open
-                .borrow()
-                .iter()
-                .find(|(p, _)| *p == page)
-                .and_then(|(_, t)| {
-                    if let Tab::Chat(r) = t {
-                        Some(Rc::clone(r))
-                    } else {
-                        None
-                    }
-                })
-        });
-        let Some(r) = reader else {
+        let Some(r) = self.shown_chat() else {
             self.toast("No chat open", 4);
             return;
         };
@@ -2376,6 +2449,7 @@ impl Win {
             match tab {
                 Tab::Note(e) => e.set_full_width(on),
                 Tab::Chat(r) => r.set_full_width(on),
+                Tab::Feedback(_) => {}
             }
         }
         if let Some(a) = self

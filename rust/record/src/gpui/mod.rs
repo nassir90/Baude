@@ -513,6 +513,14 @@ impl Record {
             .detach();
         }
         // (export: Export Notebook… asked once the window's up, for a shot of its dialog)
+        // (open-chat: ☰ → Open a Chat… opened once the window's up, for a shot of its dialog)
+        if launch.scene.iter().any(|s| s == "open-chat") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.choose_chat(window, cx));
+            })
+            .detach();
+        }
         if launch.scene.iter().any(|s| s == "export") {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;

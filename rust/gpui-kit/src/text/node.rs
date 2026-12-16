@@ -1162,17 +1162,34 @@ impl Node {
         let Node::Table(table) = item else {
             return div().into_any_element();
         };
+        // (wrapped, its own: the button at its top right keeps each cell on one line instead, its columns as wide as
+        // their text, the table scrolled sideways (BaudeInternal#700))
+        let wrap_key = ElementId::Name(SharedString::from(format!("md-table-wrap-{:p}", table as *const Table)));
+        let wrap_state = window.use_keyed_state(wrap_key, cx, |_, _| !super::hooks::tables_unwrapped());
+        let wrapped = *wrap_state.read(cx);
+        // (unwrapped: a cell's whole text its width, never squeezed)
+        let most = if wrapped { MOST } else { 400 };
+        // (each column's longest cell, in characters: its width up to MOST, and, up to a few lines' worth, how much of
+        // the room left over it takes as the table fills the chat (a long column most of it))
         let mut cols: Vec<usize> = vec![];
+        let mut longest: Vec<usize> = vec![];
         for row in table.children.iter() {
             for (ix, cell) in row.children.iter().enumerate() {
                 if cols.len() <= ix {
                     cols.push(LEAST);
+                    longest.push(LEAST);
                 }
-                cols[ix] = cols[ix].max(cell.children.text_len().min(MOST));
+                let len = cell.children.text_len();
+                cols[ix] = cols[ix].max(len.min(most));
+                longest[ix] = longest[ix].max(len.min(MOST * 3));
             }
         }
         let widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
-        let least: Vec<f32> = cols.iter().map(|&n| n.min(SQUEEZED) as f32 * CHAR_REM + PAD_REM).collect();
+        let least: Vec<f32> = if wrapped {
+            cols.iter().map(|&n| n.min(SQUEEZED) as f32 * CHAR_REM + PAD_REM).collect()
+        } else {
+            widths.clone()
+        };
         let total: f32 = widths.iter().sum();
         let total_least: f32 = least.iter().sum();
         // (each table its own scroll, kept by where it is in its document: never another table's)
@@ -1181,6 +1198,7 @@ impl Node {
             .use_keyed_state(key.clone(), cx, |_, _| gpui::ScrollHandle::default())
             .read(cx)
             .clone();
+        let overflows = scroll.max_offset().x > px(0.);
         let theme = cx.theme().clone();
         let last = table.children.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(table.children.len());
@@ -1192,19 +1210,20 @@ impl Node {
             for (ix, width) in widths.iter().enumerate() {
                 let align = table.column_align(ix);
                 let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, window, cx));
-                // (its own width, given up in proportion to it where the chat's narrower, down to its least)
+                // (its own width, given up in proportion to it where the chat's narrower, down to its least; where it's
+                // wider, the room left shared out by how long the column's text is: the table always the chat's width)
+                let mut cell = div().flex_basis(rems(*width)).flex_shrink(1.).min_w(rems(least[ix]));
+                cell.style().flex_grow = Some(longest[ix] as f32);
                 cells.push(
-                    div()
-                        .flex_basis(rems(*width))
-                        .flex_shrink(1.)
-                        .flex_grow_0()
-                        .min_w(rems(least[ix]))
+                    cell
                         .overflow_hidden()
                         .px_2()
                         .py_1()
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
-                        .children(body.map(|b| div().w_full().min_w_0().child(b))),
+                        .children(body.map(|b| {
+                            div().w_full().min_w_0().when(!wrapped, |this| this.whitespace_nowrap()).child(b)
+                        })),
                 );
             }
             rows.push(
@@ -1224,25 +1243,58 @@ impl Node {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(rems(total + 0.125))
             .min_w(rems(total_least + 0.125))
             .border_1()
             .border_color(theme.border)
             .rounded(theme.radius)
             .overflow_hidden()
             .children(rows);
+        let (wrap_words, unwrap_words) = super::hooks::table_words();
+        let tip = SharedString::from(if wrapped { unwrap_words } else { wrap_words });
+        let group = SharedString::from(format!("md-table-group-{:p}", table as *const Table));
+        let toggle = wrap_state.clone();
+        // (24 px round, its icon 12 px, as the chat's revert and queued buttons; seen with the pointer over the table,
+        // and while it's unwrapped)
+        let wrap_button = div()
+            .id(ElementId::Name(SharedString::from(format!("md-table-wrap-button-{:p}", table as *const Table))))
+            .absolute()
+            .top(px(5.))
+            .right(px(5.))
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .bg(theme.background.opacity(0.92))
+            .border_1()
+            .border_color(theme.border)
+            .when(wrapped, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .hover(|s| s.bg(theme.foreground.opacity(0.12)))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(
+                gpui::svg()
+                    .path("baude/baude-wrap-symbolic.svg")
+                    .size(px(12.))
+                    .text_color(if wrapped { theme.foreground.opacity(0.6) } else { theme.primary }),
+            )
+            .on_click(move |_, window, cx| {
+                toggle.update(cx, |w, _| *w = !*w);
+                window.refresh();
+            });
         div()
             .pb(rems(1.))
             .w_full()
             .relative()
+            .group(group)
             .child(
                 div()
                     .id(key)
                     .w_full()
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    // (room under it for the scrollbar, drawn over its foot)
-                    .pb(px(10.))
+                    // (room under it for the scrollbar, drawn over its foot: only where it scrolls (as it last measured))
+                    .when(overflows, |this| this.pb(px(10.)))
                     .child(boxed),
             )
             .child(
@@ -1254,6 +1306,7 @@ impl Node {
                     .h(px(10.))
                     .child(crate::scroll::Scrollbar::horizontal(&scroll).scrollbar_show(crate::scroll::ScrollbarShow::Always).id(ElementId::Name(SharedString::from(format!("md-table-bar-{:p}", table as *const Table))))),
             )
+            .child(wrap_button)
             .into_any_element()
     }
 

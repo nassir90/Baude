@@ -326,10 +326,11 @@ impl TranscriptView {
     }
 
     /// Its chat's permission asks, and what answers one.
-    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk) {
+    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk, circumvent: bool) {
         let mut scope = self.scope.borrow_mut();
         scope.asks = asks;
         scope.answer = Some(answer);
+        scope.circumvent = circumvent;
     }
 
     /// What's done as it's scrolled to its top with every block held drawn (the chat's older page read).
@@ -1027,6 +1028,9 @@ pub struct RenderScope {
     hidden_from: Option<Arc<ChatBlock>>,
     /// Its chat's model thinks in long traces (Gemini's): each folded under › N Thoughts (toolcards.ThinkingView).
     elide_thinking: bool,
+    /// Its permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes circumvent and
+    /// lists a Codex model, and the chat isn't on Codex.
+    circumvent: bool,
 }
 
 /// What ⟳ on a message of yours does, given its block.
@@ -1044,6 +1048,9 @@ pub enum AskAnswer {
     Skip,
     /// AskUserQuestion's questions answered: the call's input with its answers added.
     Answered(serde_json::Value),
+    /// Handed to a new Codex chat its host starts under this one, which does it and sends back what came of it; the
+    /// host answers the permission no (Circumvent, BaudeInternal#632).
+    Circumvent,
 }
 
 /// What answers an ask: (request id, tool, answer).
@@ -1051,7 +1058,7 @@ pub type AnswerAsk = Rc<dyn Fn(String, String, AskAnswer)>;
 
 /// An ask no call in the chat waits on (client_core::tool_view::unplaced_asks): a card of its own at the chat's end,
 /// amber as an asking call's, its tool and what it would do, Allow, Always allow <tool>, Deny.
-pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk::Box {
+pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk, circumvent: bool) -> gtk::Box {
     let tool = ask.tool.clone().flatten().unwrap_or_default();
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "tool-card", "asking"]).build();
     card.set_margin_start(px("gap.chat-h"));
@@ -1079,11 +1086,7 @@ pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk)
     }
     let buttons = gtk::Box::builder().spacing(6).margin_start(10).margin_end(10).margin_bottom(8).build();
     let always = say("asks.always_allow", &[("tool", tool_label(&tool).as_str().into())]);
-    for (word, how, class) in [
-        (say("common.allow", &[]), 2, Some("suggested-action")),
-        (always, 1, None),
-        (say("common.deny", &[]), 0, Some("destructive-action")),
-    ] {
+    for (word, how, class) in ask_buttons(always, circumvent) {
         let button = gtk::Button::builder().label(word).build();
         if let Some(class) = class {
             button.add_css_class(class);
@@ -1096,6 +1099,7 @@ pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk)
             let how = match how {
                 0 => AskAnswer::Deny,
                 1 => AskAnswer::Always,
+                3 => AskAnswer::Circumvent,
                 _ => AskAnswer::Allow,
             };
             answer(id.clone(), tool.clone(), how);
@@ -1104,6 +1108,20 @@ pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk)
     }
     card.append(&buttons);
     card
+}
+
+/// A permission card's buttons, left to right: Allow, Always allow <tool>, Deny, and Circumvent where it's offered
+/// (BaudeInternal#632); each its word, its answer's number (AskAnswer's, as the cards match it) and its style.
+fn ask_buttons(always: String, circumvent: bool) -> Vec<(String, u8, Option<&'static str>)> {
+    let mut buttons = vec![
+        (say("common.allow", &[]), 2, Some("suggested-action")),
+        (always, 1, None),
+        (say("common.deny", &[]), 0, Some("destructive-action")),
+    ];
+    if circumvent {
+        buttons.push((say("circumvent.button", &[]), 3, None));
+    }
+    buttons
 }
 
 thread_local! {
@@ -2114,11 +2132,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             // the card's header names the tool, so no line asks it again: windowremote.permission_card)
             let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let always = say("asks.always_allow", &[("tool", tool_label(name).as_str().into())]);
-            for (word, how, class) in [
-                (say("common.allow", &[]), 2, Some("suggested-action")),
-                (always, 1, None),
-                (say("common.deny", &[]), 0, Some("destructive-action")),
-            ] {
+            for (word, how, class) in ask_buttons(always, with_scope(|s| s.circumvent)) {
                 let button = gtk::Button::builder().label(word).build();
                 if let Some(class) = class {
                     button.add_css_class(class);
@@ -2136,6 +2150,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
                     let how = match how {
                         0 => AskAnswer::Deny,
                         1 => AskAnswer::Always,
+                        3 => AskAnswer::Circumvent,
                         _ => AskAnswer::Allow,
                     };
                     answer(id.clone(), tool.clone(), how);

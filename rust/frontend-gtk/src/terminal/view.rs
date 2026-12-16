@@ -113,7 +113,16 @@ pub fn hosted_run(shell: &Shell, key: &str) -> Option<Run> {
 }
 
 pub(crate) fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
-    let (address, name) = shell.network.read(|app| {
+    hosted_on_network(&shell.network, key, attach)
+}
+
+/// What a new terminal on the host by key runs on, from the network alone (a view in Record's window: B-67).
+pub fn hosted_run_on(network: &client_core::network::Network, key: &str) -> Option<Run> {
+    hosted_on_network(network, key, None)
+}
+
+fn hosted_on_network(network: &client_core::network::Network, key: &str, attach: Option<String>) -> Option<Run> {
+    let (address, name) = network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;
         let name = if remote.mine() {
             client_core::terminal::this_name()

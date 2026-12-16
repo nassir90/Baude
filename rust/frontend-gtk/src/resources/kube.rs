@@ -11,7 +11,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
-    rc::{Rc, Weak},
+    rc::Rc,
     time::Duration,
 };
 
@@ -32,6 +32,7 @@ use super::{
     dock::{LogsTab, Tab},
     Frame, Side, Square,
 };
+use super::ResourceHost;
 use crate::{app::Shell, settings::tokio_call};
 
 /// How often an unwatched list is read again while it's open (KUBE_REFRESH_S).
@@ -78,7 +79,10 @@ struct State {
 
 pub struct KubeView {
     pub(super) frame: Rc<Frame>,
-    shell: Weak<Shell>,
+    /// The window it's shown in (Baude's, or Record's: B-67).
+    app: Rc<dyn ResourceHost>,
+    /// Its own handle on settings.json (the clusters shown last, folded sections, filters, log wrap).
+    settings: Option<client_core::state::SettingsFile>,
     context_dd: gtk::DropDown,
     removed_dd: gtk::DropDown,
     ns_label: gtk::Label,
@@ -94,7 +98,7 @@ thread_local! {
 
 /// ☰ → Kubernetes (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = KubeView::new(shell, false);
+    let view = KubeView::new(&super::shell_resources(shell), false);
     shell.host.add_overlay(&view.frame.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
@@ -163,7 +167,8 @@ fn searchable_dropdown(tip: &str) -> gtk::DropDown {
 }
 
 impl KubeView {
-    pub(super) fn new(shell: &Rc<Shell>, embedded: bool) -> Rc<Self> {
+    pub fn new(app: &Rc<dyn ResourceHost>, embedded: bool) -> Rc<Self> {
+        let settings = super::settings_file();
         let frame = Frame::new("window.kubernetes", "kube.kubectl_output", false, embedded);
         let context_dd = searchable_dropdown(&say("kube.context_tip", &[]));
         frame.add_picker(&context_dd);
@@ -190,7 +195,7 @@ impl KubeView {
         removed.append(&gtk::Label::builder().label(say("kube.removed", &[])).wrap(true).justify(gtk::Justification::Center).css_classes(["title-3"]).build());
         removed.append(&removed_dd);
         frame.add_page("removed", &removed);
-        let folded = shell.settings.current().kube_folded.unwrap_or_default().into_iter().collect();
+        let folded = settings.as_ref().and_then(|f| f.current().kube_folded).unwrap_or_default().into_iter().collect();
         let on_namespace: Rc<RefCell<Option<Rc<dyn Fn(String)>>>> = Rc::new(RefCell::new(None));
         let opener = Rc::clone(&on_namespace);
         let home = super::kube_home::Home::new(Rc::new(move |ns| {
@@ -203,7 +208,8 @@ impl KubeView {
         let view = Rc::new(Self {
             home,
             frame,
-            shell: Rc::downgrade(shell),
+            app: Rc::clone(app),
+            settings,
             context_dd,
             removed_dd,
             ns_label,
@@ -211,12 +217,9 @@ impl KubeView {
             state: RefCell::new(State { folded, ..State::default() }),
             syncing: Cell::new(false),
         });
-        let weak = Rc::downgrade(shell);
-        view.frame.on_close(move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.chat().input.grab_focus();
-            }
-        });
+        view.frame.show_out(app.can_pop_out());
+        let app = Rc::clone(app);
+        view.frame.on_close(move || app.focus_back());
         for dd in [&view.context_dd, &view.removed_dd] {
             let weak = Rc::downgrade(&view);
             dd.connect_selected_notify(move |dd| {
@@ -258,11 +261,12 @@ impl KubeView {
         let weak = Rc::downgrade(self);
         *hooks.out.borrow_mut() = Some(Rc::new(move |()| {
             let Some(view) = weak.upgrade() else { return };
-            let (Some(shell), host) = (view.shell.upgrade(), view.state.borrow().host.clone()) else { return };
+            let host = view.state.borrow().host.clone();
             // (the same view, on the same host, in a frame window of its own; then this one closed)
-            match crate::frames::open(&shell, "kubernetes", host) {
-                Ok(_) => view.frame.close(),
-                Err(e) => crate::dialogs::toast(&shell.window, &e),
+            match view.app.pop_out("kubernetes", host) {
+                Some(Ok(())) => view.frame.close(),
+                Some(Err(e)) => view.app.toast(&e),
+                None => {}
             }
         }));
         let weak = Rc::downgrade(self);
@@ -320,8 +324,8 @@ impl KubeView {
         }));
         let weak = Rc::downgrade(self);
         *hooks.filters.borrow_mut() = Some(Rc::new(move |(page, saved)| {
-            let Some(shell) = weak.upgrade().and_then(|v| v.shell.upgrade()) else { return };
-            let _ = shell.settings.update(|s| {
+            let Some(view) = weak.upgrade() else { return };
+            view.update_settings(|s| {
                 let all = s.kube_filters.get_or_insert_default();
                 if saved.is_empty() {
                     all.remove(&page);
@@ -342,9 +346,7 @@ impl KubeView {
                 }
                 s.folded.iter().cloned().collect()
             };
-            if let Some(shell) = view.shell.upgrade() {
-                let _ = shell.settings.update(|s| s.kube_folded = Some(all));
-            }
+            view.update_settings(|s| s.kube_folded = Some(all));
         }));
         let weak = Rc::downgrade(self);
         *hooks.namespace.borrow_mut() = Some(Rc::new(move |ns: String| {
@@ -415,14 +417,30 @@ impl KubeView {
         }));
     }
 
+    /// What's put over the window it's shown in (its frame).
+    pub fn root(&self) -> gtk::Widget {
+        self.frame.root.clone().upcast()
+    }
+
+    /// settings.json as it is now (the defaults where it couldn't be read).
+    fn settings(&self) -> client_core::state::Settings {
+        self.settings.as_ref().map(|f| f.current()).unwrap_or_default()
+    }
+
+    /// A change to settings.json.
+    fn update_settings(&self, change: impl FnOnce(&mut client_core::state::Settings)) {
+        if let Some(f) = &self.settings {
+            let _ = f.update(change);
+        }
+    }
+
     fn client(&self) -> Option<client_core::connection::Client> {
-        let shell = self.shell.upgrade()?;
         let key = self.state.borrow().host.clone()?;
-        shell.network.client(&key)
+        self.app.network()?.client(&key)
     }
 
     fn here(&self) -> bool {
-        self.shell.upgrade().is_some_and(|s| s.here() == self.state.borrow().host)
+        self.app.here().is_some_and(|here| Some(here) == self.state.borrow().host)
     }
 
     fn current(&self) -> (String, String) {
@@ -433,11 +451,10 @@ impl KubeView {
     /// Shown, on host (else the one picked in the window's host dropdown), on context (else the cluster shown there
     /// last, else the kubeconfig's current one); the contexts read again each time it opens.
     pub fn open(self: &Rc<Self>, host: Option<String>, context: Option<String>) {
-        let Some(shell) = self.shell.upgrade() else { return };
-        let Some(key) = host.or_else(|| shell.sidebar.new_host()).or_else(|| shell.here()) else { return };
+        let Some(key) = host.or_else(|| self.app.picked_host()) else { return };
         if self.state.borrow().host.as_deref() != Some(key.as_str()) {
             self.leave_host();
-            let name = super::docker::host_name(&shell, &key);
+            let name = self.app.network().map_or_else(|| key.clone(), |n| super::host_name_on(&n, &key));
             self.frame.host_label.set_label(&name);
             let mut state = self.state.borrow_mut();
             state.host = Some(key);
@@ -520,8 +537,8 @@ impl KubeView {
             return;
         }
         let last = if self.here() {
-            self.shell.upgrade().and_then(|s| {
-                let now = s.settings.current();
+            self.settings.as_ref().and_then(|f| {
+                let now = f.current();
                 now.kube_context.map(|c| (c, now.kube_context_server.unwrap_or_default()))
             })
         } else {
@@ -545,14 +562,12 @@ impl KubeView {
         for key in gone {
             self.state.borrow_mut().ns_by_context.remove(&key);
             if self.here() {
-                if let Some(shell) = self.shell.upgrade() {
-                    let now = shell.settings.current();
-                    if now.kube_context.as_deref() == Some(key.0.as_str()) && now.kube_context_server.clone().unwrap_or_default() == key.1 {
-                        let _ = shell.settings.update(|s| {
-                            s.kube_context = None;
-                            s.kube_context_server = None;
-                        });
-                    }
+                let now = self.settings();
+                if now.kube_context.as_deref() == Some(key.0.as_str()) && now.kube_context_server.clone().unwrap_or_default() == key.1 {
+                    self.update_settings(|s| {
+                        s.kube_context = None;
+                        s.kube_context_server = None;
+                    });
                 }
             } else {
                 let mut s = self.state.borrow_mut();
@@ -700,12 +715,10 @@ impl KubeView {
         self.set_pickers(&names, Some(name));
         self.sync_namespaces();
         if self.here() {
-            if let Some(shell) = self.shell.upgrade() {
-                let _ = shell.settings.update(|s| {
-                    s.kube_context = Some(key.0.clone());
-                    s.kube_context_server = Some(key.1.clone());
-                });
-            }
+            self.update_settings(|s| {
+                s.kube_context = Some(key.0.clone());
+                s.kube_context_server = Some(key.1.clone());
+            });
         } else {
             let mut s = self.state.borrow_mut();
             if let Some(h) = s.host.clone() {
@@ -994,7 +1007,7 @@ impl KubeView {
         };
         let metered = page.resource == "pods" || page.resource == "nodes";
         *self.frame.extra.borrow_mut() = if metered && metrics == Some(false) { say("kube.no_metrics", &[]) } else { String::new() };
-        let saved = self.shell.upgrade().and_then(|s| s.settings.current().kube_filters).and_then(|mut all| all.remove(&page_key(page)));
+        let saved = self.settings().kube_filters.and_then(|mut all| all.remove(&page_key(page)));
         let pending = self.frame.pick_pending();
         let missed = self.frame.show_rows(&page_key(page), &page.title.to_lowercase(), columns, shown, saved.as_ref());
         if missed && let Some(id) = pending {
@@ -1347,14 +1360,11 @@ impl KubeView {
         if cs.is_empty() {
             return self.frame.set_note(&say("kube.no_containers", &[("pod", row.name.as_str().into())]));
         }
-        let Some(shell) = self.shell.upgrade() else { return };
-        let wrap = shell.settings.current().kube_log_wrap == Some(true);
-        let (ws, wv) = (Rc::downgrade(&shell), Rc::downgrade(self));
+        let wrap = self.settings().kube_log_wrap == Some(true);
+        let wv = Rc::downgrade(self);
         let logs = LogsTab::new(wrap, move |on| {
-            if let Some(shell) = ws.upgrade() {
-                let _ = shell.settings.update(|s| s.kube_log_wrap = Some(on));
-            }
             if let Some(view) = wv.upgrade() {
+                view.update_settings(|s| s.kube_log_wrap = Some(on));
                 view.frame.dock.wrap_all(on);
             }
         });
@@ -1476,7 +1486,7 @@ impl KubeView {
         if names.is_empty() {
             return self.frame.set_note(&say("kube.no_containers", &[("pod", row.name.as_str().into())]));
         }
-        let (Some(shell), Some(host)) = (self.shell.upgrade(), self.state.borrow().host.clone()) else { return };
+        let (Some(network), Some(host)) = (self.app.network(), self.state.borrow().host.clone()) else { return };
         let (context, server) = self.current();
         let ns = row.namespace.clone().unwrap_or_default();
         let controls = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).margin_end(4).build();
@@ -1491,10 +1501,10 @@ impl KubeView {
         let term: Rc<RefCell<Option<Rc<crate::terminal::Term>>>> = Rc::new(RefCell::new(None));
         let title = format!("{} · {ns} · {context}", row.name);
         let start = {
-            let (term, slot, state, container, names, weak_shell) = (Rc::clone(&term), slot.clone(), state.clone(), container.downgrade(), names.clone(), Rc::downgrade(&shell));
+            let (term, slot, state, container, names) = (Rc::clone(&term), slot.clone(), state.clone(), container.downgrade(), names.clone());
             let (context, server, ns, pod, title) = (context.clone(), server.clone(), ns.clone(), row.name.clone(), title.clone());
             Rc::new(move || {
-                let (Some(shell), Some(container)) = (weak_shell.upgrade(), container.upgrade()) else { return };
+                let Some(container) = container.upgrade() else { return };
                 if let Some(old) = term.borrow_mut().take() {
                     old.closing.set(true);
                     old.stop();
@@ -1502,7 +1512,7 @@ impl KubeView {
                     slot.remove(&old.root);
                 }
                 let Some(name) = names.get(container.selected() as usize) else { return };
-                let Some(mut run) = crate::terminal::view::hosted_run(&shell, &host) else { return };
+                let Some(mut run) = crate::terminal::view::hosted_run_on(&network, &host) else { return };
                 if let crate::terminal::Run::Hosted(h) = &mut run {
                     h.argv = Some(kube_view::shell_argv(&context, &server, &ns, &pod, name));
                 }
@@ -1555,7 +1565,7 @@ impl KubeView {
     /// saying plainly when it's a remote cluster. Nothing runs unless you say Delete; only on that cluster.
     fn ask_delete(self: &Rc<Self>, id: &str, force: bool) {
         let Some(row) = self.state.borrow().rows.get(id).cloned() else { return };
-        let Some(shell) = self.shell.upgrade() else { return };
+        let window = self.app.window();
         let (context, server) = self.current();
         let ns = row.namespace.clone().unwrap_or_default();
         let local = self.state.borrow().contexts.iter().find(|c| c.name == context).and_then(|c| c.local).unwrap_or(false);
@@ -1592,6 +1602,6 @@ impl KubeView {
                 }
             });
         });
-        dialog.present(Some(&shell.window));
+        dialog.present(window.as_ref());
     }
 }

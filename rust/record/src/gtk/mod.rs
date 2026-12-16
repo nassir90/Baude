@@ -93,6 +93,9 @@ pub struct Win {
     over: gtk::Overlay,
     /// ☰ → Terminal's view, made as it's first opened.
     terminal: RefCell<Option<Rc<frontend_gtk::terminal::view::TerminalView>>>,
+    /// ☰ → Kubernetes' and Databases' views (Baude's own, over this window: B-67), made as they're first opened.
+    kube: RefCell<Option<Rc<frontend_gtk::resources::kube::KubeView>>>,
+    databases: RefCell<Option<Rc<frontend_gtk::resources::databases::DatabasesView>>>,
     store: RefCell<Store>,
     /// The notebook open, by id.
     current: RefCell<Option<String>>,
@@ -261,6 +264,38 @@ pub fn run(launch: Launch) -> ExitCode {
 
 /// A page's host: the window, as its pages ask it things.
 struct Host(Weak<Win>);
+
+/// Record's window as its Kubernetes and Databases views' host (B-67): this machine's host, the keys back to the
+/// tabs (or the notebooks) as they close.
+struct Resources(Weak<Win>);
+
+impl frontend_gtk::resources::ResourceHost for Resources {
+    fn network(&self) -> Option<client_core::network::Network> {
+        self.0.upgrade().map(|me| me.network.clone())
+    }
+    fn window(&self) -> Option<gtk::Window> {
+        self.0.upgrade().map(|me| me.window.clone().upcast())
+    }
+    fn picked_host(&self) -> Option<String> {
+        self.here()
+    }
+    fn here(&self) -> Option<String> {
+        let me = self.0.upgrade()?;
+        me.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+    }
+    fn focus_back(&self) {
+        if let Some(me) = self.0.upgrade()
+            && !(me.tabs.is_mapped() && me.tabs.grab_focus())
+        {
+            me.notebook_list.grab_focus();
+        }
+    }
+    fn toast(&self, text: &str) {
+        if let Some(me) = self.0.upgrade() {
+            me.toast(text, 4);
+        }
+    }
+}
 
 /// Record's window as Send Feedback's host (frontend_gtk's one dialog, B-69): the note says the notebook, the chat read
 /// in the tab shown and its folder; Attach sends that chat.
@@ -586,6 +621,8 @@ impl Win {
         // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
         let tools = gio::Menu::new();
         tools.append(Some(&say("multiplex.terminal_menu", &[])), Some("win.terminal"));
+        tools.append(Some(&client_core::main_menu::Action::Kubernetes.label()), Some("win.kube"));
+        tools.append(Some(&client_core::main_menu::Action::Databases.label()), Some("win.databases"));
         menu.append_section(None, &tools);
         let notebooks = gio::Menu::new();
         notebooks.append(
@@ -686,6 +723,8 @@ impl Win {
         let me = Rc::new(Self {
             over,
             terminal: RefCell::new(None),
+            kube: RefCell::new(None),
+            databases: RefCell::new(None),
             window,
             store: RefCell::new(store),
             current: RefCell::new(None),
@@ -1072,6 +1111,30 @@ impl Win {
         view
     }
 
+    /// ☰ → Kubernetes' view over the window (Baude's own: B-67), on this machine's host.
+    fn kube(self: &Rc<Self>) -> Rc<frontend_gtk::resources::kube::KubeView> {
+        if let Some(view) = &*self.kube.borrow() {
+            return Rc::clone(view);
+        }
+        let host: Rc<dyn frontend_gtk::resources::ResourceHost> = Rc::new(Resources(self.weak()));
+        let view = frontend_gtk::resources::kube::KubeView::new(&host, false);
+        self.over.add_overlay(&view.root());
+        *self.kube.borrow_mut() = Some(Rc::clone(&view));
+        view
+    }
+
+    /// ☰ → Databases' view over the window (Baude's own: B-67), on this machine's host.
+    fn databases(self: &Rc<Self>) -> Rc<frontend_gtk::resources::databases::DatabasesView> {
+        if let Some(view) = &*self.databases.borrow() {
+            return Rc::clone(view);
+        }
+        let host: Rc<dyn frontend_gtk::resources::ResourceHost> = Rc::new(Resources(self.weak()));
+        let view = frontend_gtk::resources::databases::DatabasesView::new(&host);
+        self.over.add_overlay(&view.root);
+        *self.databases.borrow_mut() = Some(Rc::clone(&view));
+        view
+    }
+
     fn actions(self: &Rc<Self>, app: &adw::Application) {
         let add = |name: &str, f: Box<dyn Fn(&Rc<Win>)>| {
             let a = gio::SimpleAction::new(name, None);
@@ -1084,6 +1147,8 @@ impl Win {
             self.window.add_action(&a);
         };
         add("restart", Box::new(|me| me.restart()));
+        add("kube", Box::new(|me| me.kube().open(None, None)));
+        add("databases", Box::new(|me| me.databases().open(None)));
         add("feedback", Box::new(|me| frontend_gtk::open_feedback_on(Rc::new(Feedback(me.weak())))));
         add("fixes", Box::new(|me| me.open_feedback_tab()));
         add("openchat", Box::new(|me| me.choose_chat()));

@@ -1,6 +1,11 @@
 //! The Kubernetes view's data (kubedata.py's part hostkube reaches): kubectl's answers as Freelens' pages and columns,
 //! what a failure means (diagnose), a pod's containers and status, an object's references in its YAML, a custom
 //! resource's printer columns (a JSONPath subset read here, no eval), and Home's totals of the stack's CPU and memory.
+//!
+//! Objects stay JSON values here (serde_json::Value) where they're any kind's, as kubectl gives them: a page's rows,
+//! its columns' cells and the JSONPath a custom resource's printer columns read work on whatever kind the page lists
+//! (a custom resource's included), so there's no one shape to read them as. What has one is typed: a pod's status and
+//! containers (pod.rs), the printer columns themselves (PrinterColumn).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -1530,31 +1535,49 @@ static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A column from a printer column ({name, type, jsonPath}).
-fn printer_col(p: &Value) -> Col {
-    let path = py::strip(
-        &or(get(p, "jsonPath"), None)
-            .map(py::str_of)
-            .unwrap_or_default(),
-    )
-    .to_string();
-    let kind = or(get(p, "type"), None)
-        .map(py::str_of)
-        .unwrap_or_else(|| "string".into());
+/// A field read as Python's `x or None` then str() has it: its text if it's truthy, else none.
+fn said_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = Value::deserialize(d).unwrap_or(Value::Null);
+    Ok(py::truthy(&v).then(|| py::str_of(&v)))
+}
+
+/// A number read as Python's float of `x or 0` has it.
+fn f_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = Value::deserialize(d).unwrap_or(Value::Null);
+    Ok(if py::truthy(&v) { py::f(&v) } else { 0.0 })
+}
+
+/// One of a custom resource's printer columns (its definition's additionalPrinterColumns item, or one of Baude's own
+/// for a kind it knows): its title, its type, the JSONPath its cells read, and its priority (above 0: not shown).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PrinterColumn {
+    #[serde(deserialize_with = "said_if_truthy")]
+    pub name: Option<String>,
+    #[serde(rename = "type", deserialize_with = "said_if_truthy")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "said_if_truthy")]
+    pub json_path: Option<String>,
+    #[serde(deserialize_with = "f_if_truthy")]
+    pub priority: f64,
+}
+
+impl PrinterColumn {
+    /// Its JSONPath, trimmed ("" for none).
+    fn path(&self) -> String {
+        py::strip(self.json_path.as_deref().unwrap_or_default()).to_string()
+    }
+}
+
+fn printer_col(p: &PrinterColumn) -> Col {
+    let path = p.path();
+    let kind = p.kind.clone().unwrap_or_else(|| "string".into());
     let steps = kube_jsonpath(&path);
     let tone = CONDITION.captures(&path).map(|m| condition_tone(&m[1]));
-    let pname = p
-        .as_object()
-        .and_then(|m| m.get("name"))
-        .map(py::str_of)
-        .unwrap_or_default()
-        .to_lowercase();
+    let pname = p.name.clone().unwrap_or_default().to_lowercase();
     let status = tone.is_some()
         || kind == "string" && matches!(pname.as_str(), "status" | "phase" | "state" | "health");
-    let title = col_title(
-        &or(get(p, "name"), None)
-            .map(py::str_of)
-            .unwrap_or_else(|| path.clone()),
-    );
+    let title = col_title(&p.name.clone().unwrap_or_else(|| path.clone()));
     let keyed = matches!(kind.as_str(), "integer" | "number" | "date");
     let ckind = if status {
         Some("status")
@@ -1581,7 +1604,7 @@ fn printer_col(p: &Value) -> Col {
 }
 
 /// A custom resource's columns from its definition's printer columns, as kubectl get prints them by default.
-pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
+pub(crate) fn printer_columns(namespaced: bool, printer: &[PrinterColumn]) -> Vec<Col> {
     let mut cols: Vec<Col> = if namespaced {
         vec![K_NAME.clone(), K_NS.clone()]
     } else {
@@ -1589,14 +1612,8 @@ pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
     };
     let has_age = |cols: &Vec<Col>| cols.iter().any(|c| c.k_age);
     for p in printer {
-        let path = py::strip(
-            &or(get(p, "jsonPath"), None)
-                .map(py::str_of)
-                .unwrap_or_default(),
-        )
-        .to_string();
-        let priority = or(get(p, "priority"), None).map_or(0.0, py::f);
-        if priority > 0.0
+        let path = p.path();
+        if p.priority > 0.0
             || path == ".metadata.name"
             || path == ".metadata.namespace"
             || path == ".metadata.creationTimestamp" && has_age(&cols)
@@ -1616,7 +1633,8 @@ pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
 }
 
 /// The printer columns a definition declares for a version; else its storage version's, if served.
-pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
+// (a CustomResourceDefinition as kubectl gives it: its versions read as they come)
+pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<PrinterColumn> {
     let served: Vec<&Value> = list(ks(crd, &["spec", "versions"]))
         .iter()
         .filter(|v| {
@@ -1639,10 +1657,11 @@ pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
         .or(served.first())
         .copied()
         .unwrap_or(&EMPTY);
-    match get(chosen, "additionalPrinterColumns") {
-        Some(cols) => list(Some(cols)).to_vec(),
-        None => list(ks(crd, &["spec", "additionalPrinterColumns"])).to_vec(),
-    }
+    let cols = match get(chosen, "additionalPrinterColumns") {
+        Some(cols) => list(Some(cols)),
+        None => list(ks(crd, &["spec", "additionalPrinterColumns"])),
+    };
+    cols.iter().map(|c| PrinterColumn::deserialize(c).unwrap_or_default()).collect()
 }
 
 /// A kind the sidebar lists.
@@ -1654,7 +1673,7 @@ pub(crate) struct Page {
     pub api: String,
     pub source: &'static str,
     pub crd: Option<String>,
-    pub printer: Vec<Value>,
+    pub printer: Vec<PrinterColumn>,
     pub known: bool,
 }
 
@@ -1683,7 +1702,7 @@ fn crd_page(
     title: &str,
     crd: &str,
     namespaced: bool,
-    printer: Vec<Value>,
+    printer: Vec<PrinterColumn>,
     known: bool,
 ) -> Arc<Page> {
     Arc::new(Page {
@@ -1699,11 +1718,16 @@ fn crd_page(
     })
 }
 
-fn kp(name: &str, path: &str, kind: &str, priority: i64) -> Value {
-    json!({"name": name, "type": kind, "jsonPath": path, "priority": priority})
+fn kp(name: &str, path: &str, kind: &str, priority: i64) -> PrinterColumn {
+    PrinterColumn {
+        name: Some(name.to_owned()).filter(|n| !n.is_empty()),
+        kind: Some(kind.to_owned()).filter(|k| !k.is_empty()),
+        json_path: Some(path.to_owned()).filter(|p| !p.is_empty()),
+        priority: priority as f64,
+    }
 }
 
-fn kp_s(name: &str, path: &str) -> Value {
+fn kp_s(name: &str, path: &str) -> PrinterColumn {
     kp(name, path, "string", 0)
 }
 
@@ -1711,7 +1735,7 @@ fn kp_condition(kind: &str, field: &str) -> String {
     format!(".status.conditions[?(@.type==\"{kind}\")].{field}")
 }
 
-fn kp_age() -> Value {
+fn kp_age() -> PrinterColumn {
     kp("Age", ".metadata.creationTimestamp", "date", 0)
 }
 
@@ -2791,7 +2815,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
     ]
 }
 
-fn keda_scaled_object() -> Vec<Value> {
+fn keda_scaled_object() -> Vec<PrinterColumn> {
     vec![
         kp_s("ScaleTargetKind", ".status.scaleTargetKind"),
         kp_s("ScaleTargetName", ".spec.scaleTargetRef.name"),
@@ -2807,7 +2831,7 @@ fn keda_scaled_object() -> Vec<Value> {
     ]
 }
 
-fn keda_scaled_job() -> Vec<Value> {
+fn keda_scaled_job() -> Vec<PrinterColumn> {
     vec![
         kp("Min", ".spec.minReplicaCount", "integer", 0),
         kp("Max", ".spec.maxReplicaCount", "integer", 0),
@@ -2820,7 +2844,7 @@ fn keda_scaled_job() -> Vec<Value> {
     ]
 }
 
-fn keda_trigger_auth() -> Vec<Value> {
+fn keda_trigger_auth() -> Vec<PrinterColumn> {
     vec![
         kp_s("PodIdentity", ".spec.podIdentity.provider"),
         kp_s("Secret", ".spec.secretTargetRef[*].name"),
@@ -2831,7 +2855,7 @@ fn keda_trigger_auth() -> Vec<Value> {
     ]
 }
 
-fn cert_manager_certificate() -> Vec<Value> {
+fn cert_manager_certificate() -> Vec<PrinterColumn> {
     vec![
         kp_s("Ready", &kp_condition("Ready", "status")),
         kp_s("Secret", ".spec.secretName"),
@@ -2841,7 +2865,7 @@ fn cert_manager_certificate() -> Vec<Value> {
     ]
 }
 
-fn cert_manager_issuer() -> Vec<Value> {
+fn cert_manager_issuer() -> Vec<PrinterColumn> {
     vec![
         kp_s("Ready", &kp_condition("Ready", "status")),
         kp("Status", &kp_condition("Ready", "message"), "string", 1),

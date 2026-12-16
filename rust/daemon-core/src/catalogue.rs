@@ -1372,15 +1372,15 @@ impl Names {
                 }
             }
         }
-        for c in kube::contexts() {
-            let name = c["name"].as_str().unwrap_or("");
-            let what = if c.get("cluster_only").is_some_and(crate::state::truthy) {
+        for c in crate::hostkube::kubeconfig::kube_contexts().iter() {
+            let name = c.name.as_str();
+            let what = if c.cluster_only {
                 say("lookup.kubeconfig_cluster", &[])
             } else {
                 say("lookup.kubeconfig_context", &[])
             };
             cat.add(name, "k8s", &what, "", Some("context"), None, None);
-            if let Some((tool, made)) = kube::made_as(&c) {
+            if let Some((tool, made)) = kube::made_as(c) {
                 cat.add(
                     &made,
                     "k8s",
@@ -1394,14 +1394,10 @@ impl Names {
         }
         for r in kube::running() {
             cat.add(
-                r["name"].as_str().unwrap_or(""),
+                &r.name,
                 "k8s",
-                &format!("{} running", r["kind"].as_str().unwrap_or("")),
-                &format!(
-                    "{} · {}",
-                    r["context"].as_str().unwrap_or(""),
-                    r["namespace"].as_str().unwrap_or("")
-                ),
+                &format!("{} running", r.kind),
+                &format!("{} · {}", r.context, r.namespace),
                 None,
                 None,
                 None,

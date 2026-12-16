@@ -27,6 +27,78 @@ use client_core::{
     wire::types::Dep,
 };
 
+/// What a resource view (Kubernetes, Databases) is shown in: Baude's window, or Record's (B-67). Its views ask it for
+/// the network, the window, the host they open on, where the keys go as they close, and toasts; one that can't open
+/// a view in a frame of its own says so (pop_out: None).
+pub trait ResourceHost {
+    fn network(&self) -> Option<client_core::network::Network>;
+    fn window(&self) -> Option<gtk::Window>;
+    /// The host a view opens on: the window's host dropdown's, else this machine's.
+    fn picked_host(&self) -> Option<String>;
+    /// This machine's host.
+    fn here(&self) -> Option<String>;
+    /// Where the keys go as a view closes.
+    fn focus_back(&self);
+    fn toast(&self, text: &str);
+    /// The view opened in a frame window of its own (Baude's frames); None where there are none.
+    fn pop_out(&self, _view: &str, _host: Option<String>) -> Option<Result<(), String>> {
+        None
+    }
+}
+
+/// Baude's window as its resource views' host.
+pub(crate) struct ShellResources(std::rc::Weak<crate::app::Shell>);
+
+impl ResourceHost for ShellResources {
+    fn network(&self) -> Option<client_core::network::Network> {
+        self.0.upgrade().map(|s| s.network.clone())
+    }
+    fn window(&self) -> Option<gtk::Window> {
+        self.0.upgrade().map(|s| s.window.clone().upcast())
+    }
+    fn picked_host(&self) -> Option<String> {
+        let shell = self.0.upgrade()?;
+        shell.sidebar.new_host().or_else(|| shell.here())
+    }
+    fn here(&self) -> Option<String> {
+        self.0.upgrade()?.here()
+    }
+    fn focus_back(&self) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.chat().input.grab_focus();
+        }
+    }
+    fn toast(&self, text: &str) {
+        if let Some(shell) = self.0.upgrade() {
+            crate::dialogs::toast(&shell.window, text);
+        }
+    }
+    fn pop_out(&self, view: &str, host: Option<String>) -> Option<Result<(), String>> {
+        let shell = self.0.upgrade()?;
+        Some(crate::frames::open(&shell, view, host).map(|_| ()))
+    }
+}
+
+/// Baude's window as a resource view's host.
+pub(crate) fn shell_resources(shell: &std::rc::Rc<crate::app::Shell>) -> std::rc::Rc<dyn ResourceHost> {
+    std::rc::Rc::new(ShellResources(std::rc::Rc::downgrade(shell)))
+}
+
+/// A host's name as its views say it: this machine's own name, else its label.
+pub fn host_name_on(network: &client_core::network::Network, key: &str) -> String {
+    network
+        .read(|app| {
+            let remote = app.hosts.remotes.get(key)?;
+            Some(if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() })
+        })
+        .unwrap_or_else(|| key.to_owned())
+}
+
+/// A view's own handle on settings.json (each window's views keep one, as each window does).
+pub(crate) fn settings_file() -> Option<client_core::state::SettingsFile> {
+    client_core::state::SettingsFile::open_default().ok()
+}
+
 use code_view::CodeView;
 use dock::Dock;
 
@@ -1273,7 +1345,7 @@ impl Pane {
             view.open(Some(host), None);
             Self::Docker(view)
         } else {
-            let view = kube::KubeView::new(shell, true);
+            let view = kube::KubeView::new(&shell_resources(shell), true);
             view.open(Some(host), None);
             Self::Kubernetes(view)
         }

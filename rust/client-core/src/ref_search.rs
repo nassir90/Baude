@@ -38,6 +38,60 @@ pub enum RefTarget {
 /// Rows shown at most: ⌘K's (the @ list shows fewer: its own limit).
 pub const SEARCH_LIMIT: usize = 400;
 
+/// The folder's GitHub issues and pull requests in its catalogue (signal::live::catalogue_entries, of kinds issue and pr)
+/// as #'s list draws them: #123 (what's written), its title, its logo by kind and state; the newest number first.
+pub fn issue_items(
+    entries: &std::collections::BTreeMap<String, crate::side_panel::signal::live::Entry>,
+    host: &str,
+) -> Vec<RefItem> {
+    let mut items: Vec<(i64, RefItem)> = entries
+        .iter()
+        .filter(|(_, e)| matches!(e.kind.as_str(), "issue" | "pr"))
+        .filter_map(|(surface, e)| {
+            let gh = e.github.as_ref();
+            let number = gh.and_then(|g| g.number).or_else(|| surface.trim_start_matches('#').parse().ok())?;
+            let state = gh.and_then(|g| g.state.clone()).unwrap_or_default().to_lowercase();
+            let pr = e.kind == "pr";
+            let icon = match (pr, state.as_str()) {
+                (true, "merged") => "pr_merged",
+                (true, "closed") => "pr_closed",
+                (true, _) => "pr_open",
+                (false, "closed") => "issue_closed",
+                (false, _) => "issue",
+            };
+            let title = gh.and_then(|g| g.title.clone()).or_else(|| e.hint.clone()).unwrap_or_default();
+            Some((
+                number,
+                RefItem {
+                    surface: format!("#{number}"),
+                    canonical: format!("#{number}"),
+                    icon: Some(icon.to_owned()),
+                    what: if pr { "Pull request" } else { "Issue" }.to_owned(),
+                    summary: title.clone(),
+                    place: title,
+                    tip: gh.and_then(|g| g.url.clone()),
+                    at: None,
+                    faint: state == "closed" || state == "merged",
+                    host: host.to_owned(),
+                    target: RefTarget::Name { kind: e.kind.clone() },
+                },
+            ))
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().map(|(_, i)| i).collect()
+}
+
+/// #'s list for what's typed after the #: a number, those it starts; words, those whose title has each.
+pub fn issue_search(items: &[RefItem], q: &str) -> Vec<RefItem> {
+    let q = q.trim().to_lowercase();
+    if q.chars().all(|c| c.is_ascii_digit()) {
+        return items.iter().filter(|i| i.surface[1..].starts_with(&q)).cloned().collect();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    items.iter().filter(|i| words.iter().all(|w| i.place.to_lowercase().contains(w))).cloned().collect()
+}
+
 const RECENT_STEPS: [f64; 4] = [3600.0, 86400.0, 7.0 * 86400.0, 30.0 * 86400.0];
 const WORD_SEPS: &str = "./_-: \t\n\r";
 
@@ -282,6 +336,27 @@ pub fn find_spans(text: &str, words: &[&str], letters: bool) -> Vec<(usize, usiz
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issues_listed_newest_first_and_searched_by_number_or_title() {
+        use crate::side_panel::signal::{live::Entry, refs::RefPr};
+        let entry = |kind: &str, n: i64, title: &str, state: &str| Entry {
+            kind: kind.into(),
+            github: Some(RefPr { number: Some(n), title: Some(title.into()), state: Some(state.into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let entries = std::collections::BTreeMap::from([
+            ("#7".to_owned(), entry("issue", 7, "Crash on start", "open")),
+            ("#12".to_owned(), entry("pr", 12, "Fix the crash", "merged")),
+            ("main".to_owned(), Entry { kind: "branch".into(), ..Default::default() }),
+        ]);
+        let items = issue_items(&entries, "h");
+        assert_eq!(items.iter().map(|i| i.surface.as_str()).collect::<Vec<_>>(), ["#12", "#7"]);
+        assert_eq!(items[0].icon.as_deref(), Some("pr_merged"));
+        assert_eq!(issue_search(&items, "1").len(), 1);
+        assert_eq!(issue_search(&items, "crash").len(), 2);
+        assert_eq!(issue_search(&items, "fix crash")[0].surface, "#12");
+    }
+
     use super::*;
 
     fn item(name: &str, at: Option<f64>, host: &str) -> RefItem {

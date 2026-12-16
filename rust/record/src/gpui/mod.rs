@@ -270,6 +270,14 @@ pub struct Record {
     /// view a name's link asked for, opened as the window's next drawn (it needs the window).
     signal: frontend_gpui::signal_ui::State,
     signal_view: Option<client_core::main_menu::Action>,
+    /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
+    /// they're being asked for (asked once a # asks).
+    issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
+    issues_asked: Option<String>,
+    /// A name's card, the pointer over its @name in the page (where it points), and which hover it's for (a later one
+    /// or a going-off taking it).
+    name_card: Option<(client_core::ref_search::RefItem, gpui::Point<gpui::Pixels>)>,
+    card_epoch: u64,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
@@ -420,6 +428,10 @@ impl Record {
             at_last: None,
             signal: Default::default(),
             signal_view: None,
+            issues: None,
+            issues_asked: None,
+            name_card: None,
+            card_epoch: 0,
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
@@ -1867,6 +1879,79 @@ impl Record {
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
         frontend_gpui::ref_list::follow(self, &value, caret, before.as_deref(), None);
+        if self.at_list.as_ref().is_some_and(|l| l.mark == '#') {
+            self.ask_issues(cx);
+        }
+    }
+
+    /// The pointer moved over the page's box: over an @name, its card under the pointer (recordhosts.hover_ref); off
+    /// one, its card gone in a moment (CARD_LINGER), unless it's come onto another.
+    fn hover_name(&mut self, text: &Entity<InputState>, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        use frontend_gpui::ref_list::AtHost;
+        let name = {
+            let t = text.read(cx);
+            client_core::record::markdown::ref_at(t.value().as_ref(), t.index_for_mouse_position(at))
+        };
+        match name {
+            Some(name) => {
+                if self.name_card.as_ref().is_some_and(|(item, _)| item.surface.eq_ignore_ascii_case(&name)) {
+                    self.card_epoch += 1;
+                    return;
+                }
+                let (items, _) = self.at_space();
+                if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
+                    self.card_epoch += 1;
+                    self.name_card = Some((item, at));
+                    cx.notify();
+                }
+            }
+            None if self.name_card.is_some() => {
+                self.card_epoch += 1;
+                let epoch = self.card_epoch;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.card_epoch == epoch {
+                            this.name_card = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            None => {}
+        }
+    }
+
+    /// The folder of the chat read's GitHub issues and pull requests asked of this machine's host (its catalogue), once
+    /// for that folder, off the window's thread; #'s list searched again once they're in.
+    fn ask_issues(&mut self, cx: &mut Context<Self>) {
+        use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
+        use frontend_gpui::resources::ResourcesHost;
+        let Some(folder) = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty()) else { return };
+        if self.issues_asked.as_deref() == Some(folder.as_str()) {
+            return;
+        }
+        let Some(host) = self.res_local() else { return };
+        self.issues_asked = Some(folder.clone());
+        let client = self.network.client(&host);
+        let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
+        let task = bots_runtime().spawn(async move { client_core::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(reply)) = task.await else { return };
+            let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
+            let items = client_core::ref_search::issue_items(&entries, &host);
+            let _ = this.update(cx, |this, cx| {
+                this.issues = Some((folder, items));
+                // (what's typed after the # searched again, the list now having what to list)
+                if let Some(l) = this.at_list.as_mut() {
+                    l.typed = None;
+                }
+                this.at_last = None;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
@@ -2579,12 +2664,18 @@ impl Record {
                         t.focus(window, cx);
                     });
                 }
-                // (at:QUERY, after edit:LINE: an @ typed at the caret, then QUERY after it, as typing would: @'s list up)
+                // (at:QUERY, after edit:LINE: an @ typed at the caret, then QUERY after it, as typing would: @'s list up;
+                // at:+QUERY and at:#QUERY, + and #'s)
                 else if let Some(at) = self.scene.iter().position(|s| s.starts_with("at:")) {
                     let query = self.scene.remove(at)["at:".len()..].to_owned();
                     let text = text.clone();
                     cx.spawn_in(window, async move |_, cx| {
-                        for piece in ["@".to_owned(), query] {
+                        // (at:+QUERY, at:#QUERY: + or # typed instead of @)
+                        let (mark, query) = match query.chars().next() {
+                            Some(c @ ('+' | '#')) => (c.to_string(), query[1..].to_owned()),
+                            _ => ("@".to_owned(), query),
+                        };
+                        for piece in [mark, query] {
                             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                             let _ = text.update_in(cx, |t, window, cx| {
                                 let at = t.cursor();
@@ -2613,7 +2704,10 @@ impl Record {
                 let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
+                let hover = text.clone();
                 let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
+                    // (the pointer over an @name: its card (B-52))
+                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
                     .children(at_pop)
                     .into_any_element();
                 // (the edits waiting on it, over its text: what each would change, Accept and Reject)
@@ -2797,6 +2891,19 @@ impl Render for Record {
             });
             self.toasts_placed = true;
         }
+        // (a name's card, the pointer over its @name in a page (card:NAME, a scene's: shown as the pointer'd show it))
+        if let Some(at) = self.scene.iter().position(|s| s.starts_with("card:")) {
+            use frontend_gpui::ref_list::AtHost;
+            let name = self.scene[at]["card:".len()..].to_owned();
+            if let Some(item) = self.at_space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
+                self.scene.remove(at);
+                self.name_card = Some((item, gpui::point(px(460.), px(300.))));
+            }
+        }
+        let name_card = self
+            .name_card
+            .as_ref()
+            .map(|(item, at)| frontend_gpui::ref_list::card(&frontend_gpui::ref_list::Row { item: item.clone(), face: None }, *at, cx));
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
@@ -3177,6 +3284,7 @@ impl Render for Record {
             .children(kube)
             .children(databases)
             .children(signal_pops)
+            .children(name_card)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(capture_bar)
@@ -3686,6 +3794,39 @@ impl frontend_gpui::ref_list::AtHost for Record {
 
     fn at_list_ref(&self) -> Option<&frontend_gpui::ref_list::AtList> {
         self.at_list.as_ref()
+    }
+
+    fn at_marks(&self) -> &'static str {
+        "@+#"
+    }
+
+    fn at_pages(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
+        use client_core::ref_search::{RefItem, RefTarget};
+        let (Some(book), Some(page)) = (self.notebook(), self.at_page.as_deref()) else { return Vec::new() };
+        client_core::record::pages::link_items(&book.pages, page, query)
+            .into_iter()
+            .map(|p| RefItem {
+                surface: p.name.clone(),
+                canonical: p.link,
+                icon: Some("page".to_owned()),
+                what: p.what.to_owned(),
+                summary: p.summary,
+                place: p.name,
+                tip: None,
+                at: None,
+                faint: false,
+                host: String::new(),
+                target: RefTarget::Name { kind: "page".to_owned() },
+            })
+            .collect()
+    }
+
+    fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
+        let folder = self.panel_probe.as_ref().and_then(|p| p.2.as_deref());
+        match &self.issues {
+            Some((f, items)) if Some(f.as_str()) == folder => client_core::ref_search::issue_search(items, query),
+            _ => Vec::new(),
+        }
     }
 
     fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {

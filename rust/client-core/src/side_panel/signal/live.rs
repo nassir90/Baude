@@ -326,39 +326,7 @@ impl Signal {
             .ask_wire::<Catalogue, CatalogueReply>(&req)
             .filter(|r| r.error.is_none())
         {
-            for raw in reply.items.unwrap_or_default() {
-                // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
-                let Ok(it) = serde_json::from_value::<RawCatalogueItem>(Value::Object(
-                    raw.into_iter().collect(),
-                )) else {
-                    continue;
-                };
-                let Some(e) = it.entry else { continue };
-                let surface = it.surface.unwrap_or_default();
-                if surface.is_empty() {
-                    continue;
-                }
-                let sources: Vec<(String, String)> = e
-                    .sources
-                    .into_iter()
-                    .filter_map(|mut s| {
-                        let first = s.first().cloned()?;
-                        let second = s.get(1).cloned().unwrap_or_default();
-                        s.clear();
-                        Some((first, second))
-                    })
-                    .collect();
-                cat.insert(
-                    surface,
-                    Entry {
-                        kind: e.kind.unwrap_or_else(|| "symbol".into()),
-                        hint: e.hint,
-                        sources,
-                        path: it.path,
-                        github: e.github,
-                    },
-                );
-            }
+            cat = catalogue_entries(reply);
         }
         for t in self.databases().0 {
             let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
@@ -507,4 +475,44 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     }
     r.locations = locs;
     r
+}
+
+/// A catalogue reply's names (lookup.items): each name, its kind and where it's known from (its sources, its path, its
+/// GitHub issue or pull request). Signal's catalogue, and Record's # list (the folder's issues and pull requests).
+pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
+    let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
+    for raw in reply.items.unwrap_or_default() {
+        // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
+        let Ok(it) = serde_json::from_value::<RawCatalogueItem>(Value::Object(
+            raw.into_iter().collect(),
+        )) else {
+            continue;
+        };
+        let Some(e) = it.entry else { continue };
+        let surface = it.surface.unwrap_or_default();
+        if surface.is_empty() {
+            continue;
+        }
+        let sources: Vec<(String, String)> = e
+            .sources
+            .into_iter()
+            .filter_map(|mut s| {
+                let first = s.first().cloned()?;
+                let second = s.get(1).cloned().unwrap_or_default();
+                s.clear();
+                Some((first, second))
+            })
+            .collect();
+        cat.insert(
+            surface,
+            Entry {
+                kind: e.kind.unwrap_or_else(|| "symbol".into()),
+                hint: e.hint,
+                sources,
+                path: it.path,
+                github: e.github,
+            },
+        );
+    }
+    cat
 }

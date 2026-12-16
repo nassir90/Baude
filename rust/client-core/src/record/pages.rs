@@ -306,6 +306,115 @@ pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<Str
     )
 }
 
+/// What a # at byte at of a line asks GitHub's list for, the line typed as far as the caret (before); None if it asks
+/// for nothing (recordstore.issue_query): it isn't at the line's start (past its quote and list marks) or after a space or
+/// an opening bracket (C#, an address's, &#39;); a space or another # follows it (a heading's); it's in a heading; or
+/// it's a number and a space after it (#1 priority: said, and on to what's next).
+pub fn issue_query(before: &str, at: usize) -> Option<String> {
+    let rest = before.get(at + 1..)?;
+    let opened = before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{<".contains(c));
+    if !opened || rest.starts_with(char::is_whitespace) || rest.starts_with('#') {
+        return None;
+    }
+    let lead = issue_lead(before);
+    let heading = {
+        let from = &before[lead..];
+        let hashes = from.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&hashes) && from[hashes..].starts_with(char::is_whitespace)
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if (at > lead && heading) || (digits > 0 && rest[digits..].starts_with(char::is_whitespace)) {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+/// Where a line's text starts past its quote marks, its list marker and a task's box (recordstore.ISSUE_LEAD): a #
+/// there is first on its line.
+fn issue_lead(line: &str) -> usize {
+    let mut at = line.len() - line.trim_start().len();
+    while line[at..].starts_with('>') {
+        at += 1;
+        at += line[at..].len() - line[at..].trim_start().len();
+    }
+    let rest = &line[at..];
+    let marker = if rest.starts_with(['-', '*', '+']) {
+        1
+    } else {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with(['.', ')']) { digits + 1 } else { 0 }
+    };
+    if marker > 0 && rest[marker..].starts_with(char::is_whitespace) {
+        at += marker;
+        at += line[at..].len() - line[at..].trim_start().len();
+        let boxed = &line[at..];
+        if boxed.len() >= 3 && boxed.starts_with('[') && matches!(&boxed[1..3], " ]" | "x]" | "X]") && boxed[3..].starts_with(char::is_whitespace) {
+            at += 3;
+            at += line[at..].len() - line[at..].trim_start().len();
+        }
+    }
+    at
+}
+
+/// One page +'s list offers: its name, how a link from the page being written goes to it (page_link: +Ideas for a
+/// sub-page), what it is (Sub-page, Page, New sub-page), and its first words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageItem {
+    pub name: String,
+    pub link: String,
+    pub what: &'static str,
+    pub summary: String,
+}
+
+/// What +'s list lists for what's typed after the + on page (recordreader.link_items): its own sub-pages first, then
+/// the notebook's other pages (those with something on them, and Home), each word typed found in the name in any
+/// order; last, a new sub-page of that name while no page is named it, in any case.
+pub fn link_items(pages: &BTreeMap<String, String>, page: &str, query: &str) -> Vec<PageItem> {
+    let words: Vec<String> = query.to_lowercase().replace(':', " ").split_whitespace().map(str::to_owned).collect();
+    let names: Vec<&String> =
+        pages.iter().filter(|(n, text)| (!text.trim().is_empty() || n.as_str() == HOME) && n.as_str() != page).map(|(n, _)| n).collect();
+    let mine = format!("{page}:");
+    let mut found: Vec<&String> = names.iter().copied().filter(|n| words.iter().all(|w| n.to_lowercase().contains(w.as_str()))).collect();
+    found.sort_by_key(|n| (!n.starts_with(&mine), n.matches(':').count(), n.to_lowercase()));
+    let summary = |n: &str| {
+        pages
+            .get(n)
+            .and_then(|text| {
+                text.lines()
+                    .map(|l| l.trim().trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim())
+                    .find(|l| !l.is_empty())
+                    .map(|l| l.chars().take(60).collect())
+            })
+            .unwrap_or_else(|| "nothing in it yet".to_owned())
+    };
+    let mut items: Vec<PageItem> = found
+        .iter()
+        .map(|n| PageItem {
+            name: n.to_string(),
+            link: page_link(page, n),
+            what: if n.starts_with(&mine) { "Sub-page" } else { "Page" },
+            summary: summary(n),
+        })
+        .collect();
+    let named = !query.is_empty()
+        && query.split(':').all(|part| {
+            part.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && part.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c))
+        });
+    if named {
+        let new = page_target(page, &format!("+{query}"), pages.keys());
+        if !pages.keys().any(|n| n.eq_ignore_ascii_case(&new)) {
+            items.push(PageItem {
+                name: new,
+                link: format!("+{query}"),
+                what: "New sub-page",
+                summary: format!("of {}", short_page(page)),
+            });
+        }
+    }
+    items
+}
+
 /// An Org mode key on a page (Alt and an arrow; Shift too): which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrgKey {
@@ -555,6 +664,38 @@ pub fn without_to_learn(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hash_asks_for_github_only_where_it_starts_a_word() {
+        assert_eq!(issue_query("see #12", 4).as_deref(), Some("12"));
+        assert_eq!(issue_query("#fix", 0).as_deref(), Some("fix"));
+        assert_eq!(issue_query("- [ ] #3", 6).as_deref(), Some("3"));
+        assert_eq!(issue_query("C#", 1), None);
+        assert_eq!(issue_query("# Title", 0), None);
+        assert_eq!(issue_query("## Title #x", 9), None);
+        assert_eq!(issue_query("#1 priority", 0), None);
+    }
+
+    #[test]
+    fn a_plus_lists_the_pages_its_own_first_then_a_new_one() {
+        let pages: BTreeMap<String, String> = [
+            ("Home", "home"),
+            ("Waves", "Waves carry energy."),
+            ("Waves:Interference", "Two waves add up."),
+            ("Light", "## Photons"),
+            ("Empty", ""),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .collect();
+        let items = link_items(&pages, "Waves", "");
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Waves:Interference", "Home", "Light"]);
+        assert_eq!(items[0].link, "+Interference");
+        assert_eq!(items[2].summary, "Photons");
+        let new = link_items(&pages, "Waves", "Beats");
+        assert_eq!(new.last().map(|i| (i.name.as_str(), i.what)), Some(("Waves:Beats", "New sub-page")));
+    }
+
     #[test]
     fn a_list_item_moves_past_its_sibling_with_what_is_under_it() {
         let lines = ["- one", "  - one.a", "- two", "- three"];

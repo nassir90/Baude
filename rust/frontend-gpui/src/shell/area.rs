@@ -139,6 +139,8 @@ pub enum Overlay {
     AccountForm(AccountForm),
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
     OpenRouter(OpenRouterForm),
+    /// Bookmark… on a chat's selection (BaudeInternal#621): the passage, the note, the Bot it goes to.
+    Bookmark(super::bookmarks::Bookmarking),
     /// Circumvent's model picker (BaudeInternal#632): the chat whose permission (request) is handed to a chat on the
     /// model picked.
     Circumvent {

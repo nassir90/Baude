@@ -509,6 +509,7 @@ impl Render for Shell {
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(self.link_menu_view(cx))
+            .children(self.sel_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
@@ -2770,6 +2771,12 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
+                            // (a passage selected and right-clicked: its menu, Copy and Bookmark… (BaudeInternal#621))
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                if this.chat_sel_menu_at(ev.position, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             // (let go of out of the chat (dragged past its edge): the drag over, its scrolling stopped)

@@ -1242,9 +1242,10 @@ impl InputState {
             self.clear_inline_completion(cx);
         }
 
-        if self.mode.is_multi_line() {
+        // (⌘↵ / Ctrl+↵ never a new line: it's a send key, and held it repeats: Baude's composer holds it to send now)
+        if self.mode.is_multi_line() && !action.secondary {
             self.insert_newline(window, cx);
-        } else {
+        } else if !self.mode.is_multi_line() {
             // Single line input, just emit the event (e.g.: In a dialog to confirm).
             cx.propagate();
         }

@@ -403,6 +403,24 @@ impl Editor {
                 | gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::META_MASK,
         );
+        // (Alt and an arrow, Shift too: Org mode's heading and list keys (B-45), as Record GPUI's)
+        let alt_only = state.contains(gdk::ModifierType::ALT_MASK)
+            && !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        if alt_only {
+            use client_core::record::pages::OrgKey;
+            let org = match key {
+                gdk::Key::Up => Some(OrgKey::Up),
+                gdk::Key::Down => Some(OrgKey::Down),
+                gdk::Key::Left => Some(OrgKey::Left),
+                gdk::Key::Right => Some(OrgKey::Right),
+                _ => None,
+            };
+            if let Some(org) = org
+                && self.page_box.org_key(org, state.contains(gdk::ModifierType::SHIFT_MASK))
+            {
+                return glib::Propagation::Stop;
+            }
+        }
         // (Up on the first line: into the title, at the letter nearest straight above the caret)
         if key == gdk::Key::Up && plain && self.title.is_editable() {
             let ins = buf.iter_at_mark(&buf.get_insert());

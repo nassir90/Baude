@@ -307,6 +307,93 @@ pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<Str
 }
 
 /// A name as one part of a path: what a file's name can't hold goes from it.
+/// An Org mode key on a page (Alt and an arrow; Shift too): which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrgKey {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// What an Org key does to a page's text: the bytes from head to tail (counted from the end) put, the caret then at
+/// caret (a byte of the new text). Only what differs, so it undoes as one step and the rest stays where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgEdit {
+    pub head: usize,
+    pub tail: usize,
+    pub put: String,
+    pub caret: usize,
+}
+
+/// Alt and an arrow on a heading or a list item, as Org mode's (diaryfind._heading_key), both heads': Up or Down, the
+/// heading (all under it going along) or the item (and what's nested in it) past its sibling that way; Left or Right,
+/// the heading's level (every heading's in the selection) one up or down; Shift too, its children's with it. value the
+/// page's text, cursor and picked (a selection) bytes of it. None: not one of these where it applies (the box's own,
+/// as ever); Some(None): one, with nothing to do (no sibling that way, a level past 1 to 6).
+pub fn org_key(value: &str, cursor: usize, picked: Option<std::ops::Range<usize>>, key: OrgKey, shift: bool) -> Option<Option<OrgEdit>> {
+    let lines: Vec<&str> = value.split('\n').collect();
+    let line_of = |byte: usize| value[..byte.min(value.len())].matches('\n').count();
+    let at = line_of(cursor);
+    let column = cursor - value[..cursor.min(value.len())].rfind('\n').map_or(0, |n| n + 1);
+    let levels = heading_levels(&lines);
+    // (the new lines, the caret's line and column)
+    let moved: Option<(Vec<String>, usize, usize)> = match key {
+        OrgKey::Up | OrgKey::Down if !shift => {
+            let by = if key == OrgKey::Up { -1 } else { 1 };
+            let swapped = if levels[at] > 0 {
+                swap_with_sibling(&lines, at, by)
+            } else if list_item_start(&lines, at).is_some() {
+                swap_list_item(&lines, at, by)
+            } else {
+                return None;
+            };
+            swapped.map(|(new, from, to, now)| {
+                let whole: Vec<String> =
+                    lines[..from].iter().map(|l| l.to_string()).chain(new).chain(lines[to..].iter().map(|l| l.to_string())).collect();
+                (whole, now, column)
+            })
+        }
+        OrgKey::Left | OrgKey::Right => {
+            let rows: Vec<usize> = if shift {
+                if levels[at] == 0 { vec![] } else { (at..subtree_end(&levels, at)).filter(|&i| levels[i] > 0).collect() }
+            } else if let Some(range) = picked.filter(|r| r.start < r.end) {
+                let (first, last) = (line_of(range.start), line_of(range.end));
+                // (a selection ending at a line's start doesn't take that line)
+                let last = if last > first && value[..range.end].ends_with('\n') { last - 1 } else { last };
+                (first..=last).filter(|&i| levels[i] > 0).collect()
+            } else if levels[at] > 0 {
+                vec![at]
+            } else {
+                vec![]
+            };
+            if rows.is_empty() {
+                return None;
+            }
+            let by = if key == OrgKey::Right { 1 } else { -1 };
+            let column = if rows.contains(&at) { (column as i32 + by).max(0) as usize } else { column };
+            shift_headings(&lines, &rows, by).map(|new| (new, at, column))
+        }
+        _ => return None,
+    };
+    let Some((new, line, column)) = moved else { return Some(None) };
+    let text = new.join("\n");
+    let head = value.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+    let head = (0..=head).rev().find(|&h| value.is_char_boundary(h) && text.is_char_boundary(h)).unwrap_or(0);
+    let tail = value[head..].bytes().rev().zip(text[head..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let tail = (0..=tail)
+        .rev()
+        .find(|&t| value.is_char_boundary(value.len() - t) && text.is_char_boundary(text.len() - t))
+        .unwrap_or(0);
+    let put = text[head..text.len() - tail].to_owned();
+    let start: usize = new[..line].iter().map(|l| l.len() + 1).sum();
+    let mut caret = start + column.min(new[line].len());
+    while !text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    Some(Some(OrgEdit { head, tail, put, caret }))
+}
+
 pub fn file_part(name: &str) -> String {
     let clean: String = name
         .chars()
@@ -478,6 +565,19 @@ mod tests {
         assert!(swap_list_item(&lines, 0, -1).is_none());
         assert!(swap_list_item(&["text", "- one"], 0, 1).is_none());
         assert_eq!(list_item_start(&["• one", "  more"], 1), Some(0));
+    }
+
+    #[test]
+    fn org_keys_move_a_heading_past_its_sibling_and_change_its_level() {
+        let text = "# One\nbody\n# Two\nmore";
+        let edit = org_key(text, 2, None, OrgKey::Down, false).unwrap().unwrap();
+        let new = format!("{}{}{}", &text[..edit.head], edit.put, &text[text.len() - edit.tail..]);
+        assert_eq!(new, "# Two\nmore\n# One\nbody");
+        assert_eq!(&new[edit.caret..edit.caret + 3], "One");
+        let edit = org_key(text, 0, None, OrgKey::Right, false).unwrap().unwrap();
+        assert_eq!(format!("{}{}{}", &text[..edit.head], edit.put, &text[text.len() - edit.tail..]), "## One\nbody\n# Two\nmore");
+        assert_eq!(org_key(text, 0, None, OrgKey::Up, false), Some(None));
+        assert_eq!(org_key("plain", 0, None, OrgKey::Up, false), None);
     }
 
     #[test]

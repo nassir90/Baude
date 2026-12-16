@@ -707,6 +707,25 @@ pub(crate) fn docs_off_lock(
     None
 }
 
+/// A request's answer made off the host's lock (a file read, say) and sent its connection: on a blocking thread of the
+/// host's runtime; made here, at once, where there's none (a test's).
+pub(crate) fn off_lock_reply(
+    server: &Server,
+    conn: u64,
+    work: impl FnOnce() -> Outgoing + Send + 'static,
+) -> Option<Outgoing> {
+    let tx = server.connections.get(&conn).map(|c| c.tx.clone());
+    match (tx, tokio::runtime::Handle::try_current()) {
+        (Some(tx), Ok(rt)) => {
+            drop(rt.spawn_blocking(move || {
+                let _ = tx.send(work().to_json());
+            }));
+            None
+        }
+        _ => Some(work()),
+    }
+}
+
 pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
     dir.join("senders").join(format!("{sid}.json"))
 }
@@ -1027,23 +1046,26 @@ fn session_request(
             });
             return Ok(None);
         }
+        // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
         Request::Transcript(_) => {
             let path = session.transcript(&server.dir);
-            let mut out = read_lines(path.as_deref(), &msg["offset"], &msg["limit"]);
-            out.req = req;
-            out.session = sid;
-            Outgoing::from(out)
+            let (offset, limit) = (msg["offset"].clone(), msg["limit"].clone());
+            return Ok(off_lock_reply(server, conn, move || {
+                let mut out = read_lines(path.as_deref(), &offset, &limit);
+                out.req = req;
+                out.session = sid;
+                Outgoing::from(out)
+            }));
         }
         Request::Subagents(_) => {
-            let path = session.transcript(&server.dir);
-            let mut out = read_subagents(
-                path.as_deref().filter(|_| !session.keeps_transcript()),
-                &msg["have"],
-                &msg["limit"],
-            );
-            out.req = req;
-            out.session = sid;
-            Outgoing::from(out)
+            let path = session.transcript(&server.dir).filter(|_| !session.keeps_transcript());
+            let (have, limit) = (msg["have"].clone(), msg["limit"].clone());
+            return Ok(off_lock_reply(server, conn, move || {
+                let mut out = read_subagents(path.as_deref(), &have, &limit);
+                out.req = req;
+                out.session = sid;
+                Outgoing::from(out)
+            }));
         }
         Request::Seen(seen) => {
             if let Some(ended) = &session.meta.ended

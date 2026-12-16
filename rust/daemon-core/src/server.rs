@@ -1169,15 +1169,79 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
                 Mesh::changed(&mut server);
             }
-            // (the chats as last scanned: the look, every second, scans their transcripts off the lock)
-            let listing = server.listing(archived);
-            server.last_sessions = Arc::new(server.listing(true));
-            Some(Outgoing::from(wire::Sessions {
-                req,
-                sessions: Some(server.listing_for(conn, &listing)),
-                server: Some(server.info()),
-                ..Default::default()
-            }))
+            // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
+            // taken here (pointers: #1683), the listing made from them, filtered and sent off the lock: it was the
+            // heaviest op held under it, made twice over every chat: BaudeInternal#618)
+            let entries: Vec<crate::state::ListingSnapshot> = server
+                .sessions
+                .values()
+                .filter(|s| !s.meta.ephemeral)
+                .map(|s| crate::bot::listing_snapshot(&server, s))
+                .collect();
+            // (a member's head: the host's chats its rules let it read by id, the others (listed only) as its rules
+            // say of a chat that's none of the host's: listing_for's)
+            type Visible = (std::collections::HashSet<String>, std::collections::HashSet<String>, bool);
+            let visible: Option<Visible> = server.connections.get(&conn).and_then(|c| c.origin.as_ref()).is_some().then(|| {
+                let ours: std::collections::HashSet<String> = server.sessions.keys().cloned().collect();
+                let readable = server
+                    .sessions
+                    .values()
+                    .filter(|s| server.allowed(conn, "manage_read", Some(s)))
+                    .map(|s| s.session_id().to_owned())
+                    .collect();
+                (readable, ours, server.allowed(conn, "manage_read", None))
+            });
+            let (dir, info, tx) = (server.dir.clone(), server.info(), server.connections[&conn].tx.clone());
+            let seen = server.last_sessions.clone();
+            let made = {
+                let host = host.clone();
+                move || {
+                    let mut listing: Vec<wire::Session> = entries.into_iter().map(|e| e.into_session(&dir)).collect();
+                    let have: std::collections::HashSet<String> = listing.iter().map(|s| s.id.clone()).collect();
+                    listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
+                    let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
+                    listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
+                    let reply = |listing: &[wire::Session]| {
+                        let sessions: Vec<wire::Session> = listing
+                            .iter()
+                            .filter(|s| archived || s.archived != Some(true))
+                            .filter(|s| {
+                                visible.as_ref().is_none_or(|(readable, ours, others)| {
+                                    if ours.contains(&s.id) { readable.contains(&s.id) } else { *others }
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        Outgoing::from(wire::Sessions {
+                            req: req.clone(),
+                            sessions: Some(sessions),
+                            server: Some(info.clone()),
+                            ..Default::default()
+                        })
+                        .to_json()
+                    };
+                    let line = reply(&listing);
+                    // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
+                    // since (this head among those it told) answered with that, never this older one after it)
+                    let mut server = host.lock().unwrap();
+                    if Arc::ptr_eq(&server.last_sessions, &seen) {
+                        server.last_sessions = Arc::new(listing);
+                        let _ = tx.send(line);
+                    } else {
+                        let newer = server.last_sessions.clone();
+                        let _ = tx.send(reply(&newer));
+                    }
+                }
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(rt) => drop(rt.spawn_blocking(made)),
+                Err(_) => {
+                    drop(server);
+                    made();
+                    return Dispatch::Continue;
+                }
+            }
+            None
         }
         Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request)),
         Request::HealthSeen(seen) => {

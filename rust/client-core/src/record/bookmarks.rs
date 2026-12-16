@@ -5,7 +5,10 @@
 //! (bookmarks, newest first) and an Add bookmark box (quote picked, a note) on a selection's right-click menu.
 
 pub use baude_notesync::bookmarks::{Bookmark, DOC, PAGE, Source, add, parse, remove};
-use baude_wire::types::{BookmarkAdd, BookmarkAddOp, Bookmarks, BookmarksOp, BookmarksReply};
+use baude_wire::types::{
+    BookmarkAdd, BookmarkAddOp, Bookmarks, BookmarksOp, BookmarksReply, BotDocs, BotDocsAction, BotDocsOp, BotDocsReply,
+    BotDocsReplyChange,
+};
 
 use super::store::Notebook;
 use crate::connection::{Client, Error};
@@ -20,6 +23,21 @@ pub fn add_to_notebook(notebook: &mut Notebook, bookmark: &Bookmark) {
 /// A notebook's bookmarks, newest first (none if it has no Bookmarks page).
 pub fn of_notebook(notebook: &Notebook) -> Vec<Bookmark> {
     notebook.pages.get(PAGE).map(|p| parse(p)).unwrap_or_default()
+}
+
+/// A notebook's bookmark taken off its Bookmarks page (the first that's this one); whether there was one.
+pub fn remove_from_notebook(notebook: &mut Notebook, bookmark: &Bookmark) -> bool {
+    let Some(page) = notebook.pages.get_mut(PAGE) else { return false };
+    let Some(kept) = without(page, bookmark) else { return false };
+    *page = kept;
+    notebook.fresh = false;
+    true
+}
+
+/// A Bookmarks page's text without bookmark (the first entry that's this one), or None if it isn't there.
+pub fn without(text: &str, bookmark: &Bookmark) -> Option<String> {
+    let at = parse(text).iter().position(|b| b == bookmark)?;
+    remove(text, at)
 }
 
 /// A wire bookmark (a host's answer's) as the page's.
@@ -66,6 +84,38 @@ impl Client {
         self.call::<_, BookmarksReply>(&Bookmarks { op: BookmarksOp::Value, req: None, trace: None, session: bot.to_owned() })
             .await
     }
+
+    /// A bookmark taken off a Bot's Bookmarks page, as the person's own change (what they've accepted of the page
+    /// loses it too, so it isn't put to them as the Bot's); Ok(false) if the page no longer has it. A page the Bot
+    /// made and the person hasn't accepted yet is written as it is (it's still put to them whole).
+    pub async fn bookmark_remove(&self, bot: &str, bookmark: &Bookmark) -> Result<bool, Error> {
+        let docs = |action, text: Option<String>, seen: Option<String>, revision: Option<String>| BotDocs {
+            op: BotDocsOp::Value,
+            req: None,
+            trace: None,
+            session: bot.to_owned(),
+            action,
+            path: Some(DOC.to_owned()),
+            text,
+            review: (action == BotDocsAction::Read).then_some(true),
+            seen,
+            revision,
+            decision: None,
+        };
+        let now = self.call::<_, BotDocsReply>(&docs(BotDocsAction::Read, None, None, None)).await?;
+        let text = now.text.unwrap_or_default();
+        let Some(kept) = without(&text, bookmark) else { return Ok(false) };
+        let request = match now.change.flatten() {
+            None | Some(BotDocsReplyChange::Edited) => {
+                let seen = now.seen.unwrap_or_default();
+                let seen = without(&seen, bookmark).unwrap_or(seen);
+                docs(BotDocsAction::Review, Some(kept), Some(seen), now.revision)
+            }
+            Some(_) => docs(BotDocsAction::Write, Some(kept), None, None),
+        };
+        self.call::<_, BotDocsReply>(&request).await?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -95,5 +145,8 @@ mod tests {
             at: kept[0].at.clone(),
         };
         assert_eq!(from_wire(&wire), kept[0]);
+        assert!(remove_from_notebook(&mut book, &kept[0]));
+        assert_eq!(of_notebook(&book), vec![kept[1].clone()]);
+        assert!(!remove_from_notebook(&mut book, &kept[0]));
     }
 }

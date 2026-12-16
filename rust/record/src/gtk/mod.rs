@@ -2120,6 +2120,12 @@ impl Win {
                 me.toast(said, 4);
             }
         }));
+        let weak = self.weak();
+        *reader.bookmark.borrow_mut() = Some(Box::new(move |passage: &str| {
+            if let Some(me) = weak.upgrade() {
+                me.ask_bookmark(passage);
+            }
+        }));
         let tab = Tab::Chat(Rc::clone(&reader));
         let page = self.tabs.append(&tab.widget());
         page.set_title(&chat.title);
@@ -2351,6 +2357,51 @@ impl Win {
         {
             a.set_state(&on.to_variant());
         }
+    }
+
+    // ---- bookmarks (BaudeInternal#621)
+
+    /// A passage of the chat shown, bookmarked on the open notebook's Bookmarks page: its box asked first.
+    fn ask_bookmark(&self, passage: &str) {
+        let Some(name) = self.with_current(|n| client_core::record::base_name(&n.name)) else {
+            self.toast(&say("bookmarks.no_notebook", &[]), 4);
+            return;
+        };
+        let chat = self.open.borrow().iter().find_map(|(p, t)| match t {
+            Tab::Chat(r) if Some(p) == self.tabs.selected_page().as_ref() => Some((r.chat.borrow().title.clone(), r.session())),
+            _ => None,
+        });
+        let source = chat.map(|(title, session)| client_core::record::bookmarks::Source::chat(&title, &session));
+        let (weak, quote) = (self.weak(), passage.to_owned());
+        let body = say("bookmarks.body_notebook", &[("notebook", name.into())]);
+        frontend_gtk::bookmarks::ask(&self.window, passage, &body, move |note| {
+            if let Some(me) = weak.upgrade() {
+                me.bookmark(&quote, &note, source.clone());
+            }
+        });
+    }
+
+    /// A bookmark put first on the open notebook's Bookmarks page (made if there's none), saved; its tab drawn again.
+    fn bookmark(&self, quote: &str, note: &str, source: Option<client_core::record::bookmarks::Source>) {
+        use client_core::record::bookmarks::{Bookmark, PAGE, add_to_notebook};
+        let Some(id) = self.current.borrow().clone() else { return };
+        let made = Bookmark::new(quote, note, source);
+        let Some((name, text)) = self.book_mut(&id, |n| {
+            add_to_notebook(n, &made);
+            (client_core::record::base_name(&n.name), n.pages.get(PAGE).cloned().unwrap_or_default())
+        }) else {
+            return;
+        };
+        for (_, tab) in self.open.borrow().iter() {
+            if let Tab::Note(e) = tab
+                && *e.page.borrow() == PAGE
+            {
+                e.reload(&text);
+            }
+        }
+        self.save_soon();
+        self.fill_pages();
+        self.toast(&say("bookmarks.added_notebook", &[("notebook", name.into())]), 4);
     }
 
     // ---- saving

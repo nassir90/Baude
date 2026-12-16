@@ -13,7 +13,7 @@ use client_core::record::{
     store::OpenChat,
     transcripts::{Reader as Records, Said, citation_link},
 };
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
 
@@ -31,6 +31,8 @@ pub struct Reader {
     ids: RefCell<Vec<(gtk::Widget, Option<String>, String)>>,
     at_end: Cell<bool>,
     pub copied: RefCell<Option<Box<dyn Fn(&str)>>>,
+    /// A passage picked to bookmark (its right-click's Bookmark…: frontend_gtk::bookmarks), handed on with it.
+    pub bookmark: RefCell<Option<Box<dyn Fn(&str)>>>,
 }
 
 impl Reader {
@@ -65,6 +67,7 @@ impl Reader {
             ids: RefCell::new(Vec::new()),
             at_end: Cell::new(true),
             copied: RefCell::new(None),
+            bookmark: RefCell::new(None),
         });
         me.read_on();
         let weak = Rc::downgrade(&me);
@@ -108,7 +111,34 @@ impl Reader {
             glib::Propagation::Proceed
         });
         me.root.add_controller(keys);
+        // (Bookmark… on a selected passage's right-click: kept on the open notebook's Bookmarks page)
+        let actions = gio::SimpleActionGroup::new();
+        let bookmark = gio::SimpleAction::new("bookmark", None);
+        let weak = Rc::downgrade(&me);
+        bookmark.connect_activate(move |_, _| {
+            let Some(me) = weak.upgrade() else { return };
+            match frontend_gtk::bookmarks::picked() {
+                Some(passage) => {
+                    if let Some(hand) = &*me.bookmark.borrow() {
+                        hand(&passage);
+                    }
+                }
+                None => {
+                    if let Some(said) = &*me.copied.borrow() {
+                        said(&client_core::copy::say("bookmarks.nothing_selected", &[]));
+                    }
+                }
+            }
+        });
+        actions.add_action(&bookmark);
+        me.root.insert_action_group("reader", Some(&actions));
+        frontend_gtk::bookmarks::offer(&me.root, "reader.bookmark", || {});
         me
+    }
+
+    /// The chat's session (its transcript's name).
+    pub fn session(&self) -> String {
+        self.path().file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned()
     }
 
     /// The message with this id scrolled to the top of the view (a citation followed), once it's laid out; none such:

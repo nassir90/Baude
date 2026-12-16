@@ -20,6 +20,7 @@
     "removed": "Bookmark removed",
     "gone": "That bookmark isn't on the page any more",
     "chat_gone": "That chat isn't listed on any host here",
-    "no_notebook": "Open a notebook to keep the bookmark in first"
+    "no_notebook": "Open a notebook to keep the bookmark in first",
+    "added_notebook": "Bookmarked on {$notebook}'s Bookmarks page"
   }
 }

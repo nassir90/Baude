@@ -69,10 +69,11 @@ pub(crate) fn add(dir: &Path, meta: &crate::meta::SessionMeta, asked: &wire::Boo
     };
     let folder = bot_dir(dir, meta);
     let docs = crate::docs::docs_folder(&folder)?;
-    // (the person's own bookmark: not put to them to accept as a change of the Bot's; made to what they've accepted
-    // before it's written, as what's there's taken as accepted when nothing's been yet)
-    crate::docs::accepted_too(&docs, bookmarks::DOC, |seen| bookmarks::add(seen, &bookmark))?;
-    let text = bookmarks::add(&page(&docs)?, &bookmark);
+    let was = page(&docs)?;
+    let existed = docs.join(bookmarks::DOC).is_file();
+    // (what the person's accepted of the docs taken as it is before the write, so the write's theirs: below)
+    crate::docs::reviewed_from_now(&docs)?;
+    let text = bookmarks::add(&was, &bookmark);
     let write = wire::BotDocs {
         session: asked.session.clone(),
         action: wire::BotDocsAction::Write,
@@ -81,6 +82,8 @@ pub(crate) fn add(dir: &Path, meta: &crate::meta::SessionMeta, asked: &wire::Boo
         ..Default::default()
     };
     let written = crate::docs::bot_docs(dir, meta, &write)?;
+    // (the person's own bookmark: not put to them to accept as a change of the Bot's)
+    crate::docs::accepted_too(&docs, bookmarks::DOC, existed, |seen| bookmarks::add(seen, &bookmark))?;
     Ok(reply(&asked.session, written.text.unwrap_or_default()))
 }
 
@@ -152,6 +155,27 @@ mod tests {
         );
         let listed = list(dir.path(), &meta, &wire::Bookmarks { session: meta.id.clone(), ..Default::default() }).unwrap();
         assert_eq!(listed.bookmarks, second.bookmarks);
+    }
+
+    #[test]
+    fn a_bookmarks_page_the_bot_made_stays_the_bots_to_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = bot();
+        let docs_of = |action, path: Option<&str>, text: Option<&str>| wire::BotDocs {
+            session: meta.id.clone(),
+            action,
+            path: path.map(str::to_owned),
+            text: text.map(str::to_owned),
+            review: Some(true),
+            ..Default::default()
+        };
+        // (what's accepted taken from now: nothing yet; then the Bot writes the page)
+        crate::docs::bot_docs(dir.path(), &meta, &docs_of(wire::BotDocsAction::List, None, None)).unwrap();
+        crate::docs::bot_docs(dir.path(), &meta, &docs_of(wire::BotDocsAction::Write, Some("Bookmarks.md"), Some("# Bookmarks\n\nThe Bot's.\n")))
+            .unwrap();
+        add(dir.path(), &meta, &asked("mine", "")).unwrap();
+        let listed = crate::docs::bot_docs(dir.path(), &meta, &docs_of(wire::BotDocsAction::List, None, None)).unwrap();
+        assert!(listed.changes.unwrap_or_default().contains_key("Bookmarks.md"));
     }
 
     #[test]

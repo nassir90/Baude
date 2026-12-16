@@ -51,7 +51,8 @@ impl Source {
 
     fn written(&self) -> String {
         let label = one_line(&self.label);
-        match self.link.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        let link = self.link.as_deref().map(one_line);
+        match link.as_deref().filter(|l| !l.is_empty()) {
             Some(link) if link.starts_with("[[") => link.to_owned(),
             Some(link) => format!("[{}]({link})", if label.is_empty() { link } else { &label }),
             None => label,
@@ -156,7 +157,7 @@ impl Bookmark {
         let note = self.note.trim();
         if !note.is_empty() {
             out.push('\n');
-            out.push_str(note);
+            out.push_str(&escaped_note(note));
             out.push('\n');
         }
         let source = self.source.as_ref().map(Source::written).filter(|s| !s.is_empty());
@@ -174,6 +175,52 @@ impl Bookmark {
         }
         out
     }
+}
+
+/// A note as the page has it: a line that would read as the page's own (a heading, which starts a bookmark; a quote's
+/// > first; a line like a source line last) written with a \ before it, as Markdown shows it as it is; a ``` fence left
+/// open (which would take every bookmark under it into this one) closed.
+fn escaped_note(note: &str) -> String {
+    let lines: Vec<&str> = note.lines().collect();
+    let last = lines.len().saturating_sub(1);
+    let mut fenced = false;
+    let mut out: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                return (*line).to_owned();
+            }
+            let reads_as_page = !fenced
+                && (line.starts_with('#')
+                    || i == 0 && line.trim_start().starts_with('>')
+                    || i == last && source_line(line).is_some()
+                    || line.starts_with('\\'));
+            if reads_as_page { format!("\\{line}") } else { (*line).to_owned() }
+        })
+        .collect();
+    if fenced {
+        out.push("```".into());
+    }
+    out.join("\n")
+}
+
+/// A note as it was written (escaped_note's \ taken off the lines it put one before).
+fn unescaped_note(note: &str) -> String {
+    let mut fenced = false;
+    note.lines()
+        .map(|line| {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+            }
+            match line.strip_prefix('\\') {
+                Some(rest) if !fenced && (rest.starts_with(['#', '>', '*', '\\'])) => rest,
+                _ => line,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Is this line a bookmark's source line (*From …* or *YYYY-MM-DD HH:MM*), and what it says: (source, when).
@@ -239,7 +286,7 @@ fn parse_entry(lines: &[&str]) -> Bookmark {
         quote.push(rest.strip_prefix(' ').unwrap_or(rest));
         at_line += 1;
     }
-    let note = body[at_line..].join("\n").trim().to_owned();
+    let note = unescaped_note(&body[at_line..].join("\n")).trim().to_owned();
     Bookmark { title, quote: quote.join("\n").trim().to_owned(), note, source, at }
 }
 
@@ -372,6 +419,30 @@ mod tests {
     fn titles_from_the_note_when_theres_no_quote() {
         assert_eq!(kept("", "Read this later, please.", None).title, "Read this later, please");
         assert!(kept("", "", None).is_empty());
+    }
+
+    #[test]
+    fn a_note_that_looks_like_the_page_reads_back_as_it_was() {
+        for note in [
+            "A\n## Part 2\nB",
+            "> not a quote",
+            "ends like a source\n*From x*",
+            "*2026-12-16 10:17*",
+            "an open fence\n```\ncode",
+            "\\# already escaped",
+            "fenced\n```\n## inside\n```\nafter",
+        ] {
+            let older = kept("older", "", None);
+            let b = kept("", note, Some(Source { label: "S".into(), link: Some("u\nv".into()) }));
+            let page = add(&add("", &older), &b);
+            let read = parse(&page);
+            assert_eq!(read.len(), 2, "{note:?}: {page}");
+            let want = if note.ends_with("code") { format!("{note}\n```") } else { note.to_owned() };
+            assert_eq!(read[0].note, want, "{page}");
+            assert_eq!(read[0].quote, "");
+            assert_eq!(read[0].source.as_ref().and_then(|s| s.link.clone()).as_deref(), Some("u v"));
+            assert_eq!(read[1].quote, "older");
+        }
     }
 
     #[test]

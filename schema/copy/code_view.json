@@ -20,6 +20,8 @@
     "open_file_manager": "Open in your file manager",
     "empty_folder": "Nothing in this folder",
     "copy_path": "Copy Path",
-    "path_copied": "Path copied"
+    "path_copied": "Path copied",
+    "wrap_table": "Wrap the table's text in its columns",
+    "unwrap_table": "Each cell on one line, the table scrolled sideways"
   }
 }

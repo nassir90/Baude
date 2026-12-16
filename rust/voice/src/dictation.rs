@@ -643,7 +643,7 @@ fn record(
     received: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
     let (mic, frames) = mpsc::channel(64);
-    let capture = microphone(mic, tx.clone(), received)?;
+    let capture = microphone(mic, tx.clone(), received, Default::default(), Default::default())?;
     let result = transcribe(input, end, tx, frames);
     drop(capture);
     result

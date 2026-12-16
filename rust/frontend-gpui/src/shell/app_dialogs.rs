@@ -48,7 +48,7 @@ impl Shell {
         for i in 0..self.area.overlays.len() {
             let el = match &self.area.overlays[i] {
                 Overlay::Settings => self.settings_dialog(window, cx),
-                Overlay::Palette => self.palette_view(look, cx),
+                Overlay::Palette => frontend_gpui::palette::PaletteOps::palette_view(self, look, cx),
                 Overlay::TranscriptSearch => self.transcript_search_view(look, cx),
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),

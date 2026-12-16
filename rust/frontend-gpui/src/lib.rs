@@ -46,6 +46,8 @@ pub mod markdown_style;
 pub mod markdown_file;
 #[cfg(feature = "gpui")]
 pub mod page_editor;
+/// Settings' and the dialogs' pieces, as libadwaita draws them: Baude's Settings and Record's.
+pub mod prefs_kit;
 #[cfg(feature = "gpui")]
 pub mod page_lines;
 #[cfg(feature = "gpui")]

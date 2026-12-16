@@ -177,6 +177,10 @@ impl Draft {
             return false;
         };
         if let Some(d) = self.gesture.borrow_mut().as_mut() {
+            // (stopped, finishing its last words: Space is the box's again)
+            if d.finishing() {
+                return false;
+            }
             if d.recording() {
                 d.release();
             }

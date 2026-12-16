@@ -25,13 +25,67 @@ fn same(a: &WaitOn, b: &WaitOn) -> bool {
     a.session == b.session && a.key == b.key
 }
 
-/// The host started: every wait its chats were at as it last stopped followed (they were cut short).
+/// Whether a kept wait should still be followed when the host starts: archived/deleting waiters, already-expired
+/// waits, and waits whose local target is gone or archived are dropped instead of spawning startup threads that can
+/// only time out or pile reports onto archived chats.
+fn should_follow_at_start(
+    waiter_archived: bool,
+    waiter_deleting: bool,
+    target_live: bool,
+    until: f64,
+    now: f64,
+) -> bool {
+    if waiter_archived || waiter_deleting || !target_live {
+        return false;
+    }
+    !(until > 0.0 && until <= now)
+}
+
+/// The host started: every live wait its chats were at as it last stopped followed (they were cut short), once the
+/// listener loop is running; stale waits on archived/gone chats or past their deadline are pruned.
 pub(crate) fn start(host: &crate::server::Host) {
     *HOST.lock().unwrap() = Some(std::sync::Arc::downgrade(host));
-    let server = host.lock().unwrap();
-    for (sid, s) in &server.sessions {
-        for w in &s.meta.waits_on {
-            follow(sid, w.clone());
+    let to_follow: Vec<(String, WaitOn)> = {
+        let mut server = host.lock().unwrap();
+        let host_id = server.id().to_owned();
+        let dir = server.dir.clone();
+        let now = crate::state::now();
+        let live_local: BTreeSet<String> = server
+            .sessions
+            .iter()
+            .filter(|(_, s)| !s.meta.archived && s.deleting.is_none())
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        let mut list = Vec::new();
+        for (sid, s) in server.sessions.iter_mut() {
+            let waiter_archived = s.meta.archived;
+            let waiter_deleting = s.deleting.is_some();
+            let before = s.meta.waits_on.len();
+            s.meta.waits_on.retain(|w| {
+                let is_remote = w.host.as_deref().is_some_and(|h| !h.is_empty() && h != host_id);
+                let target_live = is_remote || live_local.contains(&w.session);
+                should_follow_at_start(waiter_archived, waiter_deleting, target_live, w.until, now)
+            });
+            if s.meta.waits_on.len() != before {
+                let _ = s.save(&dir);
+            }
+            for w in &s.meta.waits_on {
+                list.push((sid.clone(), w.clone()));
+            }
+        }
+        list
+    };
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        // (yield once so serve's accept loop is polling host.sock before follow threads connect to it)
+        rt.spawn(async move {
+            tokio::task::yield_now().await;
+            for (sid, w) in to_follow {
+                follow(&sid, w);
+            }
+        });
+    } else {
+        for (sid, w) in to_follow {
+            follow(&sid, w);
         }
     }
 }
@@ -58,8 +112,13 @@ fn answer_wait(sid: &str, mut w: WaitOn) {
         let got = mesh.follow(&w, w.notify && !w.asked);
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
-        // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone or going)
-        if server.stopped || server.sessions.get(sid).is_none_or(|s| s.deleting.is_some()) {
+        // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone, archived, or going)
+        if server.stopped
+            || server
+                .sessions
+                .get(sid)
+                .is_none_or(|s| s.deleting.is_some() || s.meta.archived)
+        {
             drop(server);
             return done();
         }
@@ -133,4 +192,21 @@ pub(crate) fn drop_waits(sid: &str, waits: &mut Vec<WaitOn>) -> bool {
     let before = waits.len();
     waits.retain(|w| w.notify || is_followed(sid, w));
     waits.len() != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_follow_at_start;
+
+    #[test]
+    fn start_prunes_archived_expired_and_dead_local_waits() {
+        let now = 1_000.0;
+        assert!(!should_follow_at_start(true, false, true, now + 60.0, now));
+        assert!(!should_follow_at_start(false, true, true, now + 60.0, now));
+        assert!(!should_follow_at_start(false, false, false, now + 60.0, now));
+        assert!(!should_follow_at_start(false, false, true, now - 1.0, now));
+        assert!(!should_follow_at_start(false, false, true, now, now));
+        assert!(should_follow_at_start(false, false, true, now + 60.0, now));
+        assert!(should_follow_at_start(false, false, true, 0.0, now));
+    }
 }

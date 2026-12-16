@@ -1356,7 +1356,7 @@ pub(crate) enum Pane {
 impl Pane {
     pub fn open(shell: &Rc<crate::app::Shell>, host: String, docker: bool) -> Self {
         if docker {
-            let view = docker::DockerView::new(shell, true);
+            let view = docker::DockerView::new(&shell_resources(shell), true);
             view.open(Some(host), None);
             Self::Docker(view)
         } else {

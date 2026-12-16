@@ -228,7 +228,7 @@ object PhoneTools {
     private fun hosts(): Pair<String, Boolean> {
         val out = JSONArray()
         for (p in reached()) {
-            val models = p.conn.info?.models.orEmpty().map { it.optString("value") }
+            val models = p.conn.info?.models.orEmpty().map { it.value.orEmpty() }
             out.put(JSONObject().put("id", p.id).put("name", p.name).put("connected", p.conn.state == "up")
                 .put("this_phone", p.conn.place is Place.Phone).put("models", JSONArray(models.take(40))))
         }

@@ -1431,6 +1431,10 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
     body.append(&avatar);
     body.append(&buttons);
     body.append(&entry);
+    // (a Bot's bookmarks, listed: crate::bookmarks)
+    if bot.is_some() {
+        body.append(&crate::bookmarks::list_button(shell, host, session));
+    }
     let (heading, text, save_label) = bot_settings::words(bot.is_some());
     let dialog = adw::AlertDialog::builder()
         .heading(heading)

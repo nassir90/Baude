@@ -38,6 +38,8 @@ mod model_palette;
 mod pointers;
 #[cfg(feature = "gtk")]
 mod chat_select;
+/// Bookmarks (BaudeInternal#621): Bookmark… on a selection, the Bot's list (Record offers it too).
+pub mod bookmarks;
 #[cfg(feature = "gtk")]
 mod lightbox;
 #[cfg(feature = "gtk")]

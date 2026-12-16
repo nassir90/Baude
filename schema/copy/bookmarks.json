@@ -12,6 +12,14 @@
     "none": "No bookmarks yet: select a passage in one of its chats, right-click it and pick Bookmark…",
     "from": "From {$source}",
     "open_chat": "Open Its Chat",
-    "remove_failed": "Couldn't remove the bookmark: {$why}"
+    "remove_failed": "Couldn't remove the bookmark: {$why}",
+    "from_at": "From {$source}, {$at}",
+    "open_list": "Bookmarks…",
+    "nothing_selected": "Select a passage to bookmark first",
+    "read_failed": "Couldn't read the bookmarks: {$why}",
+    "removed": "Bookmark removed",
+    "gone": "That bookmark isn't on the page any more",
+    "chat_gone": "That chat isn't listed on any host here",
+    "no_notebook": "Open a notebook to keep the bookmark in first"
   }
 }

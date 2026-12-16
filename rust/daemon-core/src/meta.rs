@@ -138,9 +138,11 @@ pub(crate) struct SessionMeta {
     pub seen: Option<TurnEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
-    /// Its agent's own init message (claude's stream-json system/init: any JSON the agent says).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub init: Option<Value>,
+    /// Its agent's own init message (claude's stream-json system/init: any JSON the agent says). Shared, not copied,
+    /// as the meta's cloned (the host's tick snapshots every chat's meta each second: a Claude chat's init, its
+    /// commands and models, was most of every meta, deep-copied each time under the host's lock: BaudeInternal#618).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "shared_json")]
+    pub init: Option<std::sync::Arc<Value>>,
     /// Its composer's text, kept across heads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer: Option<ChatDraft>,
@@ -414,5 +416,89 @@ mod profile_tests {
         let own = meta.profile_browser().unwrap();
         assert_eq!((own.id.as_str(), own.name), ("profile:Research", Some(Some("Research".into()))));
         assert!(SessionMeta::default().profile_browser().is_none());
+    }
+}
+
+/// A chat's meta as its Session keeps it: shared (Arc), so a snapshot of it (the host's tick takes every chat's each
+/// second, under its lock) is a pointer, not a copy; written through (as a SessionMeta, by deref) it's copied first
+/// only if a snapshot still holds it (copy on write). Read and written as the SessionMeta it is (BaudeInternal#618).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shared(std::sync::Arc<SessionMeta>);
+
+impl Shared {
+    pub(crate) fn new(meta: SessionMeta) -> Self {
+        Self(std::sync::Arc::new(meta))
+    }
+
+    /// The meta as it is now, owned (a copy only if a snapshot holds it too).
+    pub(crate) fn into_inner(self) -> SessionMeta {
+        std::sync::Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl From<SessionMeta> for Shared {
+    fn from(meta: SessionMeta) -> Self {
+        Self::new(meta)
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = SessionMeta;
+    fn deref(&self) -> &SessionMeta {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Shared {
+    fn deref_mut(&mut self) -> &mut SessionMeta {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for Shared {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Shared {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        SessionMeta::deserialize(d).map(Self::new)
+    }
+}
+
+/// An agent's own JSON kept shared (Arc): read and written as the JSON it is.
+mod shared_json {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::Value;
+
+    pub fn serialize<S: Serializer>(v: &Option<Arc<Value>>, s: S) -> Result<S::Ok, S::Error> {
+        v.as_deref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Value>>, D::Error> {
+        Option::<Value>::deserialize(d).map(|v| v.map(Arc::new))
+    }
+}
+
+#[cfg(test)]
+mod clone_cost {
+    /// (by hand: how long the tick's snapshot takes to clone every chat's meta here, a hundred times)
+    #[test]
+    #[ignore]
+    fn clone_cost() {
+        let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/baude/server/sessions");
+        let metas: Vec<super::SessionMeta> = std::fs::read_dir(dir).unwrap().flatten()
+            .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()).collect();
+        let t = std::time::Instant::now();
+        let mut n = 0usize;
+        for _ in 0..100 { for m in &metas { let c = m.clone(); n += c.id.len(); } }
+        eprintln!("{} metas, {:?} per tick's deep copy of all ({n})", metas.len(), t.elapsed() / 100);
+        let shared: Vec<super::Shared> = metas.into_iter().map(super::Shared::new).collect();
+        let t = std::time::Instant::now();
+        for _ in 0..100 { for m in &shared { let c = m.clone(); n += c.id.len(); } }
+        eprintln!("{} metas, {:?} per tick's snapshot of all, shared ({n})", shared.len(), t.elapsed() / 100);
     }
 }

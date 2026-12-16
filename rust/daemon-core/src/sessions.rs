@@ -11,6 +11,7 @@ use baude_wire::constants;
 use serde_json::{Value, json};
 
 use baude_wire::{Outgoing, Request, types as wire};
+use wire::ChatQueue;
 
 use crate::{
     meta::SessionMeta,
@@ -1225,9 +1226,9 @@ fn session_request(
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),
-        Request::QueueOp(_) => {
-            let sending =
-                msg["add"].as_array().is_some_and(|q| !q.is_empty()) || msg["upto"].is_string();
+        Request::QueueOp(asked) => {
+            let sending = asked.add.clone().flatten().is_some_and(|q| !q.is_empty())
+                || asked.upto.clone().flatten().is_some();
             if sending && unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
             }
@@ -1237,7 +1238,7 @@ fn session_request(
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
             }
-            return queue_change(server, conn, msg, session).map(Some);
+            return queue_change(server, conn, asked, msg, session).map(Some);
         }
         Request::HeldOp(held) => {
             let Some(removed) = session.meta.held.iter().find(|h| h.id == held.id).cloned() else {
@@ -2630,51 +2631,67 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
         _ => String::new(),
     };
     let id = inner["uuid"].as_str().filter(|u| crate::state::is_id(u)).map_or_else(new_id, str::to_owned);
-    let mut turns = queue(session)["turns"].as_array().cloned().unwrap_or_default();
-    let mut turn = json!({"id": id, "text": text, "content": content, "at": now()});
-    if let Some(sender) = sent_by(server, conn, msg) {
-        turn["sender"] = json!(sender);
-    }
-    turns.push(turn);
-    let upto = queue(session)["upto"].as_str().map(str::to_owned);
-    put_queue(server, session, &turns, upto.as_deref(), None)?;
+    let ChatQueue { mut turns, upto, .. } = queue(session);
+    let sender = sent_by(server, conn, msg);
+    turns.push(wire::QueuedMessage {
+        id,
+        text,
+        content: queued_content(&content),
+        at: Some(Some(crate::state::number(now()))),
+        sender: sender.map(Some),
+    });
+    put_queue(server, session, &turns, upto.flatten().as_deref(), None)?;
     session.meta.queue_paused = true;
     session.save(&server.dir)?;
     server.dirty = true;
     Ok(())
 }
 
-pub(crate) fn queue(session: &Session) -> Value {
-    // (JSON till the queue's code is on the wire's ChatQueue: BaudeInternal#618)
-    session.meta.queue.as_ref().map_or_else(|| json!({"turns":[],"upto":null,"rev":0}), |q| json!(q))
+/// A chat's queue as it is (empty if it has none).
+pub(crate) fn queue(session: &Session) -> ChatQueue {
+    session.meta.queue.clone().unwrap_or_default()
+}
+
+/// A user message's content (its text, or its blocks: the agent's own protocol's, passed through) as it's queued.
+// (content: Claude Code's message content as a head sent it, any JSON)
+fn queued_content(content: &Value) -> wire::QueuedMessageContent {
+    match content {
+        Value::Array(blocks) => wire::QueuedMessageContent::Array(
+            blocks
+                .iter()
+                .filter_map(|b| b.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+                .collect(),
+        ),
+        Value::String(text) => wire::QueuedMessageContent::String(text.clone()),
+        _ => wire::QueuedMessageContent::String(String::new()),
+    }
 }
 
 fn queue_change(
     server: &mut Server,
     conn: u64,
+    asked: &wire::QueueOp,
     msg: &Value,
     session: &mut Session,
 ) -> Result<Outgoing, Failure> {
     let was = queue(session);
-    let sent = serde_json::to_value(sent_by(server, conn, msg)).unwrap_or_default();
-    let mut ids: BTreeSet<_> = msg["drop"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(id)
-        .map(str::to_owned)
-        .collect();
-    let mut turns: Vec<_> = was["turns"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|turn| id(&turn["id"]).is_some_and(|id| ids.insert(id.to_owned())))
+    let sent = sent_by(server, conn, msg);
+    let mut ids: BTreeSet<String> =
+        asked.drop.clone().flatten().unwrap_or_default().into_iter().filter(|id| is_id(id)).collect();
+    let mut turns: Vec<wire::QueuedMessage> = was
+        .turns
+        .iter()
+        .filter(|turn| is_id(&turn.id) && ids.insert(turn.id.clone()))
         .cloned()
         .collect();
     let remaining = turns.len();
-    for turn in msg["add"].as_array().into_iter().flatten() {
-        if let Some(id) = id(&turn["id"]).filter(|id| ids.insert((*id).to_owned())) {
-            turns.push(json!({"id":id,"text":turn["text"],"content":turn["content"],"at":now(),"sender":sent}));
+    for turn in asked.add.clone().flatten().unwrap_or_default() {
+        if is_id(&turn.id) && ids.insert(turn.id.clone()) {
+            turns.push(wire::QueuedMessage {
+                at: Some(Some(crate::state::number(now()))),
+                sender: Some(sent.clone()),
+                ..turn
+            });
         }
     }
     let added = turns.len() > remaining;
@@ -2689,8 +2706,10 @@ fn queue_change(
             ..Default::default()
         }));
     }
-    let upto = msg["upto"].as_str().or_else(|| was["upto"].as_str());
-    if was["turns"] != json!(turns) || was["upto"] != json!(upto) {
+    let send_now = asked.upto.clone().flatten();
+    let was_upto = was.upto.clone().flatten();
+    let upto = send_now.as_deref().or(was_upto.as_deref());
+    if was.turns != turns || was_upto.as_deref() != upto {
         put_queue(server, session, &turns, upto, Some(conn))?;
     }
     let paused = !turns.is_empty() && queue_paused(&server.dir, session);
@@ -2703,13 +2722,13 @@ fn queue_change(
     // (not while a rewind holds the queue: its turn's process is being restarted)
     let steered = session.busy
         && !session.queue_held
-        && msg["upto"].is_string()
+        && send_now.is_some()
         && steers(session.meta.model.as_deref())
         && !subscription_off(&session.meta);
     if steered
         || !session.busy
             && (added && !session.queue_left && !paused
-                || msg["upto"].is_string() && !subscription_off(&session.meta))
+                || send_now.is_some() && !subscription_off(&session.meta))
     {
         // (none going: at once; its subscription out: once it's back, send_ready; a send-now goes while it's only
         // exhausted, its limit's reset maybe not known yet)
@@ -2726,15 +2745,14 @@ fn queue_change(
 pub(crate) fn put_queue(
     server: &Server,
     session: &mut Session,
-    turns: &[Value],
+    turns: &[wire::QueuedMessage],
     upto: Option<&str>,
     except: Option<u64>,
 ) -> io::Result<()> {
     let before = session.meta.queue.clone();
-    let upto = upto.filter(|upto| turns.iter().any(|turn| turn["id"] == *upto));
+    let upto = upto.filter(|upto| turns.iter().any(|turn| turn.id == *upto));
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
-    let value = json!({"turns":turns,"upto":upto,"rev":rev});
-    let parsed: wire::ChatQueue = serde_json::from_value(value).unwrap_or_default();
+    let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
     if let Err(issue) = session.save(&server.dir) {
         session.meta.queue = before;
@@ -3084,12 +3102,11 @@ pub(crate) fn send_left(server: &mut Server) {
 }
 
 pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
-    let value = queue(session);
-    let turns = value["turns"].as_array().unwrap();
-    let upto = value["upto"].as_str();
+    let ChatQueue { turns, upto, .. } = queue(session);
+    let upto = upto.flatten();
     let count = turns
         .iter()
-        .position(|turn| turn["id"].as_str().is_some_and(|id| Some(id) == upto))
+        .position(|turn| Some(turn.id.as_str()) == upto.as_deref())
         .map_or(turns.len(), |index| index + 1);
     if count == 0 {
         return Ok(());
@@ -3099,18 +3116,23 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     session.queue_held = false;
     session.queue_left = false;
     let mut offset = 0;
-    for run in going.chunk_by(|a, b| a["sender"] == b["sender"]) {
-        let mut blocks = Vec::new();
+    // (no sender, kept or said as none: the same; a run from one sender joined in one message)
+    for run in going.chunk_by(|a, b| a.sender.clone().flatten() == b.sender.clone().flatten()) {
+        // (blocks: Claude Code's message content blocks, passed through as they were queued)
+        let mut blocks: Vec<Value> = Vec::new();
         let mut texts = Vec::new();
         for turn in run {
-            if let Some(content) = text(&turn["content"]) {
-                texts.push(content);
-            }
-            for block in turn["content"].as_array().into_iter().flatten() {
-                if block["type"] != "text" {
-                    blocks.push(block.clone());
-                } else if let Some(text) = text(&block["text"]) {
-                    texts.push(text);
+            match &turn.content {
+                wire::QueuedMessageContent::String(content) if !content.is_empty() => texts.push(content.as_str()),
+                wire::QueuedMessageContent::String(_) => {}
+                wire::QueuedMessageContent::Array(items) => {
+                    for block in items {
+                        if block.get("type").and_then(Value::as_str) != Some("text") {
+                            blocks.push(json!(block));
+                        } else if let Some(text) = block.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                            texts.push(text);
+                        }
+                    }
                 }
             }
         }
@@ -3123,15 +3145,11 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             }
             json!(blocks)
         };
-        let uuid = if run.len() == 1 {
-            run[0]["id"].clone()
-        } else {
-            json!(new_id())
-        };
+        let uuid = if run.len() == 1 { run[0].id.clone() } else { new_id() };
         let result = input(
             server,
             0,
-            &json!({"_sender":run[0]["sender"]}),
+            &json!({"_sender": run[0].sender.clone().flatten()}),
             session,
             json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}}),
             false,
@@ -3141,7 +3159,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             break;
         }
         // (a task's asks it held: sent, their waits on, joined in one message or not)
-        let ids: Vec<String> = run.iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect();
+        let ids: Vec<String> = run.iter().map(|t| t.id.clone()).collect();
         crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
     }
@@ -3225,4 +3243,30 @@ pub(crate) fn resolve_asks(
         });
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_messages_content_is_queued_as_it_was_sent() {
+        assert_eq!(queued_content(&json!("hi")), wire::QueuedMessageContent::String("hi".into()));
+        let blocks = json!([{"type": "image", "source": {"type": "base64"}}, "not a block", {"type": "text", "text": "x"}]);
+        let wire::QueuedMessageContent::Array(kept) = queued_content(&blocks) else { panic!("blocks kept as blocks") };
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0]["type"], "image");
+        assert_eq!(kept[1]["text"], "x");
+        assert_eq!(queued_content(&json!(null)), wire::QueuedMessageContent::String(String::new()));
+        // (as the wire has it: a queued message reads back as it was written)
+        let m = wire::QueuedMessage {
+            id: "a".into(),
+            text: "x".into(),
+            content: queued_content(&blocks),
+            at: Some(Some(crate::state::number(1.5))),
+            sender: Some(None),
+        };
+        let back: wire::QueuedMessage = serde_json::from_value(json!(m)).unwrap();
+        assert_eq!(back, m);
+    }
 }

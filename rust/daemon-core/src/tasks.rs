@@ -3290,10 +3290,15 @@ async fn send(
             .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let q = sessions::queue(&s);
-            let mut turns = q["turns"].as_array().cloned().unwrap_or_default();
-            turns.push(json!({"id": said_id, "text": said, "content": said, "at": now(), "sender": sender}));
-            let _ = sessions::put_queue(&server, &mut s, &turns, q["upto"].as_str(), None);
+            let wire::ChatQueue { mut turns, upto, .. } = sessions::queue(&s);
+            turns.push(wire::QueuedMessage {
+                id: said_id.clone(),
+                text: said.to_owned(),
+                content: wire::QueuedMessageContent::String(said.to_owned()),
+                at: Some(Some(crate::state::number(now()))),
+                sender: Some(Some(sender.clone())),
+            });
+            let _ = sessions::put_queue(&server, &mut s, &turns, upto.flatten().as_deref(), None);
             server.sessions.insert(sid.to_owned(), s);
         } else {
             let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
@@ -3323,11 +3328,7 @@ async fn send(
         if w.queued {
             let said_id = w.said.clone();
             let there = server.sessions.get(sid).is_some_and(|s| {
-                sessions::queue(s)["turns"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|t| t["id"] == said_id.as_str())
+                sessions::queue(s).turns.iter().any(|t| t.id == said_id)
             });
             if !there {
                 let w = server.tasks.waits.get_mut(&key).unwrap();
@@ -3343,14 +3344,10 @@ async fn send(
         (w.queued, w.said.clone())
     };
     if queued && let Some(mut s) = server.sessions.remove(sid) {
-        let q = sessions::queue(&s);
-        let turns: Vec<Value> = q["turns"].as_array().cloned().unwrap_or_default();
-        if turns.iter().any(|t| t["id"] == said_id.as_str()) {
-            let rest: Vec<Value> = turns
-                .into_iter()
-                .filter(|t| t["id"] != said_id.as_str())
-                .collect();
-            let _ = sessions::put_queue(&server, &mut s, &rest, q["upto"].as_str(), None);
+        let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
+        if turns.iter().any(|t| t.id == said_id) {
+            let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said_id).collect();
+            let _ = sessions::put_queue(&server, &mut s, &rest, upto.flatten().as_deref(), None);
         }
         server.sessions.insert(sid.to_owned(), s);
     }

@@ -52,6 +52,10 @@ pub mod prefs_kit;
 pub mod capture;
 /// Send Feedback…: Baude's dialog, captures and Mark Regions, for Baude's window and Record's.
 pub mod feedback_ui;
+/// ☰ → Ongoing Feedback: Baude's page, for Baude's window and Record's.
+pub mod fixes_ui;
+/// What a picture's bytes are, for gpui to read.
+pub mod picture;
 #[cfg(feature = "gpui")]
 pub mod page_lines;
 #[cfg(feature = "gpui")]

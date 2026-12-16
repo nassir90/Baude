@@ -8,7 +8,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    rc::{Rc, Weak},
+    rc::Rc,
     time::Instant,
 };
 
@@ -71,7 +71,8 @@ enum Drag {
 
 pub struct DatabasesView {
     pub root: gtk::Box,
-    shell: Weak<Shell>,
+    /// The window it's shown in (Baude's, or Record's: B-67).
+    app: Rc<dyn super::ResourceHost>,
     host_label: gtk::Label,
     server_dd: gtk::DropDown,
     db_dd: gtk::DropDown,
@@ -95,7 +96,7 @@ thread_local! {
 
 /// ☰ → Databases (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = DatabasesView::new(shell);
+    let view = DatabasesView::new(&super::shell_resources(shell));
     shell.host.add_overlay(&view.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
@@ -163,7 +164,7 @@ fn set_strings(dd: &gtk::DropDown, items: &[String], picked: Option<usize>) {
 }
 
 impl DatabasesView {
-    fn new(shell: &Rc<Shell>) -> Rc<Self> {
+    pub fn new(app: &Rc<dyn super::ResourceHost>) -> Rc<Self> {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).focusable(true).build();
         root.add_css_class("baude-frame");
         root.add_css_class("over-scene");
@@ -241,7 +242,7 @@ impl DatabasesView {
 
         let view = Rc::new(Self {
             root,
-            shell: Rc::downgrade(shell),
+            app: Rc::clone(app),
             host_label,
             server_dd,
             db_dd,
@@ -507,9 +508,8 @@ impl DatabasesView {
     }
 
     fn client(&self) -> Option<client_core::connection::Client> {
-        let shell = self.shell.upgrade()?;
         let key = self.state.borrow().host.clone()?;
-        shell.network.client(&key)
+        self.app.network()?.client(&key)
     }
 
     fn size(&self) -> (f64, f64) {
@@ -523,10 +523,9 @@ impl DatabasesView {
 
     /// Shown, on host (else the one picked in the window's host dropdown), its servers looked for again.
     pub fn open(self: &Rc<Self>, host: Option<String>) {
-        let Some(shell) = self.shell.upgrade() else { return };
-        let Some(key) = host.or_else(|| shell.sidebar.new_host()).or_else(|| shell.here()) else { return };
+        let Some(key) = host.or_else(|| self.app.picked_host()) else { return };
         if self.state.borrow().host.as_deref() != Some(key.as_str()) {
-            self.host_label.set_label(&super::docker::host_name(&shell, &key));
+            self.host_label.set_label(&self.app.network().map_or_else(|| key.clone(), |n| super::host_name_on(&n, &key)));
             // (the reads' numbers carried on: a late answer from the last host's never taken for this one's)
             let (generation, rows_generation) = {
                 let s = self.state.borrow();
@@ -544,9 +543,7 @@ impl DatabasesView {
 
     pub fn close(&self) {
         self.root.set_visible(false);
-        if let Some(shell) = self.shell.upgrade() {
-            shell.chat().input.grab_focus();
-        }
+        self.app.focus_back();
     }
 
     /// The host's database servers and their databases; the first server's first database read.

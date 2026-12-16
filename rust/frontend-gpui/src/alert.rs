@@ -1,6 +1,7 @@
 //! A question in a dialog as libadwaita's AdwAlertDialog draws one (the gtk-rs apps' alerts): a 300px card centred in
 //! the window, its heading bold and centred, what it says under that, then its two answers side by side, each half
-//! the width. Escape cancels; Enter answers yes.
+//! the width. Escape cancels; Enter answers yes, but where the answer can't be undone (Destructive), where it cancels,
+//! as libadwaita's default response "cancel" (Record's Delete <page>?, Delete <notebook>?: B-55).
 
 use std::rc::Rc;
 
@@ -61,6 +62,7 @@ impl Alert {
         let high = 32. + 26. + 16. + self.tall + 24. + 42. + 24.;
         let top = ((f32::from(window.viewport_size().height) - high) / 2.).max(16.);
         let yes2 = yes.clone();
+        let destructive = matches!(self.kind, Kind::Destructive);
         dialog
             .w(px(WIDTH))
             .margin_top(px(top))
@@ -69,7 +71,7 @@ impl Alert {
             .rounded(px(13.))
             .pt(px(32.))
             .pb(px(24.))
-            .on_ok(move |_, window, cx| yes2(window, cx))
+            .on_ok(move |_, window, cx| destructive || yes2(window, cx))
             .child(
                 div()
                     .flex()

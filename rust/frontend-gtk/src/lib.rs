@@ -38,6 +38,8 @@ mod model_palette;
 mod pointers;
 #[cfg(feature = "gtk")]
 mod chat_select;
+/// The voice widget (BaudeInternal#667): a call shown on its own while the window doesn't show it.
+mod voice_widget;
 /// Bookmarks (BaudeInternal#621): Bookmark… on a selection, the Bot's list (Record offers it too).
 pub mod bookmarks;
 #[cfg(feature = "gtk")]

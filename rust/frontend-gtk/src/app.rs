@@ -4085,7 +4085,7 @@ impl Shell {
                             }
                         });
                     }
-                    "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
+                    "widget"|"widget-speaking"|"widget-working"|"widget-muted"=>shell.widget_scene(state),
                     "quad" | "quad-meta" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
                         // Never include an unsent draft in preview exports.
                         shell.chat().input.set_opacity(0.);

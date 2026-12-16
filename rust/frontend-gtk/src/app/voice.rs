@@ -67,9 +67,14 @@ impl VoiceUi {
     }
 }
 
+thread_local! {
+    /// A voice:widget scene's: the widget's bars stand still (the same shot each time).
+    static WIDGET_STILL: Cell<bool> = const { Cell::new(false) };
+}
+
 pub(super) struct Voice {
     pub drawer: Cell<bool>,
-    floating: RefCell<Option<(gtk::Window, gtk::Image)>>,
+    floating: RefCell<Option<crate::voice_widget::Widget>>,
     pub meta: Cell<bool>,
     pub codex: Cell<bool>,
     controls: RefCell<Controls>,
@@ -901,8 +906,8 @@ impl Shell {
             .mic
             .set_icon_name("audio-input-microphone-symbolic");
         self.meta.mic.set_opacity(1.);
-        if let Some((w, _)) = self.chat().voice.floating.take() {
-            w.destroy()
+        if let Some(widget) = self.chat().voice.floating.take() {
+            widget.window.destroy()
         }
         self.chat().voice.active.set(false);
         self.chat().voice.receiving.set(false);
@@ -1249,7 +1254,7 @@ impl Shell {
         self.chat()
             .send
             .set_opacity(if same { opacity.into() } else { 1. });
-        self.indicate(s.call.speaking(), busy, opacity);
+        self.indicate(s.call.speaking(), busy, opacity, s.call.mic_level(), s.call.mic_muted());
         let shown = self.history.borrow();
         if let Some(chat) = item.as_ref() {
             let history = if shown.0 == item && s.background.is_none() {
@@ -1498,14 +1503,18 @@ impl Shell {
             }
         }
     }
+    /// The voice:widget scenes (widget, widget-speaking, widget-working, widget-muted): the widget drawn as a call's
+    /// would be, its bars standing still.
     pub(super) fn widget_scene(self: &Rc<Self>, state: &str) {
         self.voice_scene(if state == "widget-working" {
             "reply"
         } else {
             "listening"
         });
+        WIDGET_STILL.set(true);
         self.float_voice();
-        self.indicate(state == "widget-speaking", state == "widget-working", 1.);
+        let level = if state == "widget" { 0.09 } else { 0. };
+        self.indicate(state == "widget-speaking", state == "widget-working", 1., level, state == "widget-muted");
     }
     pub(super) fn widget_window(&self) -> Option<gtk::Window> {
         self.chat()
@@ -1513,7 +1522,7 @@ impl Shell {
             .floating
             .borrow()
             .as_ref()
-            .map(|(w, _)| w.clone())
+            .map(|w| w.window.clone())
     }
     fn sync_widget(&self, same: bool) {
         let v = &self.chat().voice;
@@ -1534,119 +1543,102 @@ impl Shell {
             covered || !showing || !self.window.is_active() || !self.window.is_mapped()
                 || self.frame_headers.visible_child_name().as_deref() != Some("chat")
         };
-        if let Some((w, _)) = v.floating.borrow().as_ref()
-            && w.is_visible() != visible
+        if let Some(widget) = v.floating.borrow().as_ref()
+            && widget.window.is_visible() != visible
         {
-            w.set_visible(visible);
+            widget.window.set_visible(visible);
         }
     }
+    /// The voice widget made for the call (crate::voice_widget): the call's chat's name, Mute, Open Baude and End.
     fn float_voice(self: &Rc<Self>) {
         let v = &self.chat().voice;
-        let item = self.view.borrow().selected_chat.clone();
-        let bot = if v.meta.get() {
-            None
-        } else {
-            self.current_chat().and_then(|c| c.bot.flatten())
-        };
         let name = if v.meta.get() {
-            "Meta"
+            "Meta".to_owned()
         } else {
-            bot.as_ref().map(|b| b.name.as_str()).unwrap_or("Baude")
+            self.current_chat()
+                .and_then(|c| c.title.flatten())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "Baude".to_owned())
         };
-        let avatar = adw::Avatar::builder()
-            .size(52)
-            .text(name)
-            .show_initials(true)
-            .build();
-        if let (Some(item), Some(stamp)) =
-            (item, bot.as_ref().and_then(|b| b.picture.clone().flatten()))
-        {
-            self.sidebar
-                .load_bot_picture(self, &item.host, &item.id, &stamp.to_string(), &avatar);
-        }
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&avatar));
-        let icon = gtk::Image::builder()
-            .icon_name("audio-input-microphone-symbolic")
-            .css_classes(["voice-badge"])
-            .build();
-        // Keep the composer surface opaque behind the translucent accent.
-        let surface = gtk::Box::builder()
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::End)
-            .css_classes(["card", "voice-surface"])
-            .build();
-        surface.append(&icon);
-        overlay.add_overlay(&surface);
-        let button = gtk::Button::builder()
-            .child(&overlay)
-            .tooltip_text(format!("Talking to {name} · Stop reply or turn off voice"))
-            .css_classes(["flat", "circular"])
-            .build();
-        let handle = gtk::WindowHandle::new();
-        handle.set_child(Some(&button));
-        let w = gtk::Window::builder()
-            .title(format!("Voice · {name}"))
-            .focusable(false)
-            .decorated(false)
-            .resizable(false)
-            .css_classes(["voice-widget"])
-            .child(&handle)
-            .build();
-        let weak = Rc::downgrade(self);
-        button.connect_clicked(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                if shell.chat().voice.stopping() {
-                    shell.cancel_voice_reply()
-                } else {
-                    shell.stop_voice()
+        let acts = crate::voice_widget::Acts {
+            mute: Box::new({
+                let weak = Rc::downgrade(self);
+                move || {
+                    if let Some(shell) = weak.upgrade()
+                        && let Some(s) = shell.chat().voice.session.borrow().as_ref()
+                    {
+                        s.call.set_mic_muted(!s.call.mic_muted());
+                    }
                 }
-            }
-        });
+            }),
+            open: Box::new({
+                let weak = Rc::downgrade(self);
+                move || {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.open_voice_chat();
+                    }
+                }
+            }),
+            end: Box::new({
+                let weak = Rc::downgrade(self);
+                move || {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.stop_voice();
+                    }
+                }
+            }),
+        };
+        let widget = crate::voice_widget::Widget::new(&name, acts, WIDGET_STILL.get());
         let weak = Rc::downgrade(self);
-        w.connect_close_request(move |_| {
+        widget.window.connect_close_request(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.stop_voice()
             }
             glib::Propagation::Proceed
         });
-        let weak = w.downgrade();
+        let weak = widget.window.downgrade();
         self.window.connect_destroy(move |_| {
             if let Some(w) = weak.upgrade() {
                 w.destroy()
             }
         });
-        #[cfg(target_os = "macos")]
-        w.connect_realize(|w| emission_gtk::float_above(w.upcast_ref()));
-        v.floating.replace(Some((w, icon)));
+        v.floating.replace(Some(widget));
         if v.session.borrow().is_none() {
             self.widget_window().unwrap().set_visible(true)
         } else {
             self.sync_widget(true)
         }
     }
-    fn indicate(&self, speaking: bool, working: bool, opacity: f32) {
+
+    /// Open Baude (the voice widget's): the window brought to the front on the call's chat (Meta's, for Meta's).
+    fn open_voice_chat(self: &Rc<Self>) {
+        self.window.present();
         let v = &self.chat().voice;
-        let key = if speaking {
-            "audio-volume-high-symbolic"
-        } else if working && v.stopping() {
-            "media-playback-stop-symbolic"
-        } else {
-            "audio-input-microphone-symbolic"
-        };
-        if let Some((_, icon)) = v.floating.borrow().as_ref() {
-            if icon.icon_name().as_deref() != Some(key) {
-                icon.set_icon_name(Some(key))
-            }
-            if key == "media-playback-stop-symbolic" {
-                icon.remove_css_class("voice-listening");
-                icon.add_css_class("voice-stop")
+        if v.meta.get() {
+            self.meta_shell(true);
+            return;
+        }
+        let owner = v.owner.borrow().clone();
+        self.show_main("chat");
+        if let Some(item) = owner
+            && self.view.borrow().selected_chat.as_ref() != Some(&item)
+        {
+            self.open(item);
+        }
+    }
+
+    fn indicate(&self, speaking: bool, working: bool, opacity: f32, level: f32, muted: bool) {
+        let v = &self.chat().voice;
+        if let Some(widget) = v.floating.borrow().as_ref() {
+            use crate::voice_widget::State;
+            let state = if speaking {
+                State::Speaking
+            } else if working {
+                State::Thinking
             } else {
-                icon.remove_css_class("voice-stop");
-                if speaking || v.receiving.get() { icon.add_css_class("voice-listening") }
-                else { icon.remove_css_class("voice-listening") }
-            }
-            icon.set_opacity(opacity.into());
+                State::Listening
+            };
+            widget.show(state, level, muted);
         }
         if v.meta.get() {
             self.meta_hold_mic(v.receiving.get());
@@ -1702,6 +1694,7 @@ impl Shell {
             }
         }
         let speaking = s.call.speaking();
+        let (s_level, s_muted) = (s.call.mic_level(), s.call.mic_muted());
         let mut controls = v.controls.borrow_mut();
         let changed = controls.stopping;
         controls.update(working, speaking);
@@ -1719,7 +1712,7 @@ impl Shell {
         self.meta.caption.set_visible(!preview.is_empty() && self.meta.input.buffer().char_count() == 0);
         self.meta.sync_hint();
         drop(controls);
-        self.indicate(speaking, working, opacity);
+        self.indicate(speaking, working, opacity, s_level, s_muted);
         if changed {
             self.refresh_voice_button(false)
         }

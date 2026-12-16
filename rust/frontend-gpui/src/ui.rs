@@ -1,7 +1,7 @@
 //! The small pieces every GPUI page is drawn with, Baude's and Record's alike: the sizes read from the theme's tokens
 //! (Metrics), a column, a row, an icon, a flat button.
 
-use gpui::{Div, Hsla, IntoElement, Styled, div, px, svg};
+use gpui::{Div, Hsla, IntoElement, ParentElement, Styled, div, px, svg};
 use gpui_kit::{Sizable, button::{Button, ButtonVariants}};
 
 /// Sizes from schema/tokens, read once per frame from the theme.
@@ -84,3 +84,41 @@ pub fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
 }
 
+// (rows' pieces every list draws: a row's status mark, a chat's darker inside: the side panel's lists, Signal's reader)
+/// A row's status mark in its 16px slot: a spinner while it runs, ✓, grey ✕ (interrupted) or red ✕.
+pub fn mark(mark: client_core::side_panel::rows::Mark, theme: &gpui_kit::Theme) -> gpui::AnyElement {
+    let slot = div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    match mark {
+        client_core::side_panel::rows::Mark::Running => slot
+            .child(gpui_kit::spinner::Spinner::new().color(theme.muted_foreground))
+            .into_any_element(),
+        client_core::side_panel::rows::Mark::Done => slot
+            .child(icon("adwaita/object-select-symbolic.svg").text_color(theme.success))
+            .into_any_element(),
+        client_core::side_panel::rows::Mark::Interrupted => slot
+            .child(icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground))
+            .into_any_element(),
+        client_core::side_panel::rows::Mark::Failed => slot
+            .child(icon("adwaita/window-close-symbolic.svg").text_color(theme.danger))
+            .into_any_element(),
+    }
+}
+
+/// The darker inside (a chat's): where a subagent's or side question's thread is set, as the main chat is.
+pub fn inside(skin: &crate::skin::Skin, theme: &gpui_kit::Theme) -> gpui::Div {
+    let pane = skin.look.glass.filter(|_| skin.scened()).map(|g| g.pane);
+    column()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .bg(match pane {
+            Some(pane) => theme.list.opacity(pane),
+            None => theme.list,
+        })
+}

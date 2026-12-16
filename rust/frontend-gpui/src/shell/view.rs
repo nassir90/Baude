@@ -341,7 +341,7 @@ impl Render for Shell {
             window.request_animation_frame();
         }
         let overlays = self.area_overlays(window, cx);
-        let capture = self.capture_pending.then(|| {
+        let capture = self.area.feedback.capturing.then(|| {
             let look = super::prefs_kit::Look::of(cx);
             self.capture_bar(look, cx)
         });

@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use baude_wire::types::ProviderModel;
+use baude_wire::types::{ListedModel, ProviderModel};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,20 @@ pub struct RawModel {
     pub supports_fast_mode: Option<bool>,
 }
 
+impl From<&ListedModel> for RawModel {
+    fn from(m: &ListedModel) -> Self {
+        Self {
+            value: m.value.clone(),
+            resolved_model: m.resolved_model.clone(),
+            display_name: m.display_name.clone(),
+            supports_effort: m.supports_effort,
+            supported_effort_levels: m.supported_effort_levels.clone(),
+            default_effort: m.default_effort.clone().flatten(),
+            supports_fast_mode: m.supports_fast_mode,
+        }
+    }
+}
+
 impl From<&ProviderModel> for RawModel {
     fn from(model: &ProviderModel) -> Self {
         Self {
@@ -49,17 +63,9 @@ pub fn models_from_init(
         .unwrap_or_default()
 }
 
-/// Extract typed model descriptors from a host's `Info.models` (open JSON objects in schema `Info.json`).
+/// A host's `Info.models` as the picker reads them.
 pub fn models_from_info(info: &baude_wire::types::Info) -> Vec<RawModel> {
-    info.models
-        .iter()
-        .flatten()
-        .filter_map(|m| {
-            serde_json::to_value(m)
-                .ok()
-                .and_then(|v| serde_json::from_value::<RawModel>(v).ok())
-        })
-        .collect()
+    info.models.iter().flatten().map(RawModel::from).collect()
 }
 
 /// A model a chat can run on, as claude's initialize lists it.
@@ -262,10 +268,7 @@ pub(crate) fn host_models(info: &baude_wire::types::Info) -> Vec<RawModel> {
     if let Some(init) = info.init.as_ref().and_then(Option::as_ref) {
         listed.extend(models_from_init(init));
     }
-    // Schema Info.json `models` items are open `{value, displayName, ...}` objects.
-    listed.extend(info.models.iter().flatten().filter_map(|model| {
-        serde_json::from_value::<RawModel>(serde_json::Value::Object(model.iter().map(|(k, v)| (k.clone(), v.clone())).collect())).ok()
-    }));
+    listed.extend(info.models.iter().flatten().map(RawModel::from));
     listed.extend(info.providers.iter().flatten().flat_map(|p| p.models.iter().flatten()).map(RawModel::from));
     listed
 }

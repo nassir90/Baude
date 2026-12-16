@@ -606,12 +606,9 @@ impl Shell {
         crate::palette::attach_at_list(shell, &shell.chat().input);
         // (the / list: Baude's own commands and the agent's)
         crate::slash_list::attach(shell, &shell.chat().input);
-        let weak = Rc::downgrade(shell);
-        crate::widgets::on_submit(&shell.chat().input, move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.send();
-            }
-        });
+        // (⌘↩ / Ctrl+Enter: sent; while the chat's at a turn, a tap queues it, held for review::HOLD_MS it jumps the
+        // queue and goes now)
+        wire_send_hold(shell);
         // (scrolled to its top: its own chat's older page, whether or not it's the active well)
         let (weak, pane) = (Rc::downgrade(shell), Rc::downgrade(&shell.chat()));
         shell.chat().transcript.set_on_top(move || {
@@ -3682,6 +3679,24 @@ impl Shell {
         }
     }
 
+    /// ⌘↩ held while the chat's at a turn: what's in the box queued and sent now (as Space held while dictating does);
+    /// with nothing in it, the last message queued sent now.
+    fn jump_queue(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        let typed = client_core::markdown_box::to_markdown(&self.draft());
+        if !typed.trim().is_empty() || !crate::attachments::held(self).is_empty() {
+            let voice = &self.chat().voice;
+            voice.dictated_now.set(true);
+            self.send();
+            voice.dictated_now.set(false);
+            return;
+        }
+        let last = self.network.read(|app| client_core::queue::queued(app, &item)).last().map(|q| q.id.clone());
+        if let Some(id) = last {
+            self.queue_send_now_turn(item, id);
+        }
+    }
+
     fn enqueue_message(self: &Rc<Self>, item: HostItem, text: String) -> bool {
         let Some(client) = self.network.client(&item.host) else {return false;};
         let network = self.network.clone();
@@ -5190,6 +5205,102 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
         send.set_tooltip_text(Some(&say("composer.send", &[("key", client_core::keys::submit_key().into())])));
         send.remove_css_class("destructive-action");
     }
+}
+
+/// ⌘↩ / Ctrl+Enter in the chat's box (client_core::keys): sent at once while the chat's idle; while it's at a turn,
+/// decided as it's let go: a tap queues what's written, as ever; held for review::HOLD_MS (the Send button filling as
+/// it's held), it jumps the queue and goes now (Shell::jump_queue). Key repeats are let be; never a new line.
+fn wire_send_hold(shell: &Rc<Shell>) {
+    use gtk::gdk;
+    struct Hold {
+        at: std::time::Instant,
+        tick: glib::SourceId,
+        done: bool,
+    }
+    let held: Rc<RefCell<Option<Hold>>> = Rc::default();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let enter = |key: gdk::Key| matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+    {
+        let (weak, held) = (Rc::downgrade(shell), Rc::clone(&held));
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if !client_core::keys::submits(
+                enter(key),
+                state.contains(gdk::ModifierType::META_MASK),
+                state.contains(gdk::ModifierType::CONTROL_MASK),
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            let Some(shell) = weak.upgrade() else { return glib::Propagation::Proceed };
+            // (a repeat while it's held)
+            if held.borrow().is_some() {
+                return glib::Propagation::Stop;
+            }
+            if !shell.is_busy() {
+                shell.send();
+                return glib::Propagation::Stop;
+            }
+            let (weak, held_t) = (Rc::downgrade(&shell), Rc::clone(&held));
+            let tick = glib::timeout_add_local(Duration::from_millis(16), move || {
+                let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+                let mut held = held_t.borrow_mut();
+                let Some(hold) = held.as_mut() else { return glib::ControlFlow::Break };
+                let fill = (hold.at.elapsed().as_millis() as f32 / client_core::review::HOLD_MS as f32).min(1.);
+                send_fill(&shell.chat().send, fill);
+                if fill < 1. {
+                    return glib::ControlFlow::Continue;
+                }
+                hold.done = true;
+                drop(held);
+                send_fill(&shell.chat().send, 0.);
+                shell.jump_queue();
+                glib::ControlFlow::Break
+            });
+            *held.borrow_mut() = Some(Hold { at: std::time::Instant::now(), tick, done: false });
+            glib::Propagation::Stop
+        });
+    }
+    {
+        let (weak, held) = (Rc::downgrade(shell), Rc::clone(&held));
+        keys.connect_key_released(move |_, key, _, _| {
+            if !enter(key) {
+                return;
+            }
+            let Some(hold) = held.borrow_mut().take() else { return };
+            let Some(shell) = weak.upgrade() else { return };
+            send_fill(&shell.chat().send, 0.);
+            if !hold.done {
+                hold.tick.remove();
+                // (let go before it filled: queued, as a tap is)
+                shell.send();
+            }
+        });
+    }
+    shell.chat().input.add_controller(keys);
+}
+
+/// The Send button filled from its left by fill (0 to 1) as ⌘↩ is held: the sweep Accept's hold has.
+pub(crate) fn send_fill(send: &gtk::Button, fill: f32) {
+    thread_local!(static FILL: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) });
+    FILL.with_borrow_mut(|provider| {
+        let provider = provider.get_or_insert_with(|| {
+            let p = gtk::CssProvider::new();
+            if let Some(display) = gtk::gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+            }
+            p
+        });
+        if fill <= 0. {
+            send.remove_css_class("send-holding");
+            provider.load_from_string("");
+            return;
+        }
+        send.add_css_class("send-holding");
+        let at = (fill * 100.).round();
+        provider.load_from_string(&format!(
+            ".composer-actions button.composer-send.send-holding {{ background-image: linear-gradient(to right, alpha(@accent_color, 0.55) {at}%, transparent {at}%); }}"
+        ));
+    });
 }
 
 /// The chat's column: its virtualised conversation ListView, its box, its status line (ChatView.build).

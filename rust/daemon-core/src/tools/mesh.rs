@@ -308,16 +308,7 @@ fn known(view: &wire::MeshView) -> Vec<(Option<&str>, Option<&str>)> {
 
 /// The models a host runs, by the value each is picked by.
 fn models_of(info: &wire::Info) -> Vec<String> {
-    #[derive(Default, Deserialize)]
-    struct Model {
-        #[serde(default, deserialize_with = "args::text")]
-        value: Option<String>,
-    }
-    info.models
-        .iter()
-        .flatten()
-        .filter_map(|m| read_as::<Model>(m).value)
-        .collect()
+    info.models.iter().flatten().map(|m| m.value.clone()).filter(|v| !v.is_empty()).collect()
 }
 
 /// A host: its id, its name, where it is.
@@ -2556,11 +2547,6 @@ fn subscriptions_of(info: &wire::Info, got: &wire::AccountsReply) -> R<Vec<Subsc
         return Err(Error::value(e));
     }
     let providers = ["claude", "codex", "antigravity"];
-    #[derive(Default, Deserialize)]
-    struct Model {
-        #[serde(default, deserialize_with = "args::text")]
-        value: Option<String>,
-    }
     let other: Vec<&str> = info
         .providers
         .iter()
@@ -2571,7 +2557,7 @@ fn subscriptions_of(info: &wire::Info, got: &wire::AccountsReply) -> R<Vec<Subsc
     let mut runs: BTreeMap<&str, Vec<String>> =
         providers.iter().map(|p| (*p, Vec::new())).collect();
     for m in info.models.iter().flatten() {
-        if let Some(v) = read_as::<Model>(m).value
+        if let Some(v) = Some(m.value.clone()).filter(|v| !v.is_empty())
             && !other.contains(&v.as_str())
             && !v.starts_with("agent/")
         {

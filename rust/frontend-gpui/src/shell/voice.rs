@@ -358,7 +358,7 @@ impl Shell {
     fn dictation_focused(&self, window: &Window, cx: &App) -> bool {
         let focused = |e: &Entity<InputState>| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window);
         match self.voice.draft_target {
-            Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback_note.iter())
+            Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
                 .any(|e| e.entity_id() == id && focused(e)),
             None if self.voice.dictating_meta => focused(&self.meta.input),
             None => focused(&self.composer),
@@ -415,7 +415,7 @@ impl Shell {
     fn hold_space(&mut self, clicked: Option<Entity<InputState>>, hands_free: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let meta = gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).is_focused(window);
         let click = clicked.is_some();
-        let target = clicked.or_else(|| self.inbox_inputs.writes.values().chain(self.area.feedback_note.iter())
+        let target = clicked.or_else(|| self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
             .find(|e| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window)).cloned());
         let editor = target.is_some();
         let composer = target.unwrap_or_else(|| if meta { self.meta.input.clone() } else { self.composer.clone() });

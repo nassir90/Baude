@@ -107,11 +107,8 @@ pub enum Overlay {
     },
     Mesh,
     Feedback,
-    MarkRegions {
-        at: usize,
-        then_feedback: bool,
-        drag: Option<(f32, f32, f32, f32)>,
-    },
+    /// Mark Regions over a feedback note's capture (which, and the drag: area.feedback.marking).
+    MarkRegions,
     WaitingFor {
         host: Option<String>,
         initial: Option<client_core::wire::types::RestartState>,
@@ -345,7 +342,8 @@ pub struct Area {
     pub access_pick: Option<usize>,
     /// What was typed in the Access field when its pick was made (a change forgets the pick, as GTK's list redrawn).
     pub access_typed: String,
-    pub feedback_note: Option<Entity<InputState>>,
+    /// Send Feedback's note, a capture pending, Mark Regions (frontend_gpui::feedback_ui).
+    pub feedback: frontend_gpui::feedback_ui::FeedbackState,
     pub themes: Option<client_core::wire::types::ThemesReply>,
     pub scene: Option<(String, Instant)>,
     pub menu_usage: Option<(
@@ -387,7 +385,7 @@ impl Default for Area {
             access_text: None,
             access_pick: None,
             access_typed: String::new(),
-            feedback_note: None,
+            feedback: Default::default(),
             themes: None,
             scene: None,
             menu_usage: None,
@@ -398,9 +396,6 @@ impl Default for Area {
     }
 }
 
-thread_local! {
-    pub static DRAFT: std::cell::RefCell<feedback::Draft> = std::cell::RefCell::new(feedback::Draft::default());
-}
 
 impl Shell {
     /// settings.json followed: what another app (or this) writes is taken, and the window drawn again.

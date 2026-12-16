@@ -256,6 +256,11 @@ pub struct Record {
     settings_drop: bool,
     /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
     scene_menu: Option<Entity<PopupMenu>>,
+    /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
+    /// window its toasts go to (B-69).
+    feedback: frontend_gpui::feedback_ui::FeedbackState,
+    feedback_shown: Option<frontend_gpui::feedback_ui::Shown>,
+    handle: Option<gpui::AnyWindowHandle>,
     export_rows: Vec<(bool, String, Option<String>)>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
@@ -387,6 +392,9 @@ impl Record {
             settings_open: false,
             settings_drop: false,
             scene_menu: None,
+            feedback: Default::default(),
+            feedback_shown: None,
+            handle: Some(window.window_handle()),
             export_rows: Vec::new(),
             hosted: hosted::Books::new(HERE_HOST),
             parked: Vec::new(),
@@ -436,6 +444,14 @@ impl Record {
         me.meta_connect(cx);
         me.watch_edits(cx);
         // (meta:TEXT: said to Meta once this machine's host is reached)
+        // (feedback: Send Feedback… opened once the window's up, for a shot of it)
+        if launch.scene.iter().any(|s| s == "feedback") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = this.update_in(cx, |this, window, cx| frontend_gpui::feedback_ui::open(this, window, cx));
+            })
+            .detach();
+        }
         // (settings: Record's Settings opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "settings") {
             cx.spawn_in(window, async move |this, cx| {
@@ -2592,6 +2608,14 @@ impl Record {
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (Send Feedback's dialog or Mark Regions over the window, and the Capture bar at its foot, Baude's own)
+        let fb_look = frontend_gpui::prefs_kit::Look::of(cx);
+        let feedback = match self.feedback_shown {
+            Some(frontend_gpui::feedback_ui::Shown::Note) => Some(frontend_gpui::feedback_ui::dialog(self, fb_look, cx)),
+            Some(frontend_gpui::feedback_ui::Shown::Marks) => Some(frontend_gpui::feedback_ui::regions(self, fb_look, cx)),
+            None => None,
+        };
+        let capture_bar = self.feedback.capturing.then(|| frontend_gpui::feedback_ui::capture_bar(self, fb_look, cx));
         // (the menu scene: ☰'s menu, open under its button, the same items its button opens)
         if self.scene_menu.is_none() && self.scene.iter().any(|s| s == "menu") {
             let me = cx.entity();
@@ -2838,6 +2862,14 @@ impl Render for Record {
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
                     ("n", false) => this.new_notebook(window, cx),
+                    // (Send Feedback…, as Baude's ⌘.; a capture pending: taken)
+                    (".", false) => {
+                        if this.feedback.capturing {
+                            frontend_gpui::feedback_ui::take_capture(this, window, cx);
+                        } else {
+                            frontend_gpui::feedback_ui::open(this, window, cx);
+                        }
+                    }
                     // (the notebooks and pages shown or hidden, as its toggle's tip says: even in a page, as GTK's
                     // window-wide shortcut, C-580)
                     ("b", false) => {
@@ -2911,6 +2943,8 @@ impl Render for Record {
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             // (Settings over the window, drawn as Baude's)
             .children(settings)
+            .children(capture_bar)
+            .children(feedback)
             .children(scene_menu)
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
@@ -3098,6 +3132,13 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
             me.update(cx, |this, cx| f(this, window, cx))
         }));
     }
+    // (Send Feedback… (⌘.), as Baude's: its own dialog over whatever's open, B-69)
+    let fb = menu_me.clone();
+    let menu = menu.item(
+        PopupMenuItem::new(say("fixes.send_feedback", &[])).on_click(move |_, window, cx| {
+            fb.update(cx, |this, cx| frontend_gpui::feedback_ui::open(this, window, cx))
+        }),
+    );
     // (Restart Record, the menu's last, in a section of its own: saved, and started again as it was on the code built
     // now: B-71, C-766, as Record GTK's)
     let me = menu_me.clone();
@@ -3106,4 +3147,75 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
             .on_click(move |_, window, cx| me.update(cx, |this, cx| this.restart(window, cx))),
     );
     menu
+}
+
+/// Send Feedback in Record's window (Baude's own dialog, captures and Mark Regions): its state here, shown over the
+/// window, Record's context with the note (the notebook, the chat read and its folder, the app, Record's version), the
+/// chat read's transcript if it's asked for, toasts in Record's window.
+impl frontend_gpui::feedback_ui::FeedbackHost for Record {
+    fn feedback(&mut self) -> &mut frontend_gpui::feedback_ui::FeedbackState {
+        &mut self.feedback
+    }
+
+    fn feedback_ref(&self) -> &frontend_gpui::feedback_ui::FeedbackState {
+        &self.feedback
+    }
+
+    fn feedback_show(&mut self, shown: Option<frontend_gpui::feedback_ui::Shown>, cx: &mut Context<Self>) {
+        self.feedback_shown = shown;
+        cx.notify();
+    }
+
+    fn feedback_offers_transcript(&self) -> bool {
+        self.chat_read().is_some()
+    }
+
+    fn feedback_context(&self, send_transcript: bool, _cx: &mut Context<Self>) -> Vec<String> {
+        let mut context = vec!["- app: Record".to_owned()];
+        if let Some(book) = self.notebook() {
+            context.push(format!("- notebook: {}", book.full_name()));
+        }
+        if let Some(chat) = self.chat_read() {
+            let session = Path::new(&chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+            context.push(format!("- session: {session} ({})", chat.title));
+            context.push(say("report.folder_line", &[("folder", chat.cwd.as_str().into())]));
+        }
+        context.push(format!(
+            "- program: {}",
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        ));
+        context.push(format!("- code: {}", crate::version::version().0));
+        if send_transcript && let Some(chat) = self.chat_read() {
+            let text = chat_text(Path::new(&chat.path), &chat.title, &chat.cwd);
+            let cut: String = text.chars().take(client_core::feedback::REPORT_MOST).collect();
+            context.extend(client_core::feedback::report_lines(&[(say("report.the_chat", &[]), cut)]));
+        }
+        context
+    }
+
+    fn feedback_toast(
+        &mut self,
+        said: String,
+        link: Option<(String, frontend_gpui::feedback_ui::Link)>,
+        _secs: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.handle else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let mut note = Notification::new().message(said);
+                if let Some((label, to)) = link {
+                    let target = match to {
+                        frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
+                        frontend_gpui::feedback_ui::Link::Url(url) => url,
+                    };
+                    note = note.action(move |_, _, _| {
+                        let target = target.clone();
+                        Button::new("feedback-open").label(label.clone()).small().on_click(move |_, _, cx| cx.open_url(&target))
+                    });
+                }
+                window.push_notification(note, cx);
+            });
+        });
+    }
 }

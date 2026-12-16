@@ -40,7 +40,6 @@ mod app_update;
 mod area;
 mod attachments;
 mod bookmarks;
-mod capture;
 mod chat_login;
 mod chat_select;
 mod revert;
@@ -722,7 +721,6 @@ struct Shell {
     pending_theme: Option<Theme>,
     /// The scene of a theme Settings picked, started once the window's at hand (None inside: none drawn).
     pending_scene: Option<Option<PathBuf>>,
-    capture_pending: bool,
     /// ☰'s rows, made by render for the menu to draw.
     main_entries: std::cell::RefCell<Option<Vec<gpui::AnyElement>>>,
     /// The ready file, written once a scene's --open has settled (render takes it: it has the window).
@@ -1112,7 +1110,6 @@ impl Shell {
             theme_primary: None,
             pending_theme: None,
             pending_scene: None,
-            capture_pending: false,
             main_entries: Default::default(),
             scene_path: None,
             expanded: BTreeSet::new(),
@@ -1216,8 +1213,9 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "update-failed") {
             app_update::preview_failed();
         }
-        if launch.scene.iter().any(|s| s == "update-bar") {
-            app_update::preview();
+        // (update-bar-unverified: one whose checksum couldn't be checked)
+        if let Some(s) = launch.scene.iter().find(|s| s.starts_with("update-bar")) {
+            app_update::preview(s != "update-bar-unverified");
         } else if launch.snapshot.is_none() {
             shell.watch_updates(cx);
         }

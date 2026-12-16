@@ -235,7 +235,7 @@ pub(crate) struct Server {
     /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
     /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
     pub endpoints: PathBuf,
-    pub endpoints_told: Option<Value>,
+    pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     pub stopped: bool,
     pub restart: bool,
     restart_requested: bool,

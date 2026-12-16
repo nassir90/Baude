@@ -129,9 +129,10 @@ fn gh<T: serde::de::DeserializeOwned>(args: &[&str], timeout: u64) -> Result<T, 
     crate::given::parse(&out.stdout).ok_or_else(|| GhFailed::Other("gh's answer isn't JSON".into()))
 }
 
-/// A terminal's colour and cursor codes, as a CI log keeps them.
+/// A terminal's colour and cursor codes, as a CI log keeps them: their escape itself, or written out as ^[ (as GitHub's
+/// logs give them).
 static ANSI: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]").unwrap());
 
 /// The most of a failed job's log the chat's sent: its last lines, at most so many characters.
 const LOG_LINES: usize = 60;
@@ -150,8 +151,12 @@ fn actions_job(url: &str) -> Option<(String, String)> {
 /// gh run view --log-failed's lines ("job<TAB>step<TAB>2026-12-16T10:00:00.1234567Z text") as the text they say,
 /// their last LOG_LINES, at most LOG_MAX characters (cut from the start); None for none.
 fn log_tail(raw: &str) -> Option<String> {
-    let said: Vec<String> = raw
-        .lines()
+    // (what comes after the job's last error is the runner tidying up: cut there, the error kept)
+    let lines: Vec<&str> = raw.lines().collect();
+    let end = lines.iter().rposition(|l| l.contains("##[error]")).map_or(lines.len(), |at| at + 1);
+    let said: Vec<String> = lines[..end]
+        .iter()
+        .copied()
         .map(|line| {
             let text = line.splitn(3, '\t').nth(2).unwrap_or(line);
             let text = match text.split_once(' ') {
@@ -956,17 +961,21 @@ mod tests {
         assert_eq!(actions_job("https://ci.example.com/build/9"), None);
         let raw = "build\tRun cargo test\t2026-12-16T10:00:00.1234567Z ##[group]Run cargo test\n\
                    build\tRun cargo test\t2026-12-16T10:00:01.0000000Z \x1b[31merror[E0308]\x1b[0m: mismatched types\n\
+                   build\tRun cargo test\t2026-12-16T10:00:01.5000000Z ^[[1m^[[93mwarning^[[0m: build failed\n\
                    build\tRun cargo test\t2026-12-16T10:00:02.0000000Z ##[endgroup]\n\
                    build\tRun cargo test\t2026-12-16T10:00:03.0000000Z ##[error]Process completed with exit code 101.\n";
         assert_eq!(
             log_tail(raw).as_deref(),
-            Some("Run cargo test\nerror[E0308]: mismatched types\nProcess completed with exit code 101.")
+            Some("Run cargo test\nerror[E0308]: mismatched types\nwarning: build failed\nProcess completed with exit code 101.")
         );
         let long: String = (0..200).map(|i| format!("j\ts\t2026-12-16T10:00:00.0000000Z line {i}\n")).collect();
         let tail = log_tail(&long).unwrap();
         assert_eq!(tail.lines().count(), LOG_LINES);
         assert!(tail.ends_with("line 199"));
         assert_eq!(log_tail("\n\n"), None);
+        // (the runner's tidying after the error left out)
+        let tidied = format!("{raw}j\tUNKNOWN STEP\t2026-12-16T10:00:04.0000000Z Cleaning up orphan processes\n");
+        assert!(log_tail(&tidied).unwrap().ends_with("exit code 101."));
     }
 
     #[test]

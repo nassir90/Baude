@@ -289,6 +289,8 @@ pub struct Record {
     themes: Option<client_core::wire::types::ThemesReply>,
     applied_accent: Option<String>,
     started_theme: Option<String>,
+    /// Settings → Meta's model palette's search (frontend_gpui::model_palette, Baude's).
+    model_search: Entity<InputState>,
     card_epoch: u64,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
@@ -448,6 +450,16 @@ impl Record {
             themes: None,
             applied_accent: None,
             started_theme: None,
+            model_search: {
+                let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
+                cx.subscribe_in(&search, window, |_, _, event, _, cx| {
+                    if matches!(event, gpui_kit::input::InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                search
+            },
             card_epoch: 0,
             feedback: Default::default(),
             fixes: Default::default(),
@@ -685,6 +697,12 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     "settings" => this.settings(window, cx),
+                    // (Settings → Meta's Model opened: the model palette, Baude's)
+                    "meta-model" => {
+                        this.settings(window, cx);
+                        this.settings_list = Some("meta-model".to_owned());
+                        cx.notify();
+                    }
                     "openchat" => this.choose_chat(window, cx),
                     "export" => this.ask_export(false, window, cx),
                     "exportall" => this.ask_export(true, window, cx),
@@ -2368,6 +2386,8 @@ impl Record {
                     .into_any_element()
             })
             .collect();
+        // (Meta first, as recordwindow.Settings had it: meta.settings_group, Baude's own (frontend_gpui::settings_ui))
+        let meta = frontend_gpui::settings_ui::meta_group(self, look, cx);
         // (Baude's own General rows, as recordwindow.Settings had them: Code wrap, Code Font, Accent, Theme, Show in
         // Applications, Auto restart, Notifications (frontend_gpui::settings_ui, B-79, B-80))
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
@@ -2379,6 +2399,7 @@ impl Record {
             .px(px(32.))
             .py(px(24.))
             .gap(px(24.))
+            .child(meta)
             .child(kit::group(None, None, std::iter::once(full).chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
@@ -4018,6 +4039,15 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
 
     fn settings_drop(&mut self) -> &mut Option<String> {
         &mut self.settings_list
+    }
+
+    fn meta_offered(&self) -> Vec<client_core::meta_settings::MetaModel> {
+        let s = &self.res_settings;
+        self.network.read(|app| client_core::meta_settings::models(s, app))
+    }
+
+    fn model_search(&self) -> &Entity<InputState> {
+        &self.model_search
     }
 
     fn theme_primary(&self) -> Option<gpui::Hsla> {

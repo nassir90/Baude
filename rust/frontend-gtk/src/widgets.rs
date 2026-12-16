@@ -554,15 +554,3 @@ pub fn on_submit(widget: &impl IsA<gtk::Widget>, send: impl Fn() + 'static) {
     });
     widget.add_controller(keys);
 }
-
-/// A rename box as its dialog opens: focused, its text all picked, so typing replaces the name (BaudeInternal#692).
-/// After the dialog's own first focus (an AlertDialog's goes to its default response as it's shown).
-pub fn focus_all(entry: &gtk::Entry) {
-    let entry = entry.downgrade();
-    glib::idle_add_local_once(move || {
-        if let Some(entry) = entry.upgrade() {
-            entry.grab_focus();
-            entry.select_region(0, -1);
-        }
-    });
-}

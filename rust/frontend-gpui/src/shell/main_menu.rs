@@ -505,7 +505,9 @@ impl Shell {
                     .when(stale, |d| {
                         d.opacity(client_core::subscriptions::stale_opacity() as f32)
                     })
-                    .child(super::host_pages::limit_grid(&lines, 1, look)),
+                    // (four windows or more (Antigravity's): two by two, as Settings → Subscriptions has them, not
+                    // four rows (BaudeInternal#703); fewer, one under another)
+                    .child(super::host_pages::limit_grid(&lines, menu_columns(&lines), look)),
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 this.menu = None;
@@ -517,5 +519,13 @@ impl Shell {
     /// The width ☰ opens at.
     pub(super) fn main_menu_width() -> f32 {
         (main_menu::min_width() as f32 + 16.).max(260.)
+    }
+}
+
+/// How many usage windows ☰'s row puts side by side: two where a group has four or more, else one.
+fn menu_columns(lines: &client_core::subscriptions::Lines) -> usize {
+    match lines {
+        client_core::subscriptions::Lines::Bars { groups, .. } if groups.iter().any(|(_, cells)| cells.len() >= 4) => 2,
+        _ => 1,
     }
 }

@@ -290,21 +290,39 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
         new.push(day.to_owned());
     }
     row(&say("update_bar.new_version", &[]), &new.join(" · "));
-    if let Some(sha) = ready.sha256.as_deref() {
-        let mut said = vec![format!("{}…", sha.get(..12).unwrap_or(sha))];
-        if let Some(size) = ready.size {
-            said.push(format!("{:.1} MB", size as f64 / 1_000_000.0));
-        }
-        let verified = row(&say("update_bar.sha_verified", &[]), &said.join(" · "));
-        verified.add_prefix(&gtk::Image::from_icon_name("object-select-symbolic"));
-    }
+    // (a download checked against the site's checksum says nothing; one that couldn't be, a red panel: #705)
     let notes = ready.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
     if notes.is_some() || ready.release_url.is_some() {
-        let whats_new = adw::ActionRow::builder().title(say("update_bar.whats_new", &[])).css_classes(["property"]).build();
+        // (what's new as the release notes say it, Markdown drawn as the chat draws it: #706)
+        let title = gtk::Label::builder()
+            .label(say("update_bar.whats_new", &[]))
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let head = gtk::Box::builder().spacing(6).build();
+        head.append(&title);
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(8)
+            .margin_bottom(10)
+            .margin_start(12)
+            .margin_end(8)
+            .build();
+        body.append(&head);
         if let Some(notes) = notes {
-            whats_new.set_subtitle(&glib::markup_escape_text(notes));
-            whats_new.set_subtitle_lines(6);
+            let drawn = crate::chat::markdown(notes);
+            drawn.add_css_class("update-notes");
+            let scroller = gtk::ScrolledWindow::builder()
+                .child(&drawn)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(220)
+                .build();
+            body.append(&scroller);
         }
+        let whats_new = gtk::ListBoxRow::builder().activatable(false).child(&body).build();
         if let Some(url) = ready.release_url.clone() {
             let open = gtk::Button::builder()
                 .icon_name("adw-external-link-symbolic")
@@ -316,11 +334,25 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
             open.connect_clicked(move |_| {
                 gtk::UriLauncher::new(&url).launch(Some(&window), gtk::gio::Cancellable::NONE, |_| {});
             });
-            whats_new.add_suffix(&open);
+            head.append(&open);
         }
         rows.append(&whats_new);
     }
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    if ready.sha256.is_none() {
+        let panel = gtk::Box::builder().spacing(10).css_classes(["update-unverified"]).build();
+        panel.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").valign(gtk::Align::Start).build());
+        panel.append(
+            &gtk::Label::builder()
+                .label(say("update_bar.sha_unverified", &[]))
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .hexpand(true)
+                .build(),
+        );
+        body.append(&panel);
+    }
     body.append(&rows);
     if ready.switches_from_checkout {
         let folder = match &built.source {
@@ -374,11 +406,11 @@ pub(crate) fn scene(shell: &Rc<Shell>, what: &str, arg: Option<&str>) {
     } else {
         Found::Ready(app_update::Ready {
             commit: Some("10c45c8ec72d67b66ce009efee5d8d758afa6a28".into()),
-            sha256: Some("3f9a1c0e7b52d4a8e6f1029c3b7d5e4a9f0c1b2d3e4f5a6b7c8d9e0f1a2b3c4d".into()),
+            sha256: (arg != Some("unverified")).then(|| "3f9a1c0e7b52d4a8e6f1029c3b7d5e4a9f0c1b2d3e4f5a6b7c8d9e0f1a2b3c4d".into()),
             size: Some(48_213_504),
             published_at: Some("2026-12-16T15:12:00Z".into()),
             release_url: Some("https://github.com/nassir90/Baude/releases".into()),
-            notes: Some("GTK and Record: bookmark a passage of a Bot's chat; a Bot's bookmarks listed.\nGPUI: wide tables scroll sideways.".into()),
+            notes: Some("## What's new\n\n- **Bookmarks**: select a passage in a Bot's chat and pick *Bookmark…*\n- Tables fill the chat; `code_view.wrap_table` toggles wrapping\n- See [the release](https://github.com/nassir90/Baude/releases)".into()),
             commits_ahead: (arg == Some("checkout")).then_some(12),
             switches_from_checkout: arg == Some("checkout"),
             ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)

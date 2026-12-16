@@ -495,6 +495,7 @@ impl Render for Shell {
             .children(databases)
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
+            .children(self.link_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))

@@ -8,11 +8,14 @@ use gpui::{App, Hsla, Pixels, Point, Window, WindowId};
 type Colours = fn(&str, &str, bool) -> Vec<(Range<usize>, Hsla)>;
 type Finder = Box<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
 type Opener = Box<dyn Fn(&str, &mut Window, &mut App) -> bool>;
+/// A link right-clicked, where (window point): true if the app showed its own menu for it.
+type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 
 thread_local! {
     static COLOURS: RefCell<Option<Colours>> = const { RefCell::new(None) };
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
+    static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     /// A picture clicked (not a link's): whether the app opens it (its address), and opening it.
     static PICTURES: RefCell<Option<(Wants, Opener)>> = const { RefCell::new(None) };
 }
@@ -55,6 +58,24 @@ pub fn set_link_finder(finder: impl Fn(&str) -> Vec<(Range<usize>, String)> + 's
 /// A link clicked: true if the app opened it itself (a file's, at its line); false, opened as an address.
 pub fn set_link_opener(opener: impl Fn(&str, &mut Window, &mut App) -> bool + 'static) {
     OPENER.with_borrow_mut(|o| *o = Some(Box::new(opener)));
+}
+
+/// A link right-clicked: true if the app showed a menu of its own for it (a file's: Copy Path, Open in…).
+pub fn set_link_menu(menu: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static) {
+    MENU.with_borrow_mut(|m| *m = Some(Box::new(menu)));
+}
+
+pub(super) fn link_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    // (taken out while it runs, as open_link's)
+    let menu = MENU.with_borrow_mut(Option::take);
+    let Some(menu) = menu else { return false };
+    let done = menu(url, at, window, cx);
+    MENU.with_borrow_mut(|m| {
+        if m.is_none() {
+            *m = Some(menu);
+        }
+    });
+    done
 }
 
 pub(super) fn code_colours(code: &str, lang: &str, dark: bool) -> Option<Vec<(Range<usize>, Hsla)>> {

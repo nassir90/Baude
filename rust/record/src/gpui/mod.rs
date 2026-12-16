@@ -488,6 +488,18 @@ impl Record {
             })
             .detach();
         }
+        // (ask:rename, ask:delete, ask:new-page: the notebook's or a page's small question asked once the window's up)
+        if let Some(ask) = launch.scene.iter().find_map(|s| s.strip_prefix("ask:")).map(str::to_owned) {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| match ask.as_str() {
+                    "delete" => this.ask_delete(window, cx),
+                    "new-page" => this.ask_new_page(None, window, cx),
+                    _ => this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx),
+                });
+            })
+            .detach();
+        }
         // (export: Export Notebook… asked once the window's up, for a shot of its dialog)
         if launch.scene.iter().any(|s| s == "export") {
             cx.spawn_in(window, async move |this, cx| {
@@ -1085,7 +1097,11 @@ impl Record {
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let entry = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        entry.update(cx, |e, cx| e.focus(window, cx));
+        // (focused, what's there selected to type over, as a GTK entry given the focus: B-55)
+        entry.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.select_all_text(cx);
+        });
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -2118,12 +2134,40 @@ impl Record {
                         title,
                         Some(size.unwrap_or_else(|| "Working out size…".into()).into()),
                         vec![],
-                        vec![kit::icon("adwaita/pan-end-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
+                        vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
                         look,
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_open = false;
                         this.ask_export(all, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        // (Send Feedback… and Ongoing Feedback, as recordwindow.Settings': Settings closed first, a capture being of
+        // the window, then Baude's own dialog or page: B-78)
+        let feedback: Vec<gpui::AnyElement> = [(say("fixes.send_feedback", &[]), false), (say("window.ongoing_feedback", &[]), true)]
+            .into_iter()
+            .enumerate()
+            .map(|(at, (title, fixes))| {
+                div()
+                    .id(("settings-feedback", at))
+                    .cursor_pointer()
+                    .child(kit::action_row(
+                        title,
+                        None,
+                        vec![],
+                        vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
+                        look,
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_open = false;
+                        if fixes {
+                            this.open_fixes(cx);
+                        } else {
+                            frontend_gpui::feedback_ui::open(this, window, cx);
+                        }
+                        cx.notify();
                     }))
                     .into_any_element()
             })
@@ -2139,7 +2183,8 @@ impl Record {
             .child(kit::group(None, None, vec![full], look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
-            .child(kit::group(None, None, exports, look));
+            .child(kit::group(None, None, exports, look))
+            .child(kit::group(None, None, feedback, look));
         let height = f32::from(window.viewport_size().height) - 48.;
         kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
     }

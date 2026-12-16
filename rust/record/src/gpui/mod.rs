@@ -481,9 +481,10 @@ impl Record {
             }
         }
         // (copy-link: ☰ → Copy Link to This Page (⌘⇧L) once the window's up, for a shot of what it says)
+        // (late enough that its toast's still up when the shot's taken, about 6 s in)
         if launch.scene.iter().any(|s| s == "copy-link") {
             cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(3500)).await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     let at = this.selected;
                     this.copy_link(at, window, cx)
@@ -2524,22 +2525,17 @@ impl Record {
                         t.focus(window, cx);
                     });
                 }
-                // (keys:K,K…: those keys pressed in it once its caret's put (edit:LINE), each as the keyboard sends
-                // it, through the window's bindings and listeners: a heading's Alt+arrows, for a shot of what they do)
-                else if let Some(at) = self.scene.iter().position(|s| s.starts_with("keys:")) {
-                    // (a scene's, read once at start: kept for the run, as Keystroke::parse wants)
-                    let asked: &'static str = Box::leak(self.scene.remove(at).into_boxed_str());
-                    let strokes: Vec<gpui::Keystroke> =
-                        asked["keys:".len()..].split(',').filter_map(|k| gpui::Keystroke::parse(k).ok()).collect();
-                    cx.spawn_in(window, async move |_, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
-                        let _ = cx.update(move |window, cx| {
-                            for stroke in strokes {
-                                window.dispatch_keystroke(stroke, cx);
-                            }
-                        });
-                    })
-                    .detach();
+                // (heading-key:KEY[:shift], after edit:LINE: what Alt and that arrow does there (page_editor::heading_key),
+                // for a shot of it: a snapshot's window never has the keyboard, so a key sent it reaches nothing)
+                else if let Some(at) = self.scene.iter().position(|s| s.starts_with("heading-key:")) {
+                    let asked = self.scene.remove(at);
+                    let mut parts = asked["heading-key:".len()..].split(':');
+                    let key = parts.next().unwrap_or_default().to_owned();
+                    let shift = parts.next() == Some("shift");
+                    let text = text.clone();
+                    cx.defer_in(window, move |_, window, cx| {
+                        page_editor::heading_key(&text, &key, shift, window, cx);
+                    });
                 }
                 let me = cx.entity().downgrade();
                 let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {

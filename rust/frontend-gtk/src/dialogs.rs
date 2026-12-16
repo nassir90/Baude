@@ -2661,6 +2661,15 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             }
             "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
             "quit" => quit(&shell, false),
+            // (suite-health:ok|broken: the apps put in this sandbox's Applications (only one: BAUDE_LAUNCHERS set), Record's
+            // command taken away for broken, then Settings scrolled to Show in Applications)
+            "suite-health" if std::env::var_os("BAUDE_LAUNCHERS").is_some() => {
+                let _ = client_core::app_list::install_all(None);
+                if arg.as_deref() == Some("broken") {
+                    let _ = std::fs::remove_file(client_core::app_list::command("record"));
+                }
+                crate::settings::open(&shell, Some("launcher"));
+            }
             // (send-hold:FILL: the Send button as ⌘↩ held that far fills it)
             "send-hold" => crate::app::send_fill(&shell.chat().send, arg.as_deref().and_then(|f| f.parse().ok()).unwrap_or(0.6)),
             "update-ready" | "update-dialog" | "update-failed" => crate::app_update::scene(&shell, &what, arg.as_deref()),

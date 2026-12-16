@@ -3,7 +3,7 @@
 //! ask, a host group's editor, a chat's Access).
 
 use client_core::{access_rules as ar, copy::say, host_filter::HostChoice};
-use frontend_gpui::host_pages::{FormKind, HostPages, HostPagesHost, HostPagesOps as _};
+use frontend_gpui::host_pages::{FormKind, HostPages, HostPagesHost};
 use gpui::{Context, Window};
 
 use super::{
@@ -58,8 +58,13 @@ impl HostPagesHost for Shell {
         cx.notify();
     }
 
-    fn hp_edit_group(&mut self, host: &HostChoice, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_group(host, name, window, cx);
+    fn hp_group_editor(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.area.overlays.push(Overlay::GroupEditor);
+        } else if matches!(self.area.overlays.last(), Some(Overlay::GroupEditor)) {
+            self.close_overlay(cx);
+        }
+        cx.notify();
     }
 
     fn hp_chat_access(&mut self, rule: &str, value: Option<client_core::wire::types::AccessRule>, cx: &mut Context<Self>) {
@@ -87,69 +92,5 @@ impl Shell {
             }
             Err(why) => self.toast(ar::failed(&why), cx),
         }
-    }
-
-    pub(super) fn edit_group(
-        &mut self,
-        host: &HostChoice,
-        name: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(state) = self
-            .area
-            .pages
-            .access
-            .iter()
-            .find(|a| a.host.key == host.key)
-            .and_then(|a| a.state.clone())
-        else {
-            return;
-        };
-        let picked = name
-            .and_then(|n| state.groups.get(n))
-            .cloned()
-            .unwrap_or_default();
-        let entry = self.input(
-            &say("access.group_name", &[]),
-            name.unwrap_or_default(),
-            window,
-            cx,
-        );
-        self.area.overlays.push(Overlay::GroupEditor {
-            host: host.clone(),
-            old: name.map(str::to_owned),
-            name: entry,
-            picked,
-        });
-        cx.notify();
-    }
-
-    /// The group editor answered: the groups sent.
-    pub(super) fn group_saved(&mut self, remove: bool, cx: &mut Context<Self>) {
-        let Some(Overlay::GroupEditor {
-            host,
-            old,
-            name,
-            picked,
-        }) = self.area.overlays.pop()
-        else {
-            return;
-        };
-        let Some(state) = self
-            .area
-            .pages
-            .access
-            .iter()
-            .find(|a| a.host.key == host.key)
-            .and_then(|a| a.state.clone())
-        else {
-            return;
-        };
-        let text = name.read(cx).value().trim().to_owned();
-        let save = (!remove).then(|| (text.as_str(), picked.clone()));
-        let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
-        self.access_set(&host, ar::groups_msg(groups), cx);
-        cx.notify();
     }
 }

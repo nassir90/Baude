@@ -44,6 +44,10 @@ pub trait ResourceHost {
     fn pop_out(&self, _view: &str, _host: Option<String>) -> Option<Result<(), String>> {
         None
     }
+    /// Whether it opens views in frame windows of their own (pop_out does something).
+    fn can_pop_out(&self) -> bool {
+        false
+    }
 }
 
 /// Baude's window as its resource views' host.
@@ -72,6 +76,9 @@ impl ResourceHost for ShellResources {
         if let Some(shell) = self.0.upgrade() {
             crate::dialogs::toast(&shell.window, text);
         }
+    }
+    fn can_pop_out(&self) -> bool {
+        true
     }
     fn pop_out(&self, view: &str, host: Option<String>) -> Option<Result<(), String>> {
         let shell = self.0.upgrade()?;
@@ -170,6 +177,8 @@ struct Table {
 pub struct Frame {
     pub root: gtk::Box,
     bar: gtk::Box,
+    /// Out to a window of its own (hidden where there are none: Record's).
+    out: gtk::Button,
     picker_at: gtk::Box,
     pub host_label: gtk::Label,
     pub search: gtk::SearchEntry,
@@ -368,6 +377,7 @@ impl Frame {
         root.append(&body);
 
         let frame = Rc::new(Self {
+            out: out.clone(),
             root,
             bar,
             picker_at,
@@ -525,6 +535,11 @@ impl Frame {
     }
 
     /// The bar's widgets between the host and the filter (a view's pickers).
+    /// Its out-to-a-window button shown, or not where its window has no frame windows to open.
+    pub fn show_out(&self, on: bool) {
+        self.out.set_visible(on);
+    }
+
     pub fn add_picker(&self, widget: &impl IsA<gtk::Widget>) {
         self.picker_at.append(widget);
     }

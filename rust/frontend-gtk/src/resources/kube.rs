@@ -217,6 +217,7 @@ impl KubeView {
             state: RefCell::new(State { folded, ..State::default() }),
             syncing: Cell::new(false),
         });
+        view.frame.show_out(app.can_pop_out());
         let app = Rc::clone(app);
         view.frame.on_close(move || app.focus_back());
         for dd in [&view.context_dd, &view.removed_dd] {

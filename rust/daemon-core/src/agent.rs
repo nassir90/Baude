@@ -520,6 +520,21 @@ pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
 
 /// Does this claude know flag (an option of a newer one: --chrome)? Its file is searched for it, never run, once per
 /// version (its path, size and time): a claude too old for it would refuse to start with it.
+/// The flags of claude's that Agent::spawn asks has_flag about.
+const FLAGS_ASKED: [&str; 2] = ["--chrome", "--fast-mode"];
+
+/// What claude's binary says of the flags Agent::spawn asks about, found and kept now, off the host's lock: finding
+/// them reads the whole binary (hundreds of MB), which the first chat started after the host started, or after
+/// claude was updated, did under the lock (186 ms here: BaudeInternal#618). Known already: a look at its size and
+/// time, no more. Run at the host's start and by its look, every second, off the lock.
+pub(crate) fn warm_flags() {
+    if let Some(exe) = claude() {
+        for flag in FLAGS_ASKED {
+            has_flag(&exe, flag);
+        }
+    }
+}
+
 pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
     static FLAGS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i128), bool>>,

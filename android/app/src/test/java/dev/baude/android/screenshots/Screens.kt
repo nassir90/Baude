@@ -805,7 +805,7 @@ abstract class Screens(private val theme: String) {
         screen("40g-access-open")
     }
 
-    // (the page with 25 members: each field's pills on one line, as many as fit, "<n> more" for the rest: C-657)
+    // (the page with 25 members: each field's pills on one line, as many as fit, "<n> more" for the rest: C-669)
     @Test fun accessMany() {
         accessFixture(many = true)
         show { SettingsScreen({}, {}, page = 4) }

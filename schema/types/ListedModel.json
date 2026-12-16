@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A model a host can run, as its Info lists it: Claude's (its value and name), Codex's and Antigravity's as their catalogues have them, this machine's providers' (BaudeInternal#618).",
+  "properties": {
+    "value": {
+      "type": "string",
+      "description": "What a chat's model is set to for it."
+    },
+    "displayName": {
+      "type": "string",
+      "description": "Its name as pickers show it."
+    },
+    "resolvedModel": {
+      "type": "string",
+      "description": "The model it runs (an alias's), as its program says."
+    },
+    "description": {
+      "type": "string",
+      "description": "A line on it, as its catalogue says."
+    },
+    "supportsEffort": {
+      "type": "boolean",
+      "description": "It takes an effort level."
+    },
+    "supportedEffortLevels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The effort levels it takes."
+    },
+    "defaultEffort": {
+      "type": ["string", "null"],
+      "description": "Its effort level when none's picked (null: none of its own)."
+    },
+    "isDefault": {
+      "type": "boolean",
+      "description": "Its program's default model."
+    },
+    "supportsFastMode": {
+      "type": "boolean",
+      "description": "It has a fast mode."
+    }
+  },
+  "required": ["value"],
+  "additionalProperties": false
+}

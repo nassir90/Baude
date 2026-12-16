@@ -11,7 +11,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::state::{home, xdg};
 
@@ -85,14 +84,12 @@ impl ModelEntry {
 
     /// As Info.models lists non-catalog models: just value and displayName (the schema has each listed model as an
     /// object of any JSON).
-    pub(crate) fn listed_pair(&self) -> BTreeMap<String, Value> {
-        BTreeMap::from([
-            ("value".into(), Value::String(self.value.clone())),
-            (
-                "displayName".into(),
-                Value::String(self.display_or_value().to_owned()),
-            ),
-        ])
+    pub(crate) fn listed_pair(&self) -> baude_wire::types::ListedModel {
+        baude_wire::types::ListedModel {
+            value: self.value.clone(),
+            display_name: Some(self.display_or_value().to_owned()),
+            ..Default::default()
+        }
     }
 }
 

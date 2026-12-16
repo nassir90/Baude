@@ -2285,10 +2285,10 @@ impl Shell {
             app.hosts.remotes.get(&chat.host).and_then(|h| h.info.as_ref()).and_then(|i| i.models.clone()).unwrap_or_default()
         })
         .into_iter()
-        .filter_map(|m| {
-            let value = m.get("value")?.as_str()?.to_owned();
-            let label = m.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(&value).to_owned();
-            Some(super::model_palette::Entry { value, label, not_here: None })
+        .filter(|m| !m.value.is_empty())
+        .map(|m| {
+            let label = m.display_name.clone().unwrap_or_else(|| m.value.clone());
+            super::model_palette::Entry { value: m.value, label, not_here: None }
         })
         .collect();
         let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };

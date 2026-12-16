@@ -22,6 +22,9 @@ pub mod term_bots;
 pub mod term_pane;
 #[cfg(feature = "gpui")]
 pub mod term_view;
+/// ☰ → Docker, Kubernetes and Databases: Baude's views, for Baude's window and Record's.
+#[cfg(feature = "gpui")]
+pub mod resources;
 
 /// GPUI's own warnings and errors (a window it couldn't draw, a font it couldn't load) on stderr; RUST_LOG for more.
 #[cfg(feature = "gpui")]

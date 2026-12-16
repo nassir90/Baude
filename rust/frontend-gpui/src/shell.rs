@@ -64,7 +64,7 @@ mod markdown_input;
 mod md_links;
 mod prefs_kit;
 mod palette;
-mod resources;
+use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod scroll_probe;

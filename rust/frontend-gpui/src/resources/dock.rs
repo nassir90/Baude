@@ -3,20 +3,20 @@
 //! terminal under it. Closing a tab stops what it runs; closing the last hides the dock. A middle click on a tab
 //! closes it, as a browser's.
 
-use frontend_gpui::term::Terminal;
+use crate::term::Terminal;
 use gpui::{Entity, FollowMode, ListAlignment, ListState, px};
 
 /// The newest lines a log keeps (KUBE_LOG_LINES).
-pub(in crate::shell) const LOG_LINES: usize = 5000;
+pub const LOG_LINES: usize = 5000;
 
-pub(in crate::shell) enum Kind {
+pub enum Kind {
     Logs(Logs),
     /// A shell: its terminal (None: none running), the containers it may run in (a pod's) and the one picked, and
     /// what it says (its cluster removed).
     Shell { term: Option<Entity<Terminal>>, names: Vec<String>, at: usize, state: String },
 }
 
-pub(in crate::shell) struct Tab {
+pub struct Tab {
     /// What it's found again by (a log's or a shell's of one object).
     pub key: String,
     /// The cluster or context it's of (its cluster removed: it says so).
@@ -29,7 +29,7 @@ pub(in crate::shell) struct Tab {
 
 /// A log followed: its lines (the newest LOG_LINES), kept to the newest as they come unless you've scrolled up (the
 /// list's tail mode: scrolling back to the end goes on), wrapped or not, found in; its state (following, how it ended).
-pub(in crate::shell) struct Logs {
+pub struct Logs {
     /// (shared with the list drawing them: copied only as it changes while drawn)
     pub lines: std::rc::Rc<Vec<String>>,
     /// A line not ended yet (what came last didn't end with a newline).
@@ -135,7 +135,7 @@ impl Logs {
 }
 
 #[derive(Default)]
-pub(in crate::shell) struct Dock {
+pub struct Dock {
     pub tabs: Vec<Tab>,
     pub picked: usize,
 }

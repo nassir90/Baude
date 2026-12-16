@@ -40,26 +40,7 @@ impl Shell {
 
     pub(super) fn terminal_runs(&self) -> Runs {
         let (network, runtime) = (self.network.clone(), self.runtime.handle().clone());
-        Rc::new(move |key, _| hosted_run(&network, &runtime, key, None))
+        Rc::new(move |key, _| frontend_gpui::term::hosted_run(&network, &runtime, key, None))
     }
 }
 
-/// What a terminal on the host by key runs on (its address, its name, this machine's as the terminals say it), argv
-/// its command (None: the host's shell). None: it can't be reached.
-pub(super) fn hosted_run(network: &client_core::network::Network, runtime: &tokio::runtime::Handle, key: &str, argv: Option<Vec<String>>) -> Option<Run> {
-    let (address, name) = network.read(|app| {
-        let remote = app.hosts.remotes.get(key)?;
-        let name = if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() };
-        Some((remote.address.clone(), name))
-    })?;
-    Some(Run::Hosted(Hosted {
-        key: key.to_owned(),
-        name,
-        endpoint: Endpoint::try_from(address).ok()?,
-        identity: Identity::default(),
-        runtime: runtime.clone(),
-        argv,
-        cwd: None,
-        attach: None,
-    }))
-}

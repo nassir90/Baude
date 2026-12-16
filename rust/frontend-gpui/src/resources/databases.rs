@@ -24,7 +24,7 @@ use gpui_kit::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use crate::shell::Shell;
+use super::{ResCore, ResourcesHost};
 
 /// A card: its table, where it is, what's written on it.
 #[derive(Clone)]
@@ -50,7 +50,7 @@ struct Rows {
     cells: Vec<Vec<(String, bool)>>,
 }
 
-pub(in crate::shell) struct DbView {
+pub struct DbView {
     host: String,
     host_name: String,
     servers: Vec<DbServer>,
@@ -93,16 +93,16 @@ pub(in crate::shell) struct DbView {
 
 impl DbView {
     /// Its cards are in (a scene's ask may go ahead).
-    pub(in crate::shell) fn has_cards(&self) -> bool {
+    pub fn has_cards(&self) -> bool {
         !self.cards.is_empty()
     }
 }
 
-impl Shell {
+pub trait DatabasesOps: ResCore {
     /// ☰ → Databases (or its host caret): shown on host (else the one picked beside New session, else this machine's).
-    pub(in crate::shell) fn open_databases(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = host.or_else(|| self.host_for_new()).or_else(|| self.frame.local.clone()) else { return };
-        let fresh = self.databases.as_ref().is_none_or(|d| d.host != key);
+    fn open_databases(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
+        let fresh = self.views_mut().databases.as_ref().is_none_or(|d| d.host != key);
         if fresh {
             // (the reads' numbers carried on from the Shell's: a late answer from before isn't taken for this one's)
             self.db_generation += 1;
@@ -119,7 +119,7 @@ impl Shell {
             })
             .detach();
             let host_name = self.res_host_name(&key);
-            self.databases = Some(Box::new(DbView {
+            self.views_mut().databases = Some(Box::new(DbView {
                 host: key,
                 host_name,
                 servers: Vec::new(),
@@ -152,15 +152,15 @@ impl Shell {
                 find,
                 bounds: Rc::new(Cell::new(Bounds::default())),
                 focus: cx.focus_handle(),
-                head_h: frontend_gpui::theme::number_or("schema.head-h", 34., cx) as f64,
-                row_h: frontend_gpui::theme::number_or("schema.row-h", 24., cx) as f64,
+                head_h: crate::theme::number_or("schema.head-h", 34., cx) as f64,
+                row_h: crate::theme::number_or("schema.row-h", 24., cx) as f64,
                 fit_next: false,
                 sample: false,
             }));
         }
         self.menu = None;
         // (its keys its own: Esc, ⌘F, ⌘ +/−/0)
-        if let Some(d) = self.databases.as_ref() {
+        if let Some(d) = self.views_mut().databases.as_ref() {
             window.focus(&d.focus, cx);
         }
         self.db_discover(cx);
@@ -168,12 +168,12 @@ impl Shell {
     }
 
     fn db_close(&mut self, cx: &mut Context<Self>) {
-        self.databases = None;
+        self.views_mut().databases = None;
         cx.notify();
     }
 
     fn db_say(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some(d) = self.databases.as_mut() {
+        if let Some(d) = self.views_mut().databases.as_mut() {
             d.status = text;
             d.faded = false;
         }
@@ -182,21 +182,21 @@ impl Shell {
 
     /// The host's database servers and their databases; the first server's first database read.
     fn db_discover(&mut self, cx: &mut Context<Self>) {
-        if self.databases.as_ref().is_some_and(|d| d.sample) {
+        if self.views_mut().databases.as_ref().is_some_and(|d| d.sample) {
             return;
         }
-        let Some(host) = self.databases.as_ref().map(|d| d.host.clone()) else { return };
-        let Some(client) = self.network.client(&host) else {
+        let Some(host) = self.views_mut().databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
-        if let Some(d) = self.databases.as_mut() {
+        if let Some(d) = self.views_mut().databases.as_mut() {
             d.status = say("databases.looking_for_servers", &[]);
         }
-        let task = self.runtime.spawn(async move { client.call_or_error::<_, DatabasesReply>(&db_view::servers()).await });
+        let task = self.res_runtime().spawn(async move { client.call_or_error::<_, DatabasesReply>(&db_view::servers()).await });
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
-                if this.databases.as_ref().is_none_or(|d| d.host != host) {
+                if this.views_mut().databases.as_ref().is_none_or(|d| d.host != host) {
                     return;
                 }
                 let r = match reply {
@@ -216,8 +216,8 @@ impl Shell {
                 if servers.is_empty() {
                     return this.db_say(say("databases.no_postgres", &[]), cx);
                 }
-                let keep = this.databases.as_ref().and_then(|d| d.server).filter(|&i| i < servers.len()).unwrap_or(0);
-                if let Some(d) = this.databases.as_mut() {
+                let keep = this.views_mut().databases.as_ref().and_then(|d| d.server).filter(|&i| i < servers.len()).unwrap_or(0);
+                if let Some(d) = this.views_mut().databases.as_mut() {
                     d.servers = servers;
                     d.dbs = r.databases.unwrap_or_default();
                 }
@@ -229,7 +229,7 @@ impl Shell {
     }
 
     fn db_pick_server(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(server) = d.servers.get(i) else { return };
         let names = d.dbs.get(&server.container).cloned().unwrap_or_default();
         d.server = Some(i);
@@ -241,13 +241,13 @@ impl Shell {
 
     /// A database's schema read; its first schema (or the one shown) drawn.
     fn db_load(&mut self, database: &str, cx: &mut Context<Self>) {
-        let Some(host) = self.databases.as_ref().map(|d| d.host.clone()) else { return };
-        let Some(client) = self.network.client(&host) else {
+        let Some(host) = self.views_mut().databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
         self.db_generation += 1;
         let next = self.db_generation;
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(container) = d.server.and_then(|i| d.servers.get(i)).map(|s| s.container.clone()) else { return };
         d.database = Some(database.to_owned());
         d.generation = next;
@@ -258,11 +258,11 @@ impl Shell {
         let (seq, database) = (d.generation, database.to_owned());
         let started = Instant::now();
         let ask = db_view::schema(&container, &database);
-        let task = self.runtime.spawn(async move { client.call_or_error::<_, DatabasesReply>(&ask).await });
+        let task = self.res_runtime().spawn(async move { client.call_or_error::<_, DatabasesReply>(&ask).await });
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
-                let Some(d) = this.databases.as_mut().filter(|d| d.generation == seq) else { return };
+                let Some(d) = this.views_mut().databases.as_mut().filter(|d| d.generation == seq) else { return };
                 d.faded = false;
                 let r = match reply {
                     Ok(Ok(Ok(r))) => r,
@@ -289,7 +289,7 @@ impl Shell {
 
     /// One schema's tables put to be measured and laid out as it's next drawn.
     fn db_show_namespace(&mut self, ns: &str, took: f64) {
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let (tables, links) = db_view::in_schema(&d.tables, &d.links_all, ns);
         d.namespace = ns.to_owned();
         d.pending = Some((tables, links, took));
@@ -299,10 +299,10 @@ impl Shell {
 
     /// The pending schema's cards measured (their text's widths) and laid out, fitted (or its first match shown).
     fn db_lay_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some((tables, links, took)) = d.pending.take() else { return };
-        let pad = frontend_gpui::theme::number_or("schema.pad", 10., cx) as f64;
-        let max_w = frontend_gpui::theme::number_or("schema.max-w", 360., cx) as f64;
+        let pad = crate::theme::number_or("schema.pad", 10., cx) as f64;
+        let max_w = crate::theme::number_or("schema.max-w", 360., cx) as f64;
         // (at the size and in the font they're painted in: 13 px at a scale of 1)
         let font_size = px(13.);
         let font = window.text_style().font();
@@ -355,20 +355,20 @@ impl Shell {
     }
 
     fn db_size(&self) -> (f64, f64) {
-        let b = self.databases.as_ref().map(|d| d.bounds.get()).unwrap_or_default();
+        let b = self.views().databases.as_ref().map(|d| d.bounds.get()).unwrap_or_default();
         let (w, h) = (f64::from(f32::from(b.size.width)), f64::from(f32::from(b.size.height)));
         (if w > 0. { w } else { 800. }, if h > 0. { h } else { 600. })
     }
 
     fn db_rects(&self) -> Vec<Rect> {
-        self.databases.as_ref().map(|d| d.cards.iter().map(|c| c.rect).collect()).unwrap_or_default()
+        self.views().databases.as_ref().map(|d| d.cards.iter().map(|c| c.rect).collect()).unwrap_or_default()
     }
 
     /// The buttons' and ⌘ +/−/0's zoom: in (1), out (−1), fitted (0).
     fn db_zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
         let (w, h) = self.db_size();
         let rects = self.db_rects();
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         if steps == 0 {
             d.view.fit(&rects, w, h);
         } else {
@@ -379,7 +379,7 @@ impl Shell {
     }
 
     fn db_select(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
-        if let Some(d) = self.databases.as_mut() {
+        if let Some(d) = self.views_mut().databases.as_mut() {
             d.selected = i;
         }
         cx.notify();
@@ -389,7 +389,7 @@ impl Shell {
     fn db_focus(&mut self, i: usize, cx: &mut Context<Self>) {
         let (w, h) = self.db_size();
         let rects = self.db_rects();
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(card) = rects.get(i).copied() else { return };
         d.selected = Some(i);
         let head = d.head_h;
@@ -399,7 +399,7 @@ impl Shell {
 
     /// Find's text: every match lit, the first shown (a table named just so before any).
     fn db_find(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let q = text.trim().to_lowercase();
         let tables: Vec<DbTable> = d.cards.iter().map(|c| c.table.clone()).collect();
         d.matches = db_view::matches(&tables, &q);
@@ -421,7 +421,7 @@ impl Shell {
 
     /// The next match (1) or the one before (−1), round the end: its table centred, a column's row marked.
     fn db_next(&mut self, step: i64, cx: &mut Context<Self>) {
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         if d.matches.is_empty() {
             return;
         }
@@ -438,7 +438,7 @@ impl Shell {
     fn db_load_rows(&mut self, i: usize, cx: &mut Context<Self>) {
         self.db_generation += 1;
         let next = self.db_generation;
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         d.rows_generation = next;
         let Some(container) = d.server.and_then(|k| d.servers.get(k)).map(|s| s.container.clone()) else { return };
         let Some(table) = d.cards.get(i).map(|c| c.table.clone()) else { return };
@@ -448,13 +448,13 @@ impl Shell {
         d.rows_open = true;
         d.rows_loading = true;
         cx.notify();
-        let Some(client) = self.network.client(&host) else { return };
+        let Some(client) = self.res_network().client(&host) else { return };
         let ask = db_view::rows(&container, &database, &table.schema, &table.name);
-        let task = self.runtime.spawn(async move { client.call_or_error::<_, DatabasesReply>(&ask).await });
+        let task = self.res_runtime().spawn(async move { client.call_or_error::<_, DatabasesReply>(&ask).await });
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
-                let Some(d) = this.databases.as_mut().filter(|d| d.rows_generation == seq) else { return };
+                let Some(d) = this.views_mut().databases.as_mut().filter(|d| d.rows_generation == seq) else { return };
                 d.rows_loading = false;
                 let r = match reply {
                     Ok(Ok(Ok(r))) => r,
@@ -489,7 +489,7 @@ impl Shell {
     }
 
     fn db_card_at(&self, x: f64, y: f64) -> Option<usize> {
-        let d = self.databases.as_ref()?;
+        let d = self.views().databases.as_ref()?;
         let (cx, cy) = d.view.to_canvas(x, y);
         d.cards.iter().rposition(|c| c.rect.x <= cx && cx <= c.rect.x + c.rect.w && c.rect.y <= cy && cy <= c.rect.y + c.rect.h)
     }
@@ -500,9 +500,9 @@ impl Shell {
             &self.db_rects(),
             w,
             h,
-            frontend_gpui::theme::number_or("schema.mini-w", 200., cx) as f64,
-            frontend_gpui::theme::number_or("schema.mini-h", 140., cx) as f64,
-            frontend_gpui::theme::number_or("schema.mini-pad", 12., cx) as f64,
+            crate::theme::number_or("schema.mini-w", 200., cx) as f64,
+            crate::theme::number_or("schema.mini-h", 140., cx) as f64,
+            crate::theme::number_or("schema.mini-pad", 12., cx) as f64,
         )
     }
 
@@ -510,7 +510,7 @@ impl Shell {
         let Some((mx, my, mw, mh, k, bx, by)) = self.db_mini(cx) else { return };
         let (w, h) = self.db_size();
         let rects = self.db_rects();
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let cx_ = bx + (x.clamp(mx, mx + mw) - mx) / k;
         let cy_ = by + (y.clamp(my, my + mh) - my) / k;
         d.view.ox = w / 2. - cx_ * d.view.scale;
@@ -521,7 +521,7 @@ impl Shell {
 
     /// The canvas's point of a window position.
     fn db_local(&self, p: gpui::Point<Pixels>) -> (f64, f64) {
-        let b = self.databases.as_ref().map(|d| d.bounds.get()).unwrap_or_default();
+        let b = self.views().databases.as_ref().map(|d| d.bounds.get()).unwrap_or_default();
         (f64::from(f32::from(p.x - b.origin.x)), f64::from(f32::from(p.y - b.origin.y)))
     }
 
@@ -530,7 +530,7 @@ impl Shell {
         if let Some((mx, my, mw, mh, ..)) = self.db_mini(cx)
             && mx - 4. <= x && x <= mx + mw + 4. && my - 4. <= y && y <= my + mh + 4.
         {
-            if let Some(d) = self.databases.as_mut() {
+            if let Some(d) = self.views_mut().databases.as_mut() {
                 d.drag = Some(Drag::Mini);
             }
             return self.db_mini_centre(x, y, cx);
@@ -547,7 +547,7 @@ impl Shell {
             return;
         }
         self.db_select(hit, cx);
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         d.drag = Some(match hit {
             Some(i) => Drag::Card(i, d.cards[i].rect.x, d.cards[i].rect.y, x, y),
             None => Drag::Pan(d.view.ox, d.view.oy, x, y),
@@ -559,7 +559,7 @@ impl Shell {
         let pressed = ev.pressed_button == Some(MouseButton::Left);
         let (w, h) = self.db_size();
         let rects = self.db_rects();
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         d.pointer = (x, y);
         let Some(drag) = d.drag.filter(|_| pressed) else {
             d.drag = None;
@@ -588,7 +588,7 @@ impl Shell {
         let (w, h) = self.db_size();
         let rects = self.db_rects();
         let (px_, py_) = self.db_local(ev.position);
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         let (dx, dy, pixels) = match ev.delta {
             ScrollDelta::Pixels(p) => (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)), true),
             ScrollDelta::Lines(p) => (f64::from(p.x), f64::from(p.y), false),
@@ -604,13 +604,13 @@ impl Shell {
     }
 
     /// ☰ → Databases over the window, while it's open.
-    pub(in crate::shell) fn databases_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.databases.as_ref()?;
-        if self.databases.as_ref().is_some_and(|d| d.pending.is_some()) {
+    fn databases_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.views_mut().databases.as_ref()?;
+        if self.views_mut().databases.as_ref().is_some_and(|d| d.pending.is_some()) {
             self.db_lay_out(window, cx);
         }
-        if self.databases.as_ref().is_some_and(|d| d.fit_next && d.bounds.get().size.width > px(0.)) {
-            if let Some(d) = self.databases.as_mut() {
+        if self.views_mut().databases.as_ref().is_some_and(|d| d.fit_next && d.bounds.get().size.width > px(0.)) {
+            if let Some(d) = self.views_mut().databases.as_mut() {
                 d.fit_next = false;
             }
             self.db_zoom(0, cx);
@@ -618,14 +618,14 @@ impl Shell {
             // (a smaller view, the rows opened under it: still over the diagram)
             let (w, h) = self.db_size();
             let rects = self.db_rects();
-            if let Some(d) = self.databases.as_mut() {
+            if let Some(d) = self.views_mut().databases.as_mut() {
                 d.view.constrain(&rects, w, h);
             }
         }
         let theme = cx.theme().clone();
         let entity = cx.entity().downgrade();
         let fg = theme.foreground;
-        let tok = |path: &str, fallback: Hsla| frontend_gpui::theme::token_or(path, fallback, cx);
+        let tok = |path: &str, fallback: Hsla| crate::theme::token_or(path, fallback, cx);
         let colours = Colours {
             fg,
             card: tok("schema.card", gpui::hsla(0.67, 0.03, 0.17, 1.)),
@@ -638,7 +638,7 @@ impl Shell {
             dark: theme.mode.is_dark(),
         };
         let mini = self.db_mini(cx);
-        let d = self.databases.as_ref()?;
+        let d = self.views_mut().databases.as_ref()?;
         let snapshot = Snapshot {
             cards: d.cards.clone(),
             links: d.links.clone(),
@@ -649,8 +649,8 @@ impl Shell {
             found: d.matches.iter().map(|(i, _)| *i).collect(),
             head_h: d.head_h,
             row_h: d.row_h,
-            pad: frontend_gpui::theme::number_or("schema.pad", 10., cx) as f64,
-            grid: frontend_gpui::theme::number_or("schema.grid", 20., cx) as f64,
+            pad: crate::theme::number_or("schema.pad", 10., cx) as f64,
+            grid: crate::theme::number_or("schema.grid", 20., cx) as f64,
             mini,
         };
         let bounds_cell = Rc::clone(&d.bounds);
@@ -731,7 +731,7 @@ impl Shell {
                     .tooltip(say("databases.rows_tip", &[]))
                     .map(|b| gpui_kit::Disableable::disabled(b, d.selected.is_none()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(i) = this.databases.as_ref().and_then(|d| d.selected) {
+                        if let Some(i) = this.views_mut().databases.as_ref().and_then(|d| d.selected) {
                             this.db_load_rows(i, cx);
                         }
                     })),
@@ -748,14 +748,14 @@ impl Shell {
             .overflow_hidden()
             .when(d.faded, |el| el.opacity(0.4))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                if let Some(d) = this.databases.as_ref() {
+                if let Some(d) = this.views_mut().databases.as_ref() {
                     window.focus(&d.focus, cx);
                 }
                 this.db_pressed(ev, cx)
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.db_moved(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                if let Some(d) = this.databases.as_mut() {
+                if let Some(d) = this.views_mut().databases.as_mut() {
                     d.drag = None;
                 }
             }))
@@ -787,7 +787,7 @@ impl Shell {
                         .py(px(6.))
                         .child(div().flex_1().font_weight(FontWeight::BOLD).truncate().child(rows.title.clone()))
                         .child(icon("db-rows-hide", "adwaita/window-close-symbolic.svg", say("databases.hide_rows", &[])).on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(d) = this.databases.as_mut() {
+                            if let Some(d) = this.views_mut().databases.as_mut() {
                                 d.rows_open = false;
                             }
                             cx.notify();
@@ -841,7 +841,7 @@ impl Shell {
 
     /// The sample scene's schema (databases:sample): a few tables and their foreign keys, as a host's answer gives
     /// them, laid out as a read one is (no server needed for a shot).
-    pub(in crate::shell) fn databases_sample(&mut self) {
+    fn databases_sample(&mut self) {
         // (`nullable`: in json! a bare null is JSON's)
         let col = |name: &str, ty: &str, pk: bool, fk: Option<&str>, nullable: bool| {
             let mut c = serde_json::json!({"name": name, "type": ty, "pk": pk, "null": nullable});
@@ -868,7 +868,7 @@ impl Shell {
             {"from_table": "items", "from_column": "order_id", "to_table": "orders", "to_column": "id"},
         ]))
         .unwrap_or_default();
-        let Some(d) = self.databases.as_mut() else { return };
+        let Some(d) = self.views_mut().databases.as_mut() else { return };
         d.sample = true;
         d.generation += 1;
         d.database = Some("shop".into());
@@ -879,8 +879,8 @@ impl Shell {
     }
 
     /// The scene's ask once its cards are in: select (the first card selected), rows (its rows), find:TEXT.
-    pub(in crate::shell) fn databases_scene(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let ready = self.databases.as_ref().is_some_and(|d| !d.cards.is_empty());
+    fn databases_scene(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ready = self.views_mut().databases.as_ref().is_some_and(|d| !d.cards.is_empty());
         if !ready {
             return;
         }
@@ -891,7 +891,7 @@ impl Shell {
                 self.db_load_rows(0, cx);
             }
             q if q.starts_with("find:") => {
-                if let Some(find) = self.databases.as_ref().map(|d| d.find.clone()) {
+                if let Some(find) = self.views_mut().databases.as_ref().map(|d| d.find.clone()) {
                     find.update(cx, |s, cx| s.set_value(q[5..].to_owned(), window, cx));
                 }
             }
@@ -899,6 +899,8 @@ impl Shell {
         }
     }
 }
+
+impl<H: ResourcesHost> DatabasesOps for H {}
 
 fn colours_border(theme: &gpui_kit::Theme) -> Hsla {
     theme.foreground.opacity(0.12)

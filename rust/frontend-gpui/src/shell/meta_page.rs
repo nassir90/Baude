@@ -993,7 +993,7 @@ impl Shell{
                 }).detach();
             }));
         let hold = self.hold_hint(true, cx);
-        let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
+        let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.listening());
         let send = !self.meta.input.read(cx).value().trim().is_empty() && !dictating && hold.is_none();
         let mic = baude_voice::MicPlacement::composer(active || dictating, send || stop, hold.is_some());
         let submit = send.then(|| {

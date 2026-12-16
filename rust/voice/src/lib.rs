@@ -431,7 +431,8 @@ fn microphone(
     if events.is_closed() {
         bail!("Voice stopped");
     }
-    let warn = events.clone();
+    // (weak: a dictation stopped in its first 5 s must not wait on this warning to end)
+    let warn = events.downgrade();
     use cpal::SampleFormat;
     let host = cpal::default_host();
     let input = host.default_input_device().context("No microphone")?;
@@ -478,6 +479,7 @@ fn microphone(
             .upgrade()
             .is_some_and(|flag| !flag.load(Ordering::Relaxed))
         {
+            let Some(warn) = warn.upgrade() else { return };
             let _ = warn.send(Event::Status(
                 "No microphone signal. Check input, mute and microphone permissions.".into(),
             ));

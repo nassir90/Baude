@@ -303,7 +303,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     LaunchedEffect(chat.jump.value) { // (Made by this chat: the call it names, its group opened)
         val id = chat.jump.value ?: return@LaunchedEffect
-        val found = itemOf(chat.lines, chat.calls, id, chatModel = session?.model)
+        val found = itemOf(chat.lines, chat.calls, id)
         chat.jump.value = null
         if (found == null) return@LaunchedEffect
         found.second?.let { chat.calls.opened[it] = true }
@@ -360,8 +360,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
             drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
                 answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
-                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null,
-                chatModel = session?.model) { line ->
+                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
                 val uuid = line.uuid
                 androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
                 Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
@@ -378,8 +377,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             }
             if (taken == null) items(chat.stream.parts.filter { it.text.isNotBlank() }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
                 if (part.kind == "text") SelectionContainer { Prose(part.text) }
-                else if (isGeminiModel(session?.model)) ThoughtGroup(listOf(Line("thinking", part.text)),
-                    "streaming-thought", chat.calls, streaming = true)
                 else SelectionContainer { Thinking(part.text) }
             }
             items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->

@@ -799,7 +799,7 @@
 {"id": "P681-1", "pr": 681, "area": "build", "feature": "Android versionCode base raised to stay above a mistakenly published branch build", "overridden_by": null, "schema_ui": null}
 {"id": "P682-1", "pr": 682, "area": "daemon", "feature": "Files linked by a model on an agent's host download across the mesh: read_file chunked (offset) and transcript-aware for files outside the session folder", "overridden_by": null, "schema_ui": "CodeView.page"}
 {"id": "P683-1", "pr": 683, "area": "daemon", "feature": "Demote nests the demoted chat cleanly under its source Bot (stale fork/desktop/bot_of fields cleared, one broadcast)", "overridden_by": null, "schema_ui": "SessionRowMenu.menu"}
-{"id": "P684-1", "pr": 684, "area": "desktop", "feature": "Gemini thinking traces collapse behind \"› N Thoughts\" (desktop and phone)", "overridden_by": null, "schema_ui": "Thinking.element"}
+{"id": "P684-1", "pr": 684, "area": "desktop", "feature": "Gemini thinking traces collapse behind \"› N Thoughts\" (desktop and phone)", "overridden_by": 1601, "schema_ui": "Thinking.element"}
 {"id": "P685-1", "pr": 685, "area": "daemon", "feature": "Named Antigravity accounts are isolated (own gemini dir, app data) and never touch the CLI default login; Gemini quota reads stabilised", "overridden_by": null, "schema_ui": "Subscriptions.dialog"}
 {"id": "P686-1", "pr": 686, "area": "desktop", "feature": "An ask in its chat has no sender and offers Show more only when text is hidden; start_subagent's guidance weighs ssh vs a subagent", "overridden_by": null, "schema_ui": "InboxAsk.page"}
 {"id": "P686-2", "pr": 686, "area": "desktop", "feature": "By Provider reads the provider once, then \"<Name> (<Host>)\" cards", "overridden_by": 701, "schema_ui": "Subscriptions.dialog"}

@@ -249,27 +249,6 @@ impl TranscriptView {
     }
 
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
-    /// Whether its chat's thinking is folded under › N Thoughts (its model's: history::elides_thinking).
-    pub fn set_elide_thinking(&self, elide: bool) {
-        let was = std::mem::replace(&mut self.scope.borrow_mut().elide_thinking, elide);
-        if was == elide {
-            return;
-        }
-        // (its thinking already drawn the other way (its chat moved onto another kind of model): drawn again)
-        let start = self.window_start.get();
-        let thinking: Vec<usize> = self
-            .rows
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| matches!(r.block.as_ref(), ChatBlock::Thinking(_)))
-            .map(|(i, _)| start + i)
-            .collect();
-        for index in thinking {
-            self.redraw_at(index);
-        }
-    }
-
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
         self.scope.borrow_mut().link_base = folder;
     }
@@ -837,23 +816,6 @@ fn render_linked_with(
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
             view.add_css_class("thinking");
-            // (a long-trace model's: folded under › N Thoughts, the dimmed trace under it once opened)
-            if with_scope(|s| s.elide_thinking) {
-                // (kept open or shut as it's drawn again, by its trace's start: one still coming in stays open as it grows)
-                let key = (format!("thoughts:{}", text.chars().take(48).collect::<String>()), true);
-                let open = disclosed.borrow().contains(&key);
-                let fold = gtk::Expander::builder().label(client_core::history::thoughts_said(text)).expanded(open).css_classes(["thoughts-fold", "dim-label"]).build();
-                fold.set_child(Some(&view));
-                let disclosed = Rc::clone(disclosed);
-                fold.connect_expanded_notify(move |f| {
-                    if f.is_expanded() {
-                        disclosed.borrow_mut().insert(key.clone());
-                    } else {
-                        disclosed.borrow_mut().remove(&key);
-                    }
-                });
-                return fold.upcast();
-            }
             view.upcast()
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
@@ -1026,8 +988,6 @@ pub struct RenderScope {
     revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
     /// The message a revert not sent yet takes back: it and every row after it hidden.
     hidden_from: Option<Arc<ChatBlock>>,
-    /// Its chat's model thinks in long traces (Gemini's): each folded under › N Thoughts (toolcards.ThinkingView).
-    elide_thinking: bool,
     /// Its permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes circumvent and
     /// lists a Codex model, and the chat isn't on Codex.
     circumvent: bool,

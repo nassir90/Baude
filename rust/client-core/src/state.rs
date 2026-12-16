@@ -53,6 +53,9 @@ pub struct HostState {
     pub ask_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub chat_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub queues: BTreeMap<String, Option<ChatQueue>>,
+    /// Messages this window has queued that its host hasn't answered for yet, by chat: shown queued at once, not
+    /// gone from sight till the host's answer comes (BaudeInternal#694).
+    pub queue_adding: BTreeMap<String, Vec<baude_wire::types::QueuedMessage>>,
     pub attached: BTreeMap<String, Attached>,
     pub transcripts: BTreeMap<String, Transcript>,
     pub tasks: BTreeMap<String, TasksReply>,

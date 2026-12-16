@@ -2115,7 +2115,7 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, elide_thinking: self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::history::elides_thinking(&m)), circumvent: self.offers_circumvent() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
@@ -3010,21 +3010,54 @@ impl Shell {
             Vec::new()
         };
         let next_chat = chat.clone();
+        // (what's sent shown from the moment it's sent till the chat shows it said, never out of sight between:
+        // queued at once, before its host answers; a Send now's messages shown said as they leave the queue, as its
+        // host may tell them only once its agent takes them in: BaudeInternal#694)
+        let adding = match &change {
+            QueueChange::Add(queued) => {
+                self.network.queue_adding(&chat.host, &chat.id, queued);
+                Some(queued.id.clone())
+            }
+            _ => None,
+        };
+        let before = match &change {
+            QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
+            _ => Vec::new(),
+        };
+        let refused_text = match &change {
+            QueueChange::Add(queued) => Some(queued.text.clone()),
+            _ => None,
+        };
         let task = self.runtime.spawn(async move {
             for tool_use_id in moving {
                 let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
             }
             let queue = match &change {
-                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await?,
-                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,
-                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await?,
+                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await,
+                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await,
+                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await,
             };
-            network.queue_now(&chat.host, &chat.id, queue);
-            Ok::<(), client_core::connection::Error>(())
+            // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
+            let result = queue.map(|queue| {
+                if let QueueChange::SendNow(id) = &change {
+                    network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
+                }
+                network.queue_now(&chat.host, &chat.id, queue);
+            });
+            if let Some(id) = &adding {
+                network.queue_added(&chat.host, &chat.id, id);
+            }
+            result
         });
+        let window = self.window.clone();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
+                // (a message its host wouldn't queue: back in the box, if that's empty, not lost)
+                if !matches!(result, Ok(Ok(()))) && let Some(text) = refused_text.clone() && this.composer.read(cx).value().trim().is_empty() && this.view.selected_chat.as_ref() == Some(&next_chat) {
+                    let composer = this.composer.clone();
+                    let _ = window.update(cx, |_, window, cx| composer.update(cx, |input, cx| input.set_value(text, window, cx)));
+                }
                 match result {
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
                     Err(error) => this.failure = Some(error.to_string()),

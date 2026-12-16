@@ -2333,7 +2333,8 @@ impl Shell {
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .hover(|s| s.bg(fg.opacity(0.08)))
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                            .child(tinted("adwaita/view-refresh-symbolic.svg", fg.opacity(0.6)).into_any_element())
+                            // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
+                            .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
                             });
@@ -3155,22 +3156,6 @@ pub(super) fn transcript_item_beside(
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
-        // (Gemini's long reasoning traces folded, › N Thoughts, opened to the dimmed trace (toolcards.ThoughtGroup))
-        ChatBlock::Thinking(text) if cards.asks.elide_thinking => column().opacity(0.62).child(fold(
-            client_core::history::thoughts_said(text),
-            None,
-            true,
-            // (by the block, not its words: a trace still coming in stays open as it grows)
-            format!("thoughts:{key}"),
-            text,
-            disclosed,
-            shell,
-            index,
-            metrics,
-            &markdown_any,
-            window,
-            cx,
-        )),
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),

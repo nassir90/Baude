@@ -2417,7 +2417,7 @@ impl Shell {
         .min_h_0()
         .w_full()
         .pt(px(8.));
-        let working = (self.scene_busy && (self.voice.dictation.is_some() || self.voice.menu)) || self
+        let working = (self.scene_busy && (self.voice.dictation.is_some() || self.voice.menu || self.jump_hold.is_some())) || self
             .current()
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;

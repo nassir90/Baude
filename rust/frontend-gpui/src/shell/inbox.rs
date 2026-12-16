@@ -94,6 +94,7 @@ impl Shell {
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
+        let inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
         if self.inbox_inputs.open_first {
             if let Some(first) = inbox.asks.first() {
                 self.inbox_inputs.open_first = false;
@@ -125,6 +126,38 @@ impl Shell {
             col = col.child(heading(say("inbox.comment_pending", &[]), &theme));
             for ask in &inbox.replied {
                 col = col.child(self.ask_card(ask, false, false, window, cx));
+            }
+        }
+        // (Dismissed, folded till it's opened (kept open or shut): the asks answered or withdrawn these two days, newest
+        // first under a heading for each day, as GTK's and the left bar's days (inboxview.fill_dismissed): C-581)
+        if !inbox.dismissed.is_empty() {
+            let open = self.view.dismissed_inbox_open;
+            col = col.child(
+                div()
+                    .id("inbox-dismissed")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .child(heading(say("inbox.dismissed", &[]), &theme))
+                    .child(
+                        div().pt(px(8.)).child(
+                            super::prefs_kit::icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }, 12.)
+                                .text_color(theme.muted_foreground),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.view.dismissed_inbox_open = !this.view.dismissed_inbox_open;
+                        cx.notify();
+                    })),
+            );
+            if open {
+                for day in &inbox.dismissed {
+                    col = col.child(div().pl(px(4.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(day.label.clone()));
+                    for ask in &day.asks {
+                        col = col.child(self.ask_card(ask, false, false, window, cx));
+                    }
+                }
             }
         }
         if !inbox.warnings.is_empty() {
@@ -498,6 +531,30 @@ impl Shell {
             });
         }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
+            // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without
+            // telling; what was pressed (or written, if the thread doesn't hold it) as your bubble: C-581, as GTK's)
+            let answer = ask.ask.answer.clone().flatten();
+            let said = answer.as_ref().is_some_and(|a| {
+                a.button.as_i64().is_some_and(|b| b >= 0) || a.text.as_ref().and_then(|t| t.as_deref()).is_some_and(|t| !t.is_empty())
+            });
+            let done = match ask.ask.status {
+                InboxAskStatus::Withdrawn => Some("inbox.withdrawn"),
+                InboxAskStatus::Answered if !said || answer.as_ref().and_then(|a| a.dismissed.flatten()).unwrap_or(false) => Some(
+                    if answer.as_ref().and_then(|a| a.quiet.flatten()).unwrap_or(false) { "inbox.dismissed_quietly" } else { "inbox.dismissed" },
+                ),
+                _ => None,
+            };
+            if let Some(key) = done {
+                card = card.child(div().text_color(theme.muted_foreground).child(say(key, &[])));
+            } else if let Some(answer) = answer.filter(|_| ask.ask.status == InboxAskStatus::Answered) {
+                let words = answer.text.clone().flatten().filter(|t| !t.is_empty()).unwrap_or_else(|| answer.label.clone());
+                let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none());
+                if !words.is_empty() && !in_thread {
+                    card = card.child(div().flex().justify_end().w_full().child(
+                        div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
+                    ));
+                }
+            }
             return card.into_any_element();
         }
         let fields: Vec<Field> = version.form.iter().map(Field::from_wire).collect();
@@ -1097,6 +1154,37 @@ impl Shell {
 
 fn heading(title: String, theme: &gpui_kit::Theme) -> impl IntoElement {
     div().pt(px(8.)).text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(title)
+}
+
+/// The inbox-dismissed scene's Inbox: its Dismissed section with an ask of each way one's done (withdrawn, dismissed,
+/// dismissed without telling, a button pressed), today's and yesterday's, none of what's really asked.
+fn sample_dismissed(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inbox {
+    let now = client_core::rt::now();
+    let ask = |id: &str, title: &str, status: &str, answer: serde_json::Value| {
+        serde_json::json!({
+            "id": id, "session": "sample", "at": now, "status": status,
+            "versions": [{"at": now, "title": title, "body": "", "pictures": [],
+                          "buttons": [{"label": "Ship it", "style": "primary"}, {"label": "Wait"}], "form": []}],
+            "answer": answer,
+        })
+    };
+    let made = |v: serde_json::Value| -> Option<AskRef> {
+        Some(AskRef { host: String::new(), ask: serde_json::from_value(v).ok()?, asker: "Release Bot".into(), host_label: "build-box".into(), alive: true, bot_face: None })
+    };
+    let today = [
+        ask("d1", "Ship the Android build tonight?", "answered", serde_json::json!({"button": 0, "label": "Ship it", "values": {}, "at": now})),
+        ask("d2", "Rename the Signal page?", "answered", serde_json::json!({"button": -1, "label": "", "values": {}, "dismissed": true, "at": now})),
+    ];
+    let yesterday = [
+        ask("d3", "Clean up the old worktrees?", "answered", serde_json::json!({"button": -1, "label": "", "values": {}, "dismissed": true, "quiet": true, "at": now})),
+        ask("d4", "Which model for the nightly review?", "withdrawn", serde_json::Value::Null),
+    ];
+    inbox.dismissed = vec![
+        client_core::inbox::Day { key: "today".into(), label: "Today".into(), asks: today.into_iter().filter_map(made).collect() },
+        client_core::inbox::Day { key: "yesterday".into(), label: "Yesterday".into(), asks: yesterday.into_iter().filter_map(made).collect() },
+    ];
+    inbox.empty = None;
+    inbox
 }
 
 /// The ask-tints scene's Inbox: one ask, its buttons in every style an ask's button can take (primary, secondary and

@@ -3,6 +3,8 @@
 //! records.json keeps them (changes_ok, apply). Shared by the daemon (no Record running: it writes records.json)
 //! and Record itself (it takes the changes over record.sock).
 
+pub mod bookmarks;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

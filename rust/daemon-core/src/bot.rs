@@ -425,6 +425,8 @@ pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String
          Your memory is the Markdown file {}. It is yours to keep: read it, and edit it with your file tools when you \
          learn something worth keeping (who the user is, what they want, how they like to work, what's in progress), \
          and take out what's no longer true. Keep it short and current; the user can read and edit it too.\n\
+         What the user picked out to keep (passages they bookmarked, each with their note and where it came from) \
+         is your docs' Bookmarks.md, newest first: look there when they mention something they saved.\n\
          Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to \
          (memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n\
          When the person answers an ask in their Inbox, it comes to you as a <baude-inbox ask=… title=… task=…> \
@@ -492,7 +494,8 @@ pub(crate) fn child_told(server: &Server, bot: &BotOf, memory: Option<&str>) -> 
          Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read Home.md if it isn't below, and the \
          ones relevant to your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, \
          run_task), and a script runs once with inline_task (task_sdk: what a script can call). If the owner must \
-         decide something, raise it with mcp__chat__ask_user.",
+         decide something, raise it with mcp__chat__ask_user. What the owner picked out to keep (passages they \
+         bookmarked, with their notes) is its docs' Bookmarks.md.",
         bot.name.clone().flatten().unwrap_or_default()
     );
     let fetched;

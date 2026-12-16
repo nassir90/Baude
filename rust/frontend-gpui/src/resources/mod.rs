@@ -40,7 +40,7 @@ pub use crate::host_list::Item;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
-use self::{databases::DatabasesOps, docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
+use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
 #[derive(Default)]
@@ -977,11 +977,14 @@ pub trait ResCore: ResourcesHost {
                 icon_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
-            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out)
-            .child(
-                icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
-                    .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
-            )
+            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
+            // windows of its own to move it to: Record's)
+            .when(self.res_can_move_out(), |el| {
+                el.child(
+                    icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
+                        .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
+                )
+            })
             .child(
                 icon_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.res_close(w, window, cx))),

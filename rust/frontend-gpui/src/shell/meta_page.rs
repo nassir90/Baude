@@ -3,6 +3,8 @@
 //! Undo and Redo, what a tool showed (a setting's row, chats to open), its box and its status bar. Meta's tools are
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{
     cell::RefCell,
     rc::Rc,

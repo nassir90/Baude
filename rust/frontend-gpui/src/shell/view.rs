@@ -2,6 +2,8 @@
 //! panel, in the Python app's layout (baudewindow.py, sessionsidebar.py, chatview.py, composerview.py, sidepanel.py)
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{collections::BTreeSet, rc::Rc};
 
 use client_core::{
@@ -410,7 +412,7 @@ impl Render for Shell {
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
         // (the databases scene's ask, once its cards are in)
-        if self.db_scene.is_some() && self.databases.as_ref().is_some_and(|d| d.has_cards())
+        if self.db_scene.is_some() && self.res_views.databases.as_ref().is_some_and(|d| d.has_cards())
             && let Some(ask) = self.db_scene.take()
         {
             self.databases_scene(&ask, window, cx);

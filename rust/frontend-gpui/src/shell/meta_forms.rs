@@ -4,6 +4,8 @@
 //! Create, Start); then what came of it, in its place in the conversation under the call that brought it up.
 //! client_core::meta_forms says what each form has and does; this draws it and does it.
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use client_core::{
     copy::say,
     meta_forms::{self as mf, Kind, Submit, Values},

@@ -1,6 +1,8 @@
 //! The Baude window: its state, what it does, and the network it shows. Drawing is in view.rs; a theme's skin in
 //! skin.rs.
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -39,6 +41,7 @@ mod app_dialogs;
 mod app_update;
 mod area;
 mod attachments;
+mod resources_host;
 mod bookmarks;
 mod chat_login;
 mod chat_select;
@@ -664,12 +667,10 @@ struct Shell {
     meta_forms: Vec<meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
-    /// ☰ → Databases while it's open (resources/databases.rs).
-    databases: Option<Box<resources::databases::DbView>>,
     /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
     db_scene: Option<String>,
-    /// ☰ → Databases' reads' numbers, carried on across its openings.
-    db_generation: u64,
+    /// ☰ → Docker, Kubernetes and Databases, once each is opened (frontend_gpui::resources).
+    res_views: resources::ResViews,
     /// A view this window was opened to show (Move out from another): opened as it's first drawn.
     view_out: Option<(String, String)>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
@@ -694,10 +695,6 @@ struct Shell {
     fixes: frontend_gpui::fixes_ui::FixesPage,
     /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
-    /// ☰ → Docker, once it's been opened (resources::docker).
-    docker: Option<Box<resources::docker::DockerView>>,
-    /// ☰ → Kubernetes, once it's been opened (resources::kube).
-    kube: Option<Box<resources::kube::KubeView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
     scene_terminal: Option<String>,
     /// The terminal-tab scene's count: tabs more than the first.
@@ -848,8 +845,6 @@ impl Shell {
             meta,
             fixes: Default::default(),
             terminal: None,
-            docker: None,
-            kube: None,
             scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
             scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
             network,
@@ -1088,9 +1083,8 @@ impl Shell {
             continuing: None,
             meta_forms: Vec::new(),
             remote_cwd: Default::default(),
-            databases: None,
             db_scene: None,
-            db_generation: 0,
+            res_views: Default::default(),
             view_out: launch.view_out.clone(),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,

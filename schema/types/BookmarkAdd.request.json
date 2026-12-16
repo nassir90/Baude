@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A bookmark added to a Bot's Bookmarks page (docs/Bookmarks.md, made if it isn't there), first under its heading, so the Bot, its children and Record see it with the rest of its docs (BaudeInternal#621). Needs manage_write on the Bot.",
+  "properties": {
+    "op": {
+      "const": "bookmark_add",
+      "description": "What it is."
+    },
+    "req": {
+      "type": ["integer", "null"],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The Bot's session id (the Bot a chat's under, for a passage picked out in one of its children)."
+    },
+    "quote": {
+      "type": "string",
+      "description": "The passage picked out."
+    },
+    "note": {
+      "type": "string",
+      "description": "The person's note on it."
+    },
+    "title": {
+      "type": "string",
+      "description": "Its heading; left out, the passage's first words (else the note's)."
+    },
+    "source_label": {
+      "type": "string",
+      "description": "What it came from is called (a chat's title, a page's name, a web page's title)."
+    },
+    "source_link": {
+      "type": "string",
+      "description": "A link to what it came from: a URL, chat:SESSION for a chat, or [[Page]] for a Record page."
+    }
+  },
+  "required": ["op", "session"],
+  "additionalProperties": false
+}

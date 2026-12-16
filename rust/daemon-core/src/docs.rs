@@ -351,6 +351,20 @@ pub(crate) fn reviewed_from_now(docs: &Path) -> Result<(), Said> {
     Review::new(docs).map(|_| ())
 }
 
+/// A change the person made themselves to a page (a bookmark they added), once it's written: made to what they've
+/// accepted of it too (change: the page as accepted, "" if none, to the same with their change), so it isn't put to
+/// them as the Bot's. Not if the page was there (existed) and they've accepted none of it: it's the Bot's still to
+/// accept, their change in it. (reviewed_from_now first, before the write: what's accepted taken from then.)
+pub(crate) fn accepted_too(docs: &Path, name: &str, existed: bool, change: impl FnOnce(&str) -> String) -> Result<(), Said> {
+    let mut review = Review::new(docs)?;
+    if existed && !review.seen.contains_key(name) {
+        return Ok(());
+    }
+    let seen = change(review.seen.get(name).map_or("", String::as_str));
+    review.seen.insert(name.to_owned(), seen);
+    review.save()
+}
+
 struct Review {
     docs: PathBuf,
     snapshot: PathBuf,

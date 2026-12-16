@@ -11,3 +11,4 @@ baude-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar = "3"
+jiff.workspace = true

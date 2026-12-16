@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One bookmark as a Bot's Bookmarks page (docs/Bookmarks.md) says it: what the person picked out to keep, with their note (BaudeInternal#621).",
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "Its heading on the page."
+    },
+    "quote": {
+      "type": "string",
+      "description": "The passage kept (may be empty)."
+    },
+    "note": {
+      "type": "string",
+      "description": "The person's note on it (may be empty)."
+    },
+    "source_label": {
+      "type": "string",
+      "description": "What it came from is called (a chat's title, a page's name, a web page's title)."
+    },
+    "source_link": {
+      "type": "string",
+      "description": "A link to what it came from: a URL, chat:SESSION for a chat, or [[Page]] for a Record page."
+    },
+    "at": {
+      "type": "string",
+      "description": "When it was made, as the page says it (local time, YYYY-MM-DD HH:MM; empty if it doesn't say)."
+    }
+  },
+  "required": ["title", "quote", "note", "at"],
+  "additionalProperties": false
+}

@@ -724,6 +724,7 @@ fn session_request(
     let read = match request {
         Request::Memory(m) => m.text.is_none() && m.seen.is_none(),
         Request::BotDocs(d) => d.action != wire::BotDocsAction::Write,
+        Request::Bookmarks(_) => true,
         Request::Attach(_)
         | Request::Detach(_)
         | Request::Transcript(_)
@@ -1200,6 +1201,27 @@ fn session_request(
                     Err(issue) => crate::server::failed(request.req.clone(), issue).into(),
                 },
                 move |server, answer| server.info_dirty |= changed && answer.op() == "bot_docs",
+            ));
+        }
+        Request::BookmarkAdd(_) | Request::Bookmarks(_) => {
+            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), request.clone());
+            let written = matches!(request, Request::BookmarkAdd(_));
+            return Ok(docs_off_lock(
+                server,
+                conn,
+                move || {
+                    let (req, answered) = match &request {
+                        Request::BookmarkAdd(asked) => (asked.req.clone(), crate::bookmarks::add(&dir, &meta, asked)),
+                        Request::Bookmarks(asked) => (asked.req.clone(), crate::bookmarks::list(&dir, &meta, asked)),
+                        _ => unreachable!("only bookmark ops come here"),
+                    };
+                    match answered {
+                        Ok(out) => wire::BookmarksReply { req, ..out }.into(),
+                        Err(issue) => crate::server::failed(req, issue).into(),
+                    }
+                },
+                // Its docs changed: info's notes key with them.
+                move |server, answer| server.info_dirty |= written && answer.op() == "bookmarks_reply",
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),

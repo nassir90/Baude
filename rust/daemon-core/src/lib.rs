@@ -23,6 +23,7 @@ mod deciders;
 mod deps;
 mod desktopchats;
 mod diskuse;
+mod bookmarks;
 mod docs;
 mod drafts;
 mod edits;

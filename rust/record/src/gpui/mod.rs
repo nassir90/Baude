@@ -214,6 +214,8 @@ struct Chat {
 enum Tab {
     Note(Note),
     Chat(Chat),
+    /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
+    Fixes,
 }
 
 pub struct Record {
@@ -259,6 +261,8 @@ pub struct Record {
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
+    /// ☰ → Ongoing Feedback's page, Baude's (its tab: Tab::Fixes).
+    fixes: frontend_gpui::fixes_ui::FixesPage,
     feedback_shown: Option<frontend_gpui::feedback_ui::Shown>,
     handle: Option<gpui::AnyWindowHandle>,
     export_rows: Vec<(bool, String, Option<String>)>,
@@ -393,6 +397,7 @@ impl Record {
             settings_drop: false,
             scene_menu: None,
             feedback: Default::default(),
+            fixes: Default::default(),
             feedback_shown: None,
             handle: Some(window.window_handle()),
             export_rows: Vec::new(),
@@ -449,6 +454,14 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 let _ = this.update_in(cx, |this, window, cx| frontend_gpui::feedback_ui::open(this, window, cx));
+            })
+            .detach();
+        }
+        // (fixes: ☰ → Ongoing Feedback opened once the window's up, for a shot of it)
+        if launch.scene.iter().any(|s| s == "fixes") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = this.update_in(cx, |this, _, cx| this.open_fixes(cx));
             })
             .detach();
         }
@@ -945,7 +958,7 @@ impl Record {
             self.store.open = id.map(String::from);
         }
         if changed {
-            self.tabs.retain(|t| matches!(t, Tab::Chat(_)));
+            self.tabs.retain(|t| matches!(t, Tab::Chat(_) | Tab::Fixes));
             self.selected = 0;
             if let Some(n) = self.notebook() {
                 let shown = n
@@ -1080,6 +1093,19 @@ impl Record {
         cx: &mut Context<Self>,
         done: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        Self::ask_first(heading, body, doing, AlertKind::Destructive, window, cx, done)
+    }
+
+    /// Something asked first: Cancel, and doing (kind: what it looks like).
+    fn ask_first(
+        heading: String,
+        body: String,
+        doing: String,
+        kind: AlertKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1091,7 +1117,7 @@ impl Record {
                 tall: if body.is_empty() { 0. } else { 44. },
                 cancel: say("common.cancel", &[]).into(),
                 ok: doing.clone().into(),
-                kind: AlertKind::Destructive,
+                kind,
             }
             .dialog(
                 dialog,
@@ -1729,7 +1755,21 @@ impl Record {
                     .map(|p| p.to_string_lossy().into_owned())
             }
             Tab::Chat(c) => Some(c.chat.path.clone()),
+            Tab::Fixes => None,
         }
+    }
+
+    /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
+    fn open_fixes(&mut self, cx: &mut Context<Self>) {
+        self.selected = match self.tabs.iter().position(|t| matches!(t, Tab::Fixes)) {
+            Some(at) => at,
+            None => {
+                self.tabs.push(Tab::Fixes);
+                self.tabs.len() - 1
+            }
+        };
+        frontend_gpui::fixes_ui::open(self, cx);
+        cx.notify();
     }
 
     fn copy_link(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2362,6 +2402,7 @@ impl Record {
             let (label, icon): (String, &'static str) = match tab {
                 Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg"),
                 Tab::Chat(c) => (c.chat.title.clone(), "baude/baude-claude-symbolic.svg"),
+                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg"),
             };
             let picked = i == self.selected;
             let chat = matches!(tab, Tab::Chat(_));
@@ -2506,6 +2547,12 @@ impl Record {
                     )
                     .into_any_element()
             }
+            Some(Tab::Fixes) => div()
+                .id("fixes")
+                .size_full()
+                .flex()
+                .child(frontend_gpui::fixes_ui::view(self, window, cx))
+                .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let items: Vec<gpui::AnyElement> = c
                     .records
@@ -3139,6 +3186,12 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
             fb.update(cx, |this, cx| frontend_gpui::feedback_ui::open(this, window, cx))
         }),
     );
+    // (Ongoing Feedback, as Baude's: its page in a tab of Record's, B-70)
+    let fixes = menu_me.clone();
+    let menu = menu.item(
+        PopupMenuItem::new(say("window.ongoing_feedback", &[]))
+            .on_click(move |_, _, cx| fixes.update(cx, |this, cx| this.open_fixes(cx))),
+    );
     // (Restart Record, the menu's last, in a section of its own: saved, and started again as it was on the code built
     // now: B-71, C-766, as Record GTK's)
     let me = menu_me.clone();
@@ -3217,5 +3270,57 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
                 window.push_notification(note, cx);
             });
         });
+    }
+}
+
+/// Ongoing Feedback in Record's window (Baude's page, B-70): read from this machine's host, in its tab; Merge and
+/// Discard asked in Record's own alert; a round's picture opened in the picture viewer; + Send Feedback.
+impl frontend_gpui::fixes_ui::FixesHost for Record {
+    fn fixes(&mut self) -> &mut frontend_gpui::fixes_ui::FixesPage {
+        &mut self.fixes
+    }
+
+    fn fixes_ref(&self) -> &frontend_gpui::fixes_ui::FixesPage {
+        &self.fixes
+    }
+
+    fn fixes_client(&self) -> Option<client_core::connection::Client> {
+        self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).and_then(|r| r.client.clone()))
+    }
+
+    fn fixes_runtime(&self) -> tokio::runtime::Handle {
+        bots_runtime().handle().clone()
+    }
+
+    fn fixes_shown(&self) -> bool {
+        matches!(self.tabs.get(self.selected), Some(Tab::Fixes))
+    }
+
+    fn fixes_toast(&mut self, said: String, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, 4, cx);
+    }
+
+    fn fixes_ask(&mut self, heading: String, body: String, go: String, destructive: bool, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = if destructive { AlertKind::Destructive } else { AlertKind::Suggested };
+        Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
+    }
+
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<[u8]>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+        // (a file here opened as it is; a round's, from the host, written to a temporary file first)
+        let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
+                if std::fs::write(&file, &data).is_err() {
+                    return;
+                }
+                file
+            }
+        };
+        cx.open_url(&format!("file://{}", file.display()));
+    }
+
+    fn fixes_send_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::open(self, window, cx);
     }
 }

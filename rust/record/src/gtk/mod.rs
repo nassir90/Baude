@@ -2562,7 +2562,13 @@ impl Win {
         let task = runtime().spawn(async move { client_core::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await });
         let weak = self.weak();
         glib::spawn_future_local(async move {
-            let Ok(Ok(reply)) = task.await else { return };
+            let Ok(Ok(reply)) = task.await else {
+                // (asked again next time: it may answer then)
+                if let Some(me) = weak.upgrade() {
+                    me.issues_asked.borrow_mut().take();
+                }
+                return;
+            };
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let Some(me) = weak.upgrade() else { return };
@@ -2574,9 +2580,13 @@ impl Win {
     /// A name from the chat written into the page of notes shown last (else Home) as "- @name: ", the caret after it
     /// for what it means to you (recordhosts.diary_ref: B-100).
     fn to_notes(&self, surface: &str) {
-        let page = self.last_note.borrow().clone().unwrap_or_else(|| client_core::record::HOME.to_owned());
+        // (the page shown last, if this notebook still has it: else Home)
+        let names = self.with_current(|n| n.page_names()).unwrap_or_default();
+        let page = self.last_note.borrow().clone().filter(|p| names.contains(p)).unwrap_or_else(|| client_core::record::HOME.to_owned());
         let Some(editor) = self.open_note(&page, true) else { return };
-        editor.write_at_end(&format!("- {}: ", client_core::ref_search::mention_text(surface)));
+        if !editor.write_at_end(&format!("- {}: ", client_core::ref_search::mention_text(surface))) {
+            self.toast(&format!("Accept or reject the edits on {} first", client_core::record::pages::short_page(&page)), 4);
+        }
     }
 
     fn shown_editor(&self) -> Option<Rc<Editor>> {

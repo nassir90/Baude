@@ -562,7 +562,11 @@ impl Editor {
         self.card_at.borrow().as_ref().is_some_and(|show| show(name, x as f64, y as f64))
     }
 
-    pub fn write_at_end(&self, written: &str) {
+    pub fn write_at_end(&self, written: &str) -> bool {
+        // (not while edits wait on the page: its box isn't what's shown, nor what's kept)
+        if self.reviewing() {
+            return false;
+        }
         let buffer = self.page_box.view.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         let line = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
@@ -573,6 +577,7 @@ impl Editor {
         buffer.place_cursor(&buffer.end_iter());
         self.page_box.view.grab_focus();
         self.page_box.view.scroll_mark_onscreen(&buffer.get_insert());
+        true
     }
 
     pub fn text(&self) -> String {

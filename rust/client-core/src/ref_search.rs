@@ -105,7 +105,7 @@ pub fn mark_word(value: &str, at: usize, caret: usize, mark: char) -> Option<Str
     match mark {
         '+' => {
             let typed = value.get(at + 1..caret.max(at + 1))?;
-            (value.get(at..at + 1) == Some("+") && typed.chars().all(|c| c.is_alphanumeric() || "_.-:".contains(c)))
+            (caret > at && value.get(at..at + 1) == Some("+") && typed.chars().all(|c| c.is_alphanumeric() || "_.-:".contains(c)))
                 .then(|| typed.to_owned())
         }
         '#' => {

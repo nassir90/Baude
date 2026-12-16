@@ -34,8 +34,12 @@ struct Spec {
     servers: BTreeMap<String, McpServerSpec>,
     /// Claude Code's rules for them: a tool (mcp__s__t), a whole server's (mcp__s, mcp__s__*).
     allowed: Vec<String>,
+    /// The chat's own denied tools (--disallowedTools), refused whatever allows them.
+    denied: Vec<String>,
     /// Its agent runs every tool without asking (Bypass permissions).
     all: bool,
+    /// Its agent only plans (Plan mode): nothing runs.
+    plan: bool,
     cwd: String,
 }
 
@@ -47,6 +51,11 @@ pub(crate) const TOLD: &str = "Your MCP tools are also commands in your shell, n
      out on stdout, an image as the path of a file it was saved to, a failure on stderr with exit code 1. Prefer them for \
      loops, filtering and chaining several calls in one command; a tool that asks for approval in this chat only runs \
      as the MCP tool.";
+
+/// Does a chat's agent run here, where its shell can have them (Unix; not a model of another host's: proxied).
+pub(crate) fn here(session: &crate::state::Session) -> bool {
+    cfg!(unix) && crate::models::proxied(session.meta.model.as_deref()).is_none()
+}
 
 /// A chat's folder: its PATH's bin and its socket.
 pub(crate) struct Shell {
@@ -95,13 +104,17 @@ struct Reply {
     error: Option<String>,
 }
 
-/// Is a tool one its chat runs without asking: a rule names it, or its whole server.
+/// Does a rule (Claude Code's: a tool, mcp__s for a whole server, mcp__s__*) name a tool.
+fn names(rule: &str, tool: &str) -> bool {
+    let rule = rule.strip_suffix("__*").unwrap_or(rule);
+    tool == rule || tool.strip_prefix(rule).is_some_and(|rest| rest.starts_with("__"))
+}
+
+/// Is a tool one its chat runs without asking: not denied, not planning, and a rule names it, or its whole server.
 fn allowed(spec: &Spec, tool: &str) -> bool {
-    spec.all
-        || spec.allowed.iter().any(|rule| {
-            let rule = rule.strip_suffix("__*").unwrap_or(rule);
-            tool == rule || tool.strip_prefix(rule).is_some_and(|rest| rest.starts_with("__"))
-        })
+    !spec.plan
+        && !spec.denied.iter().any(|rule| names(rule, tool))
+        && (spec.all || spec.allowed.iter().any(|rule| names(rule, tool)))
 }
 
 /// A tool's server and its own name: the server named first after mcp__ (the longest, as a server's name may have
@@ -200,8 +213,8 @@ fn serve_one(stream: std::os::unix::net::UnixStream, spec: Arc<Mutex<Spec>>) {
 
 /// The folder for a chat: in the run folder, or /tmp/baude-<uid> where that's too long a path for a socket.
 #[cfg(unix)]
-fn folder(sid: &str) -> Option<PathBuf> {
-    let short: String = sid.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+fn folder(sid: &str, chars: usize) -> Option<PathBuf> {
+    let short: String = sid.chars().filter(char::is_ascii_alphanumeric).take(chars).collect();
     [crate::state::runtime_dir(), PathBuf::from(format!("/tmp/baude-{}", crate::state::uid()))]
         .into_iter()
         .map(|run| run.join("agents"))
@@ -212,24 +225,52 @@ fn folder(sid: &str) -> Option<PathBuf> {
         })
 }
 
-/// bin/ made again: a link to this binary for each of its servers' tools (on a thread: a server not of this binary's
-/// is started to list them).
+/// A name fit to be a command's: letters, digits, _ and - only (a server's tool named a/../b isn't linked).
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// This binary, as links point at it (Linux names a replaced one "… (deleted)": the path it was started from).
 #[cfg(unix)]
-fn link(dir: PathBuf, spec: Spec) {
+fn exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let text = exe.to_string_lossy();
+    Some(text.strip_suffix(" (deleted)").map_or(exe.clone(), PathBuf::from))
+}
+
+/// bin/ brought up to date: a link to this binary for each of its servers' tools, the links it no longer has gone, the
+/// rest left as they are (a command being run isn't taken away while its server's tools are listed again). On a thread:
+/// a server not of this binary's is started to list them. Nothing's made once its chat's agent has gone (release).
+#[cfg(unix)]
+fn link(sid: String, dir: PathBuf, spec: Spec) {
     std::thread::spawn(move || {
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(exe) = exe() else { return };
+        let mut wanted = std::collections::BTreeSet::new();
+        for (name, server) in spec.servers.iter().filter(|(name, _)| plain(name)) {
+            for tool in names_of(name, server, &spec.cwd).into_iter().filter(|t| plain(t)) {
+                wanted.insert(format!("{PREFIX}{name}__{tool}"));
+            }
+        }
+        // (held while the folder's changed: release waits for it, and a released chat's folder isn't made again)
+        let live = LIVE.lock().unwrap();
+        if live.get(&sid).is_none_or(|l| l.dir != dir) {
+            return;
+        }
         let bin = dir.join("bin");
         let _ = std::fs::create_dir_all(&bin);
-        if let Ok(old) = std::fs::read_dir(&bin) {
-            for entry in old.flatten() {
+        for entry in std::fs::read_dir(&bin).into_iter().flatten().flatten() {
+            if !wanted.contains(&*entry.file_name().to_string_lossy()) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
-        for (name, server) in &spec.servers {
-            for tool in names_of(name, server, &spec.cwd) {
-                let _ = std::os::unix::fs::symlink(&exe, bin.join(format!("{PREFIX}{name}__{tool}")));
+        for name in &wanted {
+            let path = bin.join(name);
+            if std::fs::read_link(&path).ok().as_deref() != Some(exe.as_path()) {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::os::unix::fs::symlink(&exe, &path);
             }
         }
+        drop(live);
     });
 }
 
@@ -246,20 +287,30 @@ pub(crate) fn prepare(
         let spec = Spec {
             servers: servers.clone(),
             allowed: rules.iter().chain(&session.meta.options.allowed_tools).cloned().collect(),
+            denied: session.meta.options.disallowed_tools.clone(),
             all: session.meta.mode.as_deref() == Some("bypassPermissions"),
+            plan: session.meta.mode.as_deref() == Some("plan"),
             cwd: session.meta.cwd.clone(),
         };
         let mut live = LIVE.lock().unwrap();
+        // (the first agent since this host started: what a host before it left, which nothing answers, cleared)
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(sweep);
         if let Some(l) = live.get(&sid).filter(|l| !l.stop.load(Ordering::Relaxed) && l.dir.join("tools.sock").exists()) {
             *l.spec.lock().unwrap() = spec.clone();
             let dir = l.dir.clone();
-            link(dir.clone(), spec);
+            link(sid, dir.clone(), spec);
             return Some(Shell { dir });
         }
         if let Some(old) = live.remove(&sid) {
             stop(old);
         }
-        let dir = folder(&sid)?;
+        // (a folder no other chat's agent has: one whose id starts the same takes a longer name)
+        let taken: Vec<PathBuf> = live.values().map(|l| l.dir.clone()).collect();
+        let dir = folder(&sid, 12).filter(|d| !taken.contains(d)).or_else(|| folder(&sid, 32))?;
+        if taken.contains(&dir) {
+            return None;
+        }
         let socket = dir.join("tools.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket).ok()?;
@@ -281,14 +332,27 @@ pub(crate) fn prepare(
                 }
             }
         });
-        link(dir.clone(), spec);
-        live.insert(sid, Live { dir: dir.clone(), spec: shared, stop: halt });
+        live.insert(sid.clone(), Live { dir: dir.clone(), spec: shared, stop: halt });
+        link(sid, dir.clone(), spec);
         Some(Shell { dir })
     }
     #[cfg(not(unix))]
     {
         let _ = (session, servers, rules);
         None
+    }
+}
+
+/// Every chat's folder a host before this one left (it stopped without letting them go), taken away.
+#[cfg(unix)]
+fn sweep() {
+    for run in [crate::state::runtime_dir(), PathBuf::from(format!("/tmp/baude-{}", crate::state::uid()))] {
+        for entry in std::fs::read_dir(run.join("agents")).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                stop(Live { dir, spec: Default::default(), stop: Default::default() });
+            }
+        }
     }
 }
 
@@ -306,6 +370,11 @@ fn stop(live: Live) {
         }
     }
     let _ = std::fs::remove_dir(&bin);
+    let out = live.dir.join("out");
+    for entry in std::fs::read_dir(&out).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+    let _ = std::fs::remove_dir(&out);
     let _ = std::fs::remove_dir(&live.dir);
 }
 
@@ -466,7 +535,9 @@ mod tests {
                 .map(|n| (n.to_string(), McpServerSpec::default()))
                 .collect(),
             allowed: allowed.iter().map(|s| s.to_string()).collect(),
+            denied: Vec::new(),
             all: false,
+            plan: false,
             cwd: String::new(),
         }
     }
@@ -481,6 +552,10 @@ mod tests {
         assert!(!allowed(&s, "mcp__chatter__x"));
         assert!(allowed(&s, "mcp__my__app__frame"));
         assert!(allowed(&Spec { all: true, ..spec(&[]) }, "mcp__mesh__run_task"));
+        assert!(!allowed(&Spec { denied: vec!["mcp__mesh__hosts".into()], ..s.clone() }, "mcp__mesh__hosts"));
+        assert!(!allowed(&Spec { denied: vec!["mcp__chat".into()], all: true, ..s.clone() }, "mcp__chat__ask_user"));
+        assert!(!allowed(&Spec { plan: true, ..s.clone() }, "mcp__mesh__hosts"));
+        assert!(plain("hosts") && !plain("a/../b") && !plain(""));
     }
 
     #[test]
@@ -542,7 +617,9 @@ mod tests {
         let spec = Spec {
             servers: BTreeMap::from([("fake".to_owned(), server)]),
             allowed: vec!["mcp__fake__add".into()],
+            denied: Vec::new(),
             all: false,
+            plan: false,
             cwd: dir.display().to_string(),
         };
         let socket = dir.join("tools.sock");

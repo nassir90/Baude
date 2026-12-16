@@ -170,6 +170,7 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
             );
         }
     }
-    let shell = crate::shellmcp::prepare(session, &servers, &rules);
+    // (its tools as commands in its shell, where its agent runs here: not a model of another host's, proxied)
+    let shell = crate::shellmcp::here(session).then(|| crate::shellmcp::prepare(session, &servers, &rules)).flatten();
     Some(Tools { servers, rules, shell })
 }

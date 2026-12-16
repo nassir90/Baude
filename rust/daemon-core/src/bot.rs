@@ -618,7 +618,7 @@ pub(crate) fn told(
         }
     }
     // (its tools as commands in its shell: shellmcp, BaudeInternal#688)
-    if cfg!(unix) && crate::agenttools::supports_tools(session) {
+    if crate::shellmcp::here(session) && crate::agenttools::supports_tools(session) {
         let said = crate::shellmcp::TOLD;
         told = Some(match told {
             Some(t) => format!("{t}\n\n{said}"),

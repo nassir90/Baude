@@ -697,6 +697,12 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     "settings" => this.settings(window, cx),
+                    // (Settings → Meta's Model opened: the model palette, Baude's)
+                    "meta-model" => {
+                        this.settings(window, cx);
+                        this.settings_list = Some("meta-model".to_owned());
+                        cx.notify();
+                    }
                     "openchat" => this.choose_chat(window, cx),
                     "export" => this.ask_export(false, window, cx),
                     "exportall" => this.ask_export(true, window, cx),

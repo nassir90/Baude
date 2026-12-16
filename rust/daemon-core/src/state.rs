@@ -388,7 +388,7 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 
 #[derive(Default)]
 pub(crate) struct Session {
-    pub meta: crate::meta::SessionMeta,
+    pub meta: crate::meta::Shared,
     pub viewers: BTreeMap<u64, bool>,
     pub allowed: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
@@ -642,7 +642,7 @@ impl Session {
 
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
 pub(crate) struct ListingSnapshot {
-    meta: crate::meta::SessionMeta,
+    meta: crate::meta::Shared,
     scan: TranscriptInfo,
     title: Option<String>,
     state: wire::SessionState,
@@ -864,7 +864,7 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
             Some((
                 sid,
                 Session {
-                    meta,
+                    meta: meta.into(),
                     scan,
                     ..Session::default()
                 },

@@ -3116,7 +3116,8 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     session.queue_held = false;
     session.queue_left = false;
     let mut offset = 0;
-    for run in going.chunk_by(|a, b| a.sender == b.sender) {
+    // (no sender, kept or said as none: the same; a run from one sender joined in one message)
+    for run in going.chunk_by(|a, b| a.sender.clone().flatten() == b.sender.clone().flatten()) {
         // (blocks: Claude Code's message content blocks, passed through as they were queued)
         let mut blocks: Vec<Value> = Vec::new();
         let mut texts = Vec::new();

@@ -1821,38 +1821,148 @@ pub(crate) fn markdown_pictures_beside(picture: &gtk::Widget) -> Vec<crate::ligh
     found
 }
 
-fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
+fn markdown_table(rows: &[Vec<String>]) -> gtk::Overlay {
     let grid = gtk::Grid::builder()
-        .halign(gtk::Align::Start)
+        .hexpand(true)
         .css_classes(["md-table"])
         .build();
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    for (r, cells) in rows.iter().enumerate() {
+    let mut cells = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
         for c in 0..width {
-            let cell = cells.get(c).map(String::as_str).unwrap_or("");
+            let cell = row.get(c).map(String::as_str).unwrap_or("");
             let label = sel_label(&if r == 0 {
                 format!("<b>{cell}</b>")
             } else {
                 cell.to_owned()
             });
-            label.set_wrap(cell.chars().count() > 40);
-            if cell.chars().count() > 40 {
-                label.set_width_chars(40);
-                label.set_max_width_chars(40);
-            }
             label.set_valign(gtk::Align::Fill);
             label.set_yalign(0.0);
+            label.set_hexpand(true);
             label.add_css_class(if r == 0 { "md-head" } else { "md-cell" });
             grid.attach(&label, c as i32, r as i32, 1, 1);
+            cells.push((label, cell.chars().count()));
         }
     }
-    gtk::ScrolledWindow::builder()
+    let scroll = gtk::ScrolledWindow::builder()
         .child(&grid)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
+        // (External, not Never: never scrolled up and down, and not held to its table's squeezed height (fit, below))
+        .vscrollbar_policy(gtk::PolicyType::External)
         .propagate_natural_height(true)
         .css_classes(["md-table-scroll"])
-        .build()
+        .build();
+    let cells = std::rc::Rc::new(cells);
+    let wrapped = std::rc::Rc::new(std::cell::Cell::new(!TABLES_UNWRAPPED.load(Ordering::Relaxed)));
+    // (wrapped: each cell at least TABLE_LEAST characters wide (dates and names whole), as wide as its text where
+    // there's room, its words wrapping inside its column; the table the chat's width, sideways scrolled only where its
+    // columns can't fit. Unwrapped: each cell on one line, the table scrolled sideways)
+    // (a cell up to TABLE_LEAST long is never wrapped: a short word or date stays whole)
+    let set_cells = |cells: &[(gtk::Label, usize)], on: bool| {
+        for (label, n) in cells {
+            let wraps = on && *n > TABLE_LEAST;
+            label.set_wrap(wraps);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_width_chars(if wraps { TABLE_LEAST as i32 } else { -1 });
+            label.set_max_width_chars(if wraps { *n as i32 } else { -1 });
+        }
+    };
+    set_cells(&cells, wrapped.get());
+    // (a scroller that scrolls sideways asks its table's height as if squeezed to its narrowest, every cell wrapped
+    // most: held to the table's height at the width it's given instead, as that changes)
+    let fit = {
+        let (scroll, grid) = (scroll.downgrade(), grid.downgrade());
+        std::rc::Rc::new(move |width: i32| {
+            let (Some(scroll), Some(grid)) = (scroll.upgrade(), grid.upgrade()) else { return };
+            let (least, _, _, _) = grid.measure(gtk::Orientation::Horizontal, -1);
+            let (_, natural, _, _) = grid.measure(gtk::Orientation::Vertical, width.max(least));
+            if natural > 0 && scroll.max_content_height() != natural {
+                scroll.set_max_content_height(natural);
+            }
+        })
+    };
+    let probe = gtk::DrawingArea::builder().can_target(false).build();
+    {
+        let fit = fit.clone();
+        probe.connect_resize(move |_, width, _| {
+            let fit = fit.clone();
+            glib::idle_add_local_once(move || fit(width));
+        });
+    }
+    let button = gtk::Button::builder()
+        .icon_name("baude-wrap-symbolic")
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_top(5)
+        .margin_end(5)
+        .css_classes(["circular", "table-wrap"])
+        .build();
+    let show_button = |button: &gtk::Button, wrapped: bool, hovered: bool| {
+        button.set_tooltip_text(Some(&say(if wrapped { "code_view.unwrap_table" } else { "code_view.wrap_table" }, &[])));
+        if wrapped {
+            button.remove_css_class("unwrapped");
+        } else {
+            button.add_css_class("unwrapped");
+        }
+        // (seen with the pointer over the table, and while it's unwrapped; every table's, in the tables-hover scene)
+        let hovered = hovered || TABLES_HOVERED.load(Ordering::Relaxed);
+        button.set_opacity(if hovered || !wrapped { 1.0 } else { 0.0 });
+        button.set_can_target(hovered || !wrapped);
+    };
+    show_button(&button, wrapped.get(), false);
+    let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (cells, wrapped, hovered, fit, probe) = (cells.clone(), wrapped.clone(), hovered.clone(), fit.clone(), probe.downgrade());
+        button.connect_clicked(move |button| {
+            wrapped.set(!wrapped.get());
+            set_cells(&cells, wrapped.get());
+            show_button(button, wrapped.get(), hovered.get());
+            if let Some(probe) = probe.upgrade() {
+                let (fit, width) = (fit.clone(), probe.width());
+                glib::idle_add_local_once(move || fit(width));
+            }
+        });
+    }
+    let overlay = gtk::Overlay::builder().child(&scroll).build();
+    overlay.add_overlay(&probe);
+    overlay.set_measure_overlay(&probe, false);
+    overlay.add_overlay(&button);
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let (button, wrapped, hovered) = (button.clone(), wrapped.clone(), hovered.clone());
+        motion.connect_enter(move |_, _, _| {
+            hovered.set(true);
+            show_button(&button, wrapped.get(), true);
+        });
+    }
+    {
+        let (button, wrapped, hovered) = (button.clone(), wrapped.clone(), hovered.clone());
+        motion.connect_leave(move |_| {
+            hovered.set(false);
+            show_button(&button, wrapped.get(), false);
+        });
+    }
+    overlay.add_controller(motion);
+    overlay
+}
+
+/// A wrapped table's cells are at least this many characters wide (where the chat's narrower, it scrolls sideways).
+const TABLE_LEAST: usize = 20;
+
+/// Tables start unwrapped (the tables-unwrapped scene, for a shot of that and its button).
+static TABLES_UNWRAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every table's wrap button shown as with the pointer over it (the tables-hover scene).
+static TABLES_HOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tables drawn from now show their wrap button as hovered (the tables-hover scene).
+pub fn set_tables_hovered(on: bool) {
+    TABLES_HOVERED.store(on, Ordering::Relaxed);
+}
+
+/// Tables drawn from now start unwrapped (the tables-unwrapped scene).
+pub fn set_tables_unwrapped(on: bool) {
+    TABLES_UNWRAPPED.store(on, Ordering::Relaxed);
 }
 
 /// What a code block's at most (CodeBlock.max_height): 2/3 of the chat's visible height, once that's known. (An

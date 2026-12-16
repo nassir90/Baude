@@ -123,8 +123,8 @@ private fun matches(typed: String, names: Map<String, String>): List<String> {
 }
 
 /** One rule's field (label: the rule's name, as it's told apart), as an email's To (accessview.RuleField): who it lets
- * in as pills, wrapping, two lines of them and "<n> more" for the rest, which opens it out to every one; none is Nobody,
- * said in it. Tapped, it takes typing, and lists who may be added under it (Same as Host for a chat's, Everybody, then
+ * in as pills, one line of them, as many as fit, and "<n> more" for the rest (desktop's, C-657), which opens it out to
+ * every one, wrapped (and takes typing, where it's editable); none is Nobody, said in it. Tapped, it takes typing, and lists who may be added under it (Same as Host for a chat's, Everybody, then
  * the members, but those it has), matched as it's typed: a tap, or the keyboard's Done once something is typed, adds one (Everybody or Same as
  * Host in place of the rest, a member in place of either); × takes one out. change(the pills) as they're changed;
  * what it shows stays as changed till the host answers (host: its reply's state; a refusal brings back what it has). */
@@ -154,8 +154,8 @@ private fun ToField(label: String, keys: List<String>, host: Any, known: Map<Str
             .then(if (typing) Modifier.border(2.dp, c.accent.copy(alpha = 0.5f), shape) else Modifier)
             .then(if (editable) Modifier.clickable(onClickLabel = label) { typing = true }.semantics { contentDescription = label } else Modifier)
             .padding(horizontal = 4.dp, vertical = 4.dp).heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
-            PillFlow(if (open || typing) Int.MAX_VALUE else 2, shown.map { k -> { Pill(k, named(k), if (editable) ({ changed(shown - k) }) else null) } },
-                more = { n -> MorePill(n) { open = true } },
+            PillFlow(if (open || typing) Int.MAX_VALUE else 1, shown.map { k -> { Pill(k, named(k), if (editable) ({ changed(shown - k) }) else null) } },
+                more = { n -> MorePill(n) { open = true; if (editable) typing = true } },
                 typing = if (typing) ({
                     BasicTextField(typed, { typed = it }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
                         cursorBrush = SolidColor(c.accent),

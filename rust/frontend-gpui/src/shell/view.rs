@@ -53,6 +53,18 @@ impl gpui::Render for SidebarDragGhost {
 }
 
 impl Shell {
+    /// Where the chat's room starts from the window's left: past the left bar, or, the bar shut, its 8 px gutter (as
+    /// the right edge's with the panel shut: BaudeInternal#702); none in the quad.
+    pub(super) fn left_edge(&self) -> f32 {
+        if self.sidebar {
+            self.sidebar_width
+        } else if self.quad.is_some() {
+            0.
+        } else {
+            8.
+        }
+    }
+
     /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
     /// window's left edge, it shuts, as the side panel does dragged to the right (width::dragged's SHUT, BaudeInternal
     /// #696): held shut while the pointer's there, opening again if it's dragged back out, its width as the drag found
@@ -393,9 +405,7 @@ impl Render for Shell {
             }
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
-        let split = f32::from(window.viewport_size().width)
-            - if self.sidebar { self.sidebar_width } else { 0. }
-            - 8.;
+        let split = f32::from(window.viewport_size().width) - self.left_edge() - 8.;
         let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
@@ -421,6 +431,9 @@ impl Render for Shell {
             .flex_1()
             .min_w_0()
             .pb(px(if self.quad.is_some() { 0. } else { 8. }))
+            // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
+            // shut (BaudeInternal#702), not against it)
+            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { 8. }))
             .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
@@ -702,6 +715,7 @@ impl Shell {
     /// the sidebar's top chats (14 at most) for its presents.
     fn show_scene(&mut self, metrics: Metrics, window: &Window) {
         let panel_w = self.panel_width_now();
+        let left_edge = self.left_edge();
         let Some(backdrop) = self.backdrop.as_mut() else {
             return;
         };
@@ -713,7 +727,7 @@ impl Shell {
             width,
             height,
         };
-        let left = if self.sidebar { self.sidebar_width } else { 0. };
+        let left = left_edge;
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
         let stage = rect(
@@ -2230,7 +2244,7 @@ impl Shell {
         let theme = cx.theme().clone();
         // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
-        let left = if self.sidebar { self.sidebar_width } else { 0. };
+        let left = self.left_edge();
         let right = match self.panel_width_now() {
             w if w > 0. => w,
             _ => 8.,

@@ -647,7 +647,6 @@ private val MODEL_LIST_MOST = 420.dp
 @Composable
 fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick: (String) -> Unit) {
     val c = LocalBaude.current
-    val pane = LocalMenuPane.current
     var open by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var anchor by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -663,27 +662,37 @@ fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick:
                 modifier = Modifier.widthIn(max = 180.dp))
             Icon(Adwaita.PanDown, Wording.Common.model, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
-        // (the tallest it's been, kept across openings: as the models are read in, or read again, it fills in place,
+        ModelMenu(open, anchor, query, { query = it }, choices, picked, close = { open = false }) { v -> open = false; pick(v) }
+    }
+}
+
+/** The model picker's list, open (ModelPicker's, and Circumvent's): in the page's pane where it has one (a chat's,
+ * Meta's), under its button (anchor: in the window, px) and down to the bottom bar at most, scrolling; elsewhere (a
+ * dialog, Settings) in a menu under it. */
+@Composable
+fun ModelMenu(open: Boolean, anchor: androidx.compose.ui.geometry.Rect, query: String, setQuery: (String) -> Unit,
+              choices: List<ModelChoice>, picked: String?, close: () -> Unit, pick: (String) -> Unit) {
+    val pane = LocalMenuPane.current
+    // (the tallest it's been, kept across openings: as the models are read in, or read again, it fills in place,
     // never growing under the finger or shrinking back)
     var tallest by remember { mutableStateOf(0) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val list = @Composable { m: Modifier ->
-        ModelList(query, { query = it }, choices, picked,
-            m.heightIn(min = with(density) { tallest.toDp() }).onSizeChanged { if (query.isEmpty() && it.height > tallest) tallest = it.height }) { v -> open = false; pick(v) }
+        ModelList(query, setQuery, choices, picked,
+            m.heightIn(min = with(density) { tallest.toDp() }).onSizeChanged { if (query.isEmpty() && it.height > tallest) tallest = it.height }, pick)
     }
-        if (open && pane != null) {
-            val me = remember { Any() }
-            androidx.compose.runtime.SideEffect {
-                pane.owner = me
-                pane.anchor = anchor
-                pane.content = list
-                pane.close = { open = false }
-            }
-            androidx.compose.runtime.DisposableEffect(pane) {
-                onDispose { if (pane.owner === me) { pane.owner = null; pane.content = null } }
-            }
-        } else if (open) PopupAt(DpOffset.Zero, { open = false }) { most -> list(Modifier.heightIn(max = most.height.coerceAtMost(MODEL_LIST_MOST))) }
-    }
+    if (open && pane != null) {
+        val me = remember { Any() }
+        androidx.compose.runtime.SideEffect {
+            pane.owner = me
+            pane.anchor = anchor
+            pane.content = list
+            pane.close = close
+        }
+        androidx.compose.runtime.DisposableEffect(pane) {
+            onDispose { if (pane.owner === me) { pane.owner = null; pane.content = null } }
+        }
+    } else if (open) PopupAt(DpOffset.Zero, close) { most -> list(Modifier.heightIn(max = most.height.coerceAtMost(MODEL_LIST_MOST))) }
 }
 
 /** The model picker's list: the search field, then the models it finds (every word typed in a model's name, its

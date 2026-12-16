@@ -135,6 +135,29 @@ object McpNames {
         return t.tool to out
     }
 
+    /** An MCP tool an Antigravity chat called as its host kept it before BaudeInternal#699 (client-core's
+     * mcp_kept_as_command): Bash, or its ACP title "MCP Tool <name>", with {ServerName, ToolName, Arguments} and no
+     * command; as mcp__<server>__<tool> with its arguments (an object, or its JSON as text), as the host names one now.
+     * Null for any other call. */
+    private fun mcpKeptAsCommand(name: String, input: JSONObject): Pair<String, JSONObject>? {
+        if (name != "Bash" && !name.trim().startsWith("MCP Tool")) return null
+        fun text(k: String) = (input.opt(k) as? String)?.trim()?.ifEmpty { null }
+        val server = text("ServerName") ?: return null
+        val tool = text("ToolName") ?: return null
+        if (input.has("command")) return null
+        val args = when (val a = input.opt("Arguments")) {
+            is JSONObject -> JSONObject(a.toString())
+            is String -> try { JSONTokener(a).nextValue() as? JSONObject } catch (_: Exception) { null } ?: JSONObject()
+            else -> JSONObject()
+        }
+        return "mcp__${key(server)}__$tool" to args
+    }
+
+    /** A server's name as Claude Code puts it in its tools' names (toolnames::key): any but letters, digits, _ and -
+     * as _. */
+    private fun key(server: String) = server.map { if (it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-') it else '_' }
+        .joinToString("")
+
     /** Canonical (name, input) for a tool call (baudelib/toolnames.normalize_call). A call named by a title (isTitle:
      * an ACP agent's, as Antigravity sends them, or one a chat kept from before) gets a tool's name: the tool Claude
      * Code calls for what its arguments say (Antigravity's run_command → Bash, its command as Bash's), else its ACP
@@ -143,6 +166,7 @@ object McpNames {
      * with the unescaped query (and domain). Any other call is unchanged. */
     fun normalizeCall(name: String, input: JSONObject?, kind: String? = null, titled: Boolean? = null): Pair<String, JSONObject> {
         val base = input ?: JSONObject()
+        input?.let { mcpKeptAsCommand(name, it) }?.let { return it }
         webSearch(name)?.let { (query, domain) ->
             val out = JSONObject(base.toString())
             if ((out.opt("query") as? String).isNullOrBlank() && query.isNotEmpty()) out.put("query", query)

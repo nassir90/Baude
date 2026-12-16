@@ -96,10 +96,10 @@ fun models(hostId: String): List<ModelChoice> {
             m.str("defaultEffort"))
     }
     for (m in info.models.orEmpty()) {
-        val v = m.optString("value")
+        val v = m.value.orEmpty()
         if (v.isBlank() || v == "default" || v in out) continue
-        val efforts = m.optJSONArray("supportedEffortLevels").strings()
-        out[v] = ModelChoice(v, m.optString("displayName").ifBlank { idName(v) ?: v }, efforts, m.optString("resolvedModel").ifBlank { null })
+        val efforts = m.supportedEffortLevels.orEmpty()
+        out[v] = ModelChoice(v, m.displayName.orEmpty().ifBlank { idName(v) ?: v }, efforts, m.resolvedModel?.ifBlank { null }, m.defaultEffort?.ifBlank { null })
     }
     return out.values.toList()
 }

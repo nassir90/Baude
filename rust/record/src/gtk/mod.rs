@@ -1994,7 +1994,7 @@ impl Win {
     }
 
     /// RECORD_POPUP's (for a shot): the first page's (or page:NAME's), the first notebook's or the tab shown's right-click
-    /// menu.
+    /// menu; or cite, the chat shown's citation.
     fn scene_popup(&self, which: &str) {
         match which {
             "page" => {
@@ -2013,6 +2013,12 @@ impl Win {
             "notebook" => {
                 if let Some(row) = self.notebook_list.row_at_index(0) {
                     self.notebook_menu(&row, 60., 12.);
+                }
+            }
+            // (cite: the chat read in the tab shown, a passage of its first reply cited)
+            "cite" => {
+                if let Some(reader) = self.shown_chat() {
+                    reader.scene_cite();
                 }
             }
             "tab" => {

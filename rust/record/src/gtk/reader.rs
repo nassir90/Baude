@@ -301,6 +301,34 @@ impl Reader {
         self.column.append(&row);
     }
 
+    /// A scene's citation (RECORD_POPUP=cite): the first reply's opening words selected, then cited as Ctrl+Shift+C
+    /// does.
+    pub fn scene_cite(&self) {
+        let mut stack: Vec<gtk::Widget> = vec![self.column.clone().upcast()];
+        let mut found = None;
+        while let Some(w) = stack.pop() {
+            if let Some(label) = w.downcast_ref::<gtk::Label>()
+                && label.is_selectable()
+                && label.text().chars().count() > 60
+                && w.ancestor(gtk::Box::static_type()).is_some_and(|b| b.has_css_class("reader-assistant") || b.ancestor(gtk::Box::static_type()).is_some())
+            {
+                found = Some(label.clone());
+                break;
+            }
+            let mut kids = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                kids.push(c);
+            }
+            stack.extend(kids.into_iter().rev());
+        }
+        if let Some(label) = found {
+            label.select_region(4, 40);
+            self.copy_citation();
+        }
+    }
+
     /// The passage selected in a message, as a citation link on the clipboard.
     fn copy_citation(&self) {
         let ids = self.ids.borrow();

@@ -257,6 +257,8 @@ pub struct Record {
     settings_open: bool,
     /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
     scene_menu: Option<Entity<PopupMenu>>,
+    /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
+    scene_at: Option<(f32, f32)>,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
@@ -400,6 +402,7 @@ impl Record {
             settings: client_core::state::SettingsFile::open_default().ok(),
             settings_open: false,
             scene_menu: None,
+            scene_at: None,
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
@@ -482,6 +485,26 @@ impl Record {
                     let at = this.selected;
                     this.copy_link(at, window, cx)
                 });
+            })
+            .detach();
+        }
+        // (ask:rename, ask:delete, ask:new-page: the notebook's or a page's small question asked once the window's up)
+        if let Some(ask) = launch.scene.iter().find_map(|s| s.strip_prefix("ask:")).map(str::to_owned) {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| match ask.as_str() {
+                    "delete" => this.ask_delete(window, cx),
+                    "new-page" => this.ask_new_page(None, window, cx),
+                    _ => this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx),
+                });
+            })
+            .detach();
+        }
+        // (export: Export Notebook… asked once the window's up, for a shot of its dialog)
+        if launch.scene.iter().any(|s| s == "export") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.ask_export(false, window, cx));
             })
             .detach();
         }
@@ -1074,7 +1097,11 @@ impl Record {
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let entry = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        entry.update(cx, |e, cx| e.focus(window, cx));
+        // (focused, what's there selected to type over, as a GTK entry given the focus: B-55)
+        entry.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.select_all_text(cx);
+        });
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1908,15 +1935,26 @@ impl Record {
             Alert {
                 heading: heading.clone().into(),
                 body: Some(
-                    gpui_kit::checkbox::Checkbox::new("extras")
-                        .label("Include glossary and chats")
-                        .checked(on)
-                        .on_click(move |v, _, cx| {
-                            toggled.update(cx, |x, cx| {
-                                *x = *v;
-                                cx.notify();
-                            })
+                    // (its tip what the glossary and the chats are, as recordwindow.ask_export's)
+                    div()
+                        .id("extras-tip")
+                        .tooltip(|window, cx| {
+                            gpui_kit::tooltip::Tooltip::new(
+                                "What's shown of the chats named in its notes, and what's been looked up in their folders",
+                            )
+                            .build(window, cx)
                         })
+                        .child(
+                            gpui_kit::checkbox::Checkbox::new("extras")
+                                .label("Include glossary and chats")
+                                .checked(on)
+                                .on_click(move |v, _, cx| {
+                                    toggled.update(cx, |x, cx| {
+                                        *x = *v;
+                                        cx.notify();
+                                    })
+                                }),
+                        )
                         .into_any_element(),
                 ),
                 tall: 20.,
@@ -1944,6 +1982,11 @@ impl Record {
                             return;
                         };
                         let shown = path.display().to_string();
+                        // (Settings, if it was asked from there, closed: what's said is said over the window)
+                        let _ = me.update(cx, |this, cx| {
+                            this.settings_open = false;
+                            cx.notify();
+                        });
                         let r = cx
                             .background_executor()
                             .spawn(async move {
@@ -2091,12 +2134,40 @@ impl Record {
                         title,
                         Some(size.unwrap_or_else(|| "Working out size…".into()).into()),
                         vec![],
-                        vec![kit::icon("adwaita/pan-end-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
+                        vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
                         look,
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_open = false;
                         this.ask_export(all, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        // (Send Feedback… and Ongoing Feedback, as recordwindow.Settings': Settings closed first, a capture being of
+        // the window, then Baude's own dialog or page: B-78)
+        let feedback: Vec<gpui::AnyElement> = [(say("fixes.send_feedback", &[]), false), (say("window.ongoing_feedback", &[]), true)]
+            .into_iter()
+            .enumerate()
+            .map(|(at, (title, fixes))| {
+                div()
+                    .id(("settings-feedback", at))
+                    .cursor_pointer()
+                    .child(kit::action_row(
+                        title,
+                        None,
+                        vec![],
+                        vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
+                        look,
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_open = false;
+                        if fixes {
+                            this.open_fixes(cx);
+                        } else {
+                            frontend_gpui::feedback_ui::open(this, window, cx);
+                        }
+                        cx.notify();
                     }))
                     .into_any_element()
             })
@@ -2112,7 +2183,8 @@ impl Record {
             .child(kit::group(None, None, vec![full], look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
-            .child(kit::group(None, None, exports, look));
+            .child(kit::group(None, None, exports, look))
+            .child(kit::group(None, None, feedback, look));
         let height = f32::from(window.viewport_size().height) - 48.;
         kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
     }
@@ -2218,28 +2290,7 @@ impl Record {
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
                 .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
-                .context_menu(move |menu, _, _| {
-                    let (a, b, c) = (me2.clone(), me2.clone(), me2.clone());
-                    let (p1, p2, p3) = (menu_page.clone(), menu_page.clone(), menu_page.clone());
-                    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(move |_, window, cx| {
-                        a.update(cx, |this, cx| this.ask_new_page(Some(p1.clone()), window, cx))
-                    }));
-                    if menu_page == HOME {
-                        return menu;
-                    }
-                    menu.separator()
-                        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
-                            b.update(cx, |this, cx| {
-                                this.open_note(&p2, true, window, cx);
-                                if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
-                                    n.title.update(cx, |t, cx| t.focus(window, cx));
-                                }
-                            })
-                        }))
-                        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
-                            c.update(cx, |this, cx| this.ask_delete_page(p3.clone(), window, cx))
-                        }))
-                });
+                .context_menu(move |menu, _, _| page_menu(menu, me2.clone(), menu_page.clone()));
             rows.push(wrap(inner.into_any_element(), segments));
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
@@ -2357,22 +2408,7 @@ impl Record {
                     inner.into_any_element()
                 } else {
                     inner
-                        .context_menu(move |menu, _, _| {
-                            let (a, b) = (me2.clone(), me2.clone());
-                            let (i1, i2) = (menu_id.clone(), menu_id.clone());
-                            menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
-                                a.update(cx, |this, cx| {
-                                    this.show(Some(&i1), window, cx);
-                                    this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
-                                })
-                            }))
-                            .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
-                                b.update(cx, |this, cx| {
-                                    this.show(Some(&i2), window, cx);
-                                    this.ask_delete(window, cx);
-                                })
-                            }))
-                        })
+                        .context_menu(move |menu, _, _| book_menu(menu, me2.clone(), menu_id.clone()))
                         .into_any_element()
                 };
                 list.push(wrap(inner, segments));
@@ -2455,21 +2491,7 @@ impl Record {
                             this.keep_open(cx);
                         })
                     })
-                    .context_menu(move |m, _, _| {
-                        let (a, b) = (menu.clone(), menu.clone());
-                        m.item(
-                            PopupMenuItem::new("Copy Link").on_click(move |_, window, cx| {
-                                a.update(cx, |this, cx| this.copy_link(i, window, cx))
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new(say("common.rename", &[]))
-                                .disabled(!chat)
-                                .on_click(move |_, window, cx| {
-                                    b.update(cx, |this, cx| this.ask_rename_chat(i, window, cx))
-                                }),
-                        )
-                    }),
+                    .context_menu(move |m, _, _| tab_menu(m, menu.clone(), i, chat)),
             );
         }
         strip.into_any_element()
@@ -2677,7 +2699,39 @@ impl Render for Record {
             let full = self.store.full_width;
             self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me, full)));
         }
-        let scene_menu = self.scene_menu.clone().map(|m| div().absolute().top(px(52.)).right(px(12.)).child(m));
+        // (context:page:NAME, context:book, context:tab:N: a right-click menu drawn open where it'd be, for a shot of it)
+        if self.scene_menu.is_none()
+            && let Some(ask) = self.scene.iter().find_map(|s| s.strip_prefix("context:")).map(str::to_owned)
+            && self.current.is_some()
+        {
+            let me = cx.entity();
+            let menu = match ask.split_once(':') {
+                Some(("page", page)) => {
+                    let page = page.to_owned();
+                    PopupMenu::build(window, cx, move |m, _, _| page_menu(m, me, page))
+                }
+                Some(("tab", at)) => {
+                    let at = at.parse().unwrap_or(0);
+                    let chat = matches!(self.tabs.get(at), Some(Tab::Chat(_)));
+                    PopupMenu::build(window, cx, move |m, _, _| tab_menu(m, me, at, chat))
+                }
+                _ => {
+                    let id = self.current.clone().unwrap_or_default();
+                    PopupMenu::build(window, cx, move |m, _, _| book_menu(m, me, id))
+                }
+            };
+            self.scene_menu = Some(menu);
+            self.scene_at = Some(match ask.split_once(':').map(|(k, _)| k) {
+                Some("page") => (160., 150.),
+                Some("tab") => (420., 100.),
+                _ => (160., -1.),
+            });
+        }
+        let scene_menu = self.scene_menu.clone().map(|m| match self.scene_at {
+            Some((x, y)) if y < 0. => div().absolute().left(px(x)).bottom(px(60.)).child(m),
+            Some((x, y)) => div().absolute().left(px(x)).top(px(y)).child(m),
+            None => div().absolute().top(px(52.)).right(px(12.)).child(m),
+        });
         if self.reread {
             self.reread_notes(window, cx);
         }
@@ -3149,6 +3203,65 @@ fn bookmark_chat(uri: &str) -> Option<String> {
 }
 
 /// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
+/// A page's right-click menu in the left column (recordreader.page_menu): New Page… (one under it), then Rename (its
+/// title, all of it selected to type over) and Delete…, as a notebook's; Home's has only the first (B-46, B-47).
+fn page_menu(menu: PopupMenu, me: Entity<Record>, page: String) -> PopupMenu {
+    let (a, b, c) = (me.clone(), me.clone(), me);
+    let (p1, p2, p3) = (page.clone(), page.clone(), page.clone());
+    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(move |_, window, cx| {
+        a.update(cx, |this, cx| this.ask_new_page(Some(p1.clone()), window, cx))
+    }));
+    if page == HOME {
+        return menu;
+    }
+    menu.separator()
+        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+            b.update(cx, |this, cx| {
+                this.open_note(&p2, true, window, cx);
+                if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
+                    n.title.update(cx, |t, cx| {
+                        t.focus(window, cx);
+                        t.select_all_text(cx);
+                    });
+                }
+            })
+        }))
+        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
+            c.update(cx, |this, cx| this.ask_delete_page(p3.clone(), window, cx))
+        }))
+}
+
+/// A notebook's right-click menu (recordwindow.book_menu): Rename and Delete, for the one clicked (shown first) (B-46).
+fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
+    let (a, b) = (me.clone(), me);
+    let (i1, i2) = (id.clone(), id);
+    menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+        a.update(cx, |this, cx| {
+            this.show(Some(&i1), window, cx);
+            this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
+        })
+    }))
+    .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| {
+        b.update(cx, |this, cx| {
+            this.show(Some(&i2), window, cx);
+            this.ask_delete(window, cx);
+        })
+    }))
+}
+
+/// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
+fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
+    let (a, b) = (me.clone(), me);
+    menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {
+        a.update(cx, |this, cx| this.copy_link(at, window, cx))
+    }))
+    .item(
+        PopupMenuItem::new(say("common.rename", &[]))
+            .disabled(!chat)
+            .on_click(move |_, window, cx| b.update(cx, |this, cx| this.ask_rename_chat(at, window, cx))),
+    )
+}
+
 /// ☰'s items; full: Full-width text is on (its item checked, as a toggle in the view section: B-66).
 fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>, full: bool) -> PopupMenu {
     let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 10] = [

@@ -6,6 +6,7 @@
 
 pub(crate) mod kubeconfig;
 mod kubedata;
+mod pod;
 mod py;
 
 use std::{
@@ -202,7 +203,8 @@ fn rows(
             })
             .collect();
         let containers: Vec<wire::KubeContainer> = if page.resource == "pods" {
-            kd::kube_containers(raw, ctx.now)
+            pod::Pod::of(raw)
+                .containers(ctx.now)
                 .into_iter()
                 .map(|(name, look, words, init)| wire::KubeContainer {
                     name,

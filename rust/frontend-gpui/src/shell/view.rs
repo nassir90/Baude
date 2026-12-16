@@ -196,7 +196,7 @@ impl Render for Shell {
         {
             let q = q.clone();
             self.scene_palette = None;
-            self.open_palette(&q, window, cx);
+            frontend_gpui::palette::PaletteOps::open_palette(self, &q, window, cx);
         } else if self.scene_palette.is_some() {
             window.request_animation_frame();
         }

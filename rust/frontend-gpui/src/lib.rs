@@ -70,6 +70,8 @@ pub mod settings_ui;
 pub mod model_palette;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// ⌘K, Baude's and Record's.
+pub mod palette;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
 #[cfg(feature = "gpui")]

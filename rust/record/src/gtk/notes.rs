@@ -11,6 +11,7 @@ use std::{
 
 use client_core::{
     markdown_page::{LinkTo, Tracked},
+    ref_search::RefItem,
     record::{
         HOME,
         pages::{self, short_page},
@@ -43,6 +44,40 @@ pub trait Pages {
     /// Edits waiting on the page decided (accepted: their new text written in the page already, before: its text as
     /// it was): told its host once what's written has reached it.
     fn decide(&self, page: &str, ids: Vec<String>, accept: bool, before: &str);
+    /// What @ lists on a page (B-52): every host's chats and the names the chat read's folder has; the host first.
+    fn at_space(&self) -> (Vec<RefItem>, String) {
+        Default::default()
+    }
+    /// The open notebook's pages and what's on them (+'s list: P277-1).
+    fn page_texts(&self) -> std::collections::BTreeMap<String, String> {
+        Default::default()
+    }
+    /// #'s list: the chat read's folder's GitHub issues and pull requests for what's typed after the #; None while
+    /// they're being asked for (then: called once they're in).
+    fn issues(&self, _query: &str, _then: Rc<dyn Fn()>) -> Option<Vec<RefItem>> {
+        Some(Vec::new())
+    }
+}
+
+/// A page as the names' lists' host (frontend_gtk::palette, Baude's chat box's own): @ names, + the notebook's
+/// pages (links from this page), # the folder's GitHub issues and pull requests.
+struct PageAt(std::rc::Weak<Editor>);
+
+impl frontend_gtk::palette::AtHost for PageAt {
+    fn space(&self) -> (Vec<RefItem>, String) {
+        self.0.upgrade().map(|e| e.host.at_space()).unwrap_or_default()
+    }
+    fn marks(&self) -> &'static str {
+        "@+#"
+    }
+    fn pages(&self, query: &str) -> Vec<RefItem> {
+        let Some(e) = self.0.upgrade() else { return Vec::new() };
+        let page = e.page.borrow().clone();
+        client_core::ref_search::page_items(&e.host.page_texts(), &page, query)
+    }
+    fn issues(&self, query: &str, then: Rc<dyn Fn()>) -> Option<Vec<RefItem>> {
+        self.0.upgrade()?.host.issues(query, then)
+    }
 }
 
 pub struct Editor {
@@ -65,6 +100,8 @@ pub struct Editor {
     gone: RefCell<Vec<String>>,
     gone_row: gtk::Box,
     gone_label: gtk::Label,
+    /// A name's card shown at a point of the page, as the pointer there shows it (RECORD_CARD's scene).
+    card_at: RefCell<Option<Rc<dyn Fn(&str, f64, f64) -> bool>>>,
 }
 
 const WIDTH: i32 = 820;
@@ -148,6 +185,7 @@ impl Editor {
             gone: RefCell::default(),
             gone_row,
             gone_label,
+            card_at: RefCell::default(),
         });
         let weak = Rc::downgrade(&me);
         reject_gone.connect_clicked(move |_| {
@@ -254,6 +292,10 @@ impl Editor {
             glib::Propagation::Proceed
         });
         me.title.add_controller(title_keys);
+        // (@, + and # lists over the page, and a name's card under the pointer: Baude's own (B-52, P277-1))
+        let at: Rc<dyn frontend_gtk::palette::AtHost> = Rc::new(PageAt(Rc::downgrade(&me)));
+        frontend_gtk::palette::attach_list(&me.page_box.view, Rc::clone(&at));
+        *me.card_at.borrow_mut() = Some(frontend_gtk::palette::attach_name_cards(&me.page_box.view, at));
         me
     }
 
@@ -494,6 +536,48 @@ impl Editor {
         if let Some(column) = self.root.first_child().and_downcast::<libadwaita::Clamp>() {
             column.set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
         }
+    }
+
+    /// written at the page's end, on a line of its own, the caret after it and the page's box focused (To notes:
+    /// B-100); saved as typing is.
+    /// Typed at the page's end, a character at a time as the keyboard types (RECORD_TYPE's scene: the lists come up
+    /// as they do for a hand).
+    pub fn type_at_end(&self, typed: &str) {
+        let buffer = self.page_box.view.buffer();
+        buffer.place_cursor(&buffer.end_iter());
+        self.page_box.view.grab_focus();
+        for c in typed.chars() {
+            buffer.insert_interactive_at_cursor(&c.to_string(), true);
+        }
+    }
+
+    /// The card of a name, where the pointer over its first @name in the page would show it (RECORD_CARD's scene).
+    pub fn show_card(&self, name: &str) -> bool {
+        let view = &self.page_box.view;
+        let buffer = view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+        let Some(byte) = text.find(&client_core::ref_search::mention_text(name)) else { return false };
+        let rect = view.iter_location(&buffer.iter_at_offset(text[..byte].chars().count() as i32 + 2));
+        let (x, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, rect.x(), rect.y() + rect.height() / 2);
+        self.card_at.borrow().as_ref().is_some_and(|show| show(name, x as f64, y as f64))
+    }
+
+    pub fn write_at_end(&self, written: &str) -> bool {
+        // (not while edits wait on the page: its box isn't what's shown, nor what's kept)
+        if self.reviewing() {
+            return false;
+        }
+        let buffer = self.page_box.view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        let line = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let mut end = buffer.end_iter();
+        buffer.begin_user_action();
+        buffer.insert(&mut end, &format!("{line}{written}"));
+        buffer.end_user_action();
+        buffer.place_cursor(&buffer.end_iter());
+        self.page_box.view.grab_focus();
+        self.page_box.view.scroll_mark_onscreen(&buffer.get_insert());
+        true
     }
 
     pub fn text(&self) -> String {

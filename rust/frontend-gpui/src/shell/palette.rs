@@ -9,33 +9,22 @@ use client_core::{
     ref_search::{self, RefItem, RefTarget},
 };
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
     ScrollStrategy, StatefulInteractiveElement, Styled,
     UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
     uniform_list,
 };
 use gpui_kit::{
     ActiveTheme,
-    input::{Enter, Escape, IndentInline, Input, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
+    input::{Enter, Escape, IndentInline, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 
-use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look};
-
-/// ⌘K open: its search, what it searches, what it shows now.
-pub(super) struct Palette {
-    query: Entity<InputState>,
-    items: Rc<Vec<RefItem>>,
-    host: String,
-    /// What was searched for last (None: not yet).
-    typed: Option<String>,
-    shown: Rc<Vec<Row>>,
-    matched: usize,
-    pick: usize,
-    scroll: UniformListScrollHandle,
-}
+use super::{Shell, area::Overlay, prefs_kit as kit};
+pub(super) use frontend_gpui::palette::Palette;
+use frontend_gpui::palette::{PaletteHost, PaletteOps as _};
 
 pub(super) use frontend_gpui::ref_list::AtList;
-use frontend_gpui::ref_list::{self, AT_HEIGHT, AT_WIDTH, AtHost, ICON_PX, ROW_H, Row, ref_row};
+use frontend_gpui::ref_list::{self, AT_HEIGHT, AT_WIDTH, AtHost, ICON_PX, ROW_H, Row};
 
 /// Baude's chat box as the @ list's host (frontend_gpui::ref_list): what it searches, its rows with the Bots' faces.
 impl AtHost for Shell {
@@ -53,6 +42,30 @@ impl AtHost for Shell {
 
     fn at_rows(&self, items: Vec<RefItem>) -> Vec<Row> {
         self.rows_of(items)
+    }
+}
+
+/// Baude's window under ⌘K (frontend_gpui::palette): what its @ list searches, a name opened as its link opens it, kept
+/// in the stack of dialogs over the window.
+impl PaletteHost for Shell {
+    fn palette(&mut self) -> &mut Option<Palette> {
+        &mut self.palette
+    }
+
+    fn palette_ref(&self) -> Option<&Palette> {
+        self.palette.as_ref()
+    }
+
+    fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ref_item(item, window, cx);
+    }
+
+    fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.area.overlays.push(Overlay::Palette);
+        } else if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
+            self.close_overlay(cx);
+        }
     }
 }
 
@@ -79,6 +92,10 @@ impl Shell {
         self.network.read(|app| ref_search::space(app, open.as_ref()))
     }
 
+    pub(super) fn on_open_palette(&mut self, _: &super::main_menu::OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette("", window, cx);
+    }
+
     /// A name opened: a chat, opened; a name, at its card on the Signal page (as its link opens it).
     fn open_ref_item(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
         match &item.target {
@@ -86,123 +103,6 @@ impl Shell {
             RefTarget::Name { .. } => super::side_panel::signal::show_ref(self, &item.surface, cx),
         }
         cx.notify();
-    }
-
-    /// ⌘K / Ctrl+K: every name, searched as you type (each word, any order, best first), Up/Down/Page keys pick,
-    /// Enter or a click opens it, Esc closes; "matched out of total" at its foot (pickers.RefPalette).
-    pub(super) fn open_palette(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // (one at a time: ⌘K in it again just leaves it be)
-        if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
-            return;
-        }
-        self.at_list = None;
-        let (items, host) = self.ref_space();
-        let input = self.input(&say("common.search", &[]), query, window, cx);
-        input.update(cx, |i, cx| i.focus(window, cx));
-        self.palette = Some(Palette {
-            query: input,
-            items: Rc::new(items),
-            host,
-            typed: None,
-            shown: Rc::default(),
-            matched: 0,
-            pick: 0,
-            scroll: UniformListScrollHandle::new(),
-        });
-        self.area.overlays.push(Overlay::Palette);
-        cx.notify();
-    }
-
-    pub(super) fn on_open_palette(&mut self, _: &super::main_menu::OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_palette("", window, cx);
-    }
-
-    fn palette_step(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(p) = self.palette.as_mut()
-            && !p.shown.is_empty()
-        {
-            p.pick = (p.pick as isize + step).clamp(0, p.shown.len() as isize - 1) as usize;
-            p.scroll.scroll_to_item(p.pick, ScrollStrategy::Nearest);
-            cx.notify();
-        }
-    }
-
-    fn palette_choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.palette.as_ref().and_then(|p| p.shown.get(at).cloned()) else { return };
-        if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
-            self.close_overlay(cx);
-        }
-        self.palette = None;
-        self.open_ref_item(&row.item, window, cx);
-    }
-
-    /// ⌘K's dialog, searched again when what's typed has changed.
-    pub(super) fn palette_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Some(p) = self.palette.as_ref() else { return div().into_any_element() };
-        let q = p.query.read(cx).value().to_string();
-        if p.typed.as_deref() != Some(q.as_str()) {
-            let (found, matched) = ref_search::search(&p.items, &q, ref_search::SEARCH_LIMIT, &p.host);
-            let rows = self.rows_of(found);
-            if let Some(p) = self.palette.as_mut() {
-                p.shown = Rc::new(rows);
-                p.matched = matched;
-                p.pick = 0;
-                p.typed = Some(q.clone());
-                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            }
-        }
-        let Some(p) = self.palette.as_ref() else { return div().into_any_element() };
-        let words: Rc<Vec<String>> = Rc::new(q.split_whitespace().map(str::to_owned).collect());
-        let (shown, pick) = (p.shown.clone(), p.pick);
-        let shell = cx.entity().downgrade();
-        let list = uniform_list("palette-list", shown.len(), move |range, _, cx| {
-            range
-                .map(|i| {
-                    let s = shell.clone();
-                    ref_row(&shown[i], &words, i == pick, cx)
-                        .id(("palette-row", i))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            let _ = s.update(cx, |this, cx| this.palette_choose(i, window, cx));
-                        })
-                })
-                .collect()
-        })
-        .track_scroll(&p.scroll)
-        .flex_1();
-        let count = say("glossary.count", &[("matched", (p.matched as i64).into()), ("total", (p.items.len() as i64).into())]);
-        let body = kit::column()
-            .size_full()
-            .gap(px(4.))
-            .px(px(6.))
-            .pt(px(8.))
-            .pb(px(6.))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.palette_step(-1, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.palette_step(1, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageUp, _, cx| {
-                this.palette_step(-10, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageDown, _, cx| {
-                this.palette_step(10, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                let at = this.palette.as_ref().map_or(0, |p| p.pick);
-                this.palette_choose(at, window, cx);
-                cx.stop_propagation();
-            }))
-            .child(Input::new(&p.query))
-            .child(div().flex_1().min_h_0().flex().flex_col().child(list))
-            .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(look.dim).child(count));
-        // (no title over it: the search is its top, as the owner has it)
-        kit::dialog("palette", 760., Some(520.), div(), body.into_any_element(), look).into_any_element()
     }
 
     /// The @ list followed as the box changes: an @ typed at a word's start starts it; what's typed after it is its

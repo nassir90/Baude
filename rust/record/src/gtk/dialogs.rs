@@ -344,6 +344,26 @@ pub fn settings(win: &Rc<Win>) {
         );
     }
     page.add(&exports);
+    // (Send Feedback and Ongoing Feedback, as ☰'s: Settings closed first, the note's captures and the page Record's
+    // own: B-78)
+    let feedback = adw::PreferencesGroup::new();
+    for (action, title) in [
+        ("win.feedback", client_core::main_menu::Action::Feedback.label()),
+        ("win.fixes", client_core::main_menu::Action::OngoingFeedback.label()),
+    ] {
+        let row = adw::ButtonRow::builder().title(title).end_icon_name("go-next-symbolic").build();
+        let (weak, dialog) = (Rc::downgrade(win), d.downgrade());
+        row.connect_activated(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+            if let Some(win) = weak.upgrade() {
+                let _ = gtk::prelude::WidgetExt::activate_action(&win.window, action, None);
+            }
+        });
+        feedback.add(&row);
+    }
+    page.add(&feedback);
     d.add(&page);
     d.present(Some(&win.window));
 }

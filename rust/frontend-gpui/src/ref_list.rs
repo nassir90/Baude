@@ -45,6 +45,8 @@ pub struct Row {
 pub struct AtList {
     /// The chat whose box it's in (another opened: it's gone).
     pub chat: Option<client_core::state::HostItem>,
+    /// The mark it came up for: @ (names), + (pages), # (GitHub's issues and pull requests).
+    pub mark: char,
     pub at: usize,
     pub typed: Option<String>,
     pub shown: Rc<Vec<Row>>,
@@ -142,6 +144,21 @@ pub trait AtHost: Sized + 'static {
     fn at_list_ref(&self) -> Option<&AtList>;
     /// What @ searches now (ref_search::space's), and the host it's from (its names first).
     fn at_space(&self) -> (Vec<RefItem>, String);
+    /// The marks that bring a list up as they're typed: @ (names) everywhere; + (the notebook's pages) and # (the
+    /// folder's GitHub issues and pull requests) where the host has them (Record's pages: recordnotes').
+    fn at_marks(&self) -> &'static str {
+        "@"
+    }
+    /// +'s list for what's typed after the + (client_core::record::pages::link_items), each item's canonical the
+    /// link it's written as.
+    fn at_pages(&self, _query: &str) -> Vec<RefItem> {
+        Vec::new()
+    }
+    /// #'s list for what's typed after the # (the catalogue's issues and pull requests), each item's canonical what's
+    /// written (#123).
+    fn at_issues(&self, _query: &str) -> Vec<RefItem> {
+        Vec::new()
+    }
     /// Rows for items: a Bot's face where the window has it.
     fn at_rows(&self, items: Vec<RefItem>) -> Vec<Row> {
         items.into_iter().map(|item| Row { item, face: None }).collect()
@@ -157,21 +174,25 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         let same = b.bytes().zip(value.bytes()).take_while(|(x, y)| x == y).count();
         if same <= l.at {
             let moved = l.at as isize + value.len() as isize - b.len() as isize;
-            match usize::try_from(moved).ok().filter(|&m| value.get(m..).is_some_and(|t| t.starts_with('@'))) {
+            let mark = l.mark;
+            match usize::try_from(moved).ok().filter(|&m| value.get(m..).is_some_and(|t| t.starts_with(mark))) {
                 Some(m) => l.at = m,
                 _ => *this.at_list() = None,
             }
         }
     }
-    // (just typed: one @ more, before the caret, at a word's start)
-    let typed_at = caret.checked_sub(1).filter(|&at| {
-        value.get(at..caret) == Some("@")
-            && before.is_some_and(|b| b.len() + 1 == value.len() && b == format!("{}{}", &value[..at], &value[caret..]))
-            && ref_search::at_starts_word(value, at)
+    // (just typed: one mark more, before the caret; @ and + at a word's start, # wherever it asks (issue_query))
+    let marks = this.at_marks();
+    let typed_at = caret.checked_sub(1).and_then(|at| {
+        let mark = value.get(at..caret)?.chars().next().filter(|c| marks.contains(*c))?;
+        let just_typed = before.is_some_and(|b| b.len() + 1 == value.len() && b == format!("{}{}", &value[..at], &value[caret..]));
+        let word_start = value[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c));
+        (just_typed && (mark == '#' || word_start)).then_some((at, mark))
     });
-    if let Some(at) = typed_at {
+    if let Some((at, mark)) = typed_at {
         *this.at_list() = Some(AtList {
             chat: chat.clone(),
+            mark,
             at,
             typed: None,
             shown: Rc::default(),
@@ -184,24 +205,62 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             scroll: UniformListScrollHandle::new(),
         });
     }
-    let Some(at) = this.at_list_ref().map(|l| l.at) else { return };
-    let Some(q) = ref_search::at_word(value, at, caret) else {
+    let Some((at, mark)) = this.at_list_ref().map(|l| (l.at, l.mark)) else { return };
+    let Some(q) = mark_word(value, at, caret, mark) else {
         *this.at_list() = None;
         return;
     };
     if this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str())) {
         return;
     }
-    let (items, host) = this.at_space();
-    let (found, matched) = ref_search::search(&items, &q, PICK_LIMIT, &host);
+    let (found, matched, total) = match mark {
+        '+' => {
+            let pages = this.at_pages(&q);
+            let n = pages.iter().filter(|p| p.what != "New sub-page").count();
+            (pages, n, n)
+        }
+        // (a line's first # with nothing after it yet waits to see: a heading's, as like as not)
+        '#' if q.is_empty() && value[value[..at].rfind('\n').map_or(0, |n| n + 1)..at].trim().is_empty() => (Vec::new(), 0, 0),
+        '#' => {
+            let issues = this.at_issues(&q);
+            let n = issues.len();
+            (issues, n, n)
+        }
+        _ => {
+            let (items, host) = this.at_space();
+            let (found, matched) = ref_search::search(&items, &q, PICK_LIMIT, &host);
+            (found, matched, items.len())
+        }
+    };
     let rows = this.at_rows(found);
     if let Some(l) = this.at_list().as_mut() {
         l.shown = Rc::new(rows);
         l.matched = matched;
-        l.total = items.len();
+        l.total = total;
         l.pick = 0;
         l.typed = Some(q);
         l.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+}
+
+/// What's been typed after the list's mark at byte at, the caret at caret, if it's still asking (else the list goes):
+/// @'s word (ref_search::at_word); +'s page name (letters, digits, . - _ :); #'s query where issue_query says it
+/// asks, on its line.
+fn mark_word(value: &str, at: usize, caret: usize, mark: char) -> Option<String> {
+    match mark {
+        '+' => {
+            let typed = value.get(at + 1..caret.max(at + 1))?;
+            (value.get(at..at + 1) == Some("+") && typed.chars().all(|c| c.is_alphanumeric() || "_.-:".contains(c)))
+                .then(|| typed.to_owned())
+        }
+        '#' => {
+            let line_start = value[..at].rfind('\n').map_or(0, |n| n + 1);
+            let before = value.get(line_start..caret)?;
+            (value.get(at..at + 1) == Some("#") && caret > at)
+                .then(|| client_core::record::pages::issue_query(before, at - line_start))
+                .flatten()
+        }
+        _ => ref_search::at_word(value, at, caret),
     }
 }
 
@@ -225,7 +284,12 @@ pub fn step<H: AtHost>(this: &mut H, step: isize, cx: &mut Context<H>) {
 pub fn accept<H: AtHost>(this: &mut H, input: &Entity<InputState>, at: usize, window: &mut Window, cx: &mut Context<H>) {
     let Some(list) = this.at_list().take() else { return };
     let Some(row) = list.shown.get(at) else { return };
-    let name = ref_search::mention(&row.item);
+    let name = match list.mark {
+        // (a page: as a link from here is written (+Ideas for a sub-page); an issue: its number)
+        '+' => format!("[[{}]] ", row.item.canonical),
+        '#' => format!("{} ", row.item.canonical),
+        _ => ref_search::mention(&row.item),
+    };
     input.update(cx, |input, cx| {
         let caret = input.cursor();
         input.replace_range(list.at..caret.max(list.at), name, window, cx);
@@ -305,7 +369,13 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     })
     .track_scroll(&l.scroll)
     .h(px(height));
-    let count = say("glossary.count", &[("matched", (l.matched as i64).into()), ("total", (l.total as i64).into())]);
+    // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
+    let count = match (l.mark, l.matched) {
+        ('+', 0) => "No page named that yet".to_owned(),
+        ('+', 1) => "1 page".to_owned(),
+        ('+', n) => format!("{n} pages"),
+        _ => say("glossary.count", &[("matched", (l.matched as i64).into()), ("total", (l.total as i64).into())]),
+    };
     let pop = kit::column()
         .id("at-pop")
         .w(px(AT_WIDTH))
@@ -338,4 +408,37 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
         .with_priority(2)
         .into_any_element(),
     )
+}
+
+/// A name's card (recordhosts.ref_card), the pointer over it in a page: its row as the lists draw it (logo, name,
+/// where it is) and what it is, just under the pointer.
+pub fn card(row: &Row, at: Point<Pixels>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let item = &row.item;
+    let about = [item.what.as_str(), item.tip.as_deref().unwrap_or_default()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    deferred(
+        anchored().position(point(at.x, at.y + px(14.))).snap_to_window_with_margin(px(8.)).child(
+            div()
+                .id("name-card")
+                .w(px(AT_WIDTH * 0.75))
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(theme.popover)
+                .shadow_lg()
+                .occlude()
+                .child(ref_row(row, &[], false, cx))
+                .when(!about.is_empty(), |el| {
+                    el.child(div().px(px(6.)).pb(px(2.)).text_size(px(12.)).text_color(theme.muted_foreground).child(about))
+                }),
+        ),
+    )
+    .with_priority(3)
+    .into_any_element()
 }

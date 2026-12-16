@@ -403,6 +403,24 @@ impl Editor {
                 | gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::META_MASK,
         );
+        // (Alt and an arrow, Shift too: Org mode's heading and list keys (B-45), as Record GPUI's)
+        let alt_only = state.contains(gdk::ModifierType::ALT_MASK)
+            && !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        if alt_only {
+            use client_core::record::pages::OrgKey;
+            let org = match key {
+                gdk::Key::Up => Some(OrgKey::Up),
+                gdk::Key::Down => Some(OrgKey::Down),
+                gdk::Key::Left => Some(OrgKey::Left),
+                gdk::Key::Right => Some(OrgKey::Right),
+                _ => None,
+            };
+            if let Some(org) = org
+                && self.page_box.org_key(org, state.contains(gdk::ModifierType::SHIFT_MASK))
+            {
+                return glib::Propagation::Stop;
+            }
+        }
         // (Up on the first line: into the title, at the letter nearest straight above the caret)
         if key == gdk::Key::Up && plain && self.title.is_editable() {
             let ins = buf.iter_at_mark(&buf.get_insert());
@@ -412,29 +430,6 @@ impl Editor {
                 self.title.grab_focus();
                 let at = self.title_offset_at(x);
                 self.title.set_position(at);
-                return glib::Propagation::Stop;
-            }
-        }
-        // (Alt+Up / Alt+Down on a heading: it and all under it swapped with its sibling, as Org's M-up and M-down)
-        if (key == gdk::Key::Up || key == gdk::Key::Down)
-            && state.contains(gdk::ModifierType::ALT_MASK)
-        {
-            let text = buf
-                .text(&buf.start_iter(), &buf.end_iter(), true)
-                .to_string();
-            let lines: Vec<&str> = text.split('\n').collect();
-            let at = buf.iter_at_mark(&buf.get_insert()).line() as usize;
-            if pages::heading_levels(&lines).get(at).copied().unwrap_or(0) > 0
-                && let Some((new, from, to, moved)) =
-                    pages::swap_with_sibling(&lines, at, if key == gdk::Key::Up { -1 } else { 1 })
-            {
-                let mut out: Vec<String> = lines[..from].iter().map(|s| s.to_string()).collect();
-                out.extend(new);
-                out.extend(lines[to..].iter().map(|s| s.to_string()));
-                buf.set_text(&out.join("\n"));
-                if let Some(it) = buf.iter_at_line(moved as i32) {
-                    buf.place_cursor(&it);
-                }
                 return glib::Propagation::Stop;
             }
         }

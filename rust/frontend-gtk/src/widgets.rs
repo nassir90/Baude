@@ -566,3 +566,16 @@ pub fn focus_all(entry: &gtk::Entry) {
         }
     });
 }
+
+/// The text that zooms (.zoomable: a chat's, a page's) drawn at zoom (1.0 its usual size): Baude's ⌘+ and ⌘− and its
+/// Global Scale, Record's too (B-76).
+pub fn set_text_zoom(zoom: f64) {
+    thread_local!(static ZOOM_CSS: gtk::CssProvider = {
+        let css = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER + 30);
+        }
+        css
+    });
+    ZOOM_CSS.with(|css| css.load_from_string(&format!(".zoomable {{ font-size: {zoom:.2}em; }}")));
+}

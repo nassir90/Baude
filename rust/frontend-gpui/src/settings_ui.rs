@@ -33,6 +33,11 @@ pub trait SettingsHost: Sized + 'static {
     fn settings_restart(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Its name, as Code Font's note says it (Baude, Record).
     fn app_name(&self) -> &'static str;
+    /// Where the theme picked isn't the one it started with and it takes one only as it starts: what Theme's row says
+    /// (and Restart beside it). None: it applies a theme at once (Baude's).
+    fn theme_next_start(&self) -> Option<String> {
+        None
+    }
 }
 
 pub fn switch_row<H: SettingsHost>(
@@ -263,11 +268,18 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
     // Theme
     let names = prefs::theme_names(host.settings_themes(), s.theme());
     let theme = s.theme().unwrap_or_default().to_owned();
+    // (a window that takes a theme only as it starts: said, with Restart, as Code Font's (Record's))
+    let theme_note = host.theme_next_start();
+    let theme_restart = theme_note.is_some().then(|| {
+        kit::text_button("theme-restart", say("shared_settings.restart", &[]))
+            .on_click(cx.listener(|this, _, window, cx| this.settings_restart(window, cx)))
+            .into_any_element()
+    });
     rows.push(
         drop_row(host, 
             "theme",
             say("shared_settings.theme", &[]),
-            None,
+            theme_note,
             names
                 .iter()
                 .map(|n| {
@@ -280,7 +292,7 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
                 })
                 .collect(),
             Pick::Theme,
-            vec![],
+            theme_restart.into_iter().collect(),
             true,
             look,
             cx,

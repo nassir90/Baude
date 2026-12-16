@@ -101,8 +101,7 @@ impl Shell {
             }
             RowAction::Rename => {
                 let now = f.bot.clone().unwrap_or_else(|| f.title.clone());
-                let entry = self.input("", &now, window, cx);
-                entry.update(cx, |s, cx| s.focus(window, cx));
+                let entry = self.rename_entry("", &now, window, cx);
                 self.area.overlays.push(Overlay::RowRename { item, bot: f.bot.is_some(), name: entry });
                 cx.notify();
             }
@@ -260,7 +259,7 @@ impl Shell {
                             cx.listener(move |this, _, window, cx| {
                                 this.group_menu = None;
                                 this.menu = None;
-                                let entry = this.input(&say("new_session.new_group", &[]), &g1, window, cx);
+                                let entry = this.rename_entry(&say("new_session.new_group", &[]), &g1, window, cx);
                                 this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
                                 cx.notify();
                             }),

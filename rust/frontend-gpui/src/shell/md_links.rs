@@ -1,21 +1,124 @@
 //! What GPUI's Markdown draws with that the app decides (client-core's choices, as GTK's): code blocks coloured as
 //! their language (side_panel::code::spans), paths and addresses in replies linked (links::find, against the open
 //! chat's folder when it's on this machine; else only web addresses), a file's link opened at its line in the
-//! person's editor (links::editor_command), else in its own app.
+//! person's editor (links::editor_command), else in its own app. An HTML page (BaudeInternal#695,
+//! client_core::html_links): this machine's opened in the person's browser; on a chat on another host, its HTML pages
+//! linked too, served here through its host and opened in Emission. A file link right-clicked: Copy Path, Open in Your
+//! Browser, Open in Internal Browser (GTK's html_links).
 
 use std::{cell::RefCell, path::PathBuf};
 
+use client_core::copy::say;
 use gpui::{App, Window};
 
-thread_local! {
-    /// The open chat's folder on this machine: what paths in replies are looked for against. None: a chat on another
-    /// host (its files aren't here to link).
-    static BASE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+/// What paths in replies are linked against: the open chat's folder on this machine; or, a chat on another host, that
+/// host and chat (and its folder, if known), where only its HTML pages are linked (served through it to be seen here).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Base {
+    Here(PathBuf),
+    Remote { host: String, session: String, folder: Option<PathBuf> },
 }
 
-/// The folder paths are linked against (the open chat's, if it's on this machine).
-pub(super) fn set_base(folder: Option<PathBuf>) {
-    BASE.with_borrow_mut(|b| *b = folder);
+thread_local! {
+    /// The open chat's: None, a chat with nothing to link against (only web addresses linked).
+    static BASE: RefCell<Option<Base>> = const { RefCell::new(None) };
+}
+
+/// What paths are linked against (the open chat's).
+pub(super) fn set_base(base: Option<Base>) {
+    BASE.with_borrow_mut(|b| *b = base);
+}
+
+/// A file a link names: on this machine (at a line), or on a host (with the chat whose transcript links it).
+#[derive(Clone, Debug)]
+pub(super) enum Linked {
+    Here { path: PathBuf, line: Option<u32> },
+    Remote { host: String, session: String, path: PathBuf },
+}
+
+impl Linked {
+    /// The file url names, if it's one: a link find made, or a Markdown link to a file against the open chat's.
+    pub(super) fn of(url: &str) -> Option<Self> {
+        if let Some((host, session, path)) = client_core::html_links::parse_remote_href(url) {
+            return Some(Self::Remote { host, session, path });
+        }
+        if MADE.with_borrow(|m| m.contains(url)) {
+            return client_core::links::parse_href(url).map(|(path, line)| Self::Here { path, line });
+        }
+        if url.starts_with("baude-file:") || (url.contains("://") && !url.starts_with("file://")) {
+            return None;
+        }
+        match BASE.with_borrow(Clone::clone)? {
+            Base::Here(folder) => client_core::links::resolve_link(url, &folder).map(|(path, line)| Self::Here { path, line }),
+            Base::Remote { host, session, folder } => {
+                client_core::links::resolve_remote_link(url, folder.as_deref()).map(|path| Self::Remote { host, session, path })
+            }
+        }
+    }
+
+    pub(super) fn path(&self) -> &PathBuf {
+        match self {
+            Self::Here { path, .. } | Self::Remote { path, .. } => path,
+        }
+    }
+}
+
+/// Where a page's opened: the person's browser, or Emission.
+#[derive(Clone, Copy)]
+pub(super) enum In {
+    Yours,
+    Internal,
+}
+
+/// A page opened: this machine's as its file:// address; a host's served here through it first (its folder and below,
+/// client_core::html_links::serve). Emission's opening blocks, so it's off the window's thread; why not, said.
+pub(super) fn open_page(shell: &mut super::Shell, linked: Linked, how: In, cx: &mut gpui::Context<super::Shell>) {
+    let go = move |url: String| match how {
+        In::Yours => {
+            client_core::html_links::open_in_browser(&url);
+            Ok(())
+        }
+        In::Internal => client_core::html_links::open_in_emission(&url),
+    };
+    let task = match linked.clone() {
+        Linked::Here { path, .. } => {
+            let url = client_core::html_links::file_url(&path);
+            shell.runtime.spawn(async move { tokio::task::spawn_blocking(move || go(url)).await.unwrap_or_else(|e| Err(e.to_string())) })
+        }
+        Linked::Remote { host, session, path } => {
+            let Some(client) = shell.network.client(&host) else {
+                shell.failure = Some(not_opened(shell, &linked, &say("html_links.not_connected", &[])));
+                cx.notify();
+                return;
+            };
+            shell.runtime.spawn(async move {
+                match client_core::html_links::serve(&host, client, &session, &path).await {
+                    Ok(url) => tokio::task::spawn_blocking(move || go(url)).await.unwrap_or_else(|e| Err(e.to_string())),
+                    Err(why) => Err(why),
+                }
+            })
+        }
+    };
+    cx.spawn(async move |weak, cx| {
+        let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(why) = done {
+            let _ = weak.update(cx, |this, cx| {
+                this.failure = Some(not_opened(this, &linked, &why));
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
+/// Why a page couldn't be opened: its path, its host's name, why.
+fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
+    let host = match linked {
+        Linked::Here { .. } => shell.frame.local.clone().unwrap_or_default(),
+        Linked::Remote { host, .. } => host.clone(),
+    };
+    let name = shell.network.read(|app| app.hosts.remotes.get(&host).and_then(|r| r.label().map(str::to_owned))).unwrap_or(host);
+    say("html_links.not_opened", &[("path", linked.path().to_string_lossy().as_ref().into()), ("host", name.as_str().into()), ("why", why.into())])
 }
 
 /// The hooks given to gpui-kit's Markdown; editor: settings.json's "editor" command, read as a link's opened.
@@ -43,6 +146,18 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
         let shell = SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == here).map(|(_, s)| s.clone()));
         shell.is_some_and(|shell| open_file(&shell, url, Some(window), cx))
     });
+    // (a file's link right-clicked: Copy Path, Open in Your Browser, Open in Internal Browser)
+    gpui_kit::text::set_link_menu(|url, at, window: &mut Window, cx: &mut App| {
+        let Some(linked) = Linked::of(url) else { return false };
+        let here = window.window_handle().window_id();
+        let Some(shell) = shell_of(here) else { return false };
+        shell
+            .update(cx, |this, cx| {
+                this.link_menu = Some((linked, at));
+                cx.notify();
+            })
+            .is_ok()
+    });
 }
 
 thread_local! {
@@ -55,7 +170,7 @@ thread_local! {
 /// Kept per text and folder: Markdown's drawn every frame, and finding paths looks at the disk for each candidate.
 type Found = Vec<(std::ops::Range<usize>, String)>;
 thread_local! {
-    static FOUND: RefCell<std::collections::HashMap<(Option<PathBuf>, String), Found>> = RefCell::default();
+    static FOUND: RefCell<std::collections::HashMap<(Option<Base>, String), Found>> = RefCell::default();
     /// The file links find made: the only ones opened (a reply writing its own baude-file: link opens nothing).
     static MADE: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }
@@ -67,12 +182,20 @@ pub(super) fn find(text: &str) -> Found {
         return found;
     }
     let found: Found = match &key.0 {
-        Some(base) => client_core::links::find(text, base),
-        None => client_core::links::find_web(text),
-    }
-    .into_iter()
-    .map(|f| (f.start..f.end, f.target.href()))
-    .collect();
+        Some(Base::Here(base)) => client_core::links::find(text, base).into_iter().map(|f| (f.start..f.end, f.target.href())).collect(),
+        // (a chat on another host: its HTML pages linked as that host's, to be served through it)
+        Some(Base::Remote { host, session, folder }) => client_core::links::find_remote(text, folder.as_deref())
+            .into_iter()
+            .map(|f| {
+                let href = match &f.target {
+                    client_core::links::Target::File { path, .. } => client_core::html_links::remote_href(host, session, path),
+                    web => web.href(),
+                };
+                (f.start..f.end, href)
+            })
+            .collect(),
+        None => client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect(),
+    };
     FOUND.with_borrow_mut(|f| {
         // (a long session's texts let go of now and then: they're found again as they're drawn)
         if f.len() > 4000 {
@@ -96,22 +219,27 @@ pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut A
     }
 }
 
-/// A file's link opened; false if url isn't one. Only a link find made (a path that's there) or a Markdown link to a
-/// file of the open chat's folder ([text](src/a.rs:12)) is one; a file only opened if it's there.
+/// A file's link opened; false if url isn't one. Only a link find made (a path that's there, or a host's HTML page) or
+/// a Markdown link to a file of the open chat's folder ([text](src/a.rs:12)) is one; a file here only opened if it's
+/// there. An HTML page here opens in the person's browser; a host's, served through it, in Emission.
 fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&mut Window>, cx: &mut App) -> bool {
-    let target = if MADE.with_borrow(|m| m.contains(url)) {
-        client_core::links::parse_href(url)
-    } else if url.starts_with("baude-file:") {
+    let target = match Linked::of(url) {
+        Some(Linked::Here { path, line }) => Some((path, line)),
+        Some(remote @ Linked::Remote { .. }) => {
+            let _ = shell.update(cx, |this, cx| open_page(this, remote, In::Internal, cx));
+            return true;
+        }
         // (one a reply wrote itself: not opened, nor sent on as an address)
-        return true;
-    } else if url.contains("://") && !url.starts_with("file://") {
-        None
-    } else {
-        BASE.with_borrow(|base| base.as_deref().and_then(|b| client_core::links::resolve_link(url, b)))
+        None => return url.starts_with("baude-file:"),
     };
     let Some((path, line)) = target.filter(|(p, _)| p.is_absolute() && p.exists()) else {
         return url.starts_with("baude-file:");
     };
+    if line.is_none() && client_core::html_links::is_html(&path) {
+        let linked = Linked::Here { path, line };
+        let _ = shell.update(cx, |this, cx| open_page(this, linked, In::Yours, cx));
+        return true;
+    }
     let template = shell.upgrade().and_then(|s| s.read(cx).area.settings.editor.clone());
     let path_text = path.to_string_lossy().into_owned();
     // (a Markdown file, no line asked: shown rendered, its editor a click away (BaudeInternal#642))
@@ -123,4 +251,61 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
     }
     frontend_gpui::markdown_file::open_in_editor(template.as_deref(), &path_text, line, cx);
     true
+}
+
+impl super::Shell {
+    /// A file link's right-click menu (GTK's html_links popup): Copy Path, Open in Your Browser (a host's page served
+    /// through it), Open in Internal Browser (Emission). Taken on the press, gone on a press anywhere else.
+    pub(super) fn link_menu_view(&self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
+        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
+        use gpui_kit::ActiveTheme;
+        let (linked, at) = self.link_menu.clone()?;
+        let theme = cx.theme().clone();
+        let item = |id: &'static str, label: String| {
+            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
+        };
+        let (l1, l2, l3) = (linked.clone(), linked.clone(), linked);
+        Some(
+            gpui::deferred(
+                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .min_w(px(200.))
+                        .p(px(4.))
+                        .rounded(px(8.))
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .shadow_md()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.link_menu = None;
+                            cx.notify();
+                        }))
+                        .child(item("link-copy-path", say("code_view.copy_path", &[])).on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.link_menu = None;
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(l1.path().to_string_lossy().into_owned()));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(item("link-open-yours", say("html_links.open_in_your_browser", &[])).on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.link_menu = None;
+                                open_page(this, l2.clone(), In::Yours, cx);
+                            }),
+                        ))
+                        .child(item("link-open-internal", say("html_links.open_in_internal_browser", &[])).on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.link_menu = None;
+                                open_page(this, l3.clone(), In::Internal, cx);
+                            }),
+                        )),
+                ),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
+    }
 }

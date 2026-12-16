@@ -621,6 +621,8 @@ struct Shell {
     scene_ask_tints: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
+    link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -1021,6 +1023,7 @@ impl Shell {
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
+            link_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
@@ -1395,16 +1398,17 @@ impl Shell {
             }
         }
         self.take_history();
-        // (paths in replies linked against the open chat's folder, while it's on this machine)
-        let folder = self
-            .view
-            .selected_chat
-            .as_ref()
-            .filter(|c| self.frame.local.as_deref() == Some(c.host.as_str()))
-            .and_then(|_| self.current())
-            .and_then(|c| c.cwd.clone().flatten())
-            .map(PathBuf::from);
-        md_links::set_base(folder);
+        // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
+        // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
+        let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
+        let base = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
+            if self.frame.local.as_deref() == Some(c.host.as_str()) {
+                folder.clone().map(md_links::Base::Here)
+            } else {
+                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
+            }
+        });
+        md_links::set_base(base);
         self.forget_answered_asks();
         self.forget_reply();
         self.open_asked_runs();

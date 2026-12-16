@@ -126,6 +126,22 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
     });
     ends.append(&filter.button);
     *this.filter.borrow_mut() = Some(filter);
+    // (the add-subscription scenes: Add Subscription's chooser, or its OpenRouter form on the first host, opened once
+    // the hosts are in)
+    if let Some(scene) = shell.scene.iter().find(|s| *s == "add-subscription" || *s == "add-openrouter").cloned() {
+        let weak = Rc::downgrade(&this);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(2000), move || {
+            let Some(page) = weak.upgrade() else { return };
+            if scene == "add-openrouter" {
+                let host = page.filter.borrow().as_ref().and_then(|f| f.hosts().first().cloned());
+                if let Some(host) = host {
+                    page.add_openrouter(&host);
+                }
+            } else {
+                page.pick_kind();
+            }
+        });
+    }
     for (button, view) in [
         (&this.by_host, View::Host),
         (&this.by_provider, View::Provider),

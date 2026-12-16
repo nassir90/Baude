@@ -241,15 +241,7 @@ impl Shell {
 }
 
 /// text cut to n letters in its middle (Pango's middle ellipsizing: a file's name keeps its start and its extension).
-pub(super) fn middle(text: &str, n: usize) -> String {
-    let letters: Vec<char> = text.chars().collect();
-    if letters.len() <= n {
-        return text.to_owned();
-    }
-    let head = (n - 1).div_ceil(2);
-    let tail = n - 1 - head;
-    letters[..head].iter().chain(['…'].iter()).chain(letters[letters.len() - tail..].iter()).collect()
-}
+pub(super) use frontend_gpui::ref_list::middle;
 
 /// The clipboard's HTML, if a copy put some there (macOS's pasteboard: gpui's clipboard reads its plain text only).
 #[cfg(target_os = "macos")]

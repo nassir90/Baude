@@ -253,8 +253,8 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     let (title, subtitle) = prefs::version_row_for(client_core::app_update::App::Gtk);
     group.add(
         &adw::ActionRow::builder()
-            .title(title)
-            .subtitle(subtitle)
+            .title(glib::markup_escape_text(&title))
+            .subtitle(glib::markup_escape_text(&subtitle))
             .name("version-row")
             .build(),
     );

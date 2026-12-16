@@ -94,7 +94,7 @@ impl Bar {
             Found::Failed(why) => {
                 self.button.set_visible(false);
                 self.reason.set_text(why);
-                self.retry.set_sensitive(!CHECKING.get());
+                self.retry.set_sensitive(!CHECKING.get() && allowed());
                 self.failed.set_visible(true);
             }
             Found::UpToDate | Found::AheadOfRelease { .. } => {
@@ -118,6 +118,17 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
     /// Whether the site's been looked at yet (till then Settings says nothing of how updates stand).
     static LOOKED: Cell<bool> = const { Cell::new(false) };
+    /// An update scene's: shown as a build that takes updates would be (nothing's looked at or downloaded).
+    static SCENE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the site may be looked at (BAUDE_UPDATE=0 turns it off: Check for Updates and Retry greyed), or a scene
+/// shows it as if it may.
+fn allowed() -> bool {
+    client_core::prefs::updates_allowed() || SCENE.get()
+}
+
+thread_local! {
     /// Settings' status rows open now, each told as things change.
     static STATUS: RefCell<Vec<(glib::WeakRef<adw::ActionRow>, glib::WeakRef<gtk::Button>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -162,7 +173,7 @@ fn show_status(row: &adw::ActionRow, check: &gtk::Button) {
         String::new()
     };
     row.set_subtitle(&glib::markup_escape_text(&said));
-    check.set_sensitive(!checking);
+    check.set_sensitive(!checking && allowed());
 }
 
 /// Settings' Updates row: how things stand (status_summary), told as they change, and Check for Updates, which looks
@@ -238,7 +249,7 @@ fn idle() -> bool {
 
 /// The site looked at now, off the main thread (one look at a time); every bar and status row told.
 fn look() {
-    if CHECKING.replace(true) {
+    if !client_core::prefs::updates_allowed() || CHECKING.replace(true) {
         return;
     }
     show_all();
@@ -335,10 +346,14 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
     dialog.add_response("later", &say("update_bar.later", &[]));
     dialog.add_response("update", &say("update_bar.restart_update", &[]));
     dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
-    let weak = Rc::downgrade(shell);
+    let (weak, code) = (Rc::downgrade(shell), ready.code);
     dialog.connect_response(Some("update"), move |_, _| {
-        if let Some(shell) = weak.upgrade() {
-            restart_now(&shell);
+        let Some(shell) = weak.upgrade() else { return };
+        // (only onto the version shown: one found since is asked about again, none now leaves it be)
+        match ready_code() {
+            Some(now) if now == code => restart_now(&shell),
+            Some(_) => confirm(&shell),
+            None => {}
         }
     });
     dialog.present(Some(&shell.window));
@@ -369,6 +384,7 @@ pub(crate) fn scene(shell: &Rc<Shell>, what: &str, arg: Option<&str>) {
             ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)
         })
     };
+    SCENE.set(true);
     FOUND.set(found);
     LOOKED.set(true);
     show_all();

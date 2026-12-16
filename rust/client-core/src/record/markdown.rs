@@ -159,6 +159,15 @@ static INLINE: LazyLock<Vec<(Regex, Look, usize)>> = LazyLock::new(|| {
 });
 static REF_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))").unwrap());
+/// The @name at byte at of text, if one's there (@name, @{a name}): its name, without the @ or the braces (what a
+/// name's card is found by: recordhosts.hover_ref).
+pub fn ref_at(text: &str, at: usize) -> Option<String> {
+    REF_RE.captures_iter(text).find_map(|c| {
+        let whole = c.get(0)?;
+        (whole.start() <= at && at < whole.end()).then(|| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_owned()))?
+    })
+}
+
 static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:>\s?)+").unwrap());
 static RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$").unwrap());
@@ -438,6 +447,14 @@ pub fn draw(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_name_under_the_pointer_is_found() {
+        let text = "see @Waves and @{a long name} here";
+        assert_eq!(ref_at(text, 6).as_deref(), Some("Waves"));
+        assert_eq!(ref_at(text, 18).as_deref(), Some("a long name"));
+        assert_eq!(ref_at(text, 1), None);
+    }
+
     use super::*;
 
     fn metrics() -> Metrics<'static> {

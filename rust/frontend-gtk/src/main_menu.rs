@@ -57,14 +57,9 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
         {
             let client = shell.here().and_then(|k| shell.network.client(&k));
             let weak = Rc::downgrade(shell);
-            glib::spawn_future_local(async move {
-                let reply = crate::settings::tokio_call::<
-                    _,
-                    client_core::wire::types::BrowserOpened,
-                >(client, client_core::host_ask::browser_open_msg())
-                .await;
-                if let (Err(e), Some(shell)) = (reply, weak.upgrade()) {
-                    crate::dialogs::toast(&shell.window, &e);
+            browser_here(client, move |e| {
+                if let Some(shell) = weak.upgrade() {
+                    crate::dialogs::toast(&shell.window, e);
                 }
             });
         }
@@ -273,8 +268,44 @@ fn maximise(shell: &Rc<Shell>) {
     shell.panel.toggle_maximised();
 }
 
+/// ☰ → Browser on this machine: its host asked to bring Emission's window to the front, else start it
+/// (menufamily.open_browser); what went wrong said by `failed`.
+pub fn browser_here(client: Option<client_core::connection::Client>, failed: impl Fn(&str) + 'static) {
+    glib::spawn_future_local(async move {
+        let reply = crate::settings::tokio_call::<_, client_core::wire::types::BrowserOpened>(
+            client,
+            client_core::host_ask::browser_open_msg(),
+        )
+        .await;
+        if let Err(e) = reply {
+            failed(&e);
+        }
+    });
+}
+
 /// A view's split row: its name (opens on the active host), and a caret listing the hosts (another one).
 fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> gtk::Box {
+    let weak = Rc::downgrade(shell);
+    family_row_on(
+        &shell.network,
+        popover,
+        action,
+        Rc::new(move |host| {
+            if let Some(shell) = weak.upgrade() {
+                open_view(&shell, action, host);
+            }
+        }),
+    )
+}
+
+/// A view's split row in any app's ☰ (Baude's, Record's: C-781): its name opens it on the active host (`open(None)`),
+/// its caret lists the network's hosts and opens it on the one picked.
+pub fn family_row_on(
+    network: &client_core::network::Network,
+    popover: &gtk::PopoverMenu,
+    action: Action,
+    open: Rc<dyn Fn(Option<String>)>,
+) -> gtk::Box {
     // (menufamily.FamilyRow's classes: theming.py's CSS lays them out as the Python menu's)
     let row = gtk::Box::builder()
         .hexpand(true)
@@ -290,14 +321,12 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
         .hexpand(true)
         .css_classes(["flat", "baude-family-main"])
         .build();
-    let (weak, pop) = (Rc::downgrade(shell), popover.downgrade());
+    let (opener, pop) = (Rc::clone(&open), popover.downgrade());
     name.connect_clicked(move |_| {
         if let Some(p) = pop.upgrade() {
             p.popdown();
         }
-        if let Some(shell) = weak.upgrade() {
-            open_view(&shell, action, None);
-        }
+        opener(None);
     });
     // (its hosts: the one host list (host_list), as the Hosts filter's and New session's, made as it opens; a pick
     // opens it there)
@@ -310,16 +339,14 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Center)
         .build();
-    let (weak, pop) = (Rc::downgrade(shell), popover.downgrade());
+    let (network, pop) = (network.clone(), popover.downgrade());
     caret_pop.connect_show(move |cp| {
-        let Some(shell) = weak.upgrade() else { return };
-        let items = shell
-            .network
+        let items = network
             .read(host_filter::hosts_here)
             .into_iter()
             .map(|host| crate::host_list::Item { icon: host.icon().to_owned(), key: host.remote.clone(), name: host.name.clone() })
             .collect();
-        let (weak, pop, cp_w) = (Rc::downgrade(&shell), pop.clone(), cp.downgrade());
+        let (open, pop, cp_w) = (Rc::clone(&open), pop.clone(), cp.downgrade());
         let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, _| {
             if let Some(cp) = cp_w.upgrade() {
                 cp.popdown();
@@ -327,9 +354,7 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
             if let Some(p) = pop.upgrade() {
                 p.popdown();
             }
-            if let Some(shell) = weak.upgrade() {
-                open_view(&shell, action, Some(key));
-            }
+            open(Some(key));
         });
         cp.set_child(Some(&crate::host_list::list(items, &[], &say("subscriptions.search_hosts", &[]), false, on_pick)));
     });
@@ -339,9 +364,13 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
 }
 
 /// ☰'s usage row: the chat's subscription, its limits one to a line; a click opens Settings → Subscriptions.
-struct UsageView {
-    shell: std::rc::Weak<Shell>,
-    button: gtk::Button,
+/// Whose usage the row shows, asked each time ☰ opens (Baude: the open chat's subscription; Record: the chat shown).
+pub type UsageWhose = Box<dyn Fn() -> Option<UsageTarget>>;
+
+pub struct UsageView {
+    network: client_core::network::Network,
+    whose: UsageWhose,
+    pub button: gtk::Button,
     name: gtk::Label,
     bars: gtk::Box,
     popover: glib::WeakRef<gtk::PopoverMenu>,
@@ -352,6 +381,25 @@ struct UsageView {
 
 impl UsageView {
     fn new(shell: &Rc<Shell>, popover: &gtk::PopoverMenu) -> Rc<Self> {
+        let weak = Rc::downgrade(shell);
+        let whose: UsageWhose = Box::new(move || Self::whose_in(&weak.upgrade()?));
+        let weak = Rc::downgrade(shell);
+        let open: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(shell) = weak.upgrade() {
+                crate::settings::open(&shell, Some("subscriptions"));
+            }
+        });
+        Self::new_on(&shell.network, popover, whose, Some(open))
+    }
+
+    /// The usage row in any app's ☰ (Record's: C-781): `whose` picks the subscription; a click (where `open` is
+    /// given) shows its page.
+    pub fn new_on(
+        network: &client_core::network::Network,
+        popover: &gtk::PopoverMenu,
+        whose: UsageWhose,
+        open: Option<Rc<dyn Fn()>>,
+    ) -> Rc<Self> {
         let inside = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -374,8 +422,13 @@ impl UsageView {
             .width_request(main_menu::min_width() as i32)
             .visible(false)
             .build();
+        if open.is_none() {
+            // (nowhere to go: a row to read, not a button)
+            button.set_can_target(false);
+        }
         let this = Rc::new(Self {
-            shell: Rc::downgrade(shell),
+            network: network.clone(),
+            whose,
             button,
             name,
             bars,
@@ -390,56 +443,50 @@ impl UsageView {
             if let Some(p) = view.popover.upgrade() {
                 p.popdown();
             }
-            if let Some(shell) = view.shell.upgrade() {
-                crate::settings::open(&shell, Some("subscriptions"));
+            if let Some(open) = &open {
+                open();
             }
         });
         this
     }
 
-    /// Whose usage: the open chat's subscription (its model's provider, the account it runs under, on its host),
-    /// else Claude's on this machine's host.
-    fn target(&self) -> Option<UsageTarget> {
-        let shell = self.shell.upgrade()?;
-        let item = shell.view.borrow().selected_chat.clone();
-        if let Some(item) = item {
-            let found = shell.network.read(|app| {
-                let s = app
-                    .hosts
-                    .remotes
-                    .get(&item.host)?
-                    .chats
-                    .iter()
-                    .find(|c| c.id == item.id)?;
-                let model = s.model.as_ref().and_then(Option::as_deref).unwrap_or_default();
-                let provider = match client_core::models::program(model) {
-                    "codex" => "codex",
-                    "antigravity" => "antigravity",
-                    _ => "claude",
-                };
-                Some(UsageTarget {
-                    host: item.host.clone(),
-                    provider: provider.into(),
-                    account: s
-                        .account
-                        .as_ref()
-                        .and_then(Option::as_ref)
-                        .map(|a| a.id.clone()),
-                })
-            });
-            if found.is_some() {
-                return found;
-            }
-        }
-        Some(UsageTarget {
-            host: shell.here()?,
-            provider: "claude".into(),
-            account: None,
+    /// A chat's subscription: its model's provider and the account it runs under, on its host (None: not listed).
+    pub fn chat_target(network: &client_core::network::Network, host: &str, id: &str) -> Option<UsageTarget> {
+        network.read(|app| {
+            let s = app.hosts.remotes.get(host)?.chats.iter().find(|c| c.id == id)?;
+            let model = s.model.as_ref().and_then(Option::as_deref).unwrap_or_default();
+            let provider = match client_core::models::program(model) {
+                "codex" => "codex",
+                "antigravity" => "antigravity",
+                _ => "claude",
+            };
+            Some(UsageTarget {
+                host: host.to_owned(),
+                provider: provider.into(),
+                account: s.account.as_ref().and_then(Option::as_ref).map(|a| a.id.clone()),
+            })
         })
     }
 
-    fn refresh(self: &Rc<Self>) {
-        let Some(target) = self.target() else {
+    /// Claude's on the host by key (where no chat says otherwise).
+    pub fn claude_on(host: String) -> UsageTarget {
+        UsageTarget { host, provider: "claude".into(), account: None }
+    }
+
+    /// Whose usage: the open chat's subscription (its model's provider, the account it runs under, on its host),
+    /// else Claude's on this machine's host.
+    fn whose_in(shell: &Rc<Shell>) -> Option<UsageTarget> {
+        let item = shell.view.borrow().selected_chat.clone();
+        if let Some(item) = item
+            && let Some(found) = Self::chat_target(&shell.network, &item.host, &item.id)
+        {
+            return Some(found);
+        }
+        Some(Self::claude_on(shell.here()?))
+    }
+
+    pub fn refresh(self: &Rc<Self>) {
+        let Some(target) = (self.whose)() else {
             self.button.set_visible(false);
             return;
         };
@@ -459,10 +506,7 @@ impl UsageView {
         *self.read_at.borrow_mut() = Some(std::time::Instant::now());
         self.ticket.set(self.ticket.get() + 1);
         let ticket = self.ticket.get();
-        let Some(shell) = self.shell.upgrade() else {
-            return;
-        };
-        let client = shell.network.client(&target.host);
+        let client = self.network.client(&target.host);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let reply =

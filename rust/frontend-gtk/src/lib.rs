@@ -68,7 +68,7 @@ mod host_ask;
 
 mod inbox;
 #[cfg(feature = "gtk")]
-mod main_menu;
+pub mod main_menu;
 pub mod markdown_input;
 #[cfg(feature = "gtk")]
 pub mod page_editor;

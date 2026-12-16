@@ -692,7 +692,7 @@ impl Inner {
         let chat = self.with(|p| p.chat.clone()).flatten();
         let Some(chat) = chat else { return };
         self.with(|p| p.set_out(true));
-        let (window, pane) = open_window(&shell, core::ProfileTarget::Chat(chat), Rc::downgrade(self));
+        let (window, pane) = open_window(shell.network.clone(), shell.window.application(), Rc::downgrade(&shell), core::ProfileTarget::Chat(chat), Rc::downgrade(self));
         *self.out_window.borrow_mut() = Some((window, pane));
         self.draw();
     }
@@ -1176,14 +1176,29 @@ fn mods(state: gdk::ModifierType) -> Mods {
 /// The browser out in a window of its own (BrowserWindow): Emission's bar and tab strip over the same page, 1180 by 820,
 /// titled "<page> — <Bot>"; closed, its browser back in the panel.
 pub(crate) fn remote_profile(shell: &Rc<Shell>, host: String) {
-    let (window, pane) = open_window(shell, core::ProfileTarget::Default(host), Weak::new());
+    remote_profile_in(shell.network.clone(), shell.window.application(), Rc::downgrade(shell), host);
+}
+
+/// Another host's browser (its default profile) in a window of its own, from any app's window (Record's ☰: C-781).
+pub fn remote_profile_on(network: client_core::network::Network, app: Option<gtk::Application>, host: String) {
+    remote_profile_in(network, app, Weak::new(), host);
+}
+
+fn remote_profile_in(network: client_core::network::Network, app: Option<gtk::Application>, shell: Weak<Shell>, host: String) {
+    let (window, pane) = open_window(network, app, shell, core::ProfileTarget::Default(host), Weak::new());
     window.connect_destroy(move |_| { pane.with(|p| p.set_shown(false)); });
 }
 
-fn open_window(shell: &Rc<Shell>, target: core::ProfileTarget, panel: Weak<Inner>) -> (adw::Window, Rc<Inner>) {
+fn open_window(
+    network: client_core::network::Network,
+    app: Option<gtk::Application>,
+    shell: Weak<Shell>,
+    target: core::ProfileTarget,
+    panel: Weak<Inner>,
+) -> (adw::Window, Rc<Inner>) {
     let inner = Inner::build(true);
-    inner.start(shell.network.clone());
-    *inner.shell.borrow_mut() = Rc::downgrade(shell);
+    inner.start(network);
+    *inner.shell.borrow_mut() = shell;
     inner.with(|p| p.show_profile(target));
     let window = adw::Window::builder()
         .name("browser-window")
@@ -1191,7 +1206,7 @@ fn open_window(shell: &Rc<Shell>, target: core::ProfileTarget, panel: Weak<Inner
         .default_height(820)
         .content(&inner.root)
         .build();
-    if let Some(app) = shell.window.application() {
+    if let Some(app) = app {
         window.set_application(Some(&app));
     }
     window.set_transient_for(None::<&gtk::Window>);

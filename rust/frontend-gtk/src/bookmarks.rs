@@ -37,6 +37,7 @@ pub fn offer(area: &impl IsA<gtk::Widget>, action: &str, before: impl Fn() + 'st
     click.connect_pressed(move |_, _, x, y| {
         let Some(area) = area_w.upgrade() else { return };
         before();
+        PICKED.with(|p| p.set(None));
         let mut at = area.pick(x, y, gtk::PickFlags::DEFAULT);
         while let Some(widget) = at {
             if let Some(label) = widget.downcast_ref::<gtk::Label>() {

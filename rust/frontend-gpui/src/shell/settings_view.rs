@@ -2,8 +2,6 @@
 //! switcher across its header; General's Meta group, general rows, sizes and Send Feedback; the other pages in
 //! host_pages. What each row shows and writes is client-core's; the accent and theme picked are applied here.
 
-use std::time::Duration;
-
 use client_core::{
     app_list,
     copy::say,
@@ -13,9 +11,13 @@ use client_core::{
 use gpui::{
     AnyElement, ClickEvent, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
-    prelude::FluentBuilder, px,
+    px,
 };
 use gpui_kit::ActiveTheme;
+
+use frontend_gpui::settings_ui::{self, accent_hsla};
+
+pub(super) use frontend_gpui::settings_ui::SUITE_SCENE;
 
 use super::{
     Shell,
@@ -97,7 +99,7 @@ impl Shell {
             let to = accent_hsla(accent.as_deref()).unwrap_or(self.theme_primary.unwrap_or(from));
             self.theme_primary.get_or_insert(from);
             self.applied_accent = accent.clone();
-            self.fade_accent(from, to, cx);
+            settings_ui::fade_accent(from, to, cx);
             let svg = app_list::baude_logo(accent.as_deref());
             client_core::dock::set_icon(&svg);
             std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
@@ -116,35 +118,6 @@ impl Shell {
             }
             cx.notify();
         }
-    }
-
-    /// The accent drawn from what it was to what it is over 200 ms (AccentFade).
-    fn fade_accent(&mut self, from: Hsla, to: Hsla, cx: &mut Context<Self>) {
-        cx.spawn(async move |weak, cx| {
-            for i in 1..=12 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let t = i as f32 / 12.;
-                let mix = Hsla {
-                    h: from.h + (to.h - from.h) * t,
-                    s: from.s + (to.s - from.s) * t,
-                    l: from.l + (to.l - from.l) * t,
-                    a: from.a + (to.a - from.a) * t,
-                };
-                if weak
-                    .update(cx, |_, cx| {
-                        gpui_kit::Theme::global_mut(cx).primary = mix;
-                        gpui_kit::Theme::global_mut(cx).ring = mix;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     pub(super) fn settings_dialog(
@@ -212,161 +185,6 @@ impl Shell {
     }
 
     /// A switch row for a settings.json flag.
-    fn switch_row(
-        &mut self,
-        id: &'static str,
-        title: String,
-        on: bool,
-        enabled: bool,
-        subtitle: Option<String>,
-        key: Flag,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
-            s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                this.save_setting(|s| key.set(s, !on));
-                cx.notify();
-            }))
-        });
-        kit::greyed(
-            kit::action_row(
-                title,
-                subtitle.map(Into::into),
-                vec![],
-                vec![sw.into_any_element()],
-                look,
-            ),
-            !enabled,
-        )
-        .into_any_element()
-    }
-
-    /// A drop-down row: its title, the value picked; open, its options under it.
-    #[allow(clippy::too_many_arguments)]
-    fn drop_row(
-        &mut self,
-        id: &'static str,
-        title: String,
-        subtitle: Option<String>,
-        options: Vec<(String, Option<AnyElement>, bool, Option<String>)>,
-        key: Pick,
-        extra: Vec<AnyElement>,
-        enabled: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let picked = options
-            .iter()
-            .find(|o| o.2)
-            .map(|o| o.0.clone())
-            .unwrap_or_default();
-        // (the closed face shows the picked one's prefix too: an accent's dot)
-        let face_prefix = (id == "accent").then(|| {
-            let i = options.iter().position(|o| o.2).unwrap_or(0);
-            let name = if i == 0 {
-                None
-            } else {
-                prefs::ACCENTS.get(i - 1).copied()
-            };
-            dot(accent_hsla(name).unwrap_or(self.theme_primary.unwrap_or(look.accent)))
-        });
-        let choice = options.len() > 1 && enabled;
-        let open = self.area.drop.as_deref() == Some(id) && choice;
-        let face = kit::drop_face_arrow(
-            SharedString::from(format!("drop-{id}")),
-            picked,
-            face_prefix,
-            choice,
-            look,
-        )
-        .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-            this.area.drop = if this.area.drop.as_deref() == Some(id) {
-                None
-            } else {
-                Some(id.to_owned())
-            };
-            cx.notify();
-        }));
-        let list = open.then(|| {
-            let rows: Vec<AnyElement> = options
-                .into_iter()
-                .enumerate()
-                .map(|(i, (label, prefix, on, value))| {
-                    kit::option_row(
-                        SharedString::from(format!("opt-{id}-{i}")),
-                        label,
-                        prefix,
-                        on,
-                        look,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.area.drop = None;
-                        let value = value.clone();
-                        this.save_setting(|s| key.set(s, value));
-                        cx.notify();
-                    }))
-                    .into_any_element()
-                })
-                .collect();
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .id(SharedString::from(format!("list-{id}")))
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(kit::drop_list(rows, look, 240.)),
-                ),
-            )
-            .with_priority(2)
-        });
-        let mut suffix = extra;
-        suffix.push(
-            div()
-                .relative()
-                .child(face)
-                .children(list)
-                .into_any_element(),
-        );
-        kit::greyed(
-            kit::action_row(title, subtitle.map(Into::into), vec![], suffix, look),
-            !enabled,
-        )
-        .into_any_element()
-    }
-
-    fn spin_row(
-        &mut self,
-        id: &'static str,
-        title: String,
-        value: f64,
-        key: Scale,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (face, down, up) = kit::spin(id, value, look);
-        let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(|s| key.set(s, prefs::step_scale(key, value, false)));
-            cx.notify();
-        }));
-        let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(|s| key.set(s, prefs::step_scale(key, value, true)));
-            cx.notify();
-        }));
-        kit::action_row(
-            title,
-            None,
-            vec![],
-            vec![
-                face.into_any_element(),
-                minus.into_any_element(),
-                plus.into_any_element(),
-            ],
-            look,
-        )
-        .into_any_element()
-    }
-
     fn general_page(
         &mut self,
         look: Look,
@@ -376,7 +194,7 @@ impl Shell {
         let s = self.area.settings.clone();
         let mut out = vec![self.meta_group(look, window, cx)];
         let mut rows = vec![
-            self.switch_row(
+            settings_ui::switch_row(self, 
                 "full",
                 say("meta_settings.full_width", &[]),
                 s.flag(Flag::FullWidth),
@@ -386,167 +204,8 @@ impl Shell {
                 look,
                 cx,
             ),
-            self.switch_row(
-                "wrap",
-                say("code_view.wrap", &[]),
-                s.flag(Flag::CodeWrap),
-                true,
-                None,
-                Flag::CodeWrap,
-                look,
-                cx,
-            ),
         ];
-        // Code Font
-        let running = super::dialogs_running_font();
-        let font = s.code_font();
-        let fonts = prefs::code_fonts(&font, &running);
-        let note = prefs::code_font_note(&font, &running, "Baude");
-        let restart = note.is_some().then(|| {
-            kit::text_button("font-restart", say("shared_settings.restart", &[]))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.area.overlays.clear();
-                    this.restart_app(window, cx);
-                }))
-                .into_any_element()
-        });
-        rows.push(
-            self.drop_row(
-                "font",
-                say("shared_settings.code_font", &[]),
-                note,
-                fonts
-                    .iter()
-                    .map(|f| (f.clone(), None, *f == font, Some(f.clone())))
-                    .collect(),
-                Pick::CodeFont,
-                restart.into_iter().collect(),
-                true,
-                look,
-                cx,
-            ),
-        );
-        // Accent Colour
-        let picked = s.accent().map(str::to_owned);
-        let system = self.theme_primary.unwrap_or(look.accent);
-        let mut accents = vec![(
-            "System".to_owned(),
-            Some(dot(system)),
-            picked.is_none(),
-            None,
-        )];
-        for name in prefs::ACCENTS {
-            let colour = accent_hsla(Some(name)).unwrap_or(system);
-            accents.push((
-                prefs::accent_label(name),
-                Some(dot(colour)),
-                picked.as_deref() == Some(name),
-                Some(name.to_owned()),
-            ));
-        }
-        rows.push(self.drop_row(
-            "accent",
-            say("shared_settings.accent_colour", &[]),
-            None,
-            accents,
-            Pick::Accent,
-            vec![],
-            true,
-            look,
-            cx,
-        ));
-        // Theme
-        let names = prefs::theme_names(self.area.themes.as_ref(), s.theme());
-        let theme = s.theme().unwrap_or_default().to_owned();
-        rows.push(
-            self.drop_row(
-                "theme",
-                say("shared_settings.theme", &[]),
-                None,
-                names
-                    .iter()
-                    .map(|n| {
-                        (
-                            prefs::theme_label(n),
-                            None,
-                            *n == theme,
-                            (!n.is_empty()).then(|| n.clone()),
-                        )
-                    })
-                    .collect(),
-                Pick::Theme,
-                vec![],
-                true,
-                look,
-                cx,
-            ),
-        );
-        // Show in Applications: on, whether every app in it opens (read as it's drawn), and Repair when one won't (C-773)
-        let health = suite_health();
-        let installed = health.is_some();
-        let launcher = kit::switch("sw-launcher", installed, look).cursor_pointer().on_click(cx.listener(
-            move |this, _, _, cx| {
-                let said = this.launcher_toggled(!installed);
-                this.toast(said, cx);
-            },
-        ));
-        let mut suffix = vec![];
-        if health.as_ref().is_some_and(|h| !h.all_ok()) {
-            suffix.push(
-                kit::text_button("launcher-repair", say("install.repair", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let said = match app_list::repair(this.area.settings.accent()) {
-                            Ok(h) if h.all_ok() => say("install.repaired", &[]),
-                            Ok(h) => h.summary(),
-                            Err(e) => format!("{}: {e}", say("install.repair", &[])),
-                        };
-                        this.toast(said, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        suffix.push(launcher.into_any_element());
-        let subtitle = health.map(|h| {
-            let color = if h.all_ok() { look.dim } else { look.warning };
-            div().text_size(px(13.)).text_color(color).child(h.summary()).into_any_element()
-        });
-        rows.push(
-            kit::action_row_el(say("window.show_in", &[("where", app_list::place().into())]), subtitle, vec![], suffix, look)
-                .into_any_element(),
-        );
-        let (sub, can) = prefs::auto_restart_row();
-        rows.push(self.switch_row(
-            "auto",
-            say("updates.auto_restart", &[]),
-            can && s.auto_update(),
-            can,
-            Some(sub),
-            Flag::AutoUpdate,
-            look,
-            cx,
-        ));
-        // (as GTK's: the app opens again, as it was, when its program's rebuilt (a checkout's own build))
-        rows.push(self.switch_row(
-            "rebuild",
-            say("updates.restart_on_rebuild", &[]),
-            s.restart_on_rebuild == Some(true),
-            true,
-            None,
-            Flag::RestartOnRebuild,
-            look,
-            cx,
-        ));
-        rows.push(self.switch_row(
-            "notify",
-            say("shared_settings.notifications", &[]),
-            s.notify(),
-            true,
-            None,
-            Flag::Notify,
-            look,
-            cx,
-        ));
+        rows.extend(settings_ui::shared_rows(self, true, look, cx));
         // (the build that runs, where it's from; then how updates stand and Check for Updates, an update found opening
         // its confirmation (BaudeInternal#701))
         let (title, subtitle) = prefs::version_row_for(client_core::app_update::App::Gpui);
@@ -575,7 +234,7 @@ impl Shell {
         rows.push(kit::action_row(status, detail, vec![], vec![action], look).into_any_element());
         out.push(kit::group(None, None, rows, look).into_any_element());
         let sizes = vec![
-            self.spin_row(
+            settings_ui::spin_row(self, 
                 "text",
                 say("meta_settings.text_scale", &[]),
                 s.scale(Scale::Text),
@@ -583,7 +242,7 @@ impl Shell {
                 look,
                 cx,
             ),
-            self.spin_row(
+            settings_ui::spin_row(self, 
                 "icon",
                 say("meta_settings.icon_scale", &[]),
                 s.scale(Scale::Icon),
@@ -591,7 +250,7 @@ impl Shell {
                 look,
                 cx,
             ),
-            self.spin_row(
+            settings_ui::spin_row(self, 
                 "global",
                 say("meta_settings.global_scale", &[]),
                 s.zoom_default(),
@@ -620,29 +279,6 @@ impl Shell {
             kit::group(None, None, vec![feedback.into_any_element()], look).into_any_element(),
         );
         out
-    }
-
-    /// Show in Applications toggled: all four in the list, or out of it; what the toast says.
-    fn launcher_toggled(&mut self, on: bool) -> String {
-        if on {
-            match app_list::install_all(self.area.settings.accent()) {
-                Ok(paths) => format!(
-                    "added to {}: {}",
-                    app_list::place(),
-                    paths
-                        .first()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                ),
-                Err(e) => format!("launcher: {e}"),
-            }
-        } else {
-            match app_list::uninstall_all() {
-                Ok(gone) if !gone.is_empty() => format!("removed from {}", app_list::place()),
-                Ok(_) => "launcher was not installed".into(),
-                Err(e) => format!("launcher: {e}"),
-            }
-        }
     }
 
     /// Settings → Meta: Model, Provider, Effort, Run commands, Code mode.
@@ -732,7 +368,7 @@ impl Shell {
                     (label, None, id == pid, to)
                 })
                 .collect();
-            let picker = self.drop_row(
+            let picker = settings_ui::drop_row(self, 
                 "meta-provider",
                 say("meta_settings.provider", &[]),
                 None,
@@ -769,7 +405,7 @@ impl Shell {
                 Some((*l).to_owned()),
             )
         }));
-        rows.push(self.drop_row(
+        rows.push(settings_ui::drop_row(self, 
             "meta-effort",
             say("meta_settings.effort", &[]),
             meta_settings::effort_note(&s, &offered),
@@ -781,7 +417,7 @@ impl Shell {
             cx,
         ));
         let takes = meta_settings::takes_commands(&s, &offered);
-        rows.push(self.switch_row(
+        rows.push(settings_ui::switch_row(self, 
             "meta-commands",
             say("meta_settings.run_commands", &[]),
             takes && meta_settings::commands_on(&s),
@@ -801,21 +437,6 @@ impl Shell {
     }
 }
 
-/// A 12 px round dot of a colour (an accent's entry).
-fn dot(colour: Hsla) -> AnyElement {
-    div()
-        .size(px(12.))
-        .rounded_full()
-        .bg(colour)
-        .into_any_element()
-}
-
-/// An accent's colour as GPUI draws it.
-pub fn accent_hsla(name: Option<&str>) -> Option<Hsla> {
-    let [r, g, b] = prefs::accent_rgb(name?)?;
-    Some(gpui::Rgba { r, g, b, a: 1. }.into())
-}
-
 /// The groups made in settings (and those chats were moved into), as the Groups filter adds them.
 fn desktop_made(settings: &client_core::state::Settings) -> (Vec<String>, Vec<String>) {
     (
@@ -824,29 +445,38 @@ fn desktop_made(settings: &client_core::state::Settings) -> (Vec<String>, Vec<St
     )
 }
 
-thread_local! {
-    /// The suite scenes' health (suite:ok, suite:broken): Show in Applications shown on, as that says.
-    pub(super) static SUITE_SCENE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
+/// Baude's window as its Settings rows' host (frontend_gpui::settings_ui, Record's too).
+impl settings_ui::SettingsHost for Shell {
+    fn settings_now(&self) -> client_core::state::Settings {
+        self.area.settings.clone()
+    }
 
-/// Show in Applications' apps as they stand, if it's on (a suite scene's, in one).
-fn suite_health() -> Option<app_list::SuiteHealth> {
-    let Some(ok) = SUITE_SCENE.get() else {
-        return app_list::installed().then(app_list::health);
-    };
-    let apps = ["Baude", "Record", "Emission", "Multiplex"]
-        .into_iter()
-        .map(|name| {
-            let fine = ok || name != "Record";
-            app_list::AppHealth {
-                name,
-                launcher_present: true,
-                command_present: true,
-                target: None,
-                target_exists: fine,
-                ok: fine,
-            }
-        })
-        .collect();
-    Some(app_list::SuiteHealth { apps })
+    fn save_settings(&mut self, change: impl FnOnce(&mut client_core::state::Settings)) {
+        self.save_setting(change);
+    }
+
+    fn settings_drop(&mut self) -> &mut Option<String> {
+        &mut self.area.drop
+    }
+
+    fn theme_primary(&self) -> Option<Hsla> {
+        self.theme_primary
+    }
+
+    fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {
+        self.area.themes.as_ref()
+    }
+
+    fn settings_toast(&mut self, said: String, cx: &mut Context<Self>) {
+        self.toast(said, cx);
+    }
+
+    fn settings_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.area.overlays.clear();
+        self.restart_app(window, cx);
+    }
+
+    fn app_name(&self) -> &'static str {
+        "Baude"
+    }
 }

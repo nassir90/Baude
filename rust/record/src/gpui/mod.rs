@@ -252,10 +252,9 @@ pub struct Record {
     /// those are kept in, shared with Baude (B-76).
     base_body: f32,
     settings: Option<client_core::state::SettingsFile>,
-    /// Settings open (drawn over the window, as Baude's), its Markup visibility list open, and its export rows
-    /// (all notebooks, title, size once it's worked out).
+    /// Settings open (drawn over the window, as Baude's), and its export rows (all notebooks, title, size once it's
+    /// worked out).
     settings_open: bool,
-    settings_drop: bool,
     /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
     scene_menu: Option<Entity<PopupMenu>>,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
@@ -400,7 +399,6 @@ impl Record {
             base_body: 12.,
             settings: client_core::state::SettingsFile::open_default().ok(),
             settings_open: false,
-            settings_drop: false,
             scene_menu: None,
             feedback: Default::default(),
             fixes: Default::default(),
@@ -475,6 +473,17 @@ impl Record {
                 })
                 .detach();
             }
+        }
+        // (copy-link: ☰ → Copy Link to This Page (⌘⇧L) once the window's up, for a shot of what it says)
+        if launch.scene.iter().any(|s| s == "copy-link") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let at = this.selected;
+                    this.copy_link(at, window, cx)
+                });
+            })
+            .detach();
         }
         // (fixes: ☰ → Ongoing Feedback opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "fixes") {
@@ -2012,12 +2021,11 @@ impl Record {
             .detach();
         }
         self.settings_open = true;
-        self.settings_drop = false;
         cx.notify();
     }
 
     /// Record's Settings as Baude's draws its General page: a dialog over the window (its header, its close), then
-    /// groups of boxed rows: Full-width text and Markup visibility; the version and the backup; Size (Text, Icon and
+    /// groups of boxed rows: Full-width text; the version and the backup; Size (Text, Icon and
     /// Global Scale, Baude's settings.json's); the exports.
     fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         use client_core::prefs::{GeneralSettings, Scale};
@@ -2042,42 +2050,8 @@ impl Record {
             kit::action_row(title, subtitle.map(Into::into), vec![], vec![sw.into_any_element()], look).into_any_element()
         };
         let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
-        // (Markup visibility: a drop-down row, as Baude's drop_row)
-        let picked = client_core::record::store::MARKUP_MODES
-            .iter()
-            .find(|(k, _)| *k == self.store.markup)
-            .map(|(_, said)| said.to_string())
-            .unwrap_or_default();
-        let face = kit::drop_face_arrow("drop-markup", picked, None, true, look).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-            this.settings_drop = !this.settings_drop;
-            cx.notify();
-        }));
-        let list = self.settings_drop.then(|| {
-            let rows: Vec<gpui::AnyElement> = client_core::record::store::MARKUP_MODES
-                .iter()
-                .enumerate()
-                .map(|(i, (key, said))| {
-                    let key = key.to_string();
-                    kit::option_row(SharedString::from(format!("opt-markup-{i}")), *said, None, self.store.markup == key, look)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings_drop = false;
-                            this.store.markup = key.clone();
-                            this.save_now();
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(rows, look, 320.))).with_priority(2)
-        });
-        let markup = kit::action_row(
-            "Markup visibility",
-            None,
-            vec![],
-            vec![div().relative().child(face).children(list).into_any_element()],
-            look,
-        )
-        .into_any_element();
+        // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden:
+        // BaudeInternal#674, as Record GTK's since #1507)
         let (said, when) = crate::version::version();
         let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
         let backup = switch_row(
@@ -2135,7 +2109,7 @@ impl Record {
             .px(px(32.))
             .py(px(24.))
             .gap(px(24.))
-            .child(kit::group(None, None, vec![full, markup], look))
+            .child(kit::group(None, None, vec![full], look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look));
@@ -2700,7 +2674,8 @@ impl Render for Record {
         // (the menu scene: ☰'s menu, open under its button, the same items its button opens)
         if self.scene_menu.is_none() && self.scene.iter().any(|s| s == "menu") {
             let me = cx.entity();
-            self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me)));
+            let full = self.store.full_width;
+            self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me, full)));
         }
         let scene_menu = self.scene_menu.clone().map(|m| div().absolute().top(px(52.)).right(px(12.)).child(m));
         if self.reread {
@@ -2849,7 +2824,10 @@ impl Render for Record {
         let menu = Button::new("menu")
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
-            .dropdown_menu(move |menu, _, _| fill_menu(menu, menu_me.clone()));
+            .dropdown_menu(move |menu, _, cx| {
+                let full = menu_me.read(cx).store.full_width;
+                fill_menu(menu, menu_me.clone(), full)
+            });
         let title = match &self.dress.title_font {
             Some(font) => div()
                 .text_color(head_ink)
@@ -3171,7 +3149,8 @@ fn bookmark_chat(uri: &str) -> Option<String> {
 }
 
 /// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
-fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
+/// ☰'s items; full: Full-width text is on (its item checked, as a toggle in the view section: B-66).
+fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>, full: bool) -> PopupMenu {
     let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 10] = [
         ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
         ("Copy Link to This Page", |r, w, cx| {
@@ -3218,9 +3197,8 @@ fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
         } else {
             label.to_string()
         };
-        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            me.update(cx, |this, cx| f(this, window, cx))
-        }));
+        let item = PopupMenuItem::new(label).checked(i == 3 && full);
+        menu = menu.item(item.on_click(move |_, window, cx| me.update(cx, |this, cx| f(this, window, cx))));
     }
     // (Send Feedback… (⌘.), as Baude's: its own dialog over whatever's open, B-69)
     let fb = menu_me.clone();

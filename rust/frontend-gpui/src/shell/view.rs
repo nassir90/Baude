@@ -2435,7 +2435,7 @@ impl Shell {
         let holding = hold.is_some();
         // (voice is the active well's: another drawn shows its mic at rest)
         let dictating = !self.drawing_inactive && self.voice.draft_target.is_none() && !self.voice.dictating_meta
-            && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
+            && self.voice.dictation.as_ref().is_some_and(|d| d.listening());
         let capture = !self.drawing_inactive && (self.voice_here() || dictating || self.voice.scene_connection.is_some());
         let action = stopping || (!dictating && ((self.pending && !self.voice_here())
             || !self.composer.read(cx).value().trim().is_empty()

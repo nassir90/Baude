@@ -1637,13 +1637,6 @@ impl Shell {
         if let Some(status) = status {
             extra = extra.child(div().text_color(look.warning).child(status));
         }
-        extra = extra.child(
-            kit::suggested("openrouter-submit", button)
-                .tab_index(2)
-                .disabled(busy || key_empty)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_submit(i, cx))),
-        );
         if on {
             extra = extra.child(
                 gpui_kit::button::ButtonVariants::danger(kit::text_button(
@@ -1656,10 +1649,17 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.openrouter_send(i, None, cx))),
             );
         }
+        // (Add OpenRouter at the dialog's foot beside Close, the size of every dialog's answers)
         let responses = vec![
             kit::response("openrouter-close", say("common.close", &[]), Response::Plain)
                 .tab_index(4)
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+            kit::response("openrouter-submit", button, Response::Suggested)
+                .tab_index(2)
+                .disabled(busy || key_empty)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_submit(i, cx)))
                 .into_any_element(),
         ];
         kit::alert(
@@ -3156,6 +3156,19 @@ impl Shell {
                         let _ = cx.update(|cx| cx.refresh_windows());
                     })
                     .detach();
+                }
+            }
+            // (Settings → Subscriptions' Add Subscription chooser, and its OpenRouter form, on the first host here (C-694))
+            "add-kind" => {
+                self.open_settings(Some("subscriptions"), window, cx);
+                self.area.overlays.push(Overlay::AddKind { host: 0 });
+                cx.notify();
+            }
+            "openrouter" => {
+                self.open_settings(Some("subscriptions"), window, cx);
+                if let Some(host) = self.hosts_here().into_iter().next() {
+                    let (_, on) = self.openrouter_state(&host);
+                    self.openrouter_form(&host, on, window, cx);
                 }
             }
             // (an update's confirmation, as Update to <version> opens it; checkout: off a checkout's own build)

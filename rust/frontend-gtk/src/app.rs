@@ -2108,7 +2108,8 @@ impl Shell {
             .mode
             .clone()
             .or_else(|| said.mode.clone())
-            .unwrap_or_else(|| "default".into());
+            // (none said yet: the shown model's own (Auto on Claude, Manual on Codex: BaudeInternal#697))
+            .unwrap_or_else(|| client_core::chat::default_mode(shown.as_ref().map(|s| s.value.as_str())).into());
         // (the chat's subscriptions, where its host has more than one for its model: a chat's, not a new one's draft)
         let account = listing.as_ref().zip(item.as_ref()).and_then(|(chat, item)| {
             // (its model as picked, else as its host lists it)

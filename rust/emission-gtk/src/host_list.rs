@@ -23,6 +23,21 @@ pub struct Item {
 /// The list, for a popover: items, those picked (lit), the search's placeholder, whether several may be picked, and
 /// what a pick does (its key, and whether it was added to the others: then the popover stays open).
 pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: bool, on_pick: Rc<dyn Fn(String, bool)>) -> gtk::Box {
+    list_with_menu(items, picked, search_text, several, on_pick, None)
+}
+
+/// What a row's right-click opens: its key, the row, and where it was clicked on it.
+pub type OnMenu = Rc<dyn Fn(String, &gtk::Widget, f64, f64)>;
+
+/// The list, each row's right-click given to on_menu (the Groups filter's: Rename Group…, Delete Group).
+pub fn list_with_menu(
+    items: Vec<Item>,
+    picked: &[String],
+    search_text: &str,
+    several: bool,
+    on_pick: Rc<dyn Fn(String, bool)>,
+    on_menu: Option<OnMenu>,
+) -> gtk::Box {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -76,6 +91,17 @@ pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: boo
             on_pick(key.clone(), additive);
         });
         row.add_controller(press);
+        if let Some(on_menu) = on_menu.clone() {
+            let menu = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let key = item.key.clone();
+            menu.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(row) = gesture.widget() {
+                    on_menu(key.clone(), &row, x, y);
+                }
+            });
+            row.add_controller(menu);
+        }
     }
     let filter_list = list.clone();
     search.connect_search_changed(move |search| {

@@ -7,6 +7,10 @@
     "uninstall_help": "remove Baude, Record, Emission and Multiplex from your {$where} and exit",
     "installed": "installed {$path}",
     "removed": "removed {$path}",
-    "not_installed": "Baude, Record, Emission and Multiplex were not installed"
+    "not_installed": "Baude, Record, Emission and Multiplex were not installed",
+    "all_verified": "Every app opens",
+    "broken_apps": "{$apps} won't open: Repair puts them right",
+    "repair": "Repair",
+    "repaired": "Every app opens again"
   }
 }

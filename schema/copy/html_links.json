@@ -5,6 +5,7 @@
     "open_in_internal_browser": "Open in Internal Browser",
     "no_emission": "Emission, Baude's browser, isn't installed here (it comes with Baude's desktop)",
     "not_opened": "Couldn't open {$path} from {$host}: {$why}",
-    "not_connected": "Baude isn't connected to it now"
+    "not_connected": "Baude isn't connected to it now",
+    "no_emission_looked": "Emission, Baude's browser, isn't here: looked in {$looked}"
   }
 }

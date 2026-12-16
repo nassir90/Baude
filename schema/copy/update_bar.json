@@ -30,6 +30,7 @@
     "later": "Later",
     "updated": "Updated Baude to {$version}",
     "updated_commits": ".input {$n :number} .match $n one {{Updated Baude to {$version}: {$n} new commit}} * {{Updated Baude to {$version}: {$n} new commits}}",
-    "mismatch": "Restarted, but still running {$actual} instead of {$expected}"
+    "mismatch": "Restarted, but still running {$actual} instead of {$expected}",
+    "suite_apps": "Includes {$apps}"
   }
 }

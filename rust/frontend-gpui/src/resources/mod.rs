@@ -40,6 +40,7 @@ pub use crate::host_list::Item;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
+use self::{databases::DatabasesOps, docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
 #[derive(Default)]
@@ -47,6 +48,8 @@ pub struct ResViews {
     pub docker: Option<Box<docker::DockerView>>,
     pub kube: Option<Box<kube::KubeView>>,
     pub databases: Option<Box<databases::DbView>>,
+    /// Databases' reads: the latest's, an older one's answer dropped.
+    pub db_generation: u64,
 }
 
 /// What a view asks first, in the window's own alert; answered, docker_remove or kube_delete does it.
@@ -89,6 +92,10 @@ pub trait ResourcesHost: Sized + 'static {
     fn res_open_view_window(&mut self, _kind: &str, _host: String, _window: &mut Window, _cx: &mut Context<Self>) -> Result<(), String> {
         Err(String::new())
     }
+    /// A view closed: the focus back where typing goes (Baude's box, Record's page).
+    fn res_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// A view opened: the window's own menu closed.
+    fn res_close_menu(&mut self) {}
     /// Whether a view can move out into a window of its own (its ⧉ shown).
     fn res_can_move_out(&self) -> bool {
         false
@@ -587,8 +594,7 @@ pub trait ResCore: ResourcesHost {
             Which::Docker => self.docker_closed(cx),
             Which::Kube => self.kube_closed(cx),
         }
-        let composer = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
-        window.focus(&composer, cx);
+        self.res_focus_back(window, cx);
         cx.notify();
     }
 
@@ -987,8 +993,8 @@ pub trait ResCore: ResourcesHost {
     /// own; then this one closed.
     fn res_move_out(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let (kind, host) = match w {
-            Which::Docker => ("docker", self.views_mut().docker.as_ref().and_then(|d| d.host.clone())),
-            Which::Kube => ("kubernetes", self.views_mut().kube.as_ref().and_then(|k| k.host.clone())),
+            Which::Docker => ("docker", self.views().docker.as_ref().and_then(|d| d.host.clone())),
+            Which::Kube => ("kubernetes", self.views().kube.as_ref().and_then(|k| k.host.clone())),
         };
         let Some(host) = host else { return };
         match self.res_open_view_window(kind, host, window, cx) {

@@ -17,7 +17,8 @@ use gpui::{
 };
 use gpui_kit::ActiveTheme;
 
-use super::{ResCore, ResourcesHost};
+use super::ResourcesHost;
+use super::{KubeOps, ResCore};
 
 const MEASURES: [&str; 3] = ["requested", "used", "limits"];
 
@@ -80,7 +81,7 @@ pub trait KubeHomeOps: ResCore {
     /// Home, in the table's place.
     fn kube_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let q = self.res_query(super::Which::Kube, cx);
-        let Some(k) = self.views_mut().kube.as_ref() else { return div().into_any_element() };
+        let Some(k) = self.views().kube.as_ref() else { return div().into_any_element() };
         let Some(summary) = k.home.summary.clone() else { return div().into_any_element() };
         let minutes = summary.minutes.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) as f64;
         let every = summary.every.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) as f64;
@@ -323,7 +324,7 @@ pub trait KubeHomeOps: ResCore {
     #[allow(clippy::too_many_arguments)]
     fn home_shares(&mut self, n: usize, columns: Vec<KubeShareColumn>, shares: Vec<KubeShare>, shown: usize, metrics: bool, q: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(k) = self.views_mut().kube.as_ref() else { return div().into_any_element() };
+        let Some(k) = self.views().kube.as_ref() else { return div().into_any_element() };
         let sort = k.home.sorts[n];
         let mut rows: Vec<KubeShare> = shares.into_iter().filter(|r| q.is_empty() || r.cells.iter().flatten().any(|c| c.to_lowercase().contains(q))).collect();
         if let Some((col, desc)) = sort {

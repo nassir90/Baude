@@ -24,7 +24,8 @@ use gpui_kit::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{ResCore, ResourcesHost};
+use super::ResourcesHost;
+use super::{DockerOps, ResCore};
 
 /// A card: its table, where it is, what's written on it.
 #[derive(Clone)]
@@ -102,11 +103,11 @@ pub trait DatabasesOps: ResCore {
     /// ☰ → Databases (or its host caret): shown on host (else the one picked beside New session, else this machine's).
     fn open_databases(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
-        let fresh = self.views_mut().databases.as_ref().is_none_or(|d| d.host != key);
+        let fresh = self.views().databases.as_ref().is_none_or(|d| d.host != key);
         if fresh {
             // (the reads' numbers carried on from the Shell's: a late answer from before isn't taken for this one's)
-            self.db_generation += 1;
-            let generation = self.db_generation;
+            self.views_mut().db_generation += 1;
+            let generation = self.views_mut().db_generation;
             let find = cx.new(|cx| InputState::new(window, cx).placeholder(say("common.search", &[])));
             cx.subscribe(&find, |this, find, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
@@ -158,9 +159,9 @@ pub trait DatabasesOps: ResCore {
                 sample: false,
             }));
         }
-        self.menu = None;
+        self.res_close_menu();
         // (its keys its own: Esc, ⌘F, ⌘ +/−/0)
-        if let Some(d) = self.views_mut().databases.as_ref() {
+        if let Some(d) = self.views().databases.as_ref() {
             window.focus(&d.focus, cx);
         }
         self.db_discover(cx);
@@ -182,10 +183,10 @@ pub trait DatabasesOps: ResCore {
 
     /// The host's database servers and their databases; the first server's first database read.
     fn db_discover(&mut self, cx: &mut Context<Self>) {
-        if self.views_mut().databases.as_ref().is_some_and(|d| d.sample) {
+        if self.views().databases.as_ref().is_some_and(|d| d.sample) {
             return;
         }
-        let Some(host) = self.views_mut().databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(host) = self.views().databases.as_ref().map(|d| d.host.clone()) else { return };
         let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
@@ -196,7 +197,7 @@ pub trait DatabasesOps: ResCore {
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
-                if this.views_mut().databases.as_ref().is_none_or(|d| d.host != host) {
+                if this.views().databases.as_ref().is_none_or(|d| d.host != host) {
                     return;
                 }
                 let r = match reply {
@@ -216,7 +217,7 @@ pub trait DatabasesOps: ResCore {
                 if servers.is_empty() {
                     return this.db_say(say("databases.no_postgres", &[]), cx);
                 }
-                let keep = this.views_mut().databases.as_ref().and_then(|d| d.server).filter(|&i| i < servers.len()).unwrap_or(0);
+                let keep = this.views().databases.as_ref().and_then(|d| d.server).filter(|&i| i < servers.len()).unwrap_or(0);
                 if let Some(d) = this.views_mut().databases.as_mut() {
                     d.servers = servers;
                     d.dbs = r.databases.unwrap_or_default();
@@ -241,12 +242,12 @@ pub trait DatabasesOps: ResCore {
 
     /// A database's schema read; its first schema (or the one shown) drawn.
     fn db_load(&mut self, database: &str, cx: &mut Context<Self>) {
-        let Some(host) = self.views_mut().databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(host) = self.views().databases.as_ref().map(|d| d.host.clone()) else { return };
         let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
-        self.db_generation += 1;
-        let next = self.db_generation;
+        self.views_mut().db_generation += 1;
+        let next = self.views_mut().db_generation;
         let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(container) = d.server.and_then(|i| d.servers.get(i)).map(|s| s.container.clone()) else { return };
         d.database = Some(database.to_owned());
@@ -436,8 +437,8 @@ pub trait DatabasesOps: ResCore {
 
     /// A table's first rows, in the pane under the diagram.
     fn db_load_rows(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.db_generation += 1;
-        let next = self.db_generation;
+        self.views_mut().db_generation += 1;
+        let next = self.views_mut().db_generation;
         let Some(d) = self.views_mut().databases.as_mut() else { return };
         d.rows_generation = next;
         let Some(container) = d.server.and_then(|k| d.servers.get(k)).map(|s| s.container.clone()) else { return };
@@ -605,11 +606,11 @@ pub trait DatabasesOps: ResCore {
 
     /// ☰ → Databases over the window, while it's open.
     fn databases_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.views_mut().databases.as_ref()?;
-        if self.views_mut().databases.as_ref().is_some_and(|d| d.pending.is_some()) {
+        self.views().databases.as_ref()?;
+        if self.views().databases.as_ref().is_some_and(|d| d.pending.is_some()) {
             self.db_lay_out(window, cx);
         }
-        if self.views_mut().databases.as_ref().is_some_and(|d| d.fit_next && d.bounds.get().size.width > px(0.)) {
+        if self.views().databases.as_ref().is_some_and(|d| d.fit_next && d.bounds.get().size.width > px(0.)) {
             if let Some(d) = self.views_mut().databases.as_mut() {
                 d.fit_next = false;
             }
@@ -638,7 +639,7 @@ pub trait DatabasesOps: ResCore {
             dark: theme.mode.is_dark(),
         };
         let mini = self.db_mini(cx);
-        let d = self.views_mut().databases.as_ref()?;
+        let d = self.views().databases.as_ref()?;
         let snapshot = Snapshot {
             cards: d.cards.clone(),
             links: d.links.clone(),
@@ -731,7 +732,7 @@ pub trait DatabasesOps: ResCore {
                     .tooltip(say("databases.rows_tip", &[]))
                     .map(|b| gpui_kit::Disableable::disabled(b, d.selected.is_none()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(i) = this.views_mut().databases.as_ref().and_then(|d| d.selected) {
+                        if let Some(i) = this.views().databases.as_ref().and_then(|d| d.selected) {
                             this.db_load_rows(i, cx);
                         }
                     })),
@@ -748,7 +749,7 @@ pub trait DatabasesOps: ResCore {
             .overflow_hidden()
             .when(d.faded, |el| el.opacity(0.4))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                if let Some(d) = this.views_mut().databases.as_ref() {
+                if let Some(d) = this.views().databases.as_ref() {
                     window.focus(&d.focus, cx);
                 }
                 this.db_pressed(ev, cx)
@@ -880,7 +881,7 @@ pub trait DatabasesOps: ResCore {
 
     /// The scene's ask once its cards are in: select (the first card selected), rows (its rows), find:TEXT.
     fn databases_scene(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let ready = self.views_mut().databases.as_ref().is_some_and(|d| !d.cards.is_empty());
+        let ready = self.views().databases.as_ref().is_some_and(|d| !d.cards.is_empty());
         if !ready {
             return;
         }
@@ -891,7 +892,7 @@ pub trait DatabasesOps: ResCore {
                 self.db_load_rows(0, cx);
             }
             q if q.starts_with("find:") => {
-                if let Some(find) = self.views_mut().databases.as_ref().map(|d| d.find.clone()) {
+                if let Some(find) = self.views().databases.as_ref().map(|d| d.find.clone()) {
                     find.update(cx, |s, cx| s.set_value(q[5..].to_owned(), window, cx));
                 }
             }

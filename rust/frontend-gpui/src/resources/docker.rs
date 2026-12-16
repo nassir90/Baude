@@ -19,7 +19,8 @@ use super::{
     Details, Frame, RowAct, RowParts, Side, Which,
     dock::{Kind, Logs, Tab},
 };
-use super::{Item, OnPick, ResAsk, ResCore, ResourcesHost};
+use super::{Item, OnPick, ResAsk, ResourcesHost};
+use super::ResCore;
 
 /// A scene's asks once the view's read (`--open docker:<page>[,select|logs|logs:<name>|remove|filter:<n>]`).
 #[derive(Clone, Default)]
@@ -54,7 +55,7 @@ pub trait DockerOps: ResCore {
     /// ☰ → Docker (or its host caret): shown on host (else the one picked beside New session, else this machine's).
     fn open_docker(&mut self, host: Option<String>, scene: Option<SceneAsk>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
-        if self.views_mut().docker.is_none() {
+        if self.views().docker.is_none() {
             let frame = Self::res_frame(Which::Docker, window, cx);
             self.views_mut().docker = Some(Box::new(DockerView {
                 frame,
@@ -94,7 +95,7 @@ pub trait DockerOps: ResCore {
 
     /// What the window calls a host by its key: this machine's name, else its label.
     fn res_host_name(&self, key: &str) -> String {
-        self.network
+        self.res_network()
             .read(|app| {
                 let remote = app.hosts.remotes.get(key)?;
                 Some(if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() })
@@ -112,7 +113,7 @@ pub trait DockerOps: ResCore {
 
     fn docker_reload(&mut self, quiet: bool, cx: &mut Context<Self>) {
         // (a page that can't be read isn't asked again by the timer: Try Again is)
-        if quiet && self.views_mut().docker.as_ref().is_some_and(|d| d.faulted) {
+        if quiet && self.views().docker.as_ref().is_some_and(|d| d.faulted) {
             return;
         }
         self.docker_load(quiet, false, cx);
@@ -133,7 +134,7 @@ pub trait DockerOps: ResCore {
         d.generation += 1;
         let seq = d.generation;
         let asked_host = host.clone();
-        self.call_host::<_, DockerReply>(&host, resources::docker_contexts(), cx, move |this, reply, cx| {
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_contexts(), cx, move |this, reply, cx| {
             let Some(d) = this.views_mut().docker.as_mut() else { return };
             if d.host.as_deref() != Some(asked_host.as_str()) || d.generation != seq {
                 return;
@@ -208,8 +209,8 @@ pub trait DockerOps: ResCore {
         let what = page.what.clone().unwrap_or_else(|| page.title.to_lowercase());
         d.frame.reading(quiet, switch, &say("kube.reading", &[("kind", what.as_str().into()), ("context", context.as_str().into())]));
         cx.notify();
-        self.call_host::<_, DockerReply>(&host, resources::docker_list(&context, &page.key), cx, move |this, reply, cx| {
-            if this.views_mut().docker.as_ref().is_none_or(|d| d.generation != seq) {
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_list(&context, &page.key), cx, move |this, reply, cx| {
+            if this.views().docker.as_ref().is_none_or(|d| d.generation != seq) {
                 return;
             }
             this.docker_loaded(&context, &page, &what, reply, cx);
@@ -259,7 +260,7 @@ pub trait DockerOps: ResCore {
                     }
                 }
                 (named, _) if named.starts_with("logs:") => {
-                    let id = self.views_mut().docker.as_ref().and_then(|d| d.rows.values().find(|r| r.name == named[5..]).map(|r| r.id.clone()));
+                    let id = self.views().docker.as_ref().and_then(|d| d.rows.values().find(|r| r.name == named[5..]).map(|r| r.id.clone()));
                     if let Some(id) = id {
                         self.docker_logs(&id, cx);
                     }
@@ -297,7 +298,7 @@ pub trait DockerOps: ResCore {
             det.reading = true;
         }
         cx.notify();
-        self.call_host::<_, DockerReply>(&host, resources::docker_inspect(&context, &page, &id, yaml), cx, move |this, reply, cx| {
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_inspect(&context, &page, &id, yaml), cx, move |this, reply, cx| {
             let still_yaml = this.res_settings().docker_inspect.as_deref() == Some("yaml");
             let Some(d) = this.views_mut().docker.as_mut() else { return };
             if d.frame.selected().as_deref() != Some(id.as_str()) || d.context.as_deref() != Some(context.as_str()) || still_yaml != yaml {
@@ -382,7 +383,7 @@ pub trait DockerOps: ResCore {
     /// A shell in a running container in the dock (a terminal a Bot can find, read and type in), the command its host
     /// gave for it (docker exec -it: bash if it has it, else sh), run there.
     fn docker_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.views_mut().docker.as_ref() else { return };
+        let Some(d) = self.views().docker.as_ref() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         let Some(argv) = row.shell.clone().filter(|a| !a.is_empty()) else { return };
         let (Some(host), Some(context)) = (d.host.clone(), d.context.clone()) else { return };
@@ -413,7 +414,7 @@ pub trait DockerOps: ResCore {
 
     /// Start, stop, restart; a remove asked first (what it is, its name, the context, and what goes with it).
     fn docker_act(&mut self, id: &str, act: DockerAct, cx: &mut Context<Self>) {
-        let Some(d) = self.views_mut().docker.as_ref() else { return };
+        let Some(d) = self.views().docker.as_ref() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         if act == DockerAct::Remove {
             let (Some(context), Some(page)) = (d.context.clone(), d.frame.table_page()) else { return };
@@ -427,7 +428,7 @@ pub trait DockerOps: ResCore {
 
     /// The remove asked about, answered Remove: done if it's still the context and host it was asked on.
     fn docker_remove(&mut self, id: &str, context: &str, host: &str, cx: &mut Context<Self>) {
-        let Some(d) = self.views_mut().docker.as_ref() else { return };
+        let Some(d) = self.views().docker.as_ref() else { return };
         if d.context.as_deref() != Some(context) || d.host.as_deref() != Some(host) {
             return;
         }
@@ -436,13 +437,13 @@ pub trait DockerOps: ResCore {
     }
 
     fn docker_run(&mut self, row: &DockerRow, act: DockerAct, cx: &mut Context<Self>) {
-        let Some(d) = self.views_mut().docker.as_ref() else { return };
+        let Some(d) = self.views().docker.as_ref() else { return };
         let (Some(context), Some(page), Some(host)) = (d.context.clone(), d.frame.table_page(), d.host.clone()) else { return };
         self.res_note(Which::Docker, &act.doing(&row.name), cx);
         let id = row.id.clone();
         let h = host.clone();
-        self.call_host::<_, DockerReply>(&host, resources::docker_act(&context, &page, &id, act), cx, move |this, reply, cx| {
-            let Some(d) = this.views_mut().docker.as_ref() else { return };
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_act(&context, &page, &id, act), cx, move |this, reply, cx| {
+            let Some(d) = this.views().docker.as_ref() else { return };
             if d.context.as_deref() != Some(context.as_str()) || d.host.as_deref() != Some(h.as_str()) {
                 return;
             }
@@ -464,7 +465,7 @@ pub trait DockerOps: ResCore {
         }
         let theme = cx.theme().clone();
         let yaml = self.res_settings().docker_inspect.as_deref() == Some("yaml");
-        let d = self.views_mut().docker.as_ref()?;
+        let d = self.views().docker.as_ref()?;
         let host = d.host_name.clone();
         let context = d.context.clone().unwrap_or_default();
         let list = d.context_open.then(|| {
@@ -478,7 +479,7 @@ pub trait DockerOps: ResCore {
             });
             super::popup(self.res_host_list("docker-context", items, &picked, false, on_pick, cx), &theme, 220.).into_any_element()
         });
-        let d = self.views_mut().docker.as_ref()?;
+        let d = self.views().docker.as_ref()?;
         let entity = cx.entity().downgrade();
         let pickers = if d.contexts.is_empty() {
             Vec::new()
@@ -489,7 +490,7 @@ pub trait DockerOps: ResCore {
                     if this.res_list_just_closed(Which::Docker, "docker-context") {
                         return;
                     }
-                    let open = this.views_mut().docker.as_ref().is_some_and(|d| !d.context_open);
+                    let open = this.views().docker.as_ref().is_some_and(|d| !d.context_open);
                     if open {
                         this.res_list_opened(&say("kube.filter", &[]), window, cx);
                     }
@@ -585,7 +586,7 @@ pub fn next_follow() -> u64 {
 }
 
 /// The log tab by key, if it's still that follow's.
-pub fn log_of<'a>(this: &'a mut Shell, w: Which, key: &str, follow: u64) -> Option<&'a mut Logs> {
+pub fn log_of<'a, H: ResourcesHost>(this: &'a mut H, w: Which, key: &str, follow: u64) -> Option<&'a mut Logs> {
     let f = this.res_mut(w)?;
     let at = f.dock.find(key)?;
     match &mut f.dock.tabs[at].kind {

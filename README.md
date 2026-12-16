@@ -5,14 +5,47 @@ Baude is a desktop app for [Claude Code](https://claude.com/claude-code) and oth
 daemon), and three companion apps, Record, Emission and Multiplex. It runs the `claude` CLI and shows the chat, its tool
 calls and every session on the machine.
 
-![Baude after a finished turn](docs/screenshots/02-turn-complete-dark.png)
+![Baude desktop with Markdown tables, syntax-highlighted code, Signal links, and live Git history](docs/screenshots/desktop-hero-dark.png)
 
-## Chat
+## Desktop (GPUI & GTK)
+
+Baude ships two native Rust desktop frontends — a hardware-accelerated **GPUI** app and a **GTK4 / libadwaita** app — sharing the same core, host daemon, themes, and companion apps.
 
 | | |
 |---|---|
-| ![Markdown](docs/screenshots/30-markdown-gallery-light.png)<br>Markdown | ![Signal links](docs/screenshots/37b-signal-link-kinds-light.png)<br>Signal links |
-| ![Compaction](docs/screenshots/compaction-light.png)<br>Where Claude compacted the chat | ![Mesh subagents](docs/screenshots/mesh-subagents-light.png)<br>Subagents and messages across the mesh |
+| ![GPUI desktop (light)](docs/screenshots/desktop-gpui-light.png)<br>GPUI desktop with Files panel | ![GTK4 desktop (dark)](docs/screenshots/desktop-gtk-dark.png)<br>GTK4 / libadwaita desktop |
+
+## Panes and browser use
+
+Split the main workspace into any combination of chats, live Multiplex terminals, and embedded Emission browsers — drag panes to rearrange or ask Meta to lay them out. Every chat pane is a full independent session with its own folder, model, and composer; active browser and terminal panes glow in the accent colour while a Bot drives them.
+
+| | |
+|---|---|
+| ![Chat and terminal split](docs/screenshots/panes-chat-terminal.png)<br>Two-pane split: chat beside a live Multiplex terminal | ![Chat and Emission browser in panes](docs/screenshots/panes-chat-browser.png)<br>Browser use in panes: live Emission browser beside the chat |
+| ![Multi-chat workspace](docs/screenshots/panes-multi-chat.png)<br>Multi-chat layout: two independent sessions side by side | ![Four-pane workspace](docs/screenshots/panes-quad-activity.png)<br>Four-pane grid: chat, live browser, and two terminals with active-pane glow |
+
+## Themes
+
+Install `.baudetheme` packages from **Settings → General → Theme** (including 3D backdrops, glass chrome, classic desktop skins, and custom palettes). Themes apply live across Baude, Record, Emission, and Multiplex.
+
+| | |
+|---|---|
+| ![Christmas theme](docs/screenshots/theme-christmas.png)<br>Christmas (3D snowy backdrop, gift-card sidebar, frosted panes) | ![Frutiger Aero theme](docs/screenshots/theme-aero.png)<br>Frutiger Aero (sunny meadow backdrop and glass surfaces) |
+| ![Windows XP theme](docs/screenshots/theme-xp.png)<br>Windows XP Luna (classic glossy chrome) | ![Claude theme](docs/screenshots/theme-claude.png)<br>Claude (warm editorial dark palette) |
+
+## Voice mode
+
+Talk to any chat or Bot hands-free with real-time voice mode and push-to-talk dictation. While a call is active, a draggable floating voice mini-widget stays within reach across chats with live audio level bars, mute, jump-to-chat, and end-call controls.
+
+![Voice mode with floating mini-widget](docs/screenshots/voice-widget-dark.png)
+
+## Chat and navigation
+
+| | |
+|---|---|
+| ![Command palette](docs/screenshots/palette-dark.png)<br>Command palette (`⌘K` / `Ctrl+K`) across chats and files | ![Markdown](docs/screenshots/30-markdown-gallery-light.png)<br>Markdown |
+| ![Signal links](docs/screenshots/37b-signal-link-kinds-light.png)<br>Signal links | ![Compaction](docs/screenshots/compaction-light.png)<br>Where Claude compacted the chat |
+| ![Mesh subagents](docs/screenshots/mesh-subagents-light.png)<br>Subagents and messages across the mesh | ![Attachments](docs/screenshots/42-composer-attachments-light.png)<br>Attachments |
 
 Code is set in JetBrains Mono, at the size that matches the text around it. Settings → Code Font picks another:
 the open fonts in [fonts/](fonts/README.md) (SIL Open Font License), or macOS's SF Mono and Menlo.
@@ -24,18 +57,28 @@ the open fonts in [fonts/](fonts/README.md) (SIL Open Font License), or macOS's 
 | ![Tool calls](docs/screenshots/29-tool-group-open-light.png)<br>Tool calls | ![Command prompt](docs/screenshots/10-permission-bash-light.png)<br>Command approval |
 | ![Edit prompt](docs/screenshots/11-permission-edit-dark.png)<br>Edit approval | ![MCP prompt](docs/screenshots/14-permission-mcp-light.png)<br>MCP tool approval |
 
-## Git and Kubernetes
+## Git, Kubernetes, Docker and Databases
+
+Inspect repository history, Kubernetes pods and logs, Docker containers, and interactive database entity-relationship diagrams on any host of the mesh without leaving Baude or Record.
 
 | | |
 |---|---|
-| ![Git](docs/screenshots/38f-git-light.png)<br>Git history | ![Kubernetes](docs/screenshots/38e-kubernetes-logs-light.png)<br>Kubernetes pods and logs |
+| ![Databases](docs/screenshots/databases-dark.png)<br>Interactive database schema diagram with foreign keys and minimap | ![Git](docs/screenshots/38f-git-light.png)<br>Git history |
+| ![Kubernetes](docs/screenshots/38e-kubernetes-logs-light.png)<br>Kubernetes pods and logs | ![Slash commands](docs/screenshots/43-slash-completer-light.png)<br>Slash commands |
 
-## Input and feedback
+## Feedback
 
 | | |
 |---|---|
-| ![Attachments](docs/screenshots/42-composer-attachments-light.png)<br>Attachments | ![Slash commands](docs/screenshots/43-slash-completer-light.png)<br>Slash commands |
-| ![Send Feedback](docs/screenshots/92-feedback-with-capture-light.png)<br>Send Feedback | ![Ongoing Feedback](docs/screenshots/96-feedback-ready-light.png)<br>Ongoing Feedback |
+| ![Send Feedback](docs/screenshots/92-feedback-with-capture-light.png)<br>Send Feedback with live window capture | ![Ongoing Feedback](docs/screenshots/96-feedback-ready-light.png)<br>Ongoing Feedback |
+
+## Inbox and Shared docs
+
+Bots and background tasks send structured decisions to your **Inbox** — with Markdown tables, inline images, form inputs, and action buttons — synced across every desktop and phone. **Shared** keeps a cross-host team notebook with `[[wiki]]` links that every agent can read and propose edits to.
+
+| | |
+|---|---|
+| ![Inbox ask](docs/screenshots/inbox-ask-light.png)<br>Inbox ask with Markdown table, form inputs, and action buttons | ![Shared docs](docs/screenshots/shared-docs-light.png)<br>Shared cross-host notebook |
 
 ## Meta
 
@@ -56,6 +99,8 @@ for. When a conversation is more than the model's context window holds (another 
 grown), "Context Exhausted" shows over its box, the box off, and the context bar shows it full, the tokens used over
 the window's, till a model with a bigger window is picked or the chat's cleared; Baude's chats do the same. Ctrl+M (Control on macOS too),
 from anywhere in the window, shows it and puts the focus in its box; pressed again while it's open, it closes it.
+
+![Meta operating the app with inline form](docs/screenshots/meta-panel-light.png)
 
 ## Bots
 
@@ -122,7 +167,11 @@ Manual and Bypass Permissions work; Auto is available when the Antigravity agent
 its native Auto mode. The CLI remains responsible for its own authentication, downloads,
 files, terminal, and model availability. Baude does not install or update `agy`.
 
-## Local models
+## Subscriptions and local models
+
+| | |
+|---|---|
+| ![Model picker](docs/screenshots/model-picker-dark.png)<br>Unified searchable model picker (Claude, Antigravity/Gemini, Codex, Apple, Ollama, MLX, OpenRouter) | ![Settings and Subscriptions](docs/screenshots/settings-subscriptions-dark.png)<br>Settings → Subscriptions, Dependencies, Telemetry, and Access |
 
 In Baude or Record, open **Settings → Providers** to add named subscriptions on this machine.
 For Claude, paste a token from `claude setup-token`. For Codex, link an existing file-backed
@@ -178,14 +227,21 @@ your Mac, so the notifiers keep the same signature from one build to the next an
 how to check and remove it, and how to sign with your own Apple Developer ID instead. Until then notifications come
 from Script Editor.
 
-Record, the second app, keeps notebooks of wiki pages in your own words, with Meta beside them, and reads a Claude
-Code chat beside your notes.
+## Record
 
-![Record](docs/screenshots/record-light.png)
+Record, the second app, keeps notebooks of wiki pages in your own words (with `[[Page]]` links, sub-pages, `@`/`+`/`#` references, `⌘K` search, and bookmarks), with Meta beside them, and reads a Claude Code chat beside your notes.
 
-## Android
+| | |
+|---|---|
+| ![Record (dark)](docs/screenshots/record-notes-dark.png)<br>Record GPUI: nested pages, wiki links, tabs, and Meta/Files/Git bar | ![Record (light)](docs/screenshots/record-light.png)<br>Record with chat reader beside notes |
 
-[android/](android/README.md) is Baude for your phone: the chats on your hosts and your Bots, over ssh or Tailscale.
+## Mobile (Android)
+
+[android/](android/README.md) is Baude for your phone: all of your hosts, chats, Bots, Meta, Inbox asks, and streamed Bot browsers over ssh or Tailscale.
+
+| | | | |
+|---|---|---|---|
+| ![Android hosts and Bots](docs/screenshots/android/home-dark.png)<br>Hosts & Bots | ![Android chat](docs/screenshots/android/chat-light.png)<br>Chat & subagents | ![Android Meta](docs/screenshots/android/meta-light.png)<br>Meta with undo | ![Android Bot browser](docs/screenshots/android/phone-use-light.png)<br>Bot browser on phone |
 
 ## Emission
 
@@ -203,7 +259,7 @@ emission [URL] [--profile NAME]
 
 | | |
 |---|---|
-| ![Emission](docs/screenshots/emission-dark.png)<br>Emission | ![A Bot's browser](docs/screenshots/bot-browser-window-light.png)<br>A Bot's browser in its own window, its pointer and glow |
+| ![Emission](docs/screenshots/emission-browser-dark.png)<br>Emission standalone browser with profiles and Exit Node | ![A Bot's browser](docs/screenshots/bot-browser-window-light.png)<br>A Bot's browser in its own window, with pointer and accent glow |
 
 A Bot has a browser of its own: its tools (`mcp__emission__…`) drive its own Emission profile, on any host of the
 mesh. On each host its profile is its own there, made when it's first used and named after the Bot. The host process
@@ -234,6 +290,8 @@ in a pod (`kubectl exec -it`), docked under the table where the pod's logs go.
 ```bash
 multiplex [--cwd DIR] [--title TITLE] [COMMAND ...]
 ```
+
+![Multiplex standalone multi-tab terminal](docs/screenshots/multiplex-standalone-dark.png)
 
 A Bot's terminal tools (`mcp__multiplex__…`) reach every terminal on any host of the mesh, yours and its own:
 `list_terminals` (a query finds one by its title, folder, command or text), `open_terminal` (a new tab in Multiplex,

@@ -290,8 +290,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let pages = core::pages(self.current());
-        let shown = core::page_for(self.current(), self.side.page);
+        // (the tasks-sample scene: the open chat taken for a Bot's, so its Tasks page is offered)
+        let mut chat = self.current().cloned();
+        if self.side.scene.iter().any(|s| s == "tasks-sample")
+            && let Some(c) = chat.as_mut()
+        {
+            c.bot = Some(Some(client_core::wire::types::BotListing { name: "Release Bot".into(), since: None, picture: None }));
+        }
+        let pages = core::pages(chat.as_ref());
+        let shown = core::page_for(chat.as_ref(), self.side.page);
         if self.current().is_some() {
             // (a page asked for before the chat's in, --page memory, say, kept till it's known)
             self.side.page = shown;

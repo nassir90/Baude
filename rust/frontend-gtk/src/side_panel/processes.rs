@@ -413,7 +413,7 @@ pub fn running_rows(
             .subtitle_lines(1)
             .activatable(false)
             .build();
-        if let Some(since) = command.since {
+        if let Some(since) = command.since.as_ref().and_then(serde_json::Number::as_f64) {
             row.set_subtitle(&glib::markup_escape_text(&client_core::side_panel::signal::ago(since)));
         }
         if let Some(label) = title_of(&row) {

@@ -400,22 +400,13 @@ impl Lister {
     /// The chat a bookmark's from opened in the main window (on whichever host lists it, the Bot's first).
     fn open(&self, chat: &str) {
         let Some(shell) = self.shell.upgrade() else { return };
-        let host = shell.network.read(|app| {
-            let lists = |host: &str| app.hosts.remotes.get(host).is_some_and(|r| r.chats.iter().any(|c| c.id == chat));
-            if lists(&self.host) {
-                return Some(self.host.clone());
-            }
-            app.hosts.remotes.keys().find(|h| lists(h)).cloned()
-        });
-        let Some(host) = host else {
+        if !open_chat(&shell, chat, Some(&self.host)) {
             self.say(&say("bookmarks.chat_gone", &[]));
             return;
-        };
+        }
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.close();
         }
-        shell.show_main("chat");
-        shell.open(HostItem { host, id: chat.to_owned() });
     }
 
     /// A bookmark taken off the Bot's page (bookmark_remove), and the list again.
@@ -438,6 +429,27 @@ impl Lister {
             me.load();
         });
     }
+}
+
+/// A chat opened in the main window by its session alone (a bookmark's source), on whichever host lists it (first
+/// prefer); false if none does.
+pub(crate) fn open_chat(shell: &Rc<Shell>, chat: &str, prefer: Option<&str>) -> bool {
+    let host = shell.network.read(|app| {
+        let lists = |host: &str| app.hosts.remotes.get(host).is_some_and(|r| r.chats.iter().any(|c| c.id == chat));
+        if let Some(host) = prefer.filter(|h| lists(h)) {
+            return Some(host.to_owned());
+        }
+        app.hosts.remotes.keys().find(|h| lists(h)).cloned()
+    });
+    let Some(host) = host else { return false };
+    shell.show_main("chat");
+    shell.open(HostItem { host, id: chat.to_owned() });
+    true
+}
+
+/// A link's chat, if it's a bookmark source's (chat:SESSION).
+pub(crate) fn chat_link(uri: &str) -> Option<String> {
+    Source { label: String::new(), link: Some(uri.trim().to_owned()) }.session().map(str::to_owned)
 }
 
 /// The open chat's Bot (on its host), if it's one of a Bot's chats: whose bookmarks Bookmark… keeps.

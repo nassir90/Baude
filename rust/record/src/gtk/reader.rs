@@ -43,6 +43,7 @@ impl Reader {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .css_classes(["zoomable"])
             .spacing(14)
             .margin_top(16)
             .margin_bottom(32)

@@ -20,6 +20,7 @@ use gpui::{
 };
 use gpui_kit::{Disableable, input::Input};
 
+use frontend_gpui::host_pages::HostPagesOps as _;
 use super::{
     Shell,
     area::{AccountForm, AlertAction, Choice, FormKind, Overlay, ToastAction},
@@ -1334,8 +1335,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.area.access_text.is_none() {
-            self.area.access_text = Some(self.input("", "", window, cx));
+        if self.area.pages.access_text.is_none() {
+            self.area.pages.access_text = Some(self.input("", "", window, cx));
         }
         self.area.overlays.push(Overlay::ChatAccess {
             host: host.to_owned(),
@@ -1392,7 +1393,7 @@ impl Shell {
                 Response::Plain,
             )
             .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                this.area.access_typing = None;
+                this.area.pages.access_typing = None;
                 this.close_overlay(cx);
             }))
             .into_any_element(),
@@ -1423,6 +1424,7 @@ impl Shell {
         let picked = hosts.get(at).cloned();
         let section = picked.as_ref().map(|h| {
             self.area
+                .pages
                 .subs
                 .iter()
                 .find(|s| s.host.as_ref() == Some(h))
@@ -1740,6 +1742,7 @@ impl Shell {
     ) {
         let claude_cli = self
             .area
+            .pages
             .subs
             .iter()
             .find(|s| s.host.as_ref() == Some(host))
@@ -1808,6 +1811,7 @@ impl Shell {
         };
         let claude_cli = self
             .area
+            .pages
             .subs
             .iter()
             .find(|s| s.host.as_ref() == Some(&form.host))
@@ -2455,6 +2459,7 @@ impl Shell {
         let (host, old, name, picked) = (host.clone(), old.clone(), name.clone(), picked.clone());
         let state = self
             .area
+            .pages
             .access
             .iter()
             .find(|a| a.host.key == host.key)

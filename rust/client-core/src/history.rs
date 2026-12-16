@@ -860,9 +860,13 @@ pub struct ChatHistory {
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
+    /// Where each message said (`_said`) put its User block, by uuid: its transcript's copy, left out, gives that block
+    /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
+    /// a message sent in this window had no ⟳ till the chat was read again).
+    said_at: std::collections::HashMap<String, usize>,
     /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
     /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
-    local_said: Vec<String>,
+    local_said: Vec<(String, Option<usize>)>,
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
@@ -1210,7 +1214,7 @@ impl ChatHistory {
             Some(RowContent::Text(text)) => Some(text.clone()),
             Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
             None => None,
-        } && self.local_copy(&text)
+        } && self.local_copy(&text).is_some()
         {
             return;
         }
@@ -1248,15 +1252,11 @@ impl ChatHistory {
         }
     }
 
-    /// Whether text is a copy of a message said here with no uuid its host knows (local_said): let go of, as it's come.
-    fn local_copy(&mut self, text: &str) -> bool {
-        match self.local_said.iter().position(|t| t == text.trim()) {
-            Some(at) => {
-                self.local_said.remove(at);
-                true
-            }
-            None => false,
-        }
+    /// Whether text is a copy of a message said here with no uuid its host knows (local_said): let go of, as it's come;
+    /// Some(the block it put, if it put one).
+    fn local_copy(&mut self, text: &str) -> Option<Option<usize>> {
+        let at = self.local_said.iter().position(|(t, _)| t == text.trim())?;
+        Some(self.local_said.remove(at).1)
     }
 
     /// A record taken in, where its blocks end kept; a revert's mark, the chat cut back to what it keeps.
@@ -1303,6 +1303,8 @@ impl ChatHistory {
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
         self.user_marks.retain(|at, _| *at < to);
+        self.said_at.retain(|_, at| *at < to);
+        self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
         self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
         // (a stop it dropped isn't the turn's going on)
@@ -1356,15 +1358,15 @@ impl ChatHistory {
             if row.local == Some(true) {
                 let shown = self.blocks.iter().rev().take(8).any(|b| matches!(b, ChatBlock::User(t) if t.trim() == text.trim()));
                 if !shown {
-                    self.local_said.push(text.trim().to_owned());
+                    self.local_said.push((text.trim().to_owned(), Some(self.blocks.len())));
                     self.blocks.push(ChatBlock::User(text));
                 }
                 return;
             }
-            if self.local_copy(&text) {
+            if self.local_copy(&text).is_some() {
                 return;
             }
-            self.said.push(uuid);
+            self.said.push(uuid.clone());
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
             // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
@@ -1374,6 +1376,7 @@ impl ChatHistory {
                 self.block(picture, true);
             }
             if !text.trim().is_empty() {
+                self.said_at.insert(uuid, self.blocks.len());
                 self.blocks.push(ChatBlock::User(text));
             }
             return;
@@ -1412,7 +1415,14 @@ impl ChatHistory {
             .iter()
             .position(|uuid| row.uuid.as_deref() == Some(uuid.as_str()))
         {
-            self.said.remove(at);
+            let uuid = self.said.remove(at);
+            // (the block it put: the record's now, to revert)
+            if row.kind == "user"
+                && let Some(block) = self.said_at.remove(&uuid)
+                && matches!(self.blocks.get(block), Some(ChatBlock::User(_)))
+            {
+                self.user_marks.entry(block).or_insert(uuid);
+            }
             return;
         }
         // (the transcript's copy of a Send now's run said here: by its text, its uuid the host's own)
@@ -1423,10 +1433,13 @@ impl ChatHistory {
                 Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
                 None => None,
             }
-            && self.local_copy(&text)
+            && let Some(block) = self.local_copy(&text)
         {
             if let Some(id) = row.uuid.as_deref() {
                 self.seen.insert(id.to_owned());
+                if let Some(block) = block.filter(|&b| matches!(self.blocks.get(b), Some(ChatBlock::User(_)))) {
+                    self.user_marks.entry(block).or_insert_with(|| id.to_owned());
+                }
             }
             return;
         }
@@ -2364,6 +2377,24 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(a), ChatBlock::Pictures(b)] if a.len() == 1 && b.len() == 1), "{:?}", history.blocks);
+    }
+
+    #[test]
+    fn a_message_said_here_can_be_reverted_once_its_transcript_has_it() {
+        // (BaudeInternal#698: shown as said, then its transcript's copy left out; its block given the record's uuid)
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u0","message":{"role":"user","content":"from before"}}"#,
+            r#"{"type":"assistant","uuid":"a0","message":{"id":"m0","role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
+            r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"said here"}}"#,
+            r#"{"type":"_said","uuid":"l1","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#,
+        ] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), None, None]);
+        transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"said here"}}"#).unwrap());
+        transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"h2","message":{"role":"user","content":"one\n\ntwo"}}"#).unwrap());
+        assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), Some("u1".into()), Some("h2".into())]);
     }
 
     #[test]

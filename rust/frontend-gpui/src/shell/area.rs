@@ -137,6 +137,8 @@ pub enum Overlay {
     },
     /// An Add account, Rename, Replace Token or Sign In Again form.
     AccountForm(AccountForm),
+    /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
+    OpenRouter(OpenRouterForm),
     /// A plain alert: heading, body, responses; what each does is its action's (alert_answered).
     Alert {
         id: &'static str,
@@ -201,6 +203,15 @@ pub struct AccountForm {
     pub sign_in: Option<Arc<tokio::sync::Mutex<client_core::subscriptions::SignIn>>>,
     pub code: Entity<InputState>,
     pub account: Option<client_core::wire::types::Account>,
+}
+
+pub struct OpenRouterForm {
+    pub host: HostChoice,
+    pub key: Entity<InputState>,
+    pub _change: gpui::Subscription,
+    pub on: bool,
+    pub status: Option<String>,
+    pub busy: bool,
 }
 
 #[derive(Clone, Debug)]

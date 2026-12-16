@@ -4,7 +4,7 @@
 //! are; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use client_core::{
     access_rules as ar,
@@ -12,7 +12,7 @@ use client_core::{
     deps_page::{self, DepEnd},
     host_filter::{self, HostChoice, HostsKey, Picked},
     models,
-    subscriptions::{self as subs, Card, CardAction, Heading, HostSubs, Lines, View},
+    subscriptions::{self as subs, AddWords, Card, CardAction, Heading, HostSubs, Lines, SignIn, SignInCard, SignInEvent, Source, View},
     telemetry_page::{self as tp, Row, Telemetry, TelemetryRequest},
     wire::types::{
         AccessReply, AccessSet, AccessSetReply, AccountKind, AccountsReply, Deciders,
@@ -23,10 +23,10 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
-use gpui_kit::input::{Input, InputState};
+use gpui_kit::{Disableable, input::{Input, InputState}};
 
 use crate::{
-    prefs_kit::{self as kit, Look},
+    prefs_kit::{self as kit, Look, Response},
     resources::{ResCore, ResourcesHost},
     settings_ui::SettingsHost,
 };
@@ -139,6 +139,44 @@ pub struct HostPages {
     pub access_typed: String,
     /// A host group's editor (Access's), open over Settings.
     pub group_editor: Option<GroupEditor>,
+    /// Subscriptions' dialog open over Settings: Add Subscription's, OpenRouter's, an account's form, Remove's ask.
+    pub sub_dialog: Option<SubDialog>,
+}
+
+/// Subscriptions' dialogs.
+pub enum SubDialog {
+    /// Add Subscription: the kinds the at'th host takes.
+    AddKind { host: usize },
+    OpenRouter(OpenRouterForm),
+    Account(AccountForm),
+    /// A card's Remove, asked first: its heading, its host, the account.
+    Remove { heading: String, host: HostChoice, id: String },
+}
+
+/// An Add account, Rename, Replace Token or Sign In Again form, and its sign-in as it goes.
+pub struct AccountForm {
+    pub host: HostChoice,
+    pub kind: FormKind,
+    pub provider: String,
+    pub source: Source,
+    pub name: Entity<InputState>,
+    pub text: Entity<InputState>,
+    pub status: Option<String>,
+    pub busy: bool,
+    pub card: Option<SignInCard>,
+    pub sign_in: Option<Arc<tokio::sync::Mutex<SignIn>>>,
+    pub code: Entity<InputState>,
+    pub account: Option<Account>,
+}
+
+/// OpenRouter added (or its key replaced or removed) on a host (BaudeInternal#655).
+pub struct OpenRouterForm {
+    pub host: HostChoice,
+    pub key: Entity<InputState>,
+    pub _change: gpui::Subscription,
+    pub on: bool,
+    pub status: Option<String>,
+    pub busy: bool,
 }
 
 /// A host group's editor: its host, the group's name as it was (None: a new one), the name's box, the hosts ticked.
@@ -172,6 +210,7 @@ impl Default for HostPages {
             access_pick: None,
             access_typed: String::new(),
             group_editor: None,
+            sub_dialog: None,
         }
     }
 }
@@ -198,12 +237,8 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
     fn hp_offered(&self) -> &'static [Page] {
         &Page::ALL
     }
-    /// Add Subscription: its dialog opened on the at'th host.
-    fn hp_add_subscription(&mut self, at: usize, cx: &mut Context<Self>);
-    /// A card's Rename or Sign In Again: its account's form.
-    fn hp_account_form(&mut self, host: &HostChoice, kind: FormKind, provider: &str, account: Option<Account>, window: &mut Window, cx: &mut Context<Self>);
-    /// A card's Remove: asked first.
-    fn hp_remove_account(&mut self, heading: String, host: HostChoice, id: String, cx: &mut Context<Self>);
+    /// A Subscriptions dialog opened or closed (Baude's dialogs' stack keeps its place).
+    fn hp_sub_dialog(&mut self, _open: bool, _cx: &mut Context<Self>) {}
     /// The group editor opened or closed (Baude's dialogs' stack keeps its place).
     fn hp_group_editor(&mut self, _open: bool, _cx: &mut Context<Self>) {}
     /// A chat's Access field changed (the chat's own Access dialog's).
@@ -378,6 +413,941 @@ pub trait HostPagesOps: HostPagesHost {
             kit::alert("group-editor", say("access.groups", &[]), None, Some(kit::boxed(rows, look).into_any_element()), responses, 420., look)
                 .into_any_element(),
         )
+    }
+
+    // ---- Subscriptions' dialogs
+
+    /// A Subscriptions dialog opened over Settings (the one before it, if any, gone).
+    fn sub_open(&mut self, dialog: SubDialog, cx: &mut Context<Self>) {
+        let had = self.hp_mut().sub_dialog.replace(dialog).is_some();
+        if !had {
+            self.hp_sub_dialog(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// The Subscriptions dialog closed.
+    fn sub_closed(&mut self, cx: &mut Context<Self>) {
+        if self.hp_mut().sub_dialog.take().is_some() {
+            self.hp_sub_dialog(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The Subscriptions dialog open, drawn.
+    fn sub_dialog_view(&mut self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.hp().sub_dialog.as_ref()? {
+            SubDialog::AddKind { .. } => self.add_kind_view(look, cx),
+            SubDialog::OpenRouter(_) => self.openrouter_view(look, cx),
+            SubDialog::Account(_) => self.form_view(look, cx),
+            SubDialog::Remove { .. } => self.remove_view(look, cx),
+        })
+    }
+
+    /// ⌘↩ on a Subscriptions dialog: its main button (an account form's submit, OpenRouter's Add).
+    fn sub_press_main(&mut self, cx: &mut Context<Self>) {
+        match self.hp().sub_dialog {
+            Some(SubDialog::Account(_)) => self.form_submit(cx),
+            Some(SubDialog::OpenRouter(_)) => self.openrouter_submit(cx),
+            _ => {}
+        }
+    }
+
+    /// A card's Remove, asked: Cancel, or Remove (the account taken off its host).
+    fn remove_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(SubDialog::Remove { heading, .. }) = &self.hp().sub_dialog else {
+            return div().into_any_element();
+        };
+        let heading = heading.clone();
+        let responses = vec![
+            kit::response("remove-account-cancel", say("common.cancel", &[]), Response::Plain)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.sub_closed(cx)))
+                .into_any_element(),
+            kit::response("remove-account-remove", say("common.remove", &[]), Response::Destructive)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.remove_account(cx)))
+                .into_any_element(),
+        ];
+        kit::alert("remove-account", heading, None, None, responses, 420., look).into_any_element()
+    }
+
+    /// Remove answered: the account taken off its host, the section's list as the host answers.
+    fn remove_account(&mut self, cx: &mut Context<Self>) {
+        let Some(SubDialog::Remove { host, id, .. }) = self.hp_mut().sub_dialog.take() else { return };
+        self.hp_sub_dialog(false, cx);
+        let hk = host.key.clone();
+        self.res_call_host::<_, AccountsReply>(&host.remote, subs::remove_msg(&id), cx, move |this, reply, cx| {
+            if let Some(e) = reply
+                .as_ref()
+                .err()
+                .map(String::as_str)
+                .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+            {
+                let e = e.to_owned();
+                this.res_toast(e, cx);
+            }
+            this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
+        });
+        cx.notify();
+    }
+
+    fn add_kind_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(SubDialog::AddKind { host }) = &self.hp().sub_dialog else {
+            return div().into_any_element();
+        };
+        let at = *host;
+        let hosts = self.hosts_here();
+        let picked = hosts.get(at).cloned();
+        let section = picked.as_ref().map(|h| {
+            self.hp()
+                .subs
+                .iter()
+                .find(|s| s.host.as_ref() == Some(h))
+                .cloned()
+                .unwrap_or_else(|| subs::HostSubs::new(h.clone()))
+        });
+        let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
+        let open = self.settings_drop().as_deref() == Some("add-host");
+        let face = kit::drop_face("add-host-face", host_name, None, look).cursor_pointer().on_click(cx.listener(
+            |this, _, _, cx| {
+                *this.settings_drop() = if this.settings_drop().as_deref() == Some("add-host") {
+                    None
+                } else {
+                    Some("add-host".to_owned())
+                };
+                cx.notify();
+            },
+        ));
+        let list = open.then(|| {
+            let rows = hosts
+                .iter()
+                .enumerate()
+                .map(|(n, h)| {
+                    kit::option_row(
+                        SharedString::from(format!("add-host-{n}")),
+                        h.name.clone(),
+                        None,
+                        n == at,
+                        look,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(SubDialog::AddKind { host }) = this.hp_mut().sub_dialog.as_mut() {
+                            *host = n;
+                        }
+                        *this.settings_drop() = None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                })
+                .collect();
+            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 220.)))
+                .with_priority(3)
+        });
+        let mut rows = vec![
+            kit::action_row(
+                say("new_session.host", &[]),
+                None,
+                vec![],
+                vec![
+                    div()
+                        .relative()
+                        .child(face)
+                        .children(list)
+                        .into_any_element(),
+                ],
+                look,
+            )
+            .into_any_element(),
+        ];
+        if let Some(section) = section {
+            for (provider, title, logo, missing) in subs::kinds(&section) {
+                let off = missing.is_some();
+                let h = picked.clone();
+                let p = provider.clone();
+                let row = kit::action_row(
+                    title,
+                    missing.map(Into::into),
+                    vec![
+                        kit::icon(kit::icon_path(&format!("baude-model-{logo}-symbolic")), 16.)
+                            .text_color(look.fg)
+                            .into_any_element(),
+                    ],
+                    if off {
+                        vec![]
+                    } else {
+                        vec![
+                            kit::icon("adwaita/go-next-symbolic.svg", 16.)
+                                .text_color(look.fg)
+                                .into_any_element(),
+                        ]
+                    },
+                    look,
+                )
+                .id(SharedString::from(format!("kind-{provider}")))
+                .when(!off, |r| {
+                    r.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sub_closed(cx);
+                            if let Some(h) = h.clone() {
+                                this.account_form(&h, FormKind::Add, &p, None, window, cx);
+                            }
+                        }))
+                });
+                rows.push(row.when(off, |r| r.opacity(0.5)).into_any_element());
+            }
+        }
+        // (OpenRouter, BaudeInternal#655: an OpenAI-compatible endpoint added with its key, its models pi's)
+        if let Some(h) = picked.clone() {
+            let (takes, on) = self.openrouter_state(&h);
+            if takes {
+                let sub = if on {
+                    say("subscriptions.openrouter_added", &[("host", h.name.clone().into())])
+                } else {
+                    say("subscriptions.openrouter_tip", &[])
+                };
+                let row = kit::action_row(
+                    say("subscriptions.openrouter", &[]),
+                    Some(sub.into()),
+                    vec![
+                        kit::icon("adwaita/web-browser-symbolic.svg", 16.)
+                            .text_color(look.fg)
+                            .into_any_element(),
+                    ],
+                    vec![
+                        kit::icon("adwaita/go-next-symbolic.svg", 16.)
+                            .text_color(look.fg)
+                            .into_any_element(),
+                    ],
+                    look,
+                )
+                .id("kind-openrouter")
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.sub_closed(cx);
+                    this.openrouter_form(&h, on, window, cx);
+                }));
+                rows.push(row.into_any_element());
+            }
+        }
+        let responses = vec![
+            kit::response("add-cancel", say("common.cancel", &[]), Response::Plain)
+                .on_click(cx.listener(|this, _, _, cx| this.sub_closed(cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "add-kind",
+            say("subscriptions.add_heading", &[]),
+            None,
+            Some(kit::boxed(rows, look).into_any_element()),
+            responses,
+            400.,
+            look,
+        )
+        .into_any_element()
+    }
+
+    /// Whether host supports endpoint_add and whether OpenRouter is already added there.
+    fn openrouter_state(&self, host: &HostChoice) -> (bool, bool) {
+        self.res_network()
+            .read(|s| {
+                s.hosts
+                    .remotes
+                    .get(&host.remote)
+                    .and_then(|r| r.info.as_ref())
+                    .map(|info| (subs::takes_openrouter(info), subs::openrouter_on(info)))
+            })
+            .unwrap_or((true, false))
+    }
+
+    /// Add OpenRouter (or replace/remove its key) on a host (BaudeInternal#655).
+    fn openrouter_form(
+        &mut self,
+        host: &HostChoice,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = say("subscriptions.openrouter_key_hint", &[]);
+        let key = cx.new(|cx| {
+            gpui_kit::input::InputState::new(window, cx)
+                .placeholder(placeholder)
+                .masked(true)
+        });
+        let _change = cx.subscribe(&key, |_, _, ev, cx| {
+            if matches!(ev, gpui_kit::input::InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        key.update(cx, |s, cx| s.focus(window, cx));
+        self.sub_open(SubDialog::OpenRouter(OpenRouterForm {
+            host: host.clone(),
+            key,
+            _change,
+            on,
+            status: None,
+            busy: false,
+        }), cx);
+    }
+
+    fn openrouter_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(SubDialog::OpenRouter(form)) = &self.hp().sub_dialog else {
+            return div().into_any_element();
+        };
+        let heading = say(
+            "subscriptions.openrouter_heading",
+            &[("host", form.host.name.clone().into())],
+        );
+        let button = if form.on {
+            say("subscriptions.openrouter_replace", &[])
+        } else {
+            say("subscriptions.openrouter_add", &[])
+        };
+        let key_empty = form.key.read(cx).value().trim().is_empty();
+        let (on, busy, status, key_input) = (form.on, form.busy, form.status.clone(), form.key.clone());
+        let mut extra = kit::column().gap(px(8.)).w(px(360.)).child(
+            div()
+                .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
+                    this.openrouter_submit(cx);
+                    cx.stop_propagation();
+                }))
+                .child(Input::new(&key_input).mask_toggle().tab_index(1)),
+        );
+        if let Some(status) = status {
+            extra = extra.child(div().text_color(look.warning).child(status));
+        }
+        if on {
+            extra = extra.child(
+                gpui_kit::button::ButtonVariants::danger(kit::text_button(
+                    "openrouter-remove",
+                    say("subscriptions.openrouter_remove", &[]),
+                ))
+                .tab_index(3)
+                .disabled(busy)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_send(None, cx))),
+            );
+        }
+        // (Add OpenRouter at the dialog's foot beside Close, the size of every dialog's answers)
+        let responses = vec![
+            kit::response("openrouter-close", say("common.close", &[]), Response::Plain)
+                .tab_index(4)
+                .on_click(cx.listener(|this, _, _, cx| this.sub_closed(cx)))
+                .into_any_element(),
+            kit::response("openrouter-submit", button, Response::Suggested)
+                .tab_index(2)
+                .disabled(busy || key_empty)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.openrouter_submit(cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "openrouter-form",
+            heading,
+            None,
+            Some(extra.into_any_element()),
+            responses,
+            420.,
+            look,
+        )
+        .into_any_element()
+    }
+
+    fn openrouter_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(SubDialog::OpenRouter(form)) = &self.hp().sub_dialog else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        let key = form.key.read(cx).value().trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        self.openrouter_send(Some(key), cx);
+    }
+
+    fn openrouter_send(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        let remote = match self.hp_mut().sub_dialog.as_mut() {
+            Some(SubDialog::OpenRouter(f)) if !f.busy => {
+                f.busy = true;
+                f.status = None;
+                f.host.remote.clone()
+            }
+            _ => return,
+        };
+        let finish = |this: &mut Self, reply: Result<client_core::wire::types::EndpointsReply, String>, cx: &mut Context<Self>| match reply {
+            Ok(_) => {
+                if matches!(this.hp().sub_dialog, Some(SubDialog::OpenRouter(_))) {
+                    this.sub_closed(cx);
+                }
+            }
+            Err(e) => {
+                if let Some(SubDialog::OpenRouter(f)) = this.hp_mut().sub_dialog.as_mut() {
+                    f.busy = false;
+                    f.status = Some(e);
+                }
+            }
+        };
+        match key {
+            Some(k) => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+                &remote,
+                subs::openrouter_add(&k),
+                cx,
+                finish,
+            ),
+            None => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+                &remote,
+                subs::openrouter_remove(),
+                cx,
+                finish,
+            ),
+        }
+    }
+
+    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    fn account_form(
+        &mut self,
+        host: &HostChoice,
+        kind: FormKind,
+        provider: &str,
+        account: Option<client_core::wire::types::Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let claude_cli = self
+            .hp()
+            .subs
+            .iter()
+            .find(|s| s.host.as_ref() == Some(host))
+            .is_none_or(|s| s.claude_cli);
+        let words = subs::add_words(provider, claude_cli);
+        let name_text = account
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let name = input(
+            &say("subscriptions.name_hint", &[]),
+            if kind == FormKind::Rename {
+                &name_text
+            } else {
+                ""
+            },
+            window,
+            cx,
+        );
+        let hint = match kind {
+            FormKind::Token => say("subscriptions.token_hint", &[]),
+            _ => words.token_hint.clone(),
+        };
+        let text = input(&hint, "", window, cx);
+        let code = input(&say("sign_in.code_hint", &[]), "", window, cx);
+        // (the first box focused as it opens: the name, or the token where there's no name)
+        match kind {
+            FormKind::Add => name.update(cx, |s, cx| s.focus(window, cx)),
+            // (its name all selected, so typing replaces it: BaudeInternal#692)
+            FormKind::Rename => name.update(cx, |s, cx| {
+                s.select_all_text(cx);
+                s.focus(window, cx);
+            }),
+            FormKind::Token => text.update(cx, |s, cx| s.focus(window, cx)),
+            FormKind::SignInAgain => {}
+        }
+        self.sub_open(SubDialog::Account(AccountForm {
+            host: host.clone(),
+            kind,
+            provider: provider.to_owned(),
+            source: if kind == FormKind::Token {
+                Source::Token
+            } else {
+                words.sources[0]
+            },
+            name,
+            text,
+            status: None,
+            busy: false,
+            card: None,
+            sign_in: None,
+            code,
+            account: account.clone(),
+        }), cx);
+        if kind == FormKind::SignInAgain
+            && let Some(account) = account
+        {
+            self.start_sign_in(subs::sign_in_again_msg(&account), cx);
+        }
+        cx.notify();
+    }
+
+    fn form_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(SubDialog::Account(form)) = &self.hp().sub_dialog else {
+            return div().into_any_element();
+        };
+        let claude_cli = self
+            .hp()
+            .subs
+            .iter()
+            .find(|s| s.host.as_ref() == Some(&form.host))
+            .is_none_or(|s| s.claude_cli);
+        let words = subs::add_words(&form.provider, claude_cli);
+        let account_name = form
+            .account
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let (heading, button) = match form.kind {
+            FormKind::Add => (words.heading.clone(), words.button(form.source).to_owned()),
+            FormKind::Rename => (
+                say(
+                    "subscriptions.rename_heading",
+                    &[("name", account_name.clone().into())],
+                ),
+                say("common.rename", &[]),
+            ),
+            FormKind::Token => (
+                say(
+                    "subscriptions.replace_heading",
+                    &[("name", account_name.clone().into())],
+                ),
+                say("common.save", &[]),
+            ),
+            FormKind::SignInAgain => (
+                say(
+                    "subscriptions.sign_in_heading",
+                    &[("name", account_name.clone().into())],
+                ),
+                say("sign_in.sign_in", &[]),
+            ),
+        };
+        let mut extra = kit::column().gap(px(8.)).w(px(360.));
+        if form.kind == FormKind::Rename {
+            // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
+            extra = extra.child(
+                div()
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
+                        this.form_submit(cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(Input::new(&form.name).tab_index(1)),
+            );
+        } else if form.kind == FormKind::Add {
+            extra = extra.child(Input::new(&form.name).tab_index(1));
+        }
+        if form.kind == FormKind::Add && words.sources.len() > 1 {
+            let mut tabs = kit::row().gap(px(1.));
+            for s in words.sources.clone() {
+                let on = s == form.source;
+                tabs = tabs.child(
+                    div()
+                        .id(SharedString::from(format!("src-{s:?}")))
+                        .flex_1()
+                        .flex()
+                        .justify_center()
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .bg(if on {
+                            look.fg.opacity(0.15)
+                        } else {
+                            look.fg.opacity(0.07)
+                        })
+                        .tab_index(4)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus(|st| st.border_color(look.ring))
+                        .child(AddWords::tab(s))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_source(s, cx)))
+                        .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                this.pick_source(s, cx);
+                                cx.stop_propagation();
+                            }
+                        })),
+                );
+            }
+            extra = extra.child(tabs);
+        }
+        if (form.kind == FormKind::Add && form.source != Source::Login)
+            || form.kind == FormKind::Token
+        {
+            extra = extra.child(Input::new(&form.text).tab_index(2));
+        }
+        let (card, code, status, busy) = (
+            form.card.clone(),
+            form.code.clone(),
+            form.status.clone(),
+            form.busy,
+        );
+        if let Some(card) = &card {
+            // (the sign-in card's own buttons where the dialog's button goes in the tab order)
+            extra = extra.child(
+                div()
+                    .id("form-card")
+                    .tab_index(3)
+                    .tab_stop(false)
+                    .tab_group()
+                    .child(self.card_view(card, &code, look, cx)),
+            );
+        }
+        if let Some(status) = &status {
+            extra = extra.child(div().child(status.clone()));
+        }
+        let card_busy = card
+            .as_ref()
+            .is_some_and(|c| c.cancel || c.code_box || c.again);
+        if !card_busy {
+            extra = extra.child(
+                kit::suggested("form-submit", button)
+                    .tab_index(3)
+                    .disabled(busy)
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(cx))),
+            );
+        }
+        let responses = vec![
+            kit::response("form-close", say("common.close", &[]), Response::Plain)
+                .tab_index(5)
+                .on_click(cx.listener(|this, _, _, cx| this.sub_closed(cx)))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "account-form",
+            heading,
+            None,
+            Some(extra.into_any_element()),
+            responses,
+            420.,
+            look,
+        )
+        .into_any_element()
+    }
+
+    /// Add account's switcher picked (Login, Token, Folder): a card not mid sign-in let go.
+    fn pick_source(&mut self, s: Source, cx: &mut Context<Self>) {
+        if let Some(SubDialog::Account(f)) = self.hp_mut().sub_dialog.as_mut() {
+            f.source = s;
+            if f.sign_in.is_none() {
+                f.card = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn card_view(
+        &mut self,
+        card: &SignInCard,
+        code: &gpui::Entity<gpui_kit::input::InputState>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut col = kit::column()
+            .gap(px(6.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(look.warning)
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(card.title.clone()),
+            );
+        if let Some((before, link, after)) = &card.body {
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .when(card.dim, |d| d.opacity(0.6))
+                .child(before.clone());
+            if let Some((label, url)) = link {
+                let u = url.clone();
+                line = line.child(
+                    div()
+                        .id("signin-link")
+                        .text_color(look.accent)
+                        .cursor_pointer()
+                        .child(label.clone())
+                        .on_click(move |_, _, cx| cx.open_url(&u)),
+                );
+            }
+            col = col.child(line.child(after.clone()));
+        }
+        if card.code_box {
+            let c = code.clone();
+            col = col.child(
+                kit::row()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(Input::new(code)))
+                    .child(
+                        kit::suggested("code-go", say("common.continue", &[])).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let text = c.read(cx).value().trim().to_owned();
+                                c.update(cx, |s, cx| s.set_value("", window, cx));
+                                this.sign_in_code(text, cx);
+                                if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut()
+                                    && let Some(card) = f.card.as_mut()
+                                {
+                                    card.code_sent();
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        }
+        if let Some(device) = &card.device_code {
+            let d = device.clone();
+            col = col.child(
+                kit::row()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(22.))
+                            .font_family("monospace")
+                            .child(device.clone()),
+                    )
+                    .child(
+                        kit::suggested("copy-code", say("common.copy", &[])).cursor_pointer().on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(d.clone()));
+                                this.res_toast(say("subscriptions.code_copied", &[]), cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+        if let Some(note) = &card.note {
+            col = col.child(div().opacity(0.6).child(note.clone()));
+        }
+        let mut buttons = kit::row().gap(px(6.));
+        if card.again {
+            buttons = buttons.child(
+                kit::suggested("signin-again", say("common.try_again", &[])).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.form_submit(cx)
+                    }),
+                ),
+            );
+        }
+        if card.codex && card.device {
+            buttons = buttons.child(
+                kit::text_button("signin-device", say("subscriptions.device_instead", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(SubDialog::Account(f)) = this.hp().sub_dialog.as_ref() {
+                            let name = f.name.read(cx).value().to_string();
+                            let mut msg = subs::add_msg(&f.provider, Source::Login, &name, "");
+                            if let Some(a) = &f.account {
+                                msg = subs::sign_in_again_msg(a);
+                            }
+                            this.start_sign_in(subs::as_device(msg), cx);
+                        }
+                    })),
+            );
+        }
+        if card.cancel {
+            buttons = buttons.child(
+                kit::text_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
+                            f.sign_in = None;
+                            f.card = None;
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        col.child(buttons).into_any_element()
+    }
+
+    fn form_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(SubDialog::Account(form)) = &self.hp().sub_dialog else {
+            return;
+        };
+        let name = form.name.read(cx).value().trim().to_owned();
+        let text = form.text.read(cx).value().trim().to_owned();
+        let (kind, provider, source, account, host) = (
+            form.kind,
+            form.provider.clone(),
+            form.source,
+            form.account.clone(),
+            form.host.clone(),
+        );
+        let id = account
+            .as_ref()
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+        let msg = match kind {
+            FormKind::Add if name.is_empty() => return,
+            FormKind::Add if source == Source::Login => {
+                self.start_sign_in(subs::add_msg(&provider, source, &name, ""), cx);
+                return;
+            }
+            FormKind::Add if text.is_empty() => return,
+            FormKind::Add => subs::add_msg(&provider, source, &name, &text),
+            FormKind::Rename if name.is_empty() => return,
+            FormKind::Rename => subs::rename_msg(&id, &name),
+            FormKind::Token => subs::token_msg(&id, &text),
+            FormKind::SignInAgain => {
+                if let Some(a) = account {
+                    self.start_sign_in(subs::sign_in_again_msg(&a), cx);
+                }
+                return;
+            }
+        };
+        if let Some(SubDialog::Account(f)) = self.hp_mut().sub_dialog.as_mut() {
+            f.busy = true;
+            f.status = None;
+        }
+        let hk = host.key.clone();
+        self.res_call_host::<_, client_core::wire::types::AccountsReply>(
+            &host.remote,
+            msg,
+            cx,
+            move |this, reply, cx| {
+                this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
+                let failed = reply
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()));
+                match failed {
+                    Some(e) => {
+                        if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
+                            f.busy = false;
+                            f.status = Some(e.to_owned());
+                        }
+                    }
+                    None => {
+                        this.sub_closed(cx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
+    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, cx: &mut Context<Self>) {
+        let Some(SubDialog::Account(form)) = self.hp_mut().sub_dialog.as_mut() else {
+            return;
+        };
+        let codex = form.provider == "codex"
+            || form
+                .account
+                .as_ref()
+                .is_some_and(|a| a.provider == client_core::wire::types::AccountProvider::Codex);
+        let signing = if form.provider == "antigravity" {
+            "subscriptions.antigravity_signing_in"
+        } else {
+            "sign_in.signing_in"
+        };
+        form.card = Some(if codex {
+            SignInCard::codex(
+                form.host.local(),
+                msg.method == Some(client_core::wire::types::AccountsMethod::Device),
+            )
+        } else {
+            SignInCard::code(signing)
+        });
+        form.sign_in = None;
+        let host = form.host.clone();
+        let Some(address) = self.res_network().read(|app| {
+            app.hosts
+                .remotes
+                .get(&host.remote)
+                .map(|r| r.address.clone())
+        }) else {
+            return;
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        cx.spawn(async move |weak, cx| {
+            let started = task.await;
+            let ok = weak
+                .update(cx, |this, cx| {
+                    let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
+                        return false;
+                    };
+                    match started {
+                        Ok(Ok(s)) => {
+                            f.sign_in = Some(Arc::new(tokio::sync::Mutex::new(s)));
+                            true
+                        }
+                        Ok(Err(e)) => {
+                            if let Some(card) = f.card.as_mut() {
+                                card.ended(Err(&e));
+                            }
+                            cx.notify();
+                            false
+                        }
+                        Err(e) => {
+                            let e = e.to_string();
+                            if let Some(card) = f.card.as_mut() {
+                                card.ended(Err(&e));
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !ok {
+                return;
+            }
+            while let Some(event) = rx.recv().await {
+                let done = weak
+                    .update(cx, |this, cx| {
+                        let hk = host.key.clone();
+                        let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
+                            return true;
+                        };
+                        let Some(card) = f.card.as_mut() else {
+                            return true;
+                        };
+                        let mut end = false;
+                        let mut close = false;
+                        let mut reply_taken = None;
+                        match event {
+                            SignInEvent::Line(line) => card.heard(&line),
+                            SignInEvent::Login(login) => card.login(&login),
+                            SignInEvent::Page(m) => {
+                                card.pasted(&m);
+                            }
+                            SignInEvent::End(reply) => {
+                                close = card.ended(reply.as_ref().map_err(String::as_str));
+                                f.sign_in = None;
+                                end = true;
+                                reply_taken = Some(reply);
+                            }
+                        }
+                        if let Some(url) = card.open.take() {
+                            cx.open_url(&url);
+                        }
+                        if let Some(reply) = reply_taken {
+                            this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
+                        }
+                        if close {
+                            this.sub_closed(cx);
+                        }
+                        cx.notify();
+                        end
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn sign_in_code(&mut self, code: String, cx: &mut Context<Self>) {
+        let Some(SubDialog::Account(f)) = &self.hp().sub_dialog else {
+            return;
+        };
+        let Some(s) = f.sign_in.clone() else { return };
+        let _ = self
+            .res_runtime()
+            .spawn(async move { s.lock().await.code(&code).await });
+        cx.notify();
     }
 
     // ---- the Hosts filter
@@ -604,7 +1574,7 @@ pub trait HostPagesOps: HostPagesHost {
             let at = first
                 .and_then(|f| hosts.iter().position(|h| *h == f))
                 .unwrap_or(0);
-            this.hp_add_subscription(at, cx);
+            this.sub_open(SubDialog::AddKind { host: at }, cx);
         }));
         let filter = self.hosts_filter(HostsKey::Subscriptions, look, cx);
         let bar = div()
@@ -813,7 +1783,7 @@ pub trait HostPagesOps: HostPagesHost {
                     }
                 });
             }
-            CardAction::Rename => self.hp_account_form(
+            CardAction::Rename => self.account_form(
                 &host,
                 FormKind::Rename,
                 &card.provider,
@@ -831,7 +1801,7 @@ pub trait HostPagesOps: HostPagesHost {
                 } else {
                     FormKind::SignInAgain
                 };
-                self.hp_account_form(
+                self.account_form(
                     &host,
                     kind,
                     &card.provider,
@@ -842,7 +1812,7 @@ pub trait HostPagesOps: HostPagesHost {
             }
             CardAction::Remove => {
                 let heading = say("subscriptions.remove_heading", &[("name", card.name.clone().into())]);
-                self.hp_remove_account(heading, host, card.account_id().to_owned(), cx);
+                self.sub_open(SubDialog::Remove { heading, host, id: card.account_id().to_owned() }, cx);
             }
         }
     }

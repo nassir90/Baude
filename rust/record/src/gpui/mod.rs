@@ -719,6 +719,27 @@ impl Record {
                         })
                         .detach();
                     }
+                    // (add-subscription, add-account[:PROVIDER]: Settings → Subscriptions, then Add Subscription, or its
+                    // account form, the provider's (claude unless given), once the host's answered)
+                    act if act == "add-subscription" || act.starts_with("add-account") => {
+                        use frontend_gpui::host_pages::{FormKind, HostPagesOps as _, Page, SubDialog};
+                        this.settings(window, cx);
+                        this.host_pages.page = Page::Subscriptions;
+                        this.page_shown(window, cx);
+                        let provider = act.strip_prefix("add-account").map(|p| p.trim_start_matches(':').to_owned());
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(2)).await;
+                            let _ = this.update_in(cx, |this, window, cx| match provider {
+                                None => this.sub_open(SubDialog::AddKind { host: 0 }, cx),
+                                Some(p) => {
+                                    let host = this.picked_host();
+                                    let p = if p.is_empty() { "claude".to_owned() } else { p };
+                                    this.account_form(&host, FormKind::Add, &p, None, window, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                     // (settings:PAGE: Settings opened on one of its host pages)
                     page if page.starts_with("settings:") => {
                         use frontend_gpui::host_pages::HostPagesOps as _;
@@ -3067,12 +3088,14 @@ impl Render for Record {
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
-        // (Access's host group editor over Settings (frontend_gpui::host_pages, Baude's))
+        // (the host pages' dialogs over Settings (frontend_gpui::host_pages, Baude's): Access's host group editor,
+        // Subscriptions' Add Subscription, account forms and Remove)
         let group_editor = self
             .settings_open
             .then(|| {
+                use frontend_gpui::host_pages::HostPagesOps;
                 let look = frontend_gpui::prefs_kit::Look::of(cx);
-                frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx)
+                self.group_view(look, cx).or_else(|| self.sub_dialog_view(look, cx))
             })
             .flatten();
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
@@ -4105,9 +4128,8 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 }
 
-/// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state, Record's host picked;
-/// Dependencies, Telemetry and Access (with its host groups' editor) so far (Subscriptions, whose dialogs are Baude's
-/// still, to come: C-782).
+/// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state and Record's host
+/// picked; all five pages, as Baude's, their dialogs drawn over Settings.
 impl frontend_gpui::host_pages::HostPagesHost for Record {
     fn hp(&self) -> &frontend_gpui::host_pages::HostPages {
         &self.host_pages
@@ -4120,28 +4142,6 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
     fn hp_new_host(&self) -> Option<String> {
         (!self.here()).then(|| self.store.host.clone())
     }
-
-    fn hp_offered(&self) -> &'static [frontend_gpui::host_pages::Page] {
-        use frontend_gpui::host_pages::Page;
-        &[Page::General, Page::Dependencies, Page::Telemetry, Page::Access]
-    }
-
-    // (Subscriptions' dialogs: its page isn't offered here yet)
-    fn hp_add_subscription(&mut self, _at: usize, _cx: &mut Context<Self>) {}
-
-    fn hp_account_form(
-        &mut self,
-        _host: &client_core::host_filter::HostChoice,
-        _kind: frontend_gpui::host_pages::FormKind,
-        _provider: &str,
-        _account: Option<client_core::wire::types::Account>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-    }
-
-    fn hp_remove_account(&mut self, _heading: String, _host: client_core::host_filter::HostChoice, _id: String, _cx: &mut Context<Self>) {}
-
 }
 
 /// Record's Settings as the host of Baude's shared rows (frontend_gpui::settings_ui): settings.json (Baude's), its

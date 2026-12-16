@@ -3,7 +3,6 @@
 //! the host asks they make. Drawn by settings_view, host_pages, app_dialogs and main_menu.
 
 use std::{
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -13,14 +12,13 @@ use client_core::{
     feedback,
     host_filter::{self, HostChoice},
     state::{Settings, SettingsFile},
-    subscriptions::SignInCard,
 };
 use gpui::{Context, Entity, Window};
 use gpui_kit::input::InputState;
 
 use super::Shell;
 
-pub use frontend_gpui::host_pages::{FormKind, Page};
+pub use frontend_gpui::host_pages::Page;
 
 /// An alert's response.
 #[derive(Clone)]
@@ -75,13 +73,11 @@ pub enum Overlay {
         state: Option<access_rules::State>,
     },
     /// Add Subscription's kind chooser: the host picked (index into hosts_here).
-    AddKind {
-        host: usize,
-    },
+    /// Subscriptions' dialog (frontend_gpui::host_pages keeps it: Add Subscription's, OpenRouter's, an account's
+    /// form, Remove's ask).
+    SubDialog,
     /// An Add account, Rename, Replace Token or Sign In Again form.
-    AccountForm(AccountForm),
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
-    OpenRouter(OpenRouterForm),
     /// An update's confirmation (BaudeInternal#701): the version Update to offered.
     Update(client_core::app_update::Ready),
     /// Bookmark… on a chat's selection (BaudeInternal#621): the passage, the note, the Bot it goes to.
@@ -138,30 +134,6 @@ pub enum Overlay {
     },
 }
 
-pub struct AccountForm {
-    pub host: HostChoice,
-    pub kind: FormKind,
-    pub provider: String,
-    pub source: client_core::subscriptions::Source,
-    pub name: Entity<InputState>,
-    pub text: Entity<InputState>,
-    pub status: Option<String>,
-    pub busy: bool,
-    pub card: Option<SignInCard>,
-    pub sign_in: Option<Arc<tokio::sync::Mutex<client_core::subscriptions::SignIn>>>,
-    pub code: Entity<InputState>,
-    pub account: Option<client_core::wire::types::Account>,
-}
-
-pub struct OpenRouterForm {
-    pub host: HostChoice,
-    pub key: Entity<InputState>,
-    pub _change: gpui::Subscription,
-    pub on: bool,
-    pub status: Option<String>,
-    pub busy: bool,
-}
-
 #[derive(Clone, Debug)]
 pub enum AlertAction {
     /// ☰ → Kubernetes' Delete or Force delete, asked first: the pod, and the cluster and host it was asked on.
@@ -182,11 +154,6 @@ pub enum AlertAction {
     /// Ongoing Feedback's Merge or Discard, asked first (fixes_page).
     Fixes {
         what: &'static str,
-    },
-    RemoveAccount {
-        host: String,
-        remote: String,
-        id: String,
     },
     RemoveHost {
         key: String,
@@ -453,6 +420,9 @@ impl Shell {
         match self.area.overlays.pop() {
             Some(Overlay::Palette) => self.palette = None,
             Some(Overlay::TranscriptSearch) => self.transcript_search = None,
+            // (host_pages' dialogs: their state let go with them, an Escape's too)
+            Some(Overlay::SubDialog) => self.area.pages.sub_dialog = None,
+            Some(Overlay::GroupEditor) => self.area.pages.group_editor = None,
             _ => {}
         }
         // (its field had the focus, likely: the chat's box given it back, never left on what's gone (focus_drawn))

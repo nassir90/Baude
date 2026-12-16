@@ -356,6 +356,7 @@ pub fn attach_list(view: &gtk::TextView, host: Rc<dyn AtHost>) {
     let refresh = {
         let (list, count, pop, s, word, view, column) = (list.clone(), count.clone(), pop.clone(), state.clone(), word.clone(), view.clone(), column.clone());
         let (host, again) = (host.clone(), again.clone());
+        let scroll = scroll.clone();
         Rc::new(move || {
             let Some((a, q)) = word() else {
                 pop.popdown();
@@ -407,6 +408,8 @@ pub fn attach_list(view: &gtk::TextView, host: Rc<dyn AtHost>) {
             for item in &found {
                 list.append(&ref_row_on(host.as_ref(), item, &words));
             }
+            // (a scrollbar only where the rows overflow: its own least height left a gap under a list of one or two)
+            scroll.set_vscrollbar_policy(if found.len() > 14 { gtk::PolicyType::Automatic } else { gtk::PolicyType::External });
             if let Some(first) = list.row_at_index(0) {
                 list.select_row(Some(&first));
             }
@@ -543,8 +546,9 @@ pub fn name_card(host: &dyn AtHost, item: &RefItem) -> gtk::Box {
 }
 
 /// The pointer over an @name in a box (Record's pages: B-52): its card just under the pointer (the name looked up in
-/// what @ lists), gone CARD_LINGER_MS after the pointer's off it, unless it's come onto the card.
-pub fn attach_name_cards(view: &gtk::TextView, host: Rc<dyn AtHost>) {
+/// what @ lists), gone CARD_LINGER_MS after the pointer's off it, unless it's come onto the card. What it gives back
+/// shows a name's card at a point of the box, as the pointer there would (false: no such name): for scenes.
+pub fn attach_name_cards(view: &gtk::TextView, host: Rc<dyn AtHost>) -> Rc<dyn Fn(&str, f64, f64) -> bool> {
     struct Shown {
         pop: Option<(gtk::Popover, String)>,
         going: Option<glib::SourceId>,
@@ -580,28 +584,17 @@ pub fn attach_name_cards(view: &gtk::TextView, host: Rc<dyn AtHost>) {
             shown.borrow_mut().going = Some(id);
         })
     };
-    let motion = gtk::EventControllerMotion::new();
-    let (v, s, st, lv) = (view.downgrade(), shown.clone(), stay.clone(), leave.clone());
-    motion.connect_motion(move |_, x, y| {
-        let Some(view) = v.upgrade() else { return };
-        let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        let name = view.iter_at_location(bx, by).and_then(|at| {
-            let buffer = view.buffer();
-            let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
-            let byte = all.char_indices().nth(at.offset() as usize).map_or(all.len(), |(b, _)| b);
-            client_core::record::markdown::ref_at(&all, byte)
-        });
-        let Some(name) = name else {
-            lv();
-            return;
-        };
-        if s.borrow().pop.as_ref().is_some_and(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+    // (name's card at x, y of the box: false if it's no name @ lists)
+    let show: Rc<dyn Fn(&str, f64, f64) -> bool> = {
+        let (v, s, st, lv) = (view.downgrade(), shown.clone(), stay.clone(), leave.clone());
+        Rc::new(move |name: &str, x: f64, y: f64| {
+        let Some(view) = v.upgrade() else { return false };
+        if s.borrow().pop.as_ref().is_some_and(|(_, n)| n.eq_ignore_ascii_case(name)) {
             st();
-            return;
+            return true;
         }
-        let Some(item) = host.space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) else {
-            lv();
-            return;
+        let Some(item) = host.space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) else {
+            return false;
         };
         st();
         let old = s.borrow_mut().pop.take();
@@ -627,7 +620,24 @@ pub fn attach_name_cards(view: &gtk::TextView, host: Rc<dyn AtHost>) {
         // (below the pointer, clear of its arrow)
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 14)));
         pop.popup();
-        s.borrow_mut().pop = Some((pop, name));
+        s.borrow_mut().pop = Some((pop, name.to_owned()));
+        true
+        })
+    };
+    let motion = gtk::EventControllerMotion::new();
+    let (v, sh, lv) = (view.downgrade(), show.clone(), leave.clone());
+    motion.connect_motion(move |_, x, y| {
+        let Some(view) = v.upgrade() else { return };
+        let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let name = view.iter_at_location(bx, by).and_then(|at| {
+            let buffer = view.buffer();
+            let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+            let byte = all.char_indices().nth(at.offset() as usize).map_or(all.len(), |(b, _)| b);
+            client_core::record::markdown::ref_at(&all, byte)
+        });
+        if !name.is_some_and(|n| sh(&n, x, y)) {
+            lv();
+        }
     });
     let lv = leave.clone();
     motion.connect_leave(move |_| lv());
@@ -639,4 +649,5 @@ pub fn attach_name_cards(view: &gtk::TextView, host: Rc<dyn AtHost>) {
             pop.unparent();
         }
     });
+    show
 }

@@ -247,6 +247,39 @@ pub fn run(launch: Launch) -> ExitCode {
                 let w = Rc::clone(&win);
                 glib::timeout_add_seconds_local_once(2, move || w.scene_org(&ask));
             }
+            // (RECORD_TYPE=TEXT: typed at the end of the page shown, as a hand types (its @, + or # list comes up);
+            // RECORD_CARD=NAME: that name's card as the pointer over its @name in the page shows it (B-52);
+            // RECORD_TONOTES=NAME: a chat name's card as its toast (B-58), then To notes, as its button does (B-100))
+            if let Ok(typed) = std::env::var("RECORD_TYPE") {
+                let w = Rc::clone(&win);
+                glib::timeout_add_seconds_local_once(2, move || {
+                    if let Some(e) = w.shown_editor() {
+                        e.type_at_end(&typed.replace("\\n", "\n"));
+                    }
+                });
+            }
+            if let Ok(ask) = std::env::var("RECORD_CARD") {
+                let w = Rc::clone(&win);
+                // (asked again and again till the shot: the host's chats come in their own time, and the real pointer
+                // moving over the window would put the card away)
+                let tries = Cell::new(0);
+                glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+                    tries.set(tries.get() + 1);
+                    if tries.get() > 15 && let Some(e) = w.shown_editor() {
+                        e.show_card(&ask);
+                    }
+                    if tries.get() > 40 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+                });
+            }
+            if let Ok(name) = std::env::var("RECORD_TONOTES") {
+                let w = Rc::clone(&win);
+                glib::timeout_add_seconds_local_once(2, move || {
+                    use frontend_gtk::side_panel::signal::SignalHost;
+                    Names(w.weak()).show_card(&name);
+                    let w = Rc::clone(&w);
+                    glib::timeout_add_seconds_local_once(1, move || w.to_notes(&name));
+                });
+            }
             // (RECORD_POPUP: a right-click menu opened a moment after it's up, for a shot of it: page, notebook, tab)
             if let Ok(which) = std::env::var("RECORD_POPUP") {
                 let w = Rc::clone(&win);

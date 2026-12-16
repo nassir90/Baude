@@ -100,6 +100,8 @@ pub struct Editor {
     gone: RefCell<Vec<String>>,
     gone_row: gtk::Box,
     gone_label: gtk::Label,
+    /// A name's card shown at a point of the page, as the pointer there shows it (RECORD_CARD's scene).
+    card_at: RefCell<Option<Rc<dyn Fn(&str, f64, f64) -> bool>>>,
 }
 
 const WIDTH: i32 = 820;
@@ -183,6 +185,7 @@ impl Editor {
             gone: RefCell::default(),
             gone_row,
             gone_label,
+            card_at: RefCell::default(),
         });
         let weak = Rc::downgrade(&me);
         reject_gone.connect_clicked(move |_| {
@@ -292,7 +295,7 @@ impl Editor {
         // (@, + and # lists over the page, and a name's card under the pointer: Baude's own (B-52, P277-1))
         let at: Rc<dyn frontend_gtk::palette::AtHost> = Rc::new(PageAt(Rc::downgrade(&me)));
         frontend_gtk::palette::attach_list(&me.page_box.view, Rc::clone(&at));
-        frontend_gtk::palette::attach_name_cards(&me.page_box.view, at);
+        *me.card_at.borrow_mut() = Some(frontend_gtk::palette::attach_name_cards(&me.page_box.view, at));
         me
     }
 
@@ -537,6 +540,28 @@ impl Editor {
 
     /// written at the page's end, on a line of its own, the caret after it and the page's box focused (To notes:
     /// B-100); saved as typing is.
+    /// Typed at the page's end, a character at a time as the keyboard types (RECORD_TYPE's scene: the lists come up
+    /// as they do for a hand).
+    pub fn type_at_end(&self, typed: &str) {
+        let buffer = self.page_box.view.buffer();
+        buffer.place_cursor(&buffer.end_iter());
+        self.page_box.view.grab_focus();
+        for c in typed.chars() {
+            buffer.insert_interactive_at_cursor(&c.to_string(), true);
+        }
+    }
+
+    /// The card of a name, where the pointer over its first @name in the page would show it (RECORD_CARD's scene).
+    pub fn show_card(&self, name: &str) -> bool {
+        let view = &self.page_box.view;
+        let buffer = view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+        let Some(byte) = text.find(&client_core::ref_search::mention_text(name)) else { return false };
+        let rect = view.iter_location(&buffer.iter_at_offset(text[..byte].chars().count() as i32 + 2));
+        let (x, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, rect.x(), rect.y() + rect.height() / 2);
+        self.card_at.borrow().as_ref().is_some_and(|show| show(name, x as f64, y as f64))
+    }
+
     pub fn write_at_end(&self, written: &str) {
         let buffer = self.page_box.view.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);

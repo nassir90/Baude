@@ -1493,8 +1493,102 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
 
 // ---- Send Feedback
 
-/// ☰ → Send Feedback… (⌘. / Ctrl+.): the note, its captures, Attach open chat transcripts; Save keeps it and files it.
+/// What Send Feedback is opened over (Baude's window, Record's: B-69): the dialog's one implementation, each app
+/// giving what it has of the note's context.
+pub trait FeedbackHost {
+    /// The window the dialog's over (its toasts' and captures'), while it's there.
+    fn window(&self) -> Option<gtk::Window>;
+    /// The note's context lines: the session, the notebook, the folder… (the app's own path is added after them).
+    fn context(&self) -> Vec<String>;
+    /// Whether there's a chat whose transcripts Attach would send (else Attach isn't offered).
+    fn has_chat(&self) -> bool;
+    /// That chat's transcript, as Attach sends it.
+    fn transcript(&self) -> Option<String>;
+    /// A toast over the window.
+    fn toast(&self, toast: adw::Toast);
+    /// This machine's host (Ongoing Feedback's notes are read from it).
+    fn client(&self) -> Option<client_core::connection::Client>;
+    /// Dictation in the note (Baude's draft_voice); none by default.
+    fn attach_voice(&self, _note: &gtk::TextView, _actions: &gtk::Box, _enter: &gtk::Button) {}
+    /// Whether this app takes captures of its window (+ in the note); then one begun, a capture's regions marked.
+    fn captures(&self) -> bool {
+        false
+    }
+    fn start_capture(&self) {}
+    fn mark(&self, _over: &gtk::Widget, _at: usize, _done: Box<dyn Fn()>) {}
+}
+
+/// Baude's window as Send Feedback's host: the open chat, its folder, its captures and dictation.
+struct ShellFeedback(std::rc::Weak<Shell>);
+
+impl FeedbackHost for ShellFeedback {
+    fn window(&self) -> Option<gtk::Window> {
+        self.0.upgrade().map(|s| s.window.clone().upcast())
+    }
+    fn context(&self) -> Vec<String> {
+        let Some(shell) = self.0.upgrade() else { return vec![] };
+        let mut context = vec![];
+        if let Some(item) = shell.view.borrow().selected_chat.clone() {
+            let title = shell.network.read(|app| {
+                app.hosts
+                    .remotes
+                    .get(&item.host)
+                    .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
+                    .and_then(|s| s.title.clone())
+            });
+            context.push(format!("- session: {} ({})", item.id, title.flatten().unwrap_or_default()));
+        }
+        context.push(say("report.folder_line", &[("folder", shell.cwd.borrow().display().to_string().into())]));
+        context
+    }
+    fn has_chat(&self) -> bool {
+        self.0.upgrade().is_some_and(|s| s.view.borrow().selected_chat.is_some())
+    }
+    fn transcript(&self) -> Option<String> {
+        report(&self.0.upgrade()?, feedback::REPORT_MOST)
+    }
+    fn toast(&self, toast: adw::Toast) {
+        window_toast(toast);
+    }
+    fn client(&self) -> Option<client_core::connection::Client> {
+        let shell = self.0.upgrade()?;
+        shell.here().and_then(|host| shell.network.client(&host))
+    }
+    fn attach_voice(&self, note: &gtk::TextView, actions: &gtk::Box, enter: &gtk::Button) {
+        if let Some(shell) = self.0.upgrade() {
+            crate::draft_voice::attach(&shell, note, actions, enter);
+        }
+    }
+    fn captures(&self) -> bool {
+        true
+    }
+    fn start_capture(&self) {
+        CAPTURE_BAR.with(|b| {
+            if let Some(bar) = b.borrow().as_ref() {
+                bar.set_reveal_child(true);
+            }
+        });
+    }
+    fn mark(&self, over: &gtk::Widget, at: usize, done: Box<dyn Fn()>) {
+        if let Some(shell) = self.0.upgrade() {
+            mark_regions(&shell, Some(over), at, done);
+        }
+    }
+}
+
+/// Baude's window as Send Feedback's and Ongoing Feedback's host.
+pub(crate) fn shell_feedback(shell: &Rc<Shell>) -> Rc<dyn FeedbackHost> {
+    Rc::new(ShellFeedback(Rc::downgrade(shell)))
+}
+
+/// ☰ → Send Feedback… (⌘. / Ctrl+.) over Baude's window.
 pub fn open_feedback(shell: &Rc<Shell>) {
+    open_feedback_on(Rc::new(ShellFeedback(Rc::downgrade(shell))));
+}
+
+/// Send Feedback… over host: the note, its captures (where host takes them), Attach open chat transcripts (where it
+/// has a chat); Save keeps it and files it.
+pub fn open_feedback_on(host: Rc<dyn FeedbackHost>) {
     let draft = DRAFT.with(|d| d.borrow().clone());
     let note = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -1526,6 +1620,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         .margin_end(6)
         .margin_bottom(6)
         .tooltip_text(say("feedback.add_capture", &[]))
+        .visible(host.captures())
         .build();
     let actions = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::End)
         .css_classes(["composer-actions"]).build();
@@ -1535,7 +1630,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     actions.append(&add);
     actions.append(&enter);
     note.set_right_margin(78);
-    crate::draft_voice::attach(shell, &note, &actions, &enter);
+    host.attach_voice(&note, &actions, &enter);
     card.add_overlay(&actions);
     let strip = gtk::Box::builder().spacing(8).build();
     let strip_scroll = gtk::ScrolledWindow::builder()
@@ -1546,7 +1641,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     let attach = gtk::CheckButton::builder()
         .label(say("feedback.attach_transcripts", &[]))
         .active(draft.send_transcript)
-        .visible(shell.view.borrow().selected_chat.is_some())
+        .visible(host.has_chat())
         .build();
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1597,7 +1692,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
             strip.clone(),
             strip_scroll.clone(),
             Rc::clone(&sync),
-            Rc::downgrade(shell),
+            Rc::clone(&host),
             dialog.downgrade(),
         );
         Rc::new(RefCell::new(None::<Rc<dyn Fn()>>)).tap(|me| {
@@ -1640,15 +1735,13 @@ pub fn open_feedback(shell: &Rc<Shell>) {
                     });
                     overlay.add_overlay(&x);
                     let click = gtk::GestureClick::new();
-                    let (weak, dialog_ref, me) =
-                        (weak.clone(), dialog_ref.clone(), Rc::clone(&me2));
+                    let (host, dialog_ref, me) =
+                        (Rc::clone(&weak), dialog_ref.clone(), Rc::clone(&me2));
                     click.connect_released(move |_, _, _, _| {
-                        if let (Some(shell), Some(parent)) = (weak.upgrade(), dialog_ref.upgrade())
-                        {
+                        if let Some(parent) = dialog_ref.upgrade() {
                             let me = Rc::clone(&me);
-                            mark_regions(
-                                &shell,
-                                Some(parent.upcast_ref()),
+                            host.mark(
+                                parent.upcast_ref(),
                                 i,
                                 Box::new(move || {
                                     if let Some(f) = me.borrow().clone() {
@@ -1688,35 +1781,30 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         });
     }
     {
-        let (weak, d) = (Rc::downgrade(shell), dialog.downgrade());
+        let (host, d) = (Rc::clone(&host), dialog.downgrade());
         add.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {
                 d.close();
             }
-            CAPTURE_BAR.with(|b| {
-                if let Some(bar) = b.borrow().as_ref() {
-                    bar.set_reveal_child(true);
-                }
-            });
-            let _ = weak.upgrade();
+            host.start_capture();
         });
     }
     let saving = Rc::new(Cell::new(false));
     let do_save = {
-        let (weak, d, save_btn, saving) = (
-            Rc::downgrade(shell),
+        let (host, d, save_btn, saving) = (
+            Rc::clone(&host),
             dialog.downgrade(),
             save.clone(),
             Rc::clone(&saving),
         );
         Rc::new(move || {
-            let (Some(shell), Some(dialog)) = (weak.upgrade(), d.upgrade()) else {
+            let Some(dialog) = d.upgrade() else {
                 return;
             };
             if saving.get() || !save_btn.is_sensitive() {
                 return;
             }
-            save_feedback(&shell, &dialog, &save_btn, &saving);
+            save_feedback(&host, &dialog, &save_btn, &saving);
         })
     };
     {
@@ -1725,7 +1813,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         enter.connect_clicked(move |_| do_save());
     }
     // (⌘↩ presses Save, as in every dialog: widgets::pointer_cursors' hook)
-    dialog.present(Some(&shell.window));
+    dialog.present(host.window().as_ref());
     note.grab_focus();
     let end = note.buffer().end_iter();
     note.buffer().place_cursor(&end);
@@ -1760,31 +1848,13 @@ fn thumb(cap: &feedback::Capture) -> gtk::Picture {
 }
 
 fn save_feedback(
-    shell: &Rc<Shell>,
+    host: &Rc<dyn FeedbackHost>,
     dialog: &adw::Dialog,
     save: &gtk::Button,
     saving: &Rc<Cell<bool>>,
 ) {
     let draft = DRAFT.with(|d| d.borrow().clone());
-    let mut context = vec![];
-    if let Some(item) = shell.view.borrow().selected_chat.clone() {
-        let title = shell.network.read(|app| {
-            app.hosts
-                .remotes
-                .get(&item.host)
-                .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
-                .and_then(|s| s.title.clone())
-        });
-        context.push(format!(
-            "- session: {} ({})",
-            item.id,
-            title.flatten().unwrap_or_default()
-        ));
-    }
-    context.push(say(
-        "report.folder_line",
-        &[("folder", shell.cwd.borrow().display().to_string().into())],
-    ));
+    let mut context = host.context();
     context.push(format!(
         "- app: {}",
         std::env::current_exe()
@@ -1792,7 +1862,7 @@ fn save_feedback(
             .unwrap_or_default()
     ));
     if draft.send_transcript
-        && let Some(text) = report(shell, feedback::REPORT_MOST)
+        && let Some(text) = host.transcript()
     {
         context.extend(feedback::report_lines(&[(
             say("report.the_chat", &[]),
@@ -1802,8 +1872,8 @@ fn save_feedback(
     let files = feedback::note_files(&draft, &context, crate::settings::accent_now());
     saving.set(true);
     save.set_sensitive(false);
-    let (weak, dialog, save, saving) = (
-        Rc::downgrade(shell),
+    let (host, dialog, save, saving) = (
+        Rc::clone(host),
         dialog.downgrade(),
         save.clone(),
         Rc::clone(saving),
@@ -1825,7 +1895,6 @@ fn save_feedback(
         .unwrap_or(Err(None));
         saving.set(false);
         save.set_sensitive(true);
-        let Some(shell) = weak.upgrade() else { return };
         match saved {
             Ok(folder) => {
                 DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
@@ -1844,27 +1913,27 @@ fn save_feedback(
                     .button_label(say("feedback.open_folder", &[]))
                     .timeout(6)
                     .build();
-                let (f2, w2) = (folder.clone(), shell.window.downgrade());
+                let (f2, w2) = (folder.clone(), host.window().map(|w| w.downgrade()));
                 t.connect_button_clicked(move |_| {
                     gtk::FileLauncher::new(Some(&gio::File::for_path(&f2))).launch(
-                        w2.upgrade().as_ref(),
+                        w2.as_ref().and_then(|w| w.upgrade()).as_ref(),
                         gio::Cancellable::NONE,
                         |_| {},
                     );
                 });
-                window_toast(t);
+                host.toast(t);
                 if let Some(repo) = repo {
                     let r2 = repo.clone();
                     let result =
                         gio::spawn_blocking(move || feedback::file_issue(&folder, &r2, false))
                             .await
                             .unwrap_or_else(|_| Err(String::new()));
-                    filed_toast(&shell, &repo, &result, 8);
+                    filed_toast(&host, &repo, &result, 8);
                 }
             }
             Err(Some(unsaved)) => {
                 let Some(repo) = repo else {
-                    window_toast(
+                    host.toast(
                         adw::Toast::builder()
                             .title(
                                 glib::markup_escape_text(&say("feedback.disk_full_kept", &[]))
@@ -1875,7 +1944,7 @@ fn save_feedback(
                     );
                     return;
                 };
-                window_toast(
+                host.toast(
                     adw::Toast::builder()
                         .title(
                             glib::markup_escape_text(&say(
@@ -1897,9 +1966,9 @@ fn save_feedback(
                         if let Some(d) = dialog.upgrade() {
                             d.close();
                         }
-                        filed_toast(&shell, &repo, &result, 8);
+                        filed_toast(&host, &repo, &result, 8);
                     }
-                    Err(why) => window_toast(
+                    Err(why) => host.toast(
                         adw::Toast::builder()
                             .title(
                                 glib::markup_escape_text(&say(
@@ -1927,23 +1996,23 @@ fn save_feedback(
     });
 }
 
-fn filed_toast(shell: &Rc<Shell>, repo: &str, result: &Result<String, String>, timeout: u32) {
+fn filed_toast(host: &Rc<dyn FeedbackHost>, repo: &str, result: &Result<String, String>, timeout: u32) {
     let t = adw::Toast::builder()
         .title(glib::markup_escape_text(&feedback::filed_said(repo, result)).as_str())
         .timeout(if result.is_ok() { timeout } else { 10 })
         .build();
     if let Ok(url) = result {
         t.set_button_label(Some(&say("feedback.open_issue", &[])));
-        let (url, w) = (url.clone(), shell.window.downgrade());
+        let (url, w) = (url.clone(), host.window().map(|w| w.downgrade()));
         t.connect_button_clicked(move |_| {
             gtk::UriLauncher::new(&url).launch(
-                w.upgrade().as_ref(),
+                w.as_ref().and_then(|w| w.upgrade()).as_ref(),
                 gio::Cancellable::NONE,
                 |_| {},
             );
         });
     }
-    window_toast(t);
+    host.toast(t);
 }
 
 /// The Capture bar: while a capture's pending, a bar at the window's foot (a camera, what to do, Cancel, Capture).

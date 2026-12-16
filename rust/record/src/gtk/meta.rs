@@ -670,7 +670,7 @@ impl Win {
         let shown = self.tabs.selected_page().and_then(|page| {
             self.open.borrow().iter().find(|(p, _)| *p == page).and_then(|(_, t)| match t {
                 Tab::Chat(r) => Some(r.chat.borrow().clone()),
-                Tab::Note(_) => None,
+                Tab::Note(_) | Tab::Feedback(_) => None,
             })
         });
         shown.or_else(|| self.store.borrow().reading.clone())

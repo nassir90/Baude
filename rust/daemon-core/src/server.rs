@@ -302,14 +302,6 @@ pub(crate) struct ClaudeModel {
     pub rest: Map<String, Value>,
 }
 
-/// A model as the wire lists it whole (any JSON, in the schema).
-fn listed_whole(m: &impl Serialize) -> BTreeMap<String, Value> {
-    match serde_json::to_value(m) {
-        Ok(Value::Object(m)) => m.into_iter().collect(),
-        _ => BTreeMap::new(),
-    }
-}
-
 /// A model a chat can run, as its initialize lists it: Claude's, Codex's and Antigravity's catalogs', or one of this
 /// machine's providers'.
 #[derive(Clone, Debug, Serialize)]
@@ -501,23 +493,19 @@ impl Server {
             .collect()
     }
 
-    /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
-    /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
-    fn listed_models(&self) -> Vec<BTreeMap<String, Value>> {
+    /// Models as Info lists them: Codex's and Antigravity's as their catalogues have them, the rest by value and name.
+    fn listed_models(&self) -> Vec<wire::ListedModel> {
         let pair = |m: &ClaudeModel| {
             let display = m.display_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| m.value.clone());
-            BTreeMap::from([
-                ("value".into(), Value::String(m.value.clone())),
-                ("displayName".into(), Value::String(display)),
-            ])
+            wire::ListedModel { value: m.value.clone(), display_name: Some(display), ..Default::default() }
         };
         self.models
             .iter()
             .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .map(pair)
             // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
-            .chain(crate::codex::catalog(None).iter().map(listed_whole))
-            .chain(crate::antigravity::catalog(None).iter().map(listed_whole))
+            .chain(crate::codex::catalog(None).iter().map(crate::codex::Choice::listed))
+            .chain(crate::antigravity::catalog(None).iter().map(crate::antigravity::Choice::listed))
             // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
             .chain(
                 crate::providers::runnable()

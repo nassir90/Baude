@@ -12,7 +12,7 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{atomic, state::{bot_dir, number}, wording::say};
 
@@ -148,8 +148,9 @@ type Seen = BTreeMap<String, String>;
 /// docs.seen.json as it's kept, if it's there and an object (a page's text that isn't one as JSON says it).
 fn read_seen(snapshot: &Path) -> Option<Seen> {
     let kept = fs::read(snapshot).ok()?;
-    let kept: serde_json::Map<String, Value> = serde_json::from_slice(&kept).ok()?;
-    Some(kept.into_iter().map(|(k, v)| (k, crate::text::str_of(&v))).collect())
+    // (each page's text: a text, else what it says as JSON (str()), as an older Baude's file may have it)
+    let kept: BTreeMap<String, crate::given::Said> = serde_json::from_slice(&kept).ok()?;
+    Some(kept.into_iter().map(|(k, v)| (k, v.0)).collect())
 }
 
 fn save_seen(snapshot: &Path, seen: &Seen) -> Result<(), Said> {

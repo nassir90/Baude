@@ -13,6 +13,7 @@ use crate::{server::Server, state::Session};
 /// the message its agent's writing (its id).
 #[derive(Default)]
 pub(crate) struct Kept {
+    // (each message as Claude Code's stream-json has a user message: the agent's own protocol, kept as it was sent)
     queued: Vec<(Value, String)>,
     writing: Option<String>,
     /// Messages were still held at its turn's end (sent at it, never taken in): they follow it (bot::child_finished).
@@ -21,6 +22,7 @@ pub(crate) struct Kept {
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid
 /// as the head named it).
+// (message: a message in Claude Code's own stream-json, any JSON, kept as the agent's transcript keeps it)
 pub(crate) fn keep(
     server: &Server,
     session: &Session,
@@ -53,6 +55,7 @@ pub(crate) fn keep(
 
 /// A user message given a chat's agent (value; start: its first, start's prompt; at_turn: sent as it was at a turn):
 /// kept, or held to be kept where it's taken in. Told those attached now either way (the caller's `_said`).
+// (value: a user message in Claude Code's stream-json, as a head sent it)
 pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, start: bool, at_turn: bool) {
     if !session.keeps_transcript() {
         return;
@@ -79,6 +82,7 @@ pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, start:
 /// What a chat's agent said, as it's heard (before it's sent on): what was sent at its turn kept where the agent
 /// takes it in (its next message: a stream's start, or a message other than the one it's writing), its own messages
 /// kept, and at its turn's end what's still held kept, to be told once the end's sent on (after).
+// (msg: a line of the agent's own stream-json, any JSON it says)
 pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
     if !session.keeps_transcript() {
         return;

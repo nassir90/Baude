@@ -1182,8 +1182,8 @@ impl Shell {
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
             .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
             .items_end()
-            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line, as
-            // Meta's box: the box's own Enter, a new line in several lines' box, caught before it)
+            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
+            // line via gpui_kit::input::ShiftEnter, as Meta's box)
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let (input, item) = (write.clone(), item.clone());
@@ -1192,15 +1192,6 @@ impl Shell {
                             this.send_reply(&input, item.clone(), window, cx);
                         }
                         cx.stop_propagation();
-                    })
-                })
-                .capture_key_down({
-                    let input = write.clone();
-                    cx.listener(move |_, ev: &gpui::KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !input.read(cx).is_composing() {
-                            input.update(cx, |i, cx| i.paste_text("\n", window, cx));
-                            cx.stop_propagation();
-                        }
                     })
                 })
                 .child(Input::new(write).appearance(false)))

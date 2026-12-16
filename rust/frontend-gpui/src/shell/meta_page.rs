@@ -1028,8 +1028,8 @@ impl Shell{
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
-            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line: as
-            // GTK's Meta box)
+            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
+            // line via gpui_kit::input::ShiftEnter, as GTK's Meta box)
             // (the box's Enter action caught before its own, which makes a new line: bindings run before key listeners)
             // (⌘↵ sends too, as the chat's box: it did nothing here)
             .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, _: &gpui_kit::input::Enter, window, cx| {
@@ -1038,14 +1038,6 @@ impl Shell{
                     this.meta_send(window, cx);
                 }
                 cx.stop_propagation();
-            }))
-            // (Shift+Enter has no binding of its own: a new line, by hand)
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !this.meta.input.read(cx).is_composing() {
-                    let input = this.meta.input.clone();
-                    input.update(cx, |i, cx| i.paste_text("\n", window, cx));
-                    cx.stop_propagation();
-                }
             })).child(
                 Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(4.))))
             .child(row().gap(px(4.)).child(plus).children(hold).children(submit).children(talk).children(cancel))

@@ -3136,16 +3136,23 @@ impl Shell {
         match what {
             // (settings:PAGE:end: scrolled to its end once it's drawn, a shot's of its last rows)
             "settings" => {
-                let (page, end) = match arg.as_deref().and_then(|a| a.strip_suffix(":end")) {
-                    Some(page) => (Some(page.to_owned()), true),
-                    None => (arg.clone(), false),
+                // (settings:PAGE:at=PX: scrolled that far down, for a shot of a part in its middle)
+                let at = arg.as_deref().and_then(|a| a.rsplit_once(":at=")).and_then(|(page, px)| Some((page.to_owned(), px.parse::<f32>().ok()?)));
+                let (page, end) = match (&at, arg.as_deref().and_then(|a| a.strip_suffix(":end"))) {
+                    (Some((page, _)), _) => (Some(page.clone()), false),
+                    (None, Some(page)) => (Some(page.to_owned()), true),
+                    (None, None) => (arg.clone(), false),
                 };
                 self.open_settings(page.as_deref(), window, cx);
-                if end {
+                if end || at.is_some() {
                     let scroll = self.area.settings_scroll.clone();
+                    let down = at.map(|(_, px)| px);
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(1500)).await;
-                        scroll.scroll_to_bottom();
+                        match down {
+                            Some(px) => scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-px))),
+                            None => scroll.scroll_to_bottom(),
+                        }
                         let _ = cx.update(|cx| cx.refresh_windows());
                     })
                     .detach();

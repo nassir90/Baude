@@ -290,7 +290,7 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
         new.push(day.to_owned());
     }
     row(&say("update_bar.new_version", &[]), &new.join(" · "));
-    // (a download checked against the site's checksum says nothing; one that couldn't be, a red panel: #705)
+    // (a download checked against the site's checksum says nothing; one that couldn't be, a red line: #705)
     let notes = ready.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
     if notes.is_some() || ready.release_url.is_some() {
         // (what's new as the release notes say it, Markdown drawn as the chat draws it: #706)
@@ -339,21 +339,20 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
         rows.append(&whats_new);
     }
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.append(&rows);
+    // (a download the site's checksum couldn't vouch for: said under the rows in red, as the checkout warning is in
+    // yellow (#705))
     if ready.sha256.is_none() {
-        let panel = gtk::Box::builder().spacing(10).css_classes(["update-unverified"]).build();
-        panel.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").valign(gtk::Align::Start).build());
-        panel.append(
+        body.append(
             &gtk::Label::builder()
                 .label(say("update_bar.sha_unverified", &[]))
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .hexpand(true)
+                .css_classes(["error", "caption"])
                 .build(),
         );
-        body.append(&panel);
     }
-    body.append(&rows);
     if ready.switches_from_checkout {
         let folder = match &built.source {
             app_update::BuildSource::Checkout { top, .. } => client_core::record::short_dir(&top.to_string_lossy()),

@@ -8,14 +8,16 @@ use client_core::{
     prefs::{self, Flag, GeneralSettings, Scale},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, px,
+    AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, px,
 };
 use gpui_kit::{ActiveTheme, input::InputState};
 
 use frontend_gpui::settings_ui::{self, accent_hsla};
 
 pub(super) use frontend_gpui::settings_ui::SUITE_SCENE;
+
+use frontend_gpui::host_pages::HostPagesOps as _;
 
 use super::{
     Shell,
@@ -37,7 +39,7 @@ impl Shell {
         }
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
-        self.area.page = Page::of(page.unwrap_or_default());
+        self.area.pages.page = Page::of(page.unwrap_or_default());
         self.page_shown(window, cx);
         self.tick_area(cx);
         // (Settings → Theme's list: the themes this machine's host keeps)
@@ -56,17 +58,6 @@ impl Shell {
             );
         }
         cx.notify();
-    }
-
-    /// A page shown: what it asks of its hosts, asked (again).
-    pub(super) fn page_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.area.page {
-            Page::General => {}
-            Page::Subscriptions => self.subs_shown(cx),
-            Page::Dependencies => self.deps_shown(window, cx),
-            Page::Telemetry => self.telemetry_shown(cx),
-            Page::Access => self.access_shown(window, cx),
-        }
     }
 
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
@@ -124,24 +115,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::of(cx);
-        let mut tabs = kit::row().gap(px(2.));
-        for page in Page::ALL {
-            tabs = tabs.child(
-                kit::switcher_button(
-                    SharedString::from(format!("page-{page:?}")),
-                    kit::icon_path(page.icon()),
-                    page.title(),
-                    page == self.area.page,
-                    look,
-                )
-                .cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.area.page = page;
-                    this.area.drop = None;
-                    this.page_shown(window, cx);
-                    cx.notify();
-                })),
-            );
-        }
+        let tabs = self.page_tabs(look, cx);
         let close =
             kit::round_button("settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
                 this.area.overlays.clear();
@@ -149,15 +123,12 @@ impl Shell {
             }));
         let header = kit::header(
             vec![],
-            tabs.into_any_element(),
+            tabs,
             vec![close.into_any_element()],
         );
-        let body = match self.area.page {
-            Page::General => self.general_page(look, window, cx),
-            Page::Subscriptions => self.subs_page(look, window, cx),
-            Page::Dependencies => self.deps_page(look, window, cx),
-            Page::Telemetry => self.telemetry_page(look, cx),
-            Page::Access => self.access_page(look, window, cx),
+        let body = match self.page_body(look, window, cx) {
+            Some(body) => body,
+            None => self.general_page(look, window, cx),
         };
         let page = kit::column()
             .id("settings-page")

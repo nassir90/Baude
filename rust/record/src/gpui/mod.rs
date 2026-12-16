@@ -291,6 +291,10 @@ pub struct Record {
     started_theme: Option<String>,
     /// Settings → Meta's model palette's search (frontend_gpui::model_palette, Baude's).
     model_search: Entity<InputState>,
+    /// Settings' host pages (frontend_gpui::host_pages, Baude's): the page shown and each page's state; and whether
+    /// its second's tick (Telemetry's reads again) is going.
+    host_pages: frontend_gpui::host_pages::HostPages,
+    settings_ticking: bool,
     card_epoch: u64,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
@@ -450,6 +454,8 @@ impl Record {
             themes: None,
             applied_accent: None,
             started_theme: None,
+            host_pages: Default::default(),
+            settings_ticking: false,
             model_search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
                 cx.subscribe_in(&search, window, |_, _, event, _, cx| {
@@ -697,6 +703,14 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     "settings" => this.settings(window, cx),
+                    // (settings:PAGE: Settings opened on one of its host pages)
+                    page if page.starts_with("settings:") => {
+                        use frontend_gpui::host_pages::HostPagesOps as _;
+                        this.settings(window, cx);
+                        this.host_pages.page = frontend_gpui::host_pages::Page::of(&page["settings:".len()..]);
+                        this.page_shown(window, cx);
+                        cx.notify();
+                    }
                     // (Settings → Meta's Model opened: the model palette, Baude's)
                     "meta-model" => {
                         this.settings(window, cx);
@@ -2241,7 +2255,35 @@ impl Record {
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
     /// boxed rows, its switch, drop-down and spin rows; owner, 2026-12-16: "same as Baude"), over Record's window;
     /// the exports' sizes worked out meanwhile.
-    fn settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            use frontend_gpui::host_pages::HostPagesOps as _;
+            self.page_shown(window, cx);
+        }
+        // (each second while it's open: Telemetry's reads, Subscriptions' usage again, as Baude's)
+        if !self.settings_ticking {
+            self.settings_ticking = true;
+            cx.spawn(async move |this, cx| {
+                let mut n: u64 = 0;
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    n += 1;
+                    let going = this.update(cx, |this, cx| {
+                        if !this.settings_open {
+                            this.settings_ticking = false;
+                            return false;
+                        }
+                        frontend_gpui::host_pages::HostPagesOps::pages_tick(this, n, cx);
+                        cx.notify();
+                        true
+                    });
+                    if !matches!(going, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         // (Settings → Theme's list: the themes this machine's host keeps)
         {
             use frontend_gpui::resources::ResourcesHost;
@@ -2292,11 +2334,23 @@ impl Record {
             this.settings_open = false;
             cx.notify();
         }));
-        let header = kit::header(
-            vec![],
-            kit::window_title(say("window.settings_title", &[]), None, look).into_any_element(),
-            vec![close.into_any_element()],
-        );
+        // (its pages switched across its header, as Baude's: General, then the host pages (frontend_gpui::host_pages))
+        let tabs = frontend_gpui::host_pages::HostPagesOps::page_tabs(self, look, cx);
+        let header = kit::header(vec![], tabs, vec![close.into_any_element()]);
+        if let Some(body) = frontend_gpui::host_pages::HostPagesOps::page_body(self, look, window, cx) {
+            let page = kit::column()
+                .id("record-settings-page")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(32.))
+                .py(px(24.))
+                .gap(px(24.))
+                .children(body);
+            let height = f32::from(window.viewport_size().height) - 48.;
+            return kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look)
+                .into_any_element();
+        }
         // (a switch row, as Baude's switch_row)
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
             let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
@@ -4024,6 +4078,45 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     fn signal_open_url(_this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
         cx.open_url(url);
     }
+}
+
+/// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state, Record's host picked;
+/// Dependencies and Telemetry so far (Subscriptions and Access, whose dialogs are Baude's still, to come: C-782).
+impl frontend_gpui::host_pages::HostPagesHost for Record {
+    fn hp(&self) -> &frontend_gpui::host_pages::HostPages {
+        &self.host_pages
+    }
+
+    fn hp_mut(&mut self) -> &mut frontend_gpui::host_pages::HostPages {
+        &mut self.host_pages
+    }
+
+    fn hp_new_host(&self) -> Option<String> {
+        (!self.here()).then(|| self.store.host.clone())
+    }
+
+    fn hp_offered(&self) -> &'static [frontend_gpui::host_pages::Page] {
+        use frontend_gpui::host_pages::Page;
+        &[Page::General, Page::Dependencies, Page::Telemetry]
+    }
+
+    // (Subscriptions' and Access's dialogs: their pages aren't offered here yet)
+    fn hp_add_subscription(&mut self, _at: usize, _cx: &mut Context<Self>) {}
+
+    fn hp_account_form(
+        &mut self,
+        _host: &client_core::host_filter::HostChoice,
+        _kind: frontend_gpui::host_pages::FormKind,
+        _provider: &str,
+        _account: Option<client_core::wire::types::Account>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn hp_remove_account(&mut self, _heading: String, _host: client_core::host_filter::HostChoice, _id: String, _cx: &mut Context<Self>) {}
+
+    fn hp_edit_group(&mut self, _host: &client_core::host_filter::HostChoice, _name: Option<&str>, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Record's Settings as the host of Baude's shared rows (frontend_gpui::settings_ui): settings.json (Baude's), its

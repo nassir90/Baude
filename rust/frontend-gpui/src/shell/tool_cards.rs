@@ -1074,13 +1074,13 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Tool(agent),
         ChatBlock::Tool(todo),
         ChatBlock::Tool(mcp),
-        ChatBlock::Tool(shell_mcp),
         ChatBlock::Tool(read),
         ChatBlock::Tool(stopped),
         ChatBlock::Tool(asking),
         ChatBlock::Tool(failed),
         ChatBlock::Tools(run),
         ChatBlock::Tool(edit),
+        ChatBlock::Tool(shell_mcp),
     ]
     .into_iter()
     .map(Arc::new)

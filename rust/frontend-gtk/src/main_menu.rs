@@ -520,7 +520,16 @@ impl UsageView {
             self.bars.remove(&c);
         }
         let chars = (main_menu::min_width() / 8.0) as i32;
-        let grid = crate::settings::limit_grid(lines, 1, Some(chars));
+        // (four windows or more (Antigravity's): two by two, as Settings → Subscriptions has them (BaudeInternal#703))
+        let columns = match lines {
+            client_core::subscriptions::Lines::Bars { groups, .. }
+                if groups.iter().any(|(_, cells)| cells.len() >= 4) =>
+            {
+                2
+            }
+            _ => 1,
+        };
+        let grid = crate::settings::limit_grid(lines, columns, Some(chars));
         grid.set_opacity(if stale {
             client_core::subscriptions::stale_opacity()
         } else {

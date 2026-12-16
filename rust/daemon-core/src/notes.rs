@@ -565,7 +565,7 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
                         let meta = if sid == crate::shared::SESSION {
                             Some(crate::shared::owner())
                         } else {
-                            server.sessions.get(sid).map(|session| session.meta.clone())
+                            server.sessions.get(sid).map(|session| crate::meta::SessionMeta::clone(&session.meta))
                         };
                         meta.map(|m| (c, m))
                     })

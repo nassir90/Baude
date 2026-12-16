@@ -71,7 +71,35 @@ pub fn open(shell: &Rc<Shell>, page: Option<&str>) -> adw::PreferencesDialog {
     ));
     dialog.add_controller(close);
     dialog.present(Some(&shell.window));
+    // (the settings:updates scene: General scrolled to its version and update rows)
+    if page == Some("updates") {
+        let dialog = dialog.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || scroll_to_named(dialog.upcast_ref(), "version-row"));
+    }
     dialog
+}
+
+/// The scroller under root that holds the widget named name scrolled to show it near its top.
+fn scroll_to_named(root: &gtk::Widget, name: &str) {
+    let mut stack = vec![root.clone()];
+    let mut found = None;
+    while let Some(w) = stack.pop() {
+        if w.widget_name() == name {
+            found = Some(w);
+            break;
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    let Some(target) = found else { return };
+    let Some(scroller) = target.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else { return };
+    let Some(child) = scroller.child() else { return };
+    if let Some(at) = target.compute_point(&child, &gtk::graphene::Point::zero()) {
+        scroller.vadjustment().set_value((f64::from(at.y()) - 160.0).max(0.0));
+    }
 }
 
 /// A page of Settings, its rows as wide as the dialog has room for (widgets.settings_page).
@@ -221,13 +249,16 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
         Flag::Notify,
         |s| s.notify(),
     ));
-    let (title, subtitle) = prefs::version_row();
+    // (what runs, where it came from; then how updates stand, Check for Updates: BaudeInternal#701)
+    let (title, subtitle) = prefs::version_row_for(client_core::app_update::App::Gtk);
     group.add(
         &adw::ActionRow::builder()
-            .title(title)
-            .subtitle(subtitle)
+            .title(glib::markup_escape_text(&title))
+            .subtitle(glib::markup_escape_text(&subtitle))
+            .name("version-row")
             .build(),
     );
+    group.add(&crate::app_update::status_row());
     page.add(&group);
     let sizes = adw::PreferencesGroup::builder()
         .title(say("window.size", &[]))

@@ -129,6 +129,96 @@ fn gh<T: serde::de::DeserializeOwned>(args: &[&str], timeout: u64) -> Result<T, 
     crate::given::parse(&out.stdout).ok_or_else(|| GhFailed::Other("gh's answer isn't JSON".into()))
 }
 
+/// A terminal's colour and cursor codes, as a CI log keeps them: their escape itself, or written out as ^[ (as GitHub's
+/// logs give them).
+static ANSI: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]").unwrap());
+
+/// The most of a failed job's log the chat's sent: its last lines, at most so many characters.
+const LOG_LINES: usize = 60;
+const LOG_MAX: usize = 4000;
+
+/// (run, job) of a GitHub Actions job's page (…/actions/runs/RUN/job/JOB), as a check's details URL gives it.
+fn actions_job(url: &str) -> Option<(String, String)> {
+    let rest = &url[url.find("/actions/runs/")? + "/actions/runs/".len()..];
+    let mut parts = rest.split(['/', '?', '#']);
+    let run = parts.next().filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))?;
+    (parts.next()? == "job").then_some(())?;
+    let job = parts.next().filter(|j| !j.is_empty() && j.bytes().all(|b| b.is_ascii_digit()))?;
+    Some((run.to_owned(), job.to_owned()))
+}
+
+/// gh run view --log-failed's lines ("job<TAB>step<TAB>2026-12-16T10:00:00.1234567Z text") as the text they say,
+/// their last LOG_LINES, at most LOG_MAX characters (cut from the start); None for none.
+fn log_tail(raw: &str) -> Option<String> {
+    // (what comes after the job's last error is the runner tidying up: cut there, the error kept)
+    let lines: Vec<&str> = raw.lines().collect();
+    let end = lines.iter().rposition(|l| l.contains("##[error]")).map_or(lines.len(), |at| at + 1);
+    let said: Vec<String> = lines[..end]
+        .iter()
+        .copied()
+        .map(|line| {
+            let text = line.splitn(3, '\t').nth(2).unwrap_or(line);
+            let text = match text.split_once(' ') {
+                Some((stamp, rest)) if stamp.len() >= 20 && stamp.ends_with('Z') && stamp.as_bytes()[4] == b'-' => rest,
+                _ => text,
+            };
+            // (ANSI colours and the runner's ##[group] marks say nothing in a chat)
+            let text = ANSI.replace_all(text, "");
+            text.trim_start_matches("##[group]").trim_start_matches("##[error]").trim_end().to_owned()
+        })
+        .filter(|l| !l.trim().is_empty() && l.trim() != "##[endgroup]")
+        .collect();
+    let mut tail = said[said.len().saturating_sub(LOG_LINES)..].join("\n");
+    if tail.chars().count() > LOG_MAX {
+        let skip = tail.chars().count() - LOG_MAX;
+        tail = format!("…{}", tail.chars().skip(skip).collect::<String>());
+    }
+    (!tail.trim().is_empty()).then_some(tail)
+}
+
+/// How a failed GitHub Actions job's log ends (gh run view --log-failed), or None (not an Actions job, or gh couldn't).
+fn failed_log(repo: &str, url: &str) -> Option<String> {
+    let (run, job) = actions_job(url)?;
+    let path = crate::fixes::gh_path()?;
+    let child = Command::new(path)
+        .args(["run", "view", &run, "--repo", repo, "--job", &job, "--log-failed"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let out = crate::fixes::wait_output(child, Duration::from_secs(60)).ok()?;
+    out.status.success().then(|| log_tail(&String::from_utf8_lossy(&out.stdout))).flatten()
+}
+
+/// The checks of a pull request's view failing now that weren't when it was last read (af's), with their URLs: those
+/// whose logs are read (off the host's lock) before it's looked at.
+fn newly_failing(af: &Kept, view: &GhView) -> Vec<(String, String)> {
+    let head = filled(&view.head_ref_oid);
+    view.status_check_rollup
+        .iter()
+        .filter(|c| FAILED.contains(&upper(if filled(&c.conclusion).is_some() { &c.conclusion } else { &c.state }).as_str()))
+        .filter_map(|c| {
+            let name = filled(&c.name).or(filled(&c.context)).unwrap_or("?").to_owned();
+            let url = filled(&c.details_url).or(filled(&c.target_url)).unwrap_or_default().to_owned();
+            let key = format!("{name} {}", head.map_or(url.as_str(), |h| h));
+            (!af.failing.contains(&key) && !url.is_empty()).then_some((name, url))
+        })
+        .collect()
+}
+
+/// The logs read for checks found failing (name → how it ends) put in what's found and in what's waiting to be sent.
+fn with_logs(found: &mut [Found], waiting: &mut [Found], logs: &[(String, String)]) {
+    for f in found.iter_mut().chain(waiting.iter_mut()) {
+        if let Found::Check { name, log: log @ None, .. } = f
+            && let Some((_, got)) = logs.iter().find(|(n, _)| n == name)
+        {
+            *log = Some(got.clone());
+        }
+    }
+}
+
 fn login() -> Result<String, GhFailed> {
     if let Some(me) = LOGIN.lock().unwrap().clone() {
         return Ok(me);
@@ -218,6 +308,9 @@ enum Found {
     Check {
         name: String,
         url: String,
+        /// How its failed job's log ends (a GitHub Actions job's: failed_log), so the chat sees why at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log: Option<String>,
     },
     Conflict {
         base: String,
@@ -437,7 +530,7 @@ fn look(af: &Kept, view: &GhView, lines: &[GhComment], at_now: f64, me: Option<&
         if failed && !failing.contains(&key) {
             failing.push(key.clone());
             if !af.failing.contains(&key) {
-                found.push(Found::Check { name, url });
+                found.push(Found::Check { name, url, log: None });
             }
         }
     }
@@ -516,7 +609,7 @@ fn told(af: &Kept, found: &[Found]) -> String {
     let mut lines = vec![say(if asks.is_empty() { "autofix.about" } else { "autofix.intro" }, &at), String::new()];
     for f in found {
         match f {
-            Found::Check { name, url } => {
+            Found::Check { name, url, log } => {
                 let name = ("name", crate::wording::Arg::from(name));
                 lines.push(format!(
                     "- {}",
@@ -526,6 +619,12 @@ fn told(af: &Kept, found: &[Found]) -> String {
                         say_with("autofix.failing_at", &[name, ("url", url.into())])
                     }
                 ));
+                if let Some(log) = log.as_deref().filter(|l| !l.trim().is_empty()) {
+                    lines.push(format!("  {}", say("autofix.failing_log", &[])));
+                    lines.push("  ```".into());
+                    lines.extend(log.lines().map(|l| format!("  {l}")));
+                    lines.push("  ```".into());
+                }
             }
             Found::Conflict { base } => {
                 let base = if base.is_empty() { "main" } else { base };
@@ -693,7 +792,13 @@ fn read(host: &Host, sid: &str, af: &Kept) {
             gh(&["pr", "view", &number, "--repo", &repo, "--json", VIEW], 30)?;
         let Each(lines): Each<GhComment> =
             gh(&["api", &format!("repos/{repo}/pulls/{number}/comments?per_page=100&sort=created&direction=desc")], 30)?;
-        Ok::<_, GhFailed>((me, view, lines))
+        // (a check newly failing: how its job's log ends, read now, off the lock, at most a few)
+        let logs: Vec<(String, String)> = newly_failing(af, &view)
+            .into_iter()
+            .take(3)
+            .filter_map(|(name, url)| failed_log(&repo, &url).map(|log| (name, log)))
+            .collect();
+        Ok::<_, GhFailed>((me, view, lines, logs))
     })();
     let mut server = host.lock().unwrap();
     READING.lock().unwrap().remove(sid);
@@ -728,9 +833,12 @@ fn read(host: &Host, sid: &str, af: &Kept) {
                 });
             }
         }
-        Ok((me, view, lines)) => {
+        Ok((me, view, lines, logs)) => {
             let began = if session.busy { session.turn_began } else { None };
-            let (kept, found) = look(&have, &view, &lines, at_now, Some(&me), began);
+            let (mut kept, mut found) = look(&have, &view, &lines, at_now, Some(&me), began);
+            if let Some(kept) = kept.as_mut() {
+                with_logs(&mut found, &mut kept.waiting, &logs);
+            }
             match kept {
                 None => {
                     session.meta.autofix = None;
@@ -842,6 +950,47 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_jobs_log_is_found_by_its_page_and_said_by_its_end() {
+        assert_eq!(
+            actions_job("https://github.com/o/r/actions/runs/123/job/456?pr=7"),
+            Some(("123".into(), "456".into()))
+        );
+        assert_eq!(actions_job("https://github.com/o/r/actions/runs/123"), None);
+        assert_eq!(actions_job("https://ci.example.com/build/9"), None);
+        let raw = "build\tRun cargo test\t2026-12-16T10:00:00.1234567Z ##[group]Run cargo test\n\
+                   build\tRun cargo test\t2026-12-16T10:00:01.0000000Z \x1b[31merror[E0308]\x1b[0m: mismatched types\n\
+                   build\tRun cargo test\t2026-12-16T10:00:01.5000000Z ^[[1m^[[93mwarning^[[0m: build failed\n\
+                   build\tRun cargo test\t2026-12-16T10:00:02.0000000Z ##[endgroup]\n\
+                   build\tRun cargo test\t2026-12-16T10:00:03.0000000Z ##[error]Process completed with exit code 101.\n";
+        assert_eq!(
+            log_tail(raw).as_deref(),
+            Some("Run cargo test\nerror[E0308]: mismatched types\nwarning: build failed\nProcess completed with exit code 101.")
+        );
+        let long: String = (0..200).map(|i| format!("j\ts\t2026-12-16T10:00:00.0000000Z line {i}\n")).collect();
+        let tail = log_tail(&long).unwrap();
+        assert_eq!(tail.lines().count(), LOG_LINES);
+        assert!(tail.ends_with("line 199"));
+        assert_eq!(log_tail("\n\n"), None);
+        // (the runner's tidying after the error left out)
+        let tidied = format!("{raw}j\tUNKNOWN STEP\t2026-12-16T10:00:04.0000000Z Cleaning up orphan processes\n");
+        assert!(log_tail(&tidied).unwrap().ends_with("exit code 101."));
+    }
+
+    #[test]
+    fn a_failing_checks_log_is_told_with_it() {
+        let af: Kept = serde_json::from_value(serde_json::json!({"number": 7, "repo": "o/r"})).unwrap();
+        let found = vec![Found::Check { name: "test".into(), url: "u".into(), log: Some("error: boom".into()) }];
+        let said = told(&af, &found);
+        assert!(said.contains("Check failing: test (u)"), "{said}");
+        assert!(said.contains("  ```\n  error: boom\n  ```"), "{said}");
+        let mut waiting = vec![Found::Check { name: "test".into(), url: "u".into(), log: None }];
+        let mut found = waiting.clone();
+        with_logs(&mut found, &mut waiting, &[("test".into(), "tail".into())]);
+        assert!(matches!(&found[0], Found::Check { log: Some(l), .. } if l == "tail"));
+        assert!(matches!(&waiting[0], Found::Check { log: Some(_), .. }));
+    }
 
     /// A read of a pull request: a failing check, a conflict, a member's review and an outsider's comment are news;
     /// the chat's own comment, made in its turn, and what's been seen aren't; a check still failing isn't twice.

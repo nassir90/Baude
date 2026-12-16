@@ -26,7 +26,7 @@ mod dictation;
 #[cfg(feature = "desktop")]
 pub use controls::{Controls, MicPlacement, Preview};
 #[cfg(feature = "desktop")]
-pub use dictation::{Dictation, SendHold, SpaceAction, send_now_hold};
+pub use dictation::{Dictation, SendHold, SpaceAction};
 #[cfg(feature = "desktop")]
 pub mod dependencies;
 #[cfg(feature = "desktop")]

@@ -601,7 +601,7 @@ struct Shell {
     /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line).
     scene_type: Option<String>,
     /// ⌘↵ / Ctrl+↵ held in a busy chat's box: since when (or, in the jump-hold scene, how far it's filled); let go
-    /// early, queued as ⌘↵ does; held past dictation.hold.send-now, sent now (queue_jump).
+    /// early, queued as ⌘↵ does; held past review::HOLD_MS (Accept's and GTK's), sent now (queue_jump).
     jump_hold: Option<JumpHold>,
     /// The send under way is the jump's: queued, then sent now.
     jumping: bool,
@@ -2964,7 +2964,7 @@ impl Shell {
     fn start_jump_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = std::time::Instant::now();
         self.jump_hold = Some(JumpHold { at, frozen: None });
-        let hold = baude_voice::send_now_hold();
+        let hold = std::time::Duration::from_millis(client_core::review::HOLD_MS);
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
@@ -3024,7 +3024,7 @@ impl Shell {
         }
         let held = h.at.elapsed().as_secs_f32();
         let grown = (held / 0.17).min(1.);
-        Some(((held / baude_voice::send_now_hold().as_secs_f32()).min(1.), grown * grown * (3. - 2. * grown)))
+        Some(((held * 1000. / client_core::review::HOLD_MS as f32).min(1.), grown * grown * (3. - 2. * grown)))
     }
 
     fn chat_busy(&self) -> bool {

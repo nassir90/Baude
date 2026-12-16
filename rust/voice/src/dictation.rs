@@ -129,12 +129,6 @@ pub(crate) fn send_after(text: &str, pause: Duration) -> Duration {
     wait.saturating_sub(pause)
 }
 
-/// dictation.hold.send-now: how long a send key's held to send at once (Space while dictating, ⌘↵ / Ctrl+↵ in a busy
-/// chat's box).
-pub fn send_now_hold() -> Duration {
-    timings().send_now
-}
-
 /// What letting Space go does while dictating or in a Call, by how long it was held: a tap ends it, the words
 /// left in the box to edit; held past dictation.hold.queue, sent (queued behind the turn going); held past
 /// dictation.hold.send-now, sent now (the queued message's own Send now).

@@ -1,6 +1,11 @@
 //! The Kubernetes view's data (kubedata.py's part hostkube reaches): kubectl's answers as Freelens' pages and columns,
 //! what a failure means (diagnose), a pod's containers and status, an object's references in its YAML, a custom
 //! resource's printer columns (a JSONPath subset read here, no eval), and Home's totals of the stack's CPU and memory.
+//!
+//! Objects stay JSON values here (serde_json::Value) where they're any kind's, as kubectl gives them: a page's rows,
+//! its columns' cells and the JSONPath a custom resource's printer columns read work on whatever kind the page lists
+//! (a custom resource's included), so there's no one shape to read them as. What has one is typed: a pod's status and
+//! containers (pod.rs), the printer columns themselves (PrinterColumn).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -23,9 +28,7 @@ use crate::wording::say;
 
 pub(crate) const KUBE_REFRESH_S: u64 = 10;
 pub(crate) const KUBE_LOG_TAIL: i64 = 500;
-const KUBE_RESTARTED_RECENTLY_S: f64 = 3600.0;
 
-static NULL: Value = Value::Null;
 static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
 
 /// _km: an object's metadata ({} without).
@@ -462,167 +465,7 @@ pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
     }
 }
 
-// ---------------------------------------------------------------- pods
-/// A pod's status as Freelens says it.
-pub(crate) fn kube_pod_status(pod: &Value) -> String {
-    let st = or(get(pod, "status"), None).unwrap_or(&EMPTY);
-    let meta = or(get(pod, "metadata"), None).unwrap_or(&EMPTY);
-    if get(st, "reason").and_then(Value::as_str) == Some("Evicted") {
-        return "Evicted".into();
-    }
-    let containers = list(or(get(st, "containerStatuses"), None));
-    if get(meta, "deletionTimestamp").is_some_and(py::truthy) {
-        if containers.iter().any(|c| {
-            or(get(c, "state"), None)
-                .and_then(Value::as_object)
-                .is_some_and(|s| s.contains_key("running") || s.contains_key("waiting"))
-        }) {
-            return "Terminating".into();
-        }
-        if get(meta, "finalizers").is_some_and(py::truthy) {
-            return "Finalizing".into();
-        }
-    }
-    let phase = get(st, "phase");
-    if phase.is_none() || matches!(phase.and_then(Value::as_str), Some("Pending" | "Running")) {
-        for c in list(or(get(st, "initContainerStatuses"), None))
-            .iter()
-            .chain(containers)
-        {
-            let state = or(get(c, "state"), None).unwrap_or(&EMPTY);
-            let waiting = or(get(state, "waiting"), None).unwrap_or(&EMPTY);
-            if let Some(r) = get(waiting, "reason").filter(|r| py::truthy(r))
-                && r.as_str() != Some("PodInitializing")
-            {
-                return py::str_of(r);
-            }
-        }
-    }
-    or(phase, None).map_or_else(|| "Waiting".into(), py::str_of)
-}
-
-/// How a container's square looks, and that in words.
-pub(crate) fn kube_container_look(cs: Option<&Value>, now: f64) -> (&'static str, String) {
-    let Some(cs) = cs.filter(|c| py::truthy(c)) else {
-        return ("starting", say("kube.not_started", &[]));
-    };
-    let state = or(get(cs, "state"), None).unwrap_or(&EMPTY);
-    let restarts = or(get(cs, "restartCount"), None)
-        .cloned()
-        .unwrap_or(json!(0));
-    let times = |look: String| {
-        if py::truthy(&restarts) {
-            say(
-                "kube.with_restarts",
-                &[("look", json!(look)), ("n", restarts.clone())],
-            )
-        } else {
-            look
-        }
-    };
-    let has = |k: &str| state.as_object().is_some_and(|s| s.contains_key(k));
-    if has("running") {
-        if !get(cs, "ready").is_some_and(py::truthy) {
-            return ("starting", times(say("kube.running_not_ready", &[])));
-        }
-        let ended = kube_seconds(ks(cs, &["lastState", "terminated", "finishedAt"]), now);
-        if let Some(ended) = ended.filter(|e| *e < KUBE_RESTARTED_RECENTLY_S) {
-            return (
-                "restarted",
-                times(say(
-                    "kube.running_restarted",
-                    &[
-                        ("ago", json!(kube_fmt_age(Some(ended)))),
-                        ("at", json!(py::full_time(now - ended))),
-                    ],
-                )),
-            );
-        }
-        return ("ok", times(say("kube.running_ready", &[])));
-    }
-    if has("terminated") {
-        let t = &state["terminated"];
-        let code = get(t, "exitCode");
-        let reason = get(t, "reason");
-        if !code.is_some_and(py::truthy)
-            && (reason.is_none() || reason.and_then(Value::as_str) == Some("Completed"))
-        {
-            return ("done", say("kube.completed", &[]));
-        }
-        let reason = or(reason, None).map_or_else(|| "Error".into(), py::str_of);
-        return (
-            "bad",
-            times(if code.is_some_and(py::truthy) {
-                say(
-                    "kube.terminated_code",
-                    &[("reason", json!(reason)), ("code", code.cloned().unwrap())],
-                )
-            } else {
-                say("kube.terminated", &[("reason", json!(reason))])
-            }),
-        );
-    }
-    let waiting = or(get(state, "waiting"), None).unwrap_or(&EMPTY);
-    let reason = or(get(waiting, "reason"), None)
-        .map(py::str_of)
-        .unwrap_or_default();
-    let bad = kube_status_tone(&reason) == Some("bad") || reason.starts_with("Invalid");
-    (
-        if bad { "bad" } else { "starting" },
-        times(if reason.is_empty() {
-            say("kube.waiting", &[])
-        } else {
-            say("kube.waiting_for", &[("reason", json!(reason))])
-        }),
-    )
-}
-
-/// A pod's containers, its init containers first: [(name, look, words, init)].
-/// A pod's (free form, as kubectl gives it) containers: (name, look, words, whether it's an init container).
-pub(crate) fn kube_containers(pod: &Value, now: f64) -> Vec<(String, &'static str, String, bool)> {
-    let st = or(get(pod, "status"), None).unwrap_or(&EMPTY);
-    let spec = or(get(pod, "spec"), None).unwrap_or(&EMPTY);
-    let mut out = Vec::new();
-    for (init, specs, statuses) in [
-        (
-            true,
-            get(spec, "initContainers"),
-            get(st, "initContainerStatuses"),
-        ),
-        (false, get(spec, "containers"), get(st, "containerStatuses")),
-    ] {
-        let statuses = list(or(statuses, None));
-        let by = |name: &Value| {
-            statuses
-                .iter()
-                .rev()
-                .find(|c| c.get("name").unwrap_or(&NULL) == name)
-        };
-        let mut names: Vec<Value> = list(or(specs, None))
-            .iter()
-            .map(|c| c.get("name").cloned().unwrap_or(Value::Null))
-            .collect();
-        if names.is_empty() {
-            for c in statuses {
-                let n = c.get("name").cloned().unwrap_or(Value::Null);
-                if !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-        }
-        for name in names {
-            let (look, words) = kube_container_look(by(&name), now);
-            let name = if name.is_null() {
-                String::new()
-            } else {
-                py::str_of(&name)
-            };
-            out.push((name, look, words, init));
-        }
-    }
-    out
-}
-
+// ---------------------------------------------------------------- pods (typed: pod.rs)
 /// How a status reads: "ok", "warn" or "bad", or None.
 pub(crate) fn kube_status_tone(text: &str) -> Option<&'static str> {
     let t = py::lower(text);
@@ -1692,31 +1535,49 @@ static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A column from a printer column ({name, type, jsonPath}).
-fn printer_col(p: &Value) -> Col {
-    let path = py::strip(
-        &or(get(p, "jsonPath"), None)
-            .map(py::str_of)
-            .unwrap_or_default(),
-    )
-    .to_string();
-    let kind = or(get(p, "type"), None)
-        .map(py::str_of)
-        .unwrap_or_else(|| "string".into());
+/// A field read as Python's `x or None` then str() has it: its text if it's truthy, else none.
+fn said_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = Value::deserialize(d).unwrap_or(Value::Null);
+    Ok(py::truthy(&v).then(|| py::str_of(&v)))
+}
+
+/// A number read as Python's float of `x or 0` has it.
+fn f_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = Value::deserialize(d).unwrap_or(Value::Null);
+    Ok(if py::truthy(&v) { py::f(&v) } else { 0.0 })
+}
+
+/// One of a custom resource's printer columns (its definition's additionalPrinterColumns item, or one of Baude's own
+/// for a kind it knows): its title, its type, the JSONPath its cells read, and its priority (above 0: not shown).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PrinterColumn {
+    #[serde(deserialize_with = "said_if_truthy")]
+    pub name: Option<String>,
+    #[serde(rename = "type", deserialize_with = "said_if_truthy")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "said_if_truthy")]
+    pub json_path: Option<String>,
+    #[serde(deserialize_with = "f_if_truthy")]
+    pub priority: f64,
+}
+
+impl PrinterColumn {
+    /// Its JSONPath, trimmed ("" for none).
+    fn path(&self) -> String {
+        py::strip(self.json_path.as_deref().unwrap_or_default()).to_string()
+    }
+}
+
+fn printer_col(p: &PrinterColumn) -> Col {
+    let path = p.path();
+    let kind = p.kind.clone().unwrap_or_else(|| "string".into());
     let steps = kube_jsonpath(&path);
     let tone = CONDITION.captures(&path).map(|m| condition_tone(&m[1]));
-    let pname = p
-        .as_object()
-        .and_then(|m| m.get("name"))
-        .map(py::str_of)
-        .unwrap_or_default()
-        .to_lowercase();
+    let pname = p.name.clone().unwrap_or_default().to_lowercase();
     let status = tone.is_some()
         || kind == "string" && matches!(pname.as_str(), "status" | "phase" | "state" | "health");
-    let title = col_title(
-        &or(get(p, "name"), None)
-            .map(py::str_of)
-            .unwrap_or_else(|| path.clone()),
-    );
+    let title = col_title(&p.name.clone().unwrap_or_else(|| path.clone()));
     let keyed = matches!(kind.as_str(), "integer" | "number" | "date");
     let ckind = if status {
         Some("status")
@@ -1743,7 +1604,7 @@ fn printer_col(p: &Value) -> Col {
 }
 
 /// A custom resource's columns from its definition's printer columns, as kubectl get prints them by default.
-pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
+pub(crate) fn printer_columns(namespaced: bool, printer: &[PrinterColumn]) -> Vec<Col> {
     let mut cols: Vec<Col> = if namespaced {
         vec![K_NAME.clone(), K_NS.clone()]
     } else {
@@ -1751,14 +1612,8 @@ pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
     };
     let has_age = |cols: &Vec<Col>| cols.iter().any(|c| c.k_age);
     for p in printer {
-        let path = py::strip(
-            &or(get(p, "jsonPath"), None)
-                .map(py::str_of)
-                .unwrap_or_default(),
-        )
-        .to_string();
-        let priority = or(get(p, "priority"), None).map_or(0.0, py::f);
-        if priority > 0.0
+        let path = p.path();
+        if p.priority > 0.0
             || path == ".metadata.name"
             || path == ".metadata.namespace"
             || path == ".metadata.creationTimestamp" && has_age(&cols)
@@ -1778,7 +1633,8 @@ pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
 }
 
 /// The printer columns a definition declares for a version; else its storage version's, if served.
-pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
+// (a CustomResourceDefinition as kubectl gives it: its versions read as they come)
+pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<PrinterColumn> {
     let served: Vec<&Value> = list(ks(crd, &["spec", "versions"]))
         .iter()
         .filter(|v| {
@@ -1801,10 +1657,11 @@ pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
         .or(served.first())
         .copied()
         .unwrap_or(&EMPTY);
-    match get(chosen, "additionalPrinterColumns") {
-        Some(cols) => list(Some(cols)).to_vec(),
-        None => list(ks(crd, &["spec", "additionalPrinterColumns"])).to_vec(),
-    }
+    let cols = match get(chosen, "additionalPrinterColumns") {
+        Some(cols) => list(Some(cols)),
+        None => list(ks(crd, &["spec", "additionalPrinterColumns"])),
+    };
+    cols.iter().map(|c| PrinterColumn::deserialize(c).unwrap_or_default()).collect()
 }
 
 /// A kind the sidebar lists.
@@ -1816,7 +1673,7 @@ pub(crate) struct Page {
     pub api: String,
     pub source: &'static str,
     pub crd: Option<String>,
-    pub printer: Vec<Value>,
+    pub printer: Vec<PrinterColumn>,
     pub known: bool,
 }
 
@@ -1845,7 +1702,7 @@ fn crd_page(
     title: &str,
     crd: &str,
     namespaced: bool,
-    printer: Vec<Value>,
+    printer: Vec<PrinterColumn>,
     known: bool,
 ) -> Arc<Page> {
     Arc::new(Page {
@@ -1861,11 +1718,16 @@ fn crd_page(
     })
 }
 
-fn kp(name: &str, path: &str, kind: &str, priority: i64) -> Value {
-    json!({"name": name, "type": kind, "jsonPath": path, "priority": priority})
+fn kp(name: &str, path: &str, kind: &str, priority: i64) -> PrinterColumn {
+    PrinterColumn {
+        name: Some(name.to_owned()).filter(|n| !n.is_empty()),
+        kind: Some(kind.to_owned()).filter(|k| !k.is_empty()),
+        json_path: Some(path.to_owned()).filter(|p| !p.is_empty()),
+        priority: priority as f64,
+    }
 }
 
-fn kp_s(name: &str, path: &str) -> Value {
+fn kp_s(name: &str, path: &str) -> PrinterColumn {
     kp(name, path, "string", 0)
 }
 
@@ -1873,7 +1735,7 @@ fn kp_condition(kind: &str, field: &str) -> String {
     format!(".status.conditions[?(@.type==\"{kind}\")].{field}")
 }
 
-fn kp_age() -> Value {
+fn kp_age() -> PrinterColumn {
     kp("Age", ".metadata.creationTimestamp", "date", 0)
 }
 
@@ -1977,7 +1839,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
             tcol("Controlled By", Some("owner"), st(owner_text)),
             tcol("Node", None, ksd(&["spec", "nodeName"], "")),
             age.clone(),
-            status_col("Status", |o| json!(kube_pod_status(o))),
+            status_col("Status", |o| json!(super::pod::Pod::of(o).status_said())),
         ],
         None,
         "kubectl",
@@ -2953,7 +2815,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
     ]
 }
 
-fn keda_scaled_object() -> Vec<Value> {
+fn keda_scaled_object() -> Vec<PrinterColumn> {
     vec![
         kp_s("ScaleTargetKind", ".status.scaleTargetKind"),
         kp_s("ScaleTargetName", ".spec.scaleTargetRef.name"),
@@ -2969,7 +2831,7 @@ fn keda_scaled_object() -> Vec<Value> {
     ]
 }
 
-fn keda_scaled_job() -> Vec<Value> {
+fn keda_scaled_job() -> Vec<PrinterColumn> {
     vec![
         kp("Min", ".spec.minReplicaCount", "integer", 0),
         kp("Max", ".spec.maxReplicaCount", "integer", 0),
@@ -2982,7 +2844,7 @@ fn keda_scaled_job() -> Vec<Value> {
     ]
 }
 
-fn keda_trigger_auth() -> Vec<Value> {
+fn keda_trigger_auth() -> Vec<PrinterColumn> {
     vec![
         kp_s("PodIdentity", ".spec.podIdentity.provider"),
         kp_s("Secret", ".spec.secretTargetRef[*].name"),
@@ -2993,7 +2855,7 @@ fn keda_trigger_auth() -> Vec<Value> {
     ]
 }
 
-fn cert_manager_certificate() -> Vec<Value> {
+fn cert_manager_certificate() -> Vec<PrinterColumn> {
     vec![
         kp_s("Ready", &kp_condition("Ready", "status")),
         kp_s("Secret", ".spec.secretName"),
@@ -3003,7 +2865,7 @@ fn cert_manager_certificate() -> Vec<Value> {
     ]
 }
 
-fn cert_manager_issuer() -> Vec<Value> {
+fn cert_manager_issuer() -> Vec<PrinterColumn> {
     vec![
         kp_s("Ready", &kp_condition("Ready", "status")),
         kp("Status", &kp_condition("Ready", "message"), "string", 1),

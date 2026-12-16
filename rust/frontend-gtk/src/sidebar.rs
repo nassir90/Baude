@@ -46,7 +46,7 @@ pub struct Sidebar {
     shared_row: gtk::Button,
     search: gtk::SearchEntry,
     hosts_menu: gtk::MenuButton,
-    groups_menu: gtk::MenuButton,
+    pub(crate) groups_menu: gtk::MenuButton,
     list: gtk::ListBox,
     /// Hierarchy connector lines overlaid on `list` (pickers.TreeList).
     lines: gtk::DrawingArea,
@@ -1300,7 +1300,16 @@ fn filter_popover(
     });
     let items = items.into_iter().map(|(key, name, icon)| crate::host_list::Item { key, name, icon: icon.to_owned() }).collect();
     // (the one host list: the same as New session's and ☰'s hosts)
-    let content = crate::host_list::list(items, &picked, search_text, true, on_pick);
+    // (a group's right-click: Rename Group…, Delete Group (sessionsidebar.group_menu))
+    let on_menu: Option<crate::host_list::OnMenu> = (!hosts).then(|| {
+        let weak = Rc::downgrade(shell);
+        Rc::new(move |group: String, row: &gtk::Widget, x: f64, y: f64| {
+            if let Some(shell) = weak.upgrade() {
+                crate::row_menu::group_menu(&shell, &group, row, x, y);
+            }
+        }) as crate::host_list::OnMenu
+    });
+    let content = crate::host_list::list_with_menu(items, &picked, search_text, true, on_pick, on_menu);
     if !hosts {
         content.append(&gtk::Separator::builder().margin_top(4).build());
         content.append(

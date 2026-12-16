@@ -57,6 +57,7 @@ mod mcpcall;
 pub mod shellmcp;
 mod mcprelay;
 mod mesh;
+mod meshfile;
 mod meta;
 mod meshproxy;
 mod mlxserver;

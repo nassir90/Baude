@@ -266,6 +266,10 @@ pub struct Record {
     at_list: Option<frontend_gpui::ref_list::AtList>,
     at_page: Option<String>,
     at_last: Option<(String, usize)>,
+    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
+    /// view a name's link asked for, opened as the window's next drawn (it needs the window).
+    signal: frontend_gpui::signal_ui::State,
+    signal_view: Option<client_core::main_menu::Action>,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
@@ -414,6 +418,8 @@ impl Record {
             at_list: None,
             at_page: None,
             at_last: None,
+            signal: Default::default(),
+            signal_view: None,
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
@@ -2537,6 +2543,19 @@ impl Record {
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // (Signal for the chat shown, as Baude's chat's: its names linked in its replies once known (B-48); signal-on, a
+        // scene's: its switches on, for a shot of them)
+        frontend_gpui::signal_ui::enter(cx.entity_id());
+        frontend_gpui::signal_ui::window(self, cx);
+        if let Some(at) = self.scene.iter().position(|s| s == "signal-on")
+            && matches!(self.tabs.get(self.selected), Some(Tab::Chat(_)))
+        {
+            self.scene.remove(at);
+            frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
+        }
+        if let Some(action) = self.signal_view.take() {
+            self.open_resources(action, window, cx);
+        }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
         let width = |el: gpui::Div, max: f32| {
@@ -2651,6 +2670,7 @@ impl Record {
                 .child(frontend_gpui::fixes_ui::view(self, window, cx))
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
+                let (weak, metrics) = (cx.entity().downgrade(), self.metrics);
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -2673,7 +2693,21 @@ impl Record {
                                     ),
                             )
                             .into_any_element(),
-                        Said::Assistant { text, .. } | Said::Start { text, .. } => div()
+                        // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); a reply with
+                        // none, or Signal off, Markdown as ever)
+                        Said::Assistant { text, .. } => {
+                            let path = c.chat.path.clone();
+                            let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
+                                TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
+                                    .selectable(true)
+                                    .into_any_element()
+                            };
+                            let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
+                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).into_any_element()
+                            });
+                            div().px(px(2.)).py_1().child(body).into_any_element()
+                        }
+                        Said::Start { text, .. } => div()
                             .px(px(2.))
                             .py_1()
                             .child(
@@ -2763,6 +2797,8 @@ impl Render for Record {
             });
             self.toasts_placed = true;
         }
+        // (Signal's popovers over the window: a name's, a lookup's)
+        let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
         let (kube, databases) = {
@@ -3140,6 +3176,7 @@ impl Render for Record {
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(kube)
             .children(databases)
+            .children(signal_pops)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(capture_bar)
@@ -3660,5 +3697,100 @@ impl frontend_gpui::ref_list::AtHost for Record {
             }
             (items, host)
         })
+    }
+}
+
+/// Record's window as Signal's host (B-48, as Record GTK's Names): the chat read in the tab shown (its folder, what
+/// it said), this machine's host, the right panel's Files and Git pages, Kubernetes and Databases as its own views; no
+/// Signal page or header button of its own.
+impl frontend_gpui::signal_ui::SignalHost for Record {
+    fn signal_state(&mut self) -> &mut frontend_gpui::signal_ui::State {
+        &mut self.signal
+    }
+
+    fn signal_chat(&self) -> Option<client_core::state::HostItem> {
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
+        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))?;
+        let id = Path::new(&c.chat.path).file_stem()?.to_string_lossy().into_owned();
+        Some(client_core::state::HostItem { host, id })
+    }
+
+    fn signal_cwd(&self) -> Option<String> {
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
+        Some(c.chat.cwd.clone()).filter(|cwd| !cwd.is_empty())
+    }
+
+    fn signal_history_len(&self) -> usize {
+        match self.tabs.get(self.selected) {
+            Some(Tab::Chat(c)) => c.records.items.len(),
+            _ => 0,
+        }
+    }
+
+    fn signal_events(&self) -> Vec<client_core::side_panel::signal::reader::Event> {
+        use client_core::side_panel::signal::reader::Event;
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return Vec::new() };
+        // (what was said: prose only, as Record reads a chat; no calls for the reader)
+        c.records
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Said::User { text, .. } | Said::Start { text, .. } => Some(Event::You(text.clone())),
+                Said::Assistant { text, .. } => Some(Event::Reply(text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn signal_scene(&self) -> Vec<String> {
+        self.scene.clone()
+    }
+
+    fn signal_client(&self, host: &str) -> Option<client_core::connection::Client> {
+        self.network.client(host)
+    }
+
+    fn signal_runtime(&self) -> tokio::runtime::Handle {
+        bots_runtime().handle().clone()
+    }
+
+    fn signal_git(&self) -> Option<Entity<GitPage>> {
+        Some(self.git.clone())
+    }
+
+    fn signal_files(&self) -> Option<Entity<FilesPage>> {
+        Some(self.files.clone())
+    }
+
+    fn signal_show_page(&mut self, page: client_core::side_panel::Page, cx: &mut Context<Self>) {
+        // (the right panel's tabs: Meta, then RIGHT_PAGES; a page it hasn't, Signal's, left as it is)
+        if let Some(at) = RIGHT_PAGES.iter().position(|p| *p == page) {
+            self.right_open = true;
+            self.right_page = at + 1;
+            cx.notify();
+        }
+    }
+
+    fn signal_open_code(&mut self, path: &str, _line: Option<i64>, cx: &mut Context<Self>) {
+        self.files.update(cx, |files, _| files.open_file(path));
+        self.signal_show_page(client_core::side_panel::Page::Files, cx);
+    }
+
+    fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
+        self.signal_view = Some(client_core::main_menu::Action::Kubernetes);
+        true
+    }
+
+    fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
+        self.signal_view = Some(client_core::main_menu::Action::Databases);
+        true
+    }
+
+    fn signal_find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+        client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect()
+    }
+
+    fn signal_open_url(_this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
+        cx.open_url(url);
     }
 }

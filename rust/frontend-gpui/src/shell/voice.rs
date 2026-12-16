@@ -1455,22 +1455,81 @@ struct VoiceWidget {
     owner: gpui::WeakEntity<Shell>,
     epoch: u64,
 }
+/// What the widget's buttons do: on the call of the window it's of.
+struct WidgetActs {
+    owner: gpui::WeakEntity<Shell>,
+}
+impl super::voice_widget::Act for WidgetActs {
+    fn mute(&self, cx: &mut gpui::App) {
+        let _ = self.owner.update(cx, |s, cx| {
+            if let Some(call) = &s.voice.call {
+                call.set_mic_muted(!call.mic_muted());
+            }
+            cx.notify();
+        });
+    }
+    /// Baude's window brought to the front on the call's chat (the widget goes as the call's shown there).
+    fn open(&self, cx: &mut gpui::App) {
+        let Some(shell) = self.owner.upgrade() else { return };
+        let (handle, chat) = { let s = shell.read(cx); (s.window, s.voice.owner.clone()) };
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            if let Some(chat) = chat {
+                shell.update(cx, |s, cx| s.open_chat(chat, window, cx));
+            }
+        });
+    }
+    fn end(&self, cx: &mut gpui::App) {
+        let _ = self.owner.update(cx, |s, cx| s.hang_up(cx));
+    }
+}
+
+impl Shell {
+    /// What the widget shows of the call going on: its chat's name, what it's doing, the microphone's level, muted.
+    fn widget_look(&self) -> Option<super::voice_widget::Look> {
+        use super::voice_widget::{Look, State};
+        let call = self.voice.call.as_ref()?;
+        let name = if self.voice.meta {
+            "Meta".into()
+        } else {
+            self.network
+                .read(|app| app.session(self.voice.owner.as_ref()?).map(client_core::desktop::chat_title))
+                .unwrap_or_else(|| "Baude".into())
+        };
+        let state = if call.speaking() {
+            State::Speaking
+        } else if self.voice.controls.stopping || self.voice.responding {
+            State::Thinking
+        } else {
+            State::Listening
+        };
+        Some(Look { name, state, level: call.mic_level(), muted: call.mic_muted() })
+    }
+}
+
 impl gpui::Render for VoiceWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let badge = self
+        let look = self
             .owner
-            .update(cx, |shell, cx| {
-                (shell.voice.epoch == self.epoch
-                    && shell.voice.call.is_some()
-                    && shell.voice.floating)
-                    .then(|| shell.voice_badge(cx))
+            .update(cx, |shell, _| {
+                (shell.voice.epoch == self.epoch && shell.voice.call.is_some() && shell.voice.floating)
+                    .then(|| shell.widget_look())
+                    .flatten()
             })
             .ok()
             .flatten();
-        if badge.is_none() {
-            window.remove_window()
-        }
-        div().size_full().relative().children(badge)
+        let Some(look) = look else {
+            window.remove_window();
+            return div().into_any_element();
+        };
+        // (its waves moving: drawn again each frame while the call goes on)
+        window.request_animation_frame();
+        let theme = cx.theme().clone();
+        let acts: std::rc::Rc<dyn super::voice_widget::Act> = std::rc::Rc::new(WidgetActs { owner: self.owner.clone() });
+        super::voice_widget::card(&look, &theme, false, Some(acts))
+            // (dragged by anywhere that isn't a button, to anywhere on the screen)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+            .into_any_element()
     }
 }
 impl Shell {
@@ -1485,9 +1544,9 @@ impl Shell {
                 return;
             };
             let mut bounds = bounds;
-            bounds.origin.x += bounds.size.width - px(90.);
+            bounds.origin.x += bounds.size.width - px(super::voice_widget::WIDTH + 28.);
             bounds.origin.y += px(80.);
-            bounds.size = gpui::size(px(62.), px(62.));
+            bounds.size = gpui::size(px(super::voice_widget::WIDTH), px(super::voice_widget::HEIGHT));
             let out = cx
                 .open_window(
                     WindowOptions {

@@ -474,10 +474,10 @@ fn rename(shell: &Rc<Shell>, info: &Info) {
     dialog.add_response("cancel", &say("common.cancel", &[]));
     dialog.add_response("rename", &say("common.rename", &[]));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-    let (weak, item, bot) = (Rc::downgrade(shell), info.item.clone(), info.bot.is_some());
+    let (weak, item, bot, typed) = (Rc::downgrade(shell), info.item.clone(), info.bot.is_some(), entry.clone());
     dialog.connect_response(Some("rename"), move |_, _| {
         let Some(shell) = weak.upgrade() else { return };
-        let name: String = entry.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        let name: String = typed.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
         if name.is_empty() {
             return;
         }
@@ -490,6 +490,7 @@ fn rename(shell: &Rc<Shell>, info: &Info) {
         }
     });
     dialog.present(Some(&shell.window));
+    crate::widgets::focus_all(&entry);
 }
 
 pub(crate) fn ask_trash(shell: &Rc<Shell>, item: &HostItem, title: &str) {

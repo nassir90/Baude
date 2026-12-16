@@ -1,19 +1,22 @@
 //! A chat's transcript kept by the host where its program keeps none (Codex's, agy's, pi's, Apple's), as Claude Code
 //! keeps one (serversessions.py's keep, took_queued and tell_said for them): what's listed, mirrored and reverted
-//! comes from it. A message sent at a turn is held till its agent takes it in (its next message: a program that
-//! steers), else till the turn's over, and kept and told those attached then.
+//! comes from it. A message sent at a turn is told those attached at once (`_said`: heads drop the copy kept later by
+//! its uuid), and held till its agent takes it in (its next message: a program that steers), else till the turn's
+//! over, to be kept where it was taken in (BaudeInternal#694: told only then, it went from every other window till
+//! then).
 
 use serde_json::{Value, json};
 
 use crate::{server::Server, state::Session};
 
-/// What's held for a chat: messages sent at its turn (message, uuid, the connection that sent it), the message its
-/// agent's writing (its id), and those to tell once what it's just said is sent on.
+/// What's held for a chat: messages sent at its turn (message, uuid), to be kept where its agent takes them in, and
+/// the message its agent's writing (its id).
 #[derive(Default)]
 pub(crate) struct Kept {
-    queued: Vec<(Value, String, u64)>,
+    queued: Vec<(Value, String)>,
     writing: Option<String>,
-    pub(crate) told: Vec<(Value, String, u64)>,
+    /// Messages were still held at its turn's end (sent at it, never taken in): they follow it (bot::child_finished).
+    pub(crate) followed: bool,
 }
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid
@@ -49,17 +52,10 @@ pub(crate) fn keep(
 }
 
 /// A user message given a chat's agent (value; start: its first, start's prompt; at_turn: sent as it was at a turn):
-/// kept, or held till it's taken in. Whether it's told those attached now (not if it's held).
-pub(crate) fn sent(
-    server: &mut Server,
-    session: &Session,
-    value: &Value,
-    conn: u64,
-    start: bool,
-    at_turn: bool,
-) -> bool {
+/// kept, or held to be kept where it's taken in. Told those attached now either way (the caller's `_said`).
+pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, start: bool, at_turn: bool) {
     if !session.keeps_transcript() {
-        return true;
+        return;
     }
     let message = value
         .get("message")
@@ -74,11 +70,10 @@ pub(crate) fn sent(
             .entry(session.session_id().to_owned())
             .or_default()
             .queued
-            .push((message, uuid, conn));
-        return false;
+            .push((message, uuid));
+        return;
     }
     keep(server, session, "user", &message, Some(&uuid));
-    true
 }
 
 /// What a chat's agent said, as it's heard (before it's sent on): what was sent at its turn kept where the agent
@@ -102,9 +97,8 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
             || kind == "assistant" && msg["message"]["id"].as_str() != entry.writing.as_deref())
     {
         let taken = std::mem::take(&mut entry.queued);
-        for (message, said, conn) in taken {
+        for (message, said) in taken {
             keep(server, session, "user", &message, Some(&said));
-            tell(server, session, &message, &said, conn);
         }
     }
     let entry = server.setup.kept.entry(sid.clone()).or_default();
@@ -121,45 +115,22 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
     }
     if kind == "result" {
         let entry = server.setup.kept.entry(sid).or_default();
-        let held = std::mem::take(&mut entry.queued);
-        for (message, said, _) in &held {
-            keep(server, session, "user", message, Some(said));
+        entry.followed = !entry.queued.is_empty();
+        for (message, said) in std::mem::take(&mut entry.queued) {
+            keep(server, session, "user", &message, Some(&said));
         }
-        server
-            .setup
-            .kept
-            .get_mut(session.session_id())
-            .unwrap()
-            .told
-            .extend(held);
     }
 }
 
-/// Once what its agent said is sent on: what its turn's end kept, told those attached; and, a chat not at a turn
-/// any more (its agent gone), what's still held kept and told.
+/// A chat not at a turn any more (its agent gone): what's still held kept.
 pub(crate) fn after(server: &mut Server, session: &Session) {
+    if session.busy || session.process.is_some() {
+        return;
+    }
     let Some(entry) = server.setup.kept.get_mut(session.session_id()) else {
         return;
     };
-    let mut told = std::mem::take(&mut entry.told);
-    if !session.busy && session.process.is_none() {
-        let held = std::mem::take(&mut entry.queued);
-        for (message, said, _) in &held {
-            keep(server, session, "user", message, Some(said));
-        }
-        told.extend(held);
+    for (message, said) in std::mem::take(&mut entry.queued) {
+        keep(server, session, "user", &message, Some(&said));
     }
-    for (message, said, conn) in told {
-        tell(server, session, &message, &said, conn);
-    }
-}
-
-fn tell(server: &Server, session: &Session, message: &Value, said: &str, conn: u64) {
-    let sid = session.session_id();
-    server.session_event(
-        session,
-        crate::server::claude(&sid, &json!({"type":"_said","uuid":said,"message":message})),
-        true,
-        Some(conn),
-    );
 }

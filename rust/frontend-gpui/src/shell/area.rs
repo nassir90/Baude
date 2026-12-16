@@ -139,6 +139,8 @@ pub enum Overlay {
     AccountForm(AccountForm),
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
     OpenRouter(OpenRouterForm),
+    /// An update's confirmation (BaudeInternal#701): the version Update to offered.
+    Update(client_core::app_update::Ready),
     /// Bookmark… on a chat's selection (BaudeInternal#621): the passage, the note, the Bot it goes to.
     Bookmark(super::bookmarks::Bookmarking),
     /// Circumvent's model picker (BaudeInternal#632): the chat whose permission (request) is handed to a chat on the
@@ -311,6 +313,8 @@ pub struct DepsHost {
 }
 
 pub struct Area {
+    /// Settings' page's scroll (a scene's settings:PAGE:end scrolls it to its end, for a shot of its last rows).
+    pub settings_scroll: gpui::ScrollHandle,
     pub file: Option<SettingsFile>,
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
@@ -359,6 +363,7 @@ impl Default for Area {
         let file = SettingsFile::open_default().ok();
         let settings = file.as_ref().map(SettingsFile::current).unwrap_or_default();
         Self {
+            settings_scroll: gpui::ScrollHandle::default(),
             file,
             settings,
             overlays: vec![],

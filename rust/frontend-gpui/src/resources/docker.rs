@@ -19,23 +19,20 @@ use super::{
     Details, Frame, RowAct, RowParts, Side, Which,
     dock::{Kind, Logs, Tab},
 };
-use crate::shell::{
-    Shell,
-    area::{AlertAction, Choice, Overlay},
-    host_list::{Item, OnPick},
-};
+use super::{Item, OnPick, ResAsk, ResourcesHost};
+use super::ResCore;
 
 /// A scene's asks once the view's read (`--open docker:<page>[,select|logs|logs:<name>|remove|filter:<n>]`).
 #[derive(Clone, Default)]
-pub(in crate::shell) struct SceneAsk {
+pub struct SceneAsk {
     page: Option<String>,
     then: Option<String>,
 }
 
-pub(in crate::shell) struct DockerView {
+pub struct DockerView {
     pub frame: Frame,
     /// The host it's on (its key), and its name.
-    pub(in crate::shell) host: Option<String>,
+    pub host: Option<String>,
     host_name: String,
     contexts: Vec<String>,
     context: Option<String>,
@@ -54,13 +51,13 @@ pub(in crate::shell) struct DockerView {
     scene: Option<SceneAsk>,
 }
 
-impl Shell {
+pub trait DockerOps: ResCore {
     /// ☰ → Docker (or its host caret): shown on host (else the one picked beside New session, else this machine's).
-    pub(in crate::shell) fn open_docker(&mut self, host: Option<String>, scene: Option<SceneAsk>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = host.or_else(|| self.host_for_new()).or_else(|| self.frame.local.clone()) else { return };
-        if self.docker.is_none() {
-            let frame = Shell::res_frame(Which::Docker, window, cx);
-            self.docker = Some(Box::new(DockerView {
+    fn open_docker(&mut self, host: Option<String>, scene: Option<SceneAsk>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
+        if self.views().docker.is_none() {
+            let frame = Self::res_frame(Which::Docker, window, cx);
+            self.views_mut().docker = Some(Box::new(DockerView {
                 frame,
                 host: None,
                 host_name: String::new(),
@@ -78,7 +75,7 @@ impl Shell {
             }));
         }
         let name = self.res_host_name(&key);
-        let Some(d) = self.docker.as_mut() else { return };
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         d.scene = scene;
         if d.host.as_deref() != Some(key.as_str()) {
             let terms = d.frame.forget();
@@ -97,8 +94,8 @@ impl Shell {
     }
 
     /// What the window calls a host by its key: this machine's name, else its label.
-    pub(in crate::shell) fn res_host_name(&self, key: &str) -> String {
-        self.network
+    fn res_host_name(&self, key: &str) -> String {
+        self.res_network()
             .read(|app| {
                 let remote = app.hosts.remotes.get(key)?;
                 Some(if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() })
@@ -106,23 +103,23 @@ impl Shell {
             .unwrap_or_else(|| key.to_owned())
     }
 
-    pub(super) fn docker_closed(&mut self, _cx: &mut Context<Self>) {
-        if let Some(d) = self.docker.as_mut() {
+    fn docker_closed(&mut self, _cx: &mut Context<Self>) {
+        if let Some(d) = self.views_mut().docker.as_mut() {
             d.generation += 1;
             d.context_open = false;
             d.host = None;
         }
     }
 
-    pub(super) fn docker_reload(&mut self, quiet: bool, cx: &mut Context<Self>) {
+    fn docker_reload(&mut self, quiet: bool, cx: &mut Context<Self>) {
         // (a page that can't be read isn't asked again by the timer: Try Again is)
-        if quiet && self.docker.as_ref().is_some_and(|d| d.faulted) {
+        if quiet && self.views().docker.as_ref().is_some_and(|d| d.faulted) {
             return;
         }
         self.docker_load(quiet, false, cx);
     }
 
-    pub(super) fn docker_try_again(&mut self, cx: &mut Context<Self>) {
+    fn docker_try_again(&mut self, cx: &mut Context<Self>) {
         self.docker_read_contexts(None, cx);
     }
 
@@ -130,15 +127,15 @@ impl Shell {
 
     /// The host's contexts and categories asked for; the one wanted then read. Without docker there, what's missing.
     fn docker_read_contexts(&mut self, asked: Option<String>, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_mut() else { return };
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let Some(host) = d.host.clone() else { return };
         let name = d.host_name.clone();
         d.frame.reading(false, false, &say("kube.connecting", &[("context", name.as_str().into())]));
         d.generation += 1;
         let seq = d.generation;
         let asked_host = host.clone();
-        self.call_host::<_, DockerReply>(&host, resources::docker_contexts(), cx, move |this, reply, cx| {
-            let Some(d) = this.docker.as_mut() else { return };
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_contexts(), cx, move |this, reply, cx| {
+            let Some(d) = this.views_mut().docker.as_mut() else { return };
             if d.host.as_deref() != Some(asked_host.as_str()) || d.generation != seq {
                 return;
             }
@@ -154,9 +151,9 @@ impl Shell {
     }
 
     fn docker_got_contexts(&mut self, r: DockerReply, asked: Option<String>, cx: &mut Context<Self>) {
-        let here = self.frame.local.clone();
-        let saved = self.area.settings.docker_context.clone();
-        let Some(d) = self.docker.as_mut() else { return };
+        let here = self.res_local().clone();
+        let saved = self.res_settings().docker_context.clone();
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         if let Some(dep) = &r.missing {
             return d.frame.show_missing(dep);
         }
@@ -186,8 +183,8 @@ impl Shell {
     }
 
     fn docker_switch_context(&mut self, name: &str, cx: &mut Context<Self>) {
-        let here = self.frame.local.clone();
-        let Some(d) = self.docker.as_mut() else { return };
+        let here = self.res_local().clone();
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let mine = d.host == here;
         if !mine && let Some(h) = d.host.clone() {
             d.last_context.insert(h, name.to_owned());
@@ -198,22 +195,22 @@ impl Shell {
         self.res_close_terms(terms, cx);
         if mine {
             let name = name.to_owned();
-            self.save_setting(|s| s.docker_context = Some(name));
+            self.res_save_setting(|s| s.docker_context = Some(name));
         }
         self.docker_load(false, true, cx);
     }
 
     /// The page's objects read (switch: another context or page, so the table fades till they're in).
     fn docker_load(&mut self, quiet: bool, switch: bool, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_mut() else { return };
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let (Some(context), Some(page), Some(host)) = (d.context.clone(), d.page.clone(), d.host.clone()) else { return };
         d.generation += 1;
         let seq = d.generation;
         let what = page.what.clone().unwrap_or_else(|| page.title.to_lowercase());
         d.frame.reading(quiet, switch, &say("kube.reading", &[("kind", what.as_str().into()), ("context", context.as_str().into())]));
         cx.notify();
-        self.call_host::<_, DockerReply>(&host, resources::docker_list(&context, &page.key), cx, move |this, reply, cx| {
-            if this.docker.as_ref().is_none_or(|d| d.generation != seq) {
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_list(&context, &page.key), cx, move |this, reply, cx| {
+            if this.views().docker.as_ref().is_none_or(|d| d.generation != seq) {
                 return;
             }
             this.docker_loaded(&context, &page, &what, reply, cx);
@@ -223,8 +220,8 @@ impl Shell {
 
     fn docker_loaded(&mut self, context: &str, page: &DockerPage, what: &str, reply: Result<DockerReply, String>, cx: &mut Context<Self>) {
         let q = self.res_query(Which::Docker, cx);
-        let saved = self.area.settings.docker_filters.clone().and_then(|mut all| all.remove(&page.key));
-        let Some(d) = self.docker.as_mut() else { return };
+        let saved = self.res_settings().docker_filters.clone().and_then(|mut all| all.remove(&page.key));
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let r = match reply {
             Err(e) => {
                 d.faulted = true;
@@ -258,12 +255,12 @@ impl Shell {
                 ("logs", Some(id)) => self.docker_logs(&id, cx),
                 ("remove", Some(id)) => self.docker_act(&id, DockerAct::Remove, cx),
                 (col, _) if col.starts_with("filter:") => {
-                    if let Some(t) = self.docker.as_mut().and_then(|d| d.frame.table.as_mut()) {
+                    if let Some(t) = self.views_mut().docker.as_mut().and_then(|d| d.frame.table.as_mut()) {
                         t.funnel = col[7..].parse().ok();
                     }
                 }
                 (named, _) if named.starts_with("logs:") => {
-                    let id = self.docker.as_ref().and_then(|d| d.rows.values().find(|r| r.name == named[5..]).map(|r| r.id.clone()));
+                    let id = self.views().docker.as_ref().and_then(|d| d.rows.values().find(|r| r.name == named[5..]).map(|r| r.id.clone()));
                     if let Some(id) = id {
                         self.docker_logs(&id, cx);
                     }
@@ -273,8 +270,8 @@ impl Shell {
         }
     }
 
-    pub(super) fn docker_page(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_mut() else { return };
+    fn docker_page(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         d.page = d.pages.iter().find(|p| p.key == key).cloned();
         self.docker_load(false, true, cx);
     }
@@ -282,8 +279,8 @@ impl Shell {
     // ---- an object
 
     /// A row selected: inspected beside the table.
-    pub(super) fn docker_select(&mut self, id: &str, again: bool, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_mut() else { return };
+    fn docker_select(&mut self, id: &str, again: bool, cx: &mut Context<Self>) {
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let Some(name) = d.rows.get(id).map(|r| r.name.clone()) else { return };
         if again && d.frame.details.is_some() {
             return;
@@ -294,16 +291,16 @@ impl Shell {
 
     /// The object selected, inspected by its host (JSON or YAML, as picked), shown beside the table.
     fn docker_inspect(&mut self, cx: &mut Context<Self>) {
-        let yaml = self.area.settings.docker_inspect.as_deref() == Some("yaml");
-        let Some(d) = self.docker.as_mut() else { return };
+        let yaml = self.res_settings().docker_inspect.as_deref() == Some("yaml");
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let (Some(id), Some(context), Some(page), Some(host)) = (d.frame.selected(), d.context.clone(), d.frame.table_page(), d.host.clone()) else { return };
         if let Some(det) = &mut d.frame.details {
             det.reading = true;
         }
         cx.notify();
-        self.call_host::<_, DockerReply>(&host, resources::docker_inspect(&context, &page, &id, yaml), cx, move |this, reply, cx| {
-            let still_yaml = this.area.settings.docker_inspect.as_deref() == Some("yaml");
-            let Some(d) = this.docker.as_mut() else { return };
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_inspect(&context, &page, &id, yaml), cx, move |this, reply, cx| {
+            let still_yaml = this.res_settings().docker_inspect.as_deref() == Some("yaml");
+            let Some(d) = this.views_mut().docker.as_mut() else { return };
             if d.frame.selected().as_deref() != Some(id.as_str()) || d.context.as_deref() != Some(context.as_str()) || still_yaml != yaml {
                 return;
             }
@@ -323,9 +320,9 @@ impl Shell {
 
     /// A container's or Compose project's log in the dock, followed (docker logs -f, run by the host): its tab again if
     /// it's open.
-    pub(super) fn docker_logs(&mut self, id: &str, cx: &mut Context<Self>) {
-        let wrap = self.area.settings.kube_log_wrap == Some(true);
-        let Some(d) = self.docker.as_mut() else { return };
+    fn docker_logs(&mut self, id: &str, cx: &mut Context<Self>) {
+        let wrap = self.res_settings().kube_log_wrap == Some(true);
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         let (Some(context), Some(page), Some(host)) = (d.context.clone(), d.frame.table_page(), d.host.clone()) else { return };
         let key = format!("logs\u{1}{context}\u{1}{page}\u{1}{id}");
@@ -385,16 +382,16 @@ impl Shell {
 
     /// A shell in a running container in the dock (a terminal a Bot can find, read and type in), the command its host
     /// gave for it (docker exec -it: bash if it has it, else sh), run there.
-    pub(super) fn docker_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_ref() else { return };
+    fn docker_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.views().docker.as_ref() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         let Some(argv) = row.shell.clone().filter(|a| !a.is_empty()) else { return };
         let (Some(host), Some(context)) = (d.host.clone(), d.context.clone()) else { return };
         let title = format!("{} · {context}", row.name);
         let Some(term) = self.res_terminal(&host, argv, title.clone(), window, cx) else { return };
-        let Some(d) = self.docker.as_mut() else { return };
+        let Some(d) = self.views_mut().docker.as_mut() else { return };
         d.frame.dock.add(Tab {
-            key: format!("shell\u{1}{}", frontend_gpui::term_pane::next_id()),
+            key: format!("shell\u{1}{}", crate::term_pane::next_id()),
             tip: format!("{context} · {}", row.name),
             context,
             icon: "adwaita/utilities-terminal-symbolic.svg",
@@ -405,10 +402,10 @@ impl Shell {
     }
 
     /// A terminal run on host (argv its command), a Bot can find it; focused.
-    pub(in crate::shell) fn res_terminal(&mut self, host: &str, argv: Vec<String>, title: String, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Entity<frontend_gpui::term::Terminal>> {
-        let run = crate::shell::terminal_view::hosted_run(&self.network, self.runtime.handle(), host, Some(argv))?;
-        let term = cx.new(|cx| frontend_gpui::term::Terminal::new(frontend_gpui::term_pane::next_id(), run, Some(title), cx));
-        frontend_gpui::term_bots::bots(cx).update(cx, |b, cx| b.add(term.clone(), cx));
+    fn res_terminal(&mut self, host: &str, argv: Vec<String>, title: String, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Entity<crate::term::Terminal>> {
+        let run = crate::term::hosted_run(self.res_network(), &self.res_runtime(), host, Some(argv))?;
+        let term = cx.new(|cx| crate::term::Terminal::new(crate::term_pane::next_id(), run, Some(title), cx));
+        crate::term_bots::bots(cx).update(cx, |b, cx| b.add(term.clone(), cx));
         cx.observe(&term, |_, _, cx| cx.notify()).detach();
         let focus = term.read(cx).focus_handle();
         window.focus(&focus, cx);
@@ -416,27 +413,22 @@ impl Shell {
     }
 
     /// Start, stop, restart; a remove asked first (what it is, its name, the context, and what goes with it).
-    pub(super) fn docker_act(&mut self, id: &str, act: DockerAct, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_ref() else { return };
+    fn docker_act(&mut self, id: &str, act: DockerAct, cx: &mut Context<Self>) {
+        let Some(d) = self.views().docker.as_ref() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         if act == DockerAct::Remove {
             let (Some(context), Some(page)) = (d.context.clone(), d.frame.table_page()) else { return };
             let (heading, body) = resources::docker_remove_ask(&page, &row.name, &context, row.running == Some(true));
-            self.area.overlays.push(Overlay::Alert {
-                id: "docker-remove",
-                heading,
-                body: Some(body),
-                choices: vec![Choice::plain("cancel", say("common.cancel", &[])), Choice::destructive("remove", say("common.remove", &[]))],
-                action: AlertAction::DockerRemove { id: id.to_owned(), context, host: d.host.clone().unwrap_or_default() },
-            });
+            let ask = ResAsk::DockerRemove { id: id.to_owned(), context, host: d.host.clone().unwrap_or_default() };
+            self.res_ask("docker-remove", heading, body, say("common.remove", &[]), ask, cx);
             return cx.notify();
         }
         self.docker_run(&row, act, cx);
     }
 
     /// The remove asked about, answered Remove: done if it's still the context and host it was asked on.
-    pub(in crate::shell) fn docker_remove(&mut self, id: &str, context: &str, host: &str, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_ref() else { return };
+    fn docker_remove(&mut self, id: &str, context: &str, host: &str, cx: &mut Context<Self>) {
+        let Some(d) = self.views().docker.as_ref() else { return };
         if d.context.as_deref() != Some(context) || d.host.as_deref() != Some(host) {
             return;
         }
@@ -445,13 +437,13 @@ impl Shell {
     }
 
     fn docker_run(&mut self, row: &DockerRow, act: DockerAct, cx: &mut Context<Self>) {
-        let Some(d) = self.docker.as_ref() else { return };
+        let Some(d) = self.views().docker.as_ref() else { return };
         let (Some(context), Some(page), Some(host)) = (d.context.clone(), d.frame.table_page(), d.host.clone()) else { return };
         self.res_note(Which::Docker, &act.doing(&row.name), cx);
         let id = row.id.clone();
         let h = host.clone();
-        self.call_host::<_, DockerReply>(&host, resources::docker_act(&context, &page, &id, act), cx, move |this, reply, cx| {
-            let Some(d) = this.docker.as_ref() else { return };
+        self.res_call_host::<_, DockerReply>(&host, resources::docker_act(&context, &page, &id, act), cx, move |this, reply, cx| {
+            let Some(d) = this.views().docker.as_ref() else { return };
             if d.context.as_deref() != Some(context.as_str()) || d.host.as_deref() != Some(h.as_str()) {
                 return;
             }
@@ -467,27 +459,27 @@ impl Shell {
     // ---- drawing
 
     /// The view over the window, while it's open.
-    pub(in crate::shell) fn docker_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn docker_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.res_is_open(Which::Docker) {
             return None;
         }
         let theme = cx.theme().clone();
-        let yaml = self.area.settings.docker_inspect.as_deref() == Some("yaml");
-        let d = self.docker.as_ref()?;
+        let yaml = self.res_settings().docker_inspect.as_deref() == Some("yaml");
+        let d = self.views().docker.as_ref()?;
         let host = d.host_name.clone();
         let context = d.context.clone().unwrap_or_default();
         let list = d.context_open.then(|| {
             let items = d.contexts.iter().map(|c| Item { key: c.clone(), name: c.clone(), icon: None }).collect();
             let picked: Vec<String> = d.context.iter().cloned().collect();
-            let on_pick: OnPick = Rc::new(|this: &mut Shell, key: String, _, _: &mut Window, cx: &mut Context<Shell>| {
-                if let Some(d) = this.docker.as_mut() {
+            let on_pick: OnPick<Self> = Rc::new(|this: &mut Self, key: String, _, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(d) = this.views_mut().docker.as_mut() {
                     d.context_open = false;
                 }
                 this.docker_switch_context(&key, cx);
             });
-            super::popup(self.host_list("docker-context", items, &picked, false, on_pick, cx), &theme, 220.).into_any_element()
+            super::popup(self.res_host_list("docker-context", items, &picked, false, on_pick, cx), &theme, 220.).into_any_element()
         });
-        let d = self.docker.as_ref()?;
+        let d = self.views().docker.as_ref()?;
         let entity = cx.entity().downgrade();
         let pickers = if d.contexts.is_empty() {
             Vec::new()
@@ -498,11 +490,11 @@ impl Shell {
                     if this.res_list_just_closed(Which::Docker, "docker-context") {
                         return;
                     }
-                    let open = this.docker.as_ref().is_some_and(|d| !d.context_open);
+                    let open = this.views().docker.as_ref().is_some_and(|d| !d.context_open);
                     if open {
-                        this.list_opened(&say("kube.filter", &[]), window, cx);
+                        this.res_list_opened(&say("kube.filter", &[]), window, cx);
                     }
-                    if let Some(d) = this.docker.as_mut() {
+                    if let Some(d) = this.views_mut().docker.as_mut() {
                         d.context_open = open;
                     }
                     cx.notify();
@@ -521,7 +513,7 @@ impl Shell {
                 .when(!on, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.06))))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.save_setting(|s| s.docker_inspect = Some(value.to_owned()));
+                    this.res_save_setting(|s| s.docker_inspect = Some(value.to_owned()));
                     this.docker_inspect(cx);
                 }))
         };
@@ -551,6 +543,8 @@ impl Shell {
         self.res_view(Which::Docker, say("window.docker", &[]), host, pickers, None, Some(extras), parts, window, cx)
     }
 }
+
+impl<H: ResourcesHost> DockerOps for H {}
 
 impl DockerView {
     /// The host's categories in the sidebar: a category of several pages a heading over them, one of a page its row.
@@ -586,13 +580,13 @@ impl DockerView {
 }
 
 /// A follow's number: lines of another follow (one before it, still queued) aren't its.
-pub(super) fn next_follow() -> u64 {
+pub fn next_follow() -> u64 {
     static FOLLOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     FOLLOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The log tab by key, if it's still that follow's.
-pub(super) fn log_of<'a>(this: &'a mut Shell, w: Which, key: &str, follow: u64) -> Option<&'a mut Logs> {
+pub fn log_of<'a, H: ResourcesHost>(this: &'a mut H, w: Which, key: &str, follow: u64) -> Option<&'a mut Logs> {
     let f = this.res_mut(w)?;
     let at = f.dock.find(key)?;
     match &mut f.dock.tabs[at].kind {
@@ -602,7 +596,7 @@ pub(super) fn log_of<'a>(this: &'a mut Shell, w: Which, key: &str, follow: u64) 
 }
 
 /// The scene's asks from `docker[:<page>[,<then>]]`'s argument.
-pub(in crate::shell) fn scene_ask(arg: Option<&str>) -> SceneAsk {
+pub fn scene_ask(arg: Option<&str>) -> SceneAsk {
     let mut parts = arg.unwrap_or_default().splitn(2, ',');
     SceneAsk { page: parts.next().filter(|p| !p.is_empty()).map(str::to_owned), then: parts.next().map(str::to_owned) }
 }

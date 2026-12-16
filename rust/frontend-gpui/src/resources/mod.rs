@@ -8,11 +8,11 @@
 //! order, filters, the status line's words. Each view (docker.rs, kube.rs) fills its frame and acts on what's done in
 //! it (Shell::res_* hands it to the view by Which).
 
-pub(in crate::shell) mod databases;
-pub(in crate::shell) mod dock;
-pub(in crate::shell) mod docker;
-pub(in crate::shell) mod kube;
-pub(in crate::shell) mod kube_home;
+pub mod databases;
+pub mod dock;
+pub mod docker;
+pub mod kube;
+pub mod kube_home;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -36,21 +36,92 @@ use gpui_kit::{
     input::{Input, InputEvent, InputState},
 };
 
-use crate::shell::{
-    Shell,
-    host_list::{Item, OnPick},
-};
+pub use crate::host_list::Item;
+/// What a pick in a list does (crate::host_list's).
+pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
+use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
+
+/// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
+#[derive(Default)]
+pub struct ResViews {
+    pub docker: Option<Box<docker::DockerView>>,
+    pub kube: Option<Box<kube::KubeView>>,
+    pub databases: Option<Box<databases::DbView>>,
+    /// Databases' reads: the latest's, an older one's answer dropped.
+    pub db_generation: u64,
+}
+
+/// What a view asks first, in the window's own alert; answered, docker_remove or kube_delete does it.
+pub enum ResAsk {
+    DockerRemove { id: String, context: String, host: String },
+    KubeDelete { name: String, namespace: String, context: String, server: String, host: String, force: bool },
+}
+
+/// The window showing ☰'s views (Baude's, Record's): where they're kept, its settings (the contexts, filters and folds
+/// they keep), the hosts it reaches and how, its toasts and alerts, its host list's search.
+pub trait ResourcesHost: Sized + 'static {
+    fn views(&self) -> &ResViews;
+    fn views_mut(&mut self) -> &mut ResViews;
+    fn res_settings(&self) -> &client_core::state::Settings;
+    fn res_save_setting(&mut self, change: impl FnOnce(&mut client_core::state::Settings));
+    fn res_network(&self) -> &client_core::network::Network;
+    fn res_runtime(&self) -> tokio::runtime::Handle;
+    /// This machine's host's key.
+    fn res_local(&self) -> Option<String>;
+    /// The host a view opens on when none's named.
+    fn res_host_for_new(&self) -> Option<String>;
+    fn res_toast(&mut self, said: impl Into<String>, cx: &mut Context<Self>);
+    /// heading and body asked, Cancel or go (destructive); go: ask done (docker_remove, kube_delete).
+    fn res_ask(&mut self, id: &'static str, heading: String, body: String, go: String, ask: ResAsk, cx: &mut Context<Self>);
+    /// The host list's search box (crate::host_list's).
+    fn res_host_search(&self) -> &Entity<InputState>;
+    /// A list opened: its search emptied, its placeholder placeholder, focused.
+    fn res_list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>);
+    /// A list closed: the focus back where typing goes.
+    fn res_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// request sent to the host remote (typed, on the wire), its answer to then on the window's thread.
+    fn res_call_host<Q: client_core::wire::Message + Send + Sync + 'static, R: client_core::wire::Message + Send + 'static>(
+        &mut self,
+        remote: &str,
+        request: Q,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
+    ) {
+        let client = self.res_network().client(remote);
+        let task = self.res_runtime().spawn(async move { client_core::host_ask::call::<Q, R>(client, &request).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                then(this, reply, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// The view moved out into a window of its own (kind: "docker", "kubernetes"); a window with none says so.
+    fn res_open_view_window(&mut self, _kind: &str, _host: String, _window: &mut Window, _cx: &mut Context<Self>) -> Result<(), String> {
+        Err(String::new())
+    }
+    /// A view closed: the focus back where typing goes (Baude's box, Record's page).
+    fn res_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// A view opened: the window's own menu closed.
+    fn res_close_menu(&mut self) {}
+    /// Whether a view can move out into a window of its own (its ⧉ shown).
+    fn res_can_move_out(&self) -> bool {
+        false
+    }
+}
 
 /// Which view a frame is: what's done in it goes to that view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::shell) enum Which {
+pub enum Which {
     Docker,
     Kube,
 }
 
 /// A row of the sidebar: a category's heading, or a page (nested under a heading, or a category of its own).
-pub(in crate::shell) enum Side {
+pub enum Side {
     /// folds: whether a click on it folds its pages away (and whether they are now).
     Head { title: String, icon: String, folds: Option<bool> },
     /// section: the heading it's under (folded with it); off: dimmed, with why (a kind the cluster doesn't serve).
@@ -60,7 +131,7 @@ pub(in crate::shell) enum Side {
 /// A pod's container as its square shows it: its name, look (ok, starting, restarted, bad, done), state in words,
 /// and whether it's an init container.
 #[derive(Clone)]
-pub(in crate::shell) struct Square {
+pub struct Square {
     pub name: String,
     pub look: String,
     pub words: String,
@@ -69,7 +140,7 @@ pub(in crate::shell) struct Square {
 
 /// What's in the table's place.
 #[derive(Default)]
-pub(in crate::shell) enum Body {
+pub enum Body {
     /// Nothing read yet.
     #[default]
     Empty,
@@ -83,7 +154,7 @@ pub(in crate::shell) enum Body {
 }
 
 /// A page's table: its columns, the rows read, how they're sorted and filtered, the one selected.
-pub(in crate::shell) struct Table {
+pub struct Table {
     pub page: String,
     pub what: String,
     pub columns: Vec<Column>,
@@ -99,14 +170,14 @@ pub(in crate::shell) struct Table {
 
 /// A name in an object's text that's another object (a link): where it is, and what it names.
 #[derive(Clone)]
-pub(in crate::shell) struct Link {
+pub struct Link {
     pub line: usize,
     pub column: usize,
     pub length: usize,
     pub target: (String, String, String),
 }
 
-pub(in crate::shell) struct Details {
+pub struct Details {
     pub title: String,
     pub text: String,
     pub file: String,
@@ -116,7 +187,7 @@ pub(in crate::shell) struct Details {
 }
 
 /// The frame's state: everything drawn but the view's own pickers and what it asks of its host.
-pub(in crate::shell) struct Frame {
+pub struct Frame {
     pub side: Vec<Side>,
     pub page: String,
     /// The headings folded.
@@ -273,7 +344,7 @@ impl Frame {
     }
 
     /// Another host: nothing of the last one's kept; the shells' terminals given back to be closed.
-    pub fn forget(&mut self) -> Vec<Entity<frontend_gpui::term::Terminal>> {
+    pub fn forget(&mut self) -> Vec<Entity<crate::term::Terminal>> {
         let terms = self.dock.close_all();
         self.details = None;
         self.table = None;
@@ -373,7 +444,7 @@ impl Frame {
 }
 
 /// What a frame's table draws from its view: a row's buttons, its containers' squares.
-pub(in crate::shell) struct RowParts {
+pub struct RowParts {
     /// By row id: (logs, shell, the ⋮ menu's items: (label, what it does)).
     pub buttons: HashMap<String, (bool, bool, Vec<(String, RowAct)>)>,
     /// By row id: its containers (a Pods page).
@@ -384,7 +455,7 @@ pub(in crate::shell) struct RowParts {
 
 /// What a row's ⋮ item does.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::shell) enum RowAct {
+pub enum RowAct {
     Docker(client_core::resources::DockerAct),
     Delete { force: bool },
 }
@@ -392,23 +463,41 @@ pub(in crate::shell) enum RowAct {
 const ROW_H: f32 = 30.;
 const BUTTONS_W: f32 = 3. * 26. + 8.;
 
-impl Shell {
-    pub(in crate::shell) fn res(&self, w: Which) -> Option<&Frame> {
+pub trait ResCore: ResourcesHost {
+    /// The host list (crate::host_list's), for a menu or drop-down to hold: a pick not added closes it.
+    fn res_host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick<Self>, cx: &mut Context<Self>) -> gpui::Div {
+        crate::host_list::list(
+            self.res_host_search(),
+            id,
+            items,
+            picked,
+            several,
+            std::rc::Rc::new(move |this: &mut Self, key, additive, window, cx| {
+                on_pick(this, key, additive, window, cx);
+                if !additive {
+                    this.res_list_closed(window, cx);
+                }
+            }),
+            cx,
+        )
+    }
+
+    fn res(&self, w: Which) -> Option<&Frame> {
         match w {
-            Which::Docker => self.docker.as_ref().map(|d| &d.frame),
-            Which::Kube => self.kube.as_ref().map(|k| &k.frame),
+            Which::Docker => self.views().docker.as_ref().map(|d| &d.frame),
+            Which::Kube => self.views().kube.as_ref().map(|k| &k.frame),
         }
     }
 
-    pub(in crate::shell) fn res_mut(&mut self, w: Which) -> Option<&mut Frame> {
+    fn res_mut(&mut self, w: Which) -> Option<&mut Frame> {
         match w {
-            Which::Docker => self.docker.as_mut().map(|d| &mut d.frame),
-            Which::Kube => self.kube.as_mut().map(|k| &mut k.frame),
+            Which::Docker => self.views_mut().docker.as_mut().map(|d| &mut d.frame),
+            Which::Kube => self.views_mut().kube.as_mut().map(|k| &mut k.frame),
         }
     }
 
     /// A frame for a view, its filter and find boxes and its focus made (the filter's words refilter it).
-    pub(in crate::shell) fn res_frame(w: Which, window: &mut Window, cx: &mut Context<Self>) -> Frame {
+    fn res_frame(w: Which, window: &mut Window, cx: &mut Context<Self>) -> Frame {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(say("kube.filter", &[])));
         cx.subscribe_in(&filter, window, move |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -437,11 +526,11 @@ impl Shell {
         Frame::new(filter, find, cx.focus_handle())
     }
 
-    pub(in crate::shell) fn res_query(&self, w: Which, cx: &gpui::App) -> String {
+    fn res_query(&self, w: Which, cx: &gpui::App) -> String {
         self.res(w).map(|f| f.filter.read(cx).value().trim().to_lowercase()).unwrap_or_default()
     }
 
-    pub(in crate::shell) fn res_refilter(&mut self, w: Which, cx: &mut Context<Self>) {
+    fn res_refilter(&mut self, w: Which, cx: &mut Context<Self>) {
         let q = self.res_query(w, cx);
         if let Some(f) = self.res_mut(w) {
             f.update_status(&q);
@@ -449,7 +538,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::shell) fn res_note(&mut self, w: Which, text: &str, cx: &mut Context<Self>) {
+    fn res_note(&mut self, w: Which, text: &str, cx: &mut Context<Self>) {
         let q = self.res_query(w, cx);
         if let Some(f) = self.res_mut(w) {
             f.set_note(text, &q);
@@ -457,16 +546,16 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::shell) fn res_close_terms(&mut self, terms: Vec<Entity<frontend_gpui::term::Terminal>>, cx: &mut Context<Self>) {
+    fn res_close_terms(&mut self, terms: Vec<Entity<crate::term::Terminal>>, cx: &mut Context<Self>) {
         for t in terms {
             t.update(cx, |t, cx| t.close(cx));
-            frontend_gpui::term_bots::bots(cx).update(cx, |b, _| b.remove(&t));
+            crate::term_bots::bots(cx).update(cx, |b, _| b.remove(&t));
         }
     }
 
     /// Shown: focused, its timer going (the list read again every so often, quietly, while it's open and nothing's
     /// being read; the view says whether it reads then).
-    pub(in crate::shell) fn res_present(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
+    fn res_present(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.res_mut(w) else { return };
         let focus = f.focus.clone();
         window.focus(&focus, cx);
@@ -499,13 +588,13 @@ impl Shell {
         .detach();
     }
 
-    pub(in crate::shell) fn res_is_open(&self, w: Which) -> bool {
+    fn res_is_open(&self, w: Which) -> bool {
         self.res(w).is_some_and(|f| f.ticking)
     }
 
     /// Closed: its logs stopped, its shells closed, the timer stopped (the view lets go of the rest); the box given
     /// the focus back.
-    pub(in crate::shell) fn res_close(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
+    fn res_close(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.res_mut(w) else { return };
         f.ticking = false;
         f.tick_epoch += 1;
@@ -516,8 +605,7 @@ impl Shell {
             Which::Docker => self.docker_closed(cx),
             Which::Kube => self.kube_closed(cx),
         }
-        let composer = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
-        window.focus(&composer, cx);
+        self.res_focus_back(window, cx);
         cx.notify();
     }
 
@@ -601,7 +689,7 @@ impl Shell {
 
     fn res_hidden(&mut self, w: Which) {
         if w == Which::Kube
-            && let Some(k) = self.kube.as_mut()
+            && let Some(k) = self.views_mut().kube.as_mut()
         {
             k.inspected = None;
         }
@@ -671,7 +759,7 @@ impl Shell {
     }
 
     fn res_filters_saved(&mut self, w: Which, page: String, saved: BTreeMap<String, Vec<String>>) {
-        self.save_setting(|s| {
+        self.res_save_setting(|s| {
             let all = match w {
                 Which::Docker => s.docker_filters.get_or_insert_default(),
                 Which::Kube => s.kube_filters.get_or_insert_default(),
@@ -691,27 +779,27 @@ impl Shell {
         }
         let all: Vec<String> = f.folded.iter().cloned().collect();
         if w == Which::Kube {
-            self.save_setting(|s| s.kube_folded = Some(all));
+            self.res_save_setting(|s| s.kube_folded = Some(all));
         }
         cx.notify();
     }
 
     fn res_view_list_open(&self, w: Which) -> bool {
         match w {
-            Which::Docker => self.docker.as_ref().is_some_and(|d| d.context_open),
-            Which::Kube => self.kube.as_ref().is_some_and(|k| k.open_list.is_some()),
+            Which::Docker => self.views().docker.as_ref().is_some_and(|d| d.context_open),
+            Which::Kube => self.views().kube.as_ref().is_some_and(|k| k.open_list.is_some()),
         }
     }
 
     /// A bar picker's list (its id's) closing on a click outside it.
-    pub(in crate::shell) fn res_list_out(&self, w: Which, id: &'static str, cx: &Context<Self>) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+    fn res_list_out(&self, w: Which, id: &'static str, cx: &Context<Self>) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
         let entity = cx.entity().downgrade();
         move |_, window, cx| {
             let _ = entity.update(cx, |this, cx| {
                 if this.res_view_list_open(w) {
                     this.res_close_view_lists(w);
                     // (typing goes back to the box, unless the click itself puts the focus somewhere: it's after this)
-                    this.host_list_closed(window, cx);
+                    this.res_list_closed(window, cx);
                     if let Some(f) = this.res_mut(w) {
                         f.lists_closed_at = Some((id, Instant::now()));
                     }
@@ -723,19 +811,19 @@ impl Shell {
 
     /// The click that closed a bar picker's list on its own button shouldn't open it again (another picker's opens
     /// its own).
-    pub(in crate::shell) fn res_list_just_closed(&mut self, w: Which, id: &'static str) -> bool {
+    fn res_list_just_closed(&mut self, w: Which, id: &'static str) -> bool {
         self.res_mut(w).and_then(|f| f.lists_closed_at.take()).is_some_and(|(was, at)| was == id && at.elapsed() < std::time::Duration::from_millis(250))
     }
 
     fn res_close_view_lists(&mut self, w: Which) {
         match w {
             Which::Docker => {
-                if let Some(d) = self.docker.as_mut() {
+                if let Some(d) = self.views_mut().docker.as_mut() {
                     d.context_open = false;
                 }
             }
             Which::Kube => {
-                if let Some(k) = self.kube.as_mut() {
+                if let Some(k) = self.views_mut().kube.as_mut() {
                     k.open_list = None;
                 }
             }
@@ -744,16 +832,16 @@ impl Shell {
 
     /// A followed op's answers handed to on, on the window's thread, until on says stop (false) or it ends (Err: why,
     /// as the app says it). Abort the handle to stop it (a tab closed).
-    pub(in crate::shell) fn res_follow<Q: client_core::wire::Message + Send + Sync + 'static>(
+    fn res_follow<Q: client_core::wire::Message + Send + Sync + 'static>(
         &mut self,
         host: &str,
         request: Q,
         cx: &mut Context<Self>,
-        mut on: impl FnMut(&mut Shell, Result<client_core::connection::Frame, String>, &mut Context<Shell>) -> bool + 'static,
+        mut on: impl FnMut(&mut Self, Result<client_core::connection::Frame, String>, &mut Context<Self>) -> bool + 'static,
     ) -> tokio::task::AbortHandle {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let client = self.network.client(host);
-        let task = self.runtime.spawn(async move {
+        let client = self.res_network().client(host);
+        let task = self.res_runtime().spawn(async move {
             let Some(client) = client else {
                 let _ = tx.send(Err(say("host_status.no_answer", &[])));
                 return;
@@ -799,7 +887,7 @@ impl Shell {
 
     /// The view over the window: its bar (the title, the host, pickers), sidebar, table or what's in its place, what's
     /// beside it, the dock.
-    pub(in crate::shell) fn res_view(
+    fn res_view(
         &mut self,
         w: Which,
         title: String,
@@ -900,11 +988,14 @@ impl Shell {
                 icon_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
-            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out)
-            .child(
-                icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
-                    .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
-            )
+            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
+            // windows of its own to move it to: Record's)
+            .when(self.res_can_move_out(), |el| {
+                el.child(
+                    icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
+                        .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
+                )
+            })
             .child(
                 icon_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.res_close(w, window, cx))),
@@ -916,19 +1007,19 @@ impl Shell {
     /// own; then this one closed.
     fn res_move_out(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let (kind, host) = match w {
-            Which::Docker => ("docker", self.docker.as_ref().and_then(|d| d.host.clone())),
-            Which::Kube => ("kubernetes", self.kube.as_ref().and_then(|k| k.host.clone())),
+            Which::Docker => ("docker", self.views().docker.as_ref().and_then(|d| d.host.clone())),
+            Which::Kube => ("kubernetes", self.views().kube.as_ref().and_then(|k| k.host.clone())),
         };
         let Some(host) = host else { return };
-        match self.open_view_window(kind, host, window, cx) {
+        match self.res_open_view_window(kind, host, window, cx) {
             Ok(()) => self.res_close(w, window, cx),
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.res_toast(e, cx),
         }
     }
 
     fn res_side(&mut self, w: Which, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let width = frontend_gpui::theme::number_or("kube.sidebar-width", 230., cx);
+        let width = crate::theme::number_or("kube.sidebar-width", 230., cx);
         let Some(f) = self.res(w) else { return div().into_any_element() };
         let mut col = div().id("res-side").flex().flex_col().gap(px(2.)).w(px(width)).flex_shrink_0().px(px(6.)).overflow_y_scroll();
         for (i, entry) in f.side.iter().enumerate() {
@@ -946,7 +1037,7 @@ impl Shell {
                             .pt(px(8.))
                             .pb(px(2.))
                             .text_color(theme.muted_foreground)
-                            .when(!icon.is_empty(), |el| el.child(svg().path(super::prefs_kit::icon_path(icon)).size(px(16.)).text_color(theme.muted_foreground)))
+                            .when(!icon.is_empty(), |el| el.child(svg().path(crate::prefs_kit::icon_path(icon)).size(px(16.)).text_color(theme.muted_foreground)))
                             .child(div().flex_1().child(title.clone()))
                             .when(folds.is_some(), |el| {
                                 el.cursor_pointer()
@@ -974,7 +1065,7 @@ impl Shell {
                             .rounded(px(6.))
                             .when(on, |el| el.bg(theme.foreground.opacity(0.1)))
                             .when_some(icon.clone().filter(|i| !i.is_empty()), |el, icon| {
-                                el.child(svg().path(super::prefs_kit::icon_path(&icon)).size(px(16.)).text_color(theme.foreground))
+                                el.child(svg().path(crate::prefs_kit::icon_path(&icon)).size(px(16.)).text_color(theme.foreground))
                             })
                             .child(div().truncate().child(title.clone()))
                             .map(|el| match off {
@@ -1067,14 +1158,14 @@ impl Shell {
     fn res_table(&mut self, w: Which, parts: RowParts, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let q = self.res_query(w, cx);
-        let name_w = frontend_gpui::theme::number_or("kube.name-width", 220., cx);
-        let ns_w = frontend_gpui::theme::number_or("kube.namespace-width", 120., cx);
-        let square = frontend_gpui::theme::number_or("kube.square", 10., cx);
-        let square_gap = frontend_gpui::theme::number_or("kube.square-gap", 3., cx);
+        let name_w = crate::theme::number_or("kube.name-width", 220., cx);
+        let ns_w = crate::theme::number_or("kube.namespace-width", 120., cx);
+        let square = crate::theme::number_or("kube.square", 10., cx);
+        let square_gap = crate::theme::number_or("kube.square-gap", 3., cx);
         let looks = [
-            frontend_gpui::theme::token("kube.ok", cx).unwrap_or(theme.success),
-            frontend_gpui::theme::token("kube.starting", cx).unwrap_or(theme.warning),
-            frontend_gpui::theme::token("kube.bad", cx).unwrap_or(theme.danger),
+            crate::theme::token("kube.ok", cx).unwrap_or(theme.success),
+            crate::theme::token("kube.starting", cx).unwrap_or(theme.warning),
+            crate::theme::token("kube.bad", cx).unwrap_or(theme.danger),
         ];
         let Some(f) = self.res(w) else { return div().into_any_element() };
         let Some(t) = f.table.as_ref() else { return div().into_any_element() };
@@ -1151,7 +1242,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             let open = this.res(w).and_then(|f| f.table.as_ref()).is_some_and(|t| t.funnel != Some(i));
                             if open {
-                                this.list_opened(&say("kube.filter", &[]), window, cx);
+                                this.res_list_opened(&say("kube.filter", &[]), window, cx);
                             }
                             if let Some(t) = this.res_mut(w).and_then(|f| f.table.as_mut()) {
                                 t.funnel = open.then_some(i);
@@ -1164,7 +1255,7 @@ impl Shell {
                     let values = t.filters.values(i, &all, &q);
                     let picked: Vec<String> = t.filters.picked.get(&c.title).into_iter().flatten().cloned().collect();
                     let items = values.iter().map(|(v, n)| Item { key: v.clone(), name: resources::value_label(v, *n), icon: None }).collect();
-                    let on_pick: OnPick = Rc::new(move |this: &mut Shell, value: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
+                    let on_pick: OnPick<Self> = Rc::new(move |this: &mut Self, value: String, additive: bool, _: &mut Window, cx: &mut Context<Self>| {
                         let q = this.res_query(w, cx);
                         let Some(f) = this.res_mut(w) else { return };
                         let Some(t) = f.table.as_mut() else { return };
@@ -1177,7 +1268,7 @@ impl Shell {
                         this.res_filters_saved(w, page, saved);
                         cx.notify();
                     });
-                    let list = self.host_list(&format!("res-funnel-{i}"), items, &picked, true, on_pick, cx);
+                    let list = self.res_host_list(&format!("res-funnel-{i}"), items, &picked, true, on_pick, cx);
                     cell = cell.child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(26.)).child(popup(list, &theme, 240.)))).with_priority(3));
                 }
             }
@@ -1467,7 +1558,7 @@ impl Shell {
         let tab = f.dock.tabs.get(picked)?;
         let find = f.find.clone();
         // (a tab's container picker (a pod's): its containers, the one picked; a click on the next)
-        let picker = |id: &'static str, names: &[String], at: usize, cx: &mut Context<Self>, on: Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)>| -> Option<AnyElement> {
+        let picker = |id: &'static str, names: &[String], at: usize, cx: &mut Context<Self>, on: Rc<dyn Fn(&mut Self, usize, &mut Window, &mut Context<Self>)>| -> Option<AnyElement> {
             if names.len() < 2 {
                 return None;
             }
@@ -1495,7 +1586,7 @@ impl Shell {
         let (controls, body): (AnyElement, AnyElement) = match &tab.kind {
             Kind::Shell { term, names, at, state } => {
                 let status = term.as_ref().and_then(|t| t.read(cx).status);
-                let on: Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)> = Rc::new(move |this, at, window, cx| {
+                let on: Rc<dyn Fn(&mut Self, usize, &mut Window, &mut Context<Self>)> = Rc::new(move |this, at, window, cx| {
                     let Some(now) = this.res(w).map(|f| f.dock.picked) else { return };
                     if let Some(Tab { kind: Kind::Shell { at: a, .. }, .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                         *a = at;
@@ -1527,7 +1618,7 @@ impl Shell {
                 let found_at = logs.found_at;
                 let (mark, mark_at) = (theme.warning.opacity(0.3), theme.warning.opacity(0.6));
                 let mono = theme.mono_font_family.clone();
-                let on: Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)> = Rc::new(move |this, at, _, cx| {
+                let on: Rc<dyn Fn(&mut Self, usize, &mut Window, &mut Context<Self>)> = Rc::new(move |this, at, _, cx| {
                     let Some(now) = this.res(w).map(|f| f.dock.picked) else { return };
                     if let Some(Tab { kind: Kind::Logs(l), .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                         l.container = at;
@@ -1571,11 +1662,11 @@ impl Shell {
                         cx.notify();
                     })))
                     .child(toggle("res-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), wrap, &theme).on_click(cx.listener(move |this, _, _, cx| {
-                        this.save_setting(|s| s.kube_log_wrap = Some(!wrap));
-                        if let Some(d) = this.docker.as_mut() {
+                        this.res_save_setting(|s| s.kube_log_wrap = Some(!wrap));
+                        if let Some(d) = this.views_mut().docker.as_mut() {
                             d.frame.dock.wrap_all(!wrap);
                         }
-                        if let Some(k) = this.kube.as_mut() {
+                        if let Some(k) = this.views_mut().kube.as_mut() {
                             k.frame.dock.wrap_all(!wrap);
                         }
                         cx.notify();
@@ -1614,7 +1705,7 @@ impl Shell {
                 (controls, body)
             }
         };
-        let logs_min = frontend_gpui::theme::number_or("kube.logs-min", 140., cx);
+        let logs_min = crate::theme::number_or("kube.logs-min", 140., cx);
         Some(
             div()
                 .flex()
@@ -1630,6 +1721,8 @@ impl Shell {
     }
 }
 
+impl<H: ResourcesHost> ResCore for H {}
+
 /// A column's cell at its width: a name fills what's left (keeping its own), the rest give way when space is short.
 fn sized(cell: gpui::Stateful<gpui::Div>, kind: Option<&str>, width: Option<f32>, name_w: f32) -> gpui::Stateful<gpui::Div> {
     match width {
@@ -1642,7 +1735,7 @@ fn sized(cell: gpui::Stateful<gpui::Div>, kind: Option<&str>, width: Option<f32>
 
 /// An object's text, coloured as its language is, the names of other objects in it underlined links (a click opens
 /// them): a line each.
-fn linked_text(w: Which, text: &str, lang: &str, dark: bool, links: &[Link], theme: &gpui_kit::Theme, cx: &mut Context<Shell>) -> AnyElement {
+fn linked_text<H: ResourcesHost>(w: Which, text: &str, lang: &str, dark: bool, links: &[Link], theme: &gpui_kit::Theme, cx: &mut Context<H>) -> AnyElement {
     let spans = client_core::side_panel::code::spans(text, lang, dark);
     let entity = cx.entity().downgrade();
     let mut by_line: HashMap<usize, Vec<Link>> = HashMap::new();
@@ -1723,7 +1816,7 @@ fn centred() -> gpui::Div {
 }
 
 /// A command to copy, with Copy.
-fn copy_line(w: Which, id: &'static str, text: String, theme: &gpui_kit::Theme, cx: &mut Context<Shell>) -> AnyElement {
+fn copy_line<H: ResourcesHost>(w: Which, id: &'static str, text: String, theme: &gpui_kit::Theme, cx: &mut Context<H>) -> AnyElement {
     let t = text.clone();
     div()
         .flex()
@@ -1741,7 +1834,7 @@ fn copy_line(w: Which, id: &'static str, text: String, theme: &gpui_kit::Theme, 
         .into_any_element()
 }
 
-pub(in crate::shell) fn icon_button(id: &'static str, path: &'static str, tip: String, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
+pub fn icon_button(id: &'static str, path: &'static str, tip: String, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .p(px(6.))
@@ -1769,7 +1862,7 @@ fn row_button(id: SharedString, path: &'static str, tip: String, on: bool, theme
 }
 
 /// A list over the view: a card, its shadow.
-pub(in crate::shell) fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> gpui::Stateful<gpui::Div> {
+pub fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id("res-popup")
         .occlude()
@@ -1785,7 +1878,7 @@ pub(in crate::shell) fn popup(content: impl IntoElement, theme: &gpui_kit::Theme
 }
 
 /// A picker button in the bar: its words, a caret, its list under it while open.
-pub(in crate::shell) fn bar_picker(
+pub fn bar_picker(
     id: &'static str,
     words: String,
     tip: String,

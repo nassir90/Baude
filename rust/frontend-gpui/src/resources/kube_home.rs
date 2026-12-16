@@ -17,14 +17,15 @@ use gpui::{
 };
 use gpui_kit::ActiveTheme;
 
-use crate::shell::Shell;
+use super::ResourcesHost;
+use super::{KubeOps, ResCore};
 
 const MEASURES: [&str; 3] = ["requested", "used", "limits"];
 
 /// Home's state: its samples so far and whose (host, context, namespaces: another's is read whole), the summary
 /// shown, each table's sort, each card's history scale and the sample hovered.
 #[derive(Default)]
-pub(in crate::shell) struct HomeState {
+pub struct HomeState {
     pub key: Option<(Option<String>, String, Option<Vec<String>>)>,
     pub history: Vec<KubeSample>,
     pub summary: Option<KubeSummary>,
@@ -76,11 +77,11 @@ impl HomeState {
     }
 }
 
-impl Shell {
+pub trait KubeHomeOps: ResCore {
     /// Home, in the table's place.
-    pub(in crate::shell) fn kube_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn kube_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let q = self.res_query(super::Which::Kube, cx);
-        let Some(k) = self.kube.as_ref() else { return div().into_any_element() };
+        let Some(k) = self.views().kube.as_ref() else { return div().into_any_element() };
         let Some(summary) = k.home.summary.clone() else { return div().into_any_element() };
         let minutes = summary.minutes.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) as f64;
         let every = summary.every.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) as f64;
@@ -189,7 +190,7 @@ impl Shell {
         let value = |s: &(f64, Option<f64>, Option<f64>), i: usize| if i == 1 { s.1 } else { s.2 };
         let lines: Vec<usize> = [2usize, 1].into_iter().filter(|&i| samples.iter().filter(|s| value(s, i).is_some()).count() >= 2).collect();
         let peak = samples.iter().flat_map(|s| lines.iter().filter_map(move |&i| value(s, i))).fold(0., f64::max);
-        let Some(k) = self.kube.as_mut() else { return div().into_any_element() };
+        let Some(k) = self.views_mut().kube.as_mut() else { return div().into_any_element() };
         let (top, full) = kube_view::spark_top(peak, allocatable, k.home.full[n]);
         k.home.full[n] = full;
         let last = samples.last().map_or(0., |s| s.0);
@@ -299,7 +300,7 @@ impl Shell {
                 let Some(b) = b_move.get() else { return };
                 let at = (f32::from(e.position.x - b.origin.x) / f32::from(b.size.width).max(1.)).clamp(0., 1.);
                 let _ = entity.update(cx, |this, cx| {
-                    if let Some(k) = this.kube.as_mut() {
+                    if let Some(k) = this.views_mut().kube.as_mut() {
                         k.home.hover = Some((n, at));
                     }
                     cx.notify();
@@ -308,7 +309,7 @@ impl Shell {
             .on_hover(move |on, _, cx| {
                 if !*on {
                     let _ = leave.update(cx, |this, cx| {
-                        if let Some(k) = this.kube.as_mut() {
+                        if let Some(k) = this.views_mut().kube.as_mut() {
                             k.home.hover = None;
                         }
                         cx.notify();
@@ -323,7 +324,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn home_shares(&mut self, n: usize, columns: Vec<KubeShareColumn>, shares: Vec<KubeShare>, shown: usize, metrics: bool, q: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(k) = self.kube.as_ref() else { return div().into_any_element() };
+        let Some(k) = self.views().kube.as_ref() else { return div().into_any_element() };
         let sort = k.home.sorts[n];
         let mut rows: Vec<KubeShare> = shares.into_iter().filter(|r| q.is_empty() || r.cells.iter().flatten().any(|c| c.to_lowercase().contains(q))).collect();
         if let Some((col, desc)) = sort {
@@ -356,7 +357,7 @@ impl Shell {
                     .child(c.title.clone())
                     .children(arrow.map(|a| gpui::svg().path(a).size(px(10.)).text_color(theme.muted_foreground)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(k) = this.kube.as_mut() {
+                        if let Some(k) = this.views_mut().kube.as_mut() {
                             k.home.sorts[n] = match k.home.sorts[n] {
                                 Some((c, desc)) if c == i => Some((i, !desc)),
                                 _ => Some((i, !name_col)),
@@ -393,6 +394,8 @@ impl Shell {
         div().id(("kube-shares", n)).w_full().overflow_x_scroll().child(table).into_any_element()
     }
 }
+
+impl<H: ResourcesHost> KubeHomeOps for H {}
 
 /// A measure's bar: its track the card's scale (the most of allocatable and the measures); the measure filled in its
 /// colour up to allocatable, any part past it orange, a tick at allocatable when the scale goes past it.

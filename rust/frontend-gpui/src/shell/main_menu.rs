@@ -2,6 +2,8 @@
 //! views over the window as splits (name: the active host; caret: another), the chat's subscription's usage row; and
 //! the keys (Ctrl+, / ⌘, Settings, Ctrl+. / ⌘. Send Feedback, Ctrl+Shift+Enter Maximise).
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use client_core::{
     copy::say,
     main_menu::{self, Action, Section, UsageRow, UsageTarget},

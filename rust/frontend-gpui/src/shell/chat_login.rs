@@ -4,6 +4,8 @@
 //! as, and Send again for what the failed turn sent. client_core::chat_login decides what it says (as GTK's
 //! chat_login.rs).
 
+#[allow(unused_imports)]
+use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::sync::Arc;
 
 use client_core::{chat_login, copy::say, history::ChatBlock, state::HostItem, subscriptions::SignInCard};

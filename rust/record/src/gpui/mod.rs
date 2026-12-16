@@ -120,8 +120,9 @@ pub fn run(launch: Launch) -> ExitCode {
                         let follow = (!launch.dark).then(|| package.clone());
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
-                            me.body = body;
+                            me.base_body = body;
                             me.scale = scale;
+                            me.apply_sizes();
                             // (the system's light or dark changed while it's open: the theme's other half drawn)
                             if let Some(package) = follow {
                                 cx.observe_window_appearance(window, move |_, window, cx| {
@@ -246,6 +247,10 @@ pub struct Record {
     /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
     body: f32,
     scale: f32,
+    /// The text's size before Settings' Size group (Text Scale, Global Scale) is taken in, and Baude's settings.json
+    /// those are kept in, shared with Baude (B-76).
+    base_body: f32,
+    settings: Option<client_core::state::SettingsFile>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
     hosted: hosted::Books,
@@ -371,6 +376,8 @@ impl Record {
             reread_all: false,
             body: 12.,
             scale: 1.,
+            base_body: 12.,
+            settings: client_core::state::SettingsFile::open_default().ok(),
             hosted: hosted::Books::new(HERE_HOST),
             parked: Vec::new(),
             wrote_tx,
@@ -419,6 +426,14 @@ impl Record {
         me.meta_connect(cx);
         me.watch_edits(cx);
         // (meta:TEXT: said to Meta once this machine's host is reached)
+        // (settings: Record's Settings opened once the window's up, for a shot of it)
+        if launch.scene.iter().any(|s| s == "settings") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.settings(window, cx));
+            })
+            .detach();
+        }
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
@@ -1841,6 +1856,42 @@ impl Record {
     }
 
     /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows, each taken at once and kept, as the gtk-rs window's.
+    /// What Settings shows, read off Record when it opens and after each change it makes: its dialog draws from this,
+    /// never from Record itself, which is being drawn as the dialog is (reading it there panicked: B-68).
+    fn settings_snap(&self) -> SettingsSnap {
+        use client_core::prefs::{GeneralSettings, Scale};
+        let now = self.settings.as_ref().map(|f| f.current()).unwrap_or_default();
+        SettingsSnap {
+            full: self.store.full_width,
+            backup_all: self.store.backup_all,
+            markup: self.store.markup.clone(),
+            scales: [now.scale(Scale::Text), now.scale(Scale::Icon), now.scale(Scale::Zoom)],
+        }
+    }
+
+    /// The text's size with Settings' Text Scale and Global Scale taken in (settings.json's, as Baude's), at once.
+    fn apply_sizes(&mut self) {
+        use client_core::prefs::{GeneralSettings, Scale};
+        let (text, zoom) = self
+            .settings
+            .as_ref()
+            .map(|f| { let s = f.current(); (s.scale(Scale::Text), s.zoom_default()) })
+            .unwrap_or((1., 1.));
+        self.body = self.base_body * (text * zoom) as f32;
+    }
+
+    /// A Size row's value moved by step (0.1), kept in settings.json (Baude's windows take it too), applied at once.
+    fn step_size(&mut self, scale: client_core::prefs::Scale, step: f64, cx: &mut Context<Self>) {
+        use client_core::prefs::GeneralSettings;
+        let Some(file) = &self.settings else { return };
+        let now = file.current().scale(scale);
+        if let Err(e) = file.update(|s| scale.set(s, now + step)) {
+            eprintln!("record: couldn't keep the size: {e}");
+        }
+        self.apply_sizes();
+        cx.notify();
+    }
+
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
         // (the export rows: this notebook, if one's open, and all of them; their sizes worked out off the main thread)
@@ -1881,19 +1932,23 @@ impl Record {
             .map(|(all, title, _)| (all, title))
             .collect();
         let (said, when) = crate::version::version();
+        let snap = cx.new(|_| self.settings_snap());
         window.open_dialog(cx, move |dialog, _, cx| {
             let Some(this) = me.upgrade() else {
                 return dialog;
             };
-            let (full, backup_all, markup) = {
-                let r = this.read(cx);
-                (
-                    r.store.full_width,
-                    r.store.backup_all,
-                    r.store.markup.clone(),
-                )
-            };
+            let now = snap.read(cx).clone();
+            let (full, backup_all, markup) = (now.full, now.backup_all, now.markup.clone());
             let muted = cx.theme().muted_foreground;
+            // (each Size row's value as settings.json has it now)
+            let scales: Vec<(&str, String, f64, client_core::prefs::Scale)> = {
+                use client_core::prefs::Scale;
+                vec![
+                    ("text", say("meta_settings.text_scale", &[]), now.scales[0], Scale::Text),
+                    ("icon", say("meta_settings.icon_scale", &[]), now.scales[1], Scale::Icon),
+                    ("global", say("meta_settings.global_scale", &[]), now.scales[2], Scale::Zoom),
+                ]
+            };
             let row = |title: SharedString, sub: Option<String>, end: gpui::AnyElement| {
                 div()
                     .flex()
@@ -1908,12 +1963,12 @@ impl Record {
                     )
                     .child(end)
             };
-            let t1 = this.clone();
-            let t2 = this.clone();
+            let (t1, s1) = (this.clone(), snap.clone());
+            let (t2, s2) = (this.clone(), snap.clone());
             let marks = client_core::record::store::MARKUP_MODES
                 .iter()
                 .map(|(key, said)| {
-                    let t = this.clone();
+                    let (t, sn) = (this.clone(), snap.clone());
                     let key = key.to_string();
                     Button::new(SharedString::from(format!("markup-{key}")))
                         .label(*said)
@@ -1924,7 +1979,8 @@ impl Record {
                                 this.store.markup = key.clone();
                                 this.save_now();
                                 cx.notify();
-                            })
+                            });
+                            resnap(&t, &sn, cx);
                         })
                 });
             let sized = sizes.read(cx).clone();
@@ -1966,7 +2022,8 @@ impl Record {
                                 this.store.full_width = *v;
                                 this.save_now();
                                 cx.notify();
-                            })
+                            });
+                            resnap(&t1, &s1, cx);
                         })
                         .into_any_element(),
                 ))
@@ -1990,10 +2047,41 @@ impl Record {
                                 this.store.backup_all = *v;
                                 this.save_now();
                                 cx.notify();
-                            })
+                            });
+                            resnap(&t2, &s2, cx);
                         })
                         .into_any_element(),
                 ))
+                // (Size, as Baude's: Text Scale, Icon Scale, Global Scale, 0.1 a step, settings.json's: B-76)
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .mt_2()
+                        .pt_2()
+                        .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(muted).child(say("window.size", &[])))
+                        .children(scales.into_iter().map(|(key, title, value, scale)| {
+                            let (down, up, sd, su) = (this.clone(), this.clone(), snap.clone(), snap.clone());
+                            row(
+                                title.into(),
+                                None,
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().w(px(36.)).text_right().child(format!("{value:.1}")))
+                                    .child(Button::new(SharedString::from(format!("size-down-{key}"))).label("−").small().on_click(move |_, _, cx| {
+                                        down.update(cx, |this, cx| this.step_size(scale, -0.1, cx));
+                                        resnap(&down, &sd, cx);
+                                    }))
+                                    .child(Button::new(SharedString::from(format!("size-up-{key}"))).label("+").small().on_click(move |_, _, cx| {
+                                        up.update(cx, |this, cx| this.step_size(scale, 0.1, cx));
+                                        resnap(&up, &su, cx);
+                                    }))
+                                    .into_any_element(),
+                            )
+                        })),
+                )
                 .child(
                     div()
                         .border_t_1()
@@ -3033,4 +3121,22 @@ fn said_id(chat: &str, i: usize) -> gpui::ElementId {
 fn bookmark_chat(uri: &str) -> Option<String> {
     let source = client_core::record::bookmarks::Source { label: String::new(), link: Some(uri.trim().to_owned()) };
     source.session().map(str::to_owned)
+}
+
+/// Record's Settings' values, as its dialog draws them (Record::settings_snap).
+#[derive(Clone)]
+struct SettingsSnap {
+    full: bool,
+    backup_all: bool,
+    markup: String,
+    scales: [f64; 3],
+}
+
+/// Settings' values read again after a change, for its dialog.
+fn resnap(record: &Entity<Record>, snap: &Entity<SettingsSnap>, cx: &mut gpui::App) {
+    let now = record.read(cx).settings_snap();
+    snap.update(cx, |s, cx| {
+        *s = now;
+        cx.notify();
+    });
 }

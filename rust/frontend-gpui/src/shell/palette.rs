@@ -2,16 +2,16 @@
 //! palette.rs: the same names (client_core::ref_search), each drawn by the one row both use (ref_row: widgets.RefRow),
 //! so they never drift apart.
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use client_core::{
     copy::say,
     ref_search::{self, RefItem, RefTarget},
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    UniformListScrollHandle, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, svg,
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    ScrollStrategy, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
     uniform_list,
 };
 use gpui_kit::{
@@ -19,26 +19,7 @@ use gpui_kit::{
     input::{Enter, Escape, IndentInline, Input, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 
-use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look, view::row};
-
-/// A row's logo and face: this many px.
-const ICON_PX: f32 = 18.;
-/// A row's height: as compact as pre-Sayonara's PickList (its 3 px above and below a line), GTK's ref-list rows'.
-const ROW_H: f32 = 24.;
-/// The @ list's rows at most (its foot still counts them all).
-const PICK_LIMIT: usize = 100;
-/// A name's letters at most before it's cut in its middle (max_width_chars).
-const NAME_MOST: usize = 36;
-/// The @ list's width, and its rows' height at most before it scrolls.
-const AT_WIDTH: f32 = 520.;
-const AT_HEIGHT: f32 = 360.;
-
-/// One row: its name and, for a Bot, its face as the sidebar has it.
-#[derive(Clone)]
-pub(super) struct Row {
-    item: RefItem,
-    face: Option<Arc<RenderImage>>,
-}
+use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look};
 
 /// ⌘K open: its search, what it searches, what it shows now.
 pub(super) struct Palette {
@@ -53,89 +34,26 @@ pub(super) struct Palette {
     scroll: UniformListScrollHandle,
 }
 
-/// The @ list while an @word's being typed: where its @ is (a byte offset in the box), what's typed after it, what it
-/// shows, and whether the arrows have moved the pick (Enter then takes it, even past a space).
-pub(super) struct AtList {
-    /// The chat whose box it's in (another opened: it's gone).
-    chat: Option<client_core::state::HostItem>,
-    at: usize,
-    typed: Option<String>,
-    shown: Rc<Vec<Row>>,
-    matched: usize,
-    total: usize,
-    pick: usize,
-    moved: bool,
-    /// Where the pointer first was over the list, and whether it's moved since (resting where the list came up, it
-    /// picks nothing: it'd pick the row that came under it and Enter take that).
-    rest: Option<Point<Pixels>>,
-    live: bool,
-    scroll: UniformListScrollHandle,
-}
+pub(super) use frontend_gpui::ref_list::AtList;
+use frontend_gpui::ref_list::{self, AT_HEIGHT, AT_WIDTH, AtHost, ICON_PX, ROW_H, Row, ref_row};
 
-/// text with what was typed lit (bold; letters: letter by letter where a word isn't whole, as ⌘K matches).
-fn lit(text: &str, words: &[String], letters: bool) -> StyledText {
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).chain([text.len()]).collect();
-    let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
-    let highlights = ref_search::find_spans(text, &words, letters)
-        .into_iter()
-        .filter(|(a, b)| a < b && *b < bytes.len())
-        .map(|(a, b)| (bytes[a]..bytes[b], bold))
-        .collect::<Vec<_>>();
-    StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights)
-}
+/// Baude's chat box as the @ list's host (frontend_gpui::ref_list): what it searches, its rows with the Bots' faces.
+impl AtHost for Shell {
+    fn at_list(&mut self) -> &mut Option<AtList> {
+        &mut self.at_list
+    }
 
-/// One name as every list shows it (widgets.RefRow): its logo, or a Bot's face in its place; its name; a dim line on
-/// where it is, never its kind (the logo says it); what was typed lit in both.
-fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    let item = &r.item;
-    let bot = matches!(&item.target, RefTarget::Chat { .. }) && item.what == say("sidebar.bot", &[]);
-    let logo: AnyElement = match (&r.face, &item.target) {
-        (Some(face), RefTarget::Chat { .. }) => super::side_panel::git::shaded(
-            gpui::StyledImage::object_fit(img(face.clone()).size_full().rounded_full(), gpui::ObjectFit::Cover),
-            ICON_PX,
-        ),
-        (None, RefTarget::Chat { bot_picture: Some(_), .. }) => kit::avatar(&item.surface, ICON_PX),
-        _ if bot => kit::avatar(&item.surface, ICON_PX),
-        _ => {
-            let file = match item.icon.as_deref() {
-                Some("pr_open" | "pr_merged" | "pr_closed") => "merge",
-                Some("issue_closed") => "issue",
-                Some(other) => other,
-                None => "file",
-            };
-            svg().path(format!("links/{file}.svg")).size(px(ICON_PX)).flex_shrink_0().text_color(theme.foreground).into_any_element()
-        }
-    };
-    let name = super::attachments::middle(&item.surface, NAME_MOST);
-    let said = if item.summary != item.what { item.summary.as_str() } else { "" };
-    let tip = item.tip.clone().filter(|t| !t.is_empty());
-    row()
-        .w_full()
-        .h(px(ROW_H))
-        .px(px(6.))
-        .gap(px(8.))
-        .rounded(px(6.))
-        .when(picked, |r| r.bg(theme.foreground.opacity(0.1)))
-        .when(item.faint, |r| r.opacity(0.6))
-        .child(div().flex_shrink_0().size(px(ICON_PX)).flex().items_center().justify_center().child(logo))
-        .child(div().flex_shrink_0().max_w(px(320.)).overflow_hidden().whitespace_nowrap().child(lit(&name, words, true)))
-        .child(
-            div()
-                .id("about")
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .when_some(tip, |d, tip| {
-                    d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                })
-                .child(lit(said, words, false)),
-        )
+    fn at_list_ref(&self) -> Option<&AtList> {
+        self.at_list.as_ref()
+    }
+
+    fn at_space(&self) -> (Vec<RefItem>, String) {
+        self.ref_space()
+    }
+
+    fn at_rows(&self, items: Vec<RefItem>) -> Vec<Row> {
+        self.rows_of(items)
+    }
 }
 
 impl Shell {
@@ -304,86 +222,20 @@ impl Shell {
         if self.at_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
             self.at_list = None;
         }
-        // (an edit at or before the @ moves it, as GTK's mark moves: followed, or the list gone if its @ went)
-        if let (Some(l), Some(b)) = (self.at_list.as_mut(), before.as_deref()) {
-            let same = b.bytes().zip(value.bytes()).take_while(|(x, y)| x == y).count();
-            if same <= l.at {
-                let moved = l.at as isize + value.len() as isize - b.len() as isize;
-                match usize::try_from(moved).ok().filter(|&m| value.get(m..).is_some_and(|t| t.starts_with('@'))) {
-                    Some(m) => l.at = m,
-                    _ => self.at_list = None,
-                }
-            }
-        }
-        // (just typed: one @ more, before the caret, at a word's start)
-        let typed_at = caret.checked_sub(1).filter(|&at| {
-            value.get(at..caret) == Some("@")
-                && before.as_deref().is_some_and(|b| b.len() + 1 == value.len() && b == format!("{}{}", &value[..at], &value[caret..]))
-                && ref_search::at_starts_word(&value, at)
-        });
-        if let Some(at) = typed_at {
-            self.at_list = Some(AtList {
-                chat: self.view.selected_chat.clone(),
-                at,
-                typed: None,
-                shown: Rc::default(),
-                matched: 0,
-                total: 0,
-                pick: 0,
-                moved: false,
-                rest: None,
-                live: false,
-                scroll: UniformListScrollHandle::new(),
-            });
-        }
-        let Some(at) = self.at_list.as_ref().map(|l| l.at) else { return };
-        let Some(q) = ref_search::at_word(&value, at, caret) else {
-            self.at_list = None;
-            return;
-        };
-        if self.at_list.as_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str())) {
-            return;
-        }
-        let (items, host) = self.ref_space();
-        let (found, matched) = ref_search::search(&items, &q, PICK_LIMIT, &host);
-        let rows = self.rows_of(found);
-        if let Some(l) = self.at_list.as_mut() {
-            l.shown = Rc::new(rows);
-            l.matched = matched;
-            l.total = items.len();
-            l.pick = 0;
-            l.typed = Some(q);
-            l.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        }
+        ref_list::follow(self, &value, caret, before.as_deref(), self.view.selected_chat.clone());
     }
 
-    /// The @ list's shown (it has rows, and the box knows where its @ is drawn): only then does it take keys.
     fn at_list_up(&self, cx: &App) -> bool {
-        self.at_list.as_ref().is_some_and(|l| !l.shown.is_empty() && self.composer.read(cx).bounds_for_offset(l.at).is_some())
+        ref_list::up(self, &self.composer, cx)
     }
 
     fn at_step(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(l) = self.at_list.as_mut()
-            && !l.shown.is_empty()
-        {
-            l.pick = (l.pick as isize + step).clamp(0, l.shown.len() as isize - 1) as usize;
-            l.scroll.scroll_to_item(l.pick, ScrollStrategy::Nearest);
-            l.moved = true;
-            cx.notify();
-        }
+        ref_list::step(self, step, cx)
     }
 
-    /// The picked name in place of the @word (@name, @{a name} with spaces), a space after it.
     fn at_accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(list) = self.at_list.take() else { return };
-        let Some(row) = list.shown.get(at) else { return };
-        let name = ref_search::mention(&row.item);
         let composer = self.composer.clone();
-        composer.update(cx, |input, cx| {
-            let caret = input.cursor();
-            input.replace_range(list.at..caret.max(list.at), name, window, cx);
-        });
-        cx.notify();
+        ref_list::accept(self, &composer, at, window, cx)
     }
 
     /// The box's keys while the @ list is up: Up/Down/Page move the pick, Tab or Enter take it, Esc leaves it.
@@ -487,62 +339,10 @@ impl Shell {
         }))
     }
 
-    /// The @ list over the box, its left on the @'s.
+    /// The @ list over the box, its left on the @'s (frontend_gpui::ref_list).
     pub(super) fn at_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let l = self.at_list.as_ref().filter(|l| !l.shown.is_empty())?;
-        let spot = self.composer.read(cx).bounds_for_offset(l.at)?;
-        let theme = cx.theme().clone();
-        let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());
-        let (shown, pick, live) = (l.shown.clone(), l.pick, l.live);
-        let shell = cx.entity().downgrade();
-        let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
-        let list = uniform_list("at-list", shown.len(), move |range, _, cx| {
-            range
-                .map(|i| {
-                    let s = shell.clone();
-                    ref_row(&shown[i], &words, i == pick, cx).id(("at-row", i)).when(live, |r| {
-                        r.cursor_pointer().on_click(move |_, window, cx| {
-                            let _ = s.update(cx, |this, cx| this.at_accept(i, window, cx));
-                        })
-                    })
-                })
-                .collect()
-        })
-        .track_scroll(&l.scroll)
-        .h(px(height));
-        let count = say("glossary.count", &[("matched", (l.matched as i64).into()), ("total", (l.total as i64).into())]);
-        let pop = kit::column()
-            .id("at-pop")
-            .w(px(AT_WIDTH))
-            .p(px(4.))
-            .gap(px(4.))
-            .rounded(px(10.))
-            .bg(theme.popover)
-            .shadow_lg()
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                let Some(l) = this.at_list.as_mut() else { return };
-                match l.rest {
-                    None => l.rest = Some(ev.position),
-                    Some(r) if !l.live && (f32::from(ev.position.x - r.x).abs() + f32::from(ev.position.y - r.y).abs()) > 2. => {
-                        l.live = true;
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            }))
-            .child(list)
-            .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
-        Some(
-            deferred(
-                anchored()
-                    .position(point(spot.origin.x - px(10.), spot.origin.y - px(6.)))
-                    .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(pop),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        let composer = self.composer.clone();
+        ref_list::view(self, &composer, cx)
     }
 }
 

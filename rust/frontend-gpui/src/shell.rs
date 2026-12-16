@@ -2637,7 +2637,6 @@ impl Shell {
             self.cwd = Some(cwd.clone());
         }
         let mut options = self.draft_options.clone();
-        options.mode.get_or_insert_with(|| self.new_mode());
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)
@@ -2653,6 +2652,11 @@ impl Shell {
         if let Some(c) = &child {
             options.model = c.model.clone().or(options.model.take());
             options.effort = c.effort.clone().or(options.effort.take());
+        }
+        // (its mode, none picked: its model's, once its model's settled (a child's is its parent's): a Codex child
+        // of a Claude draft started in Auto: BaudeInternal#697)
+        if options.mode.is_none() {
+            options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
         }
         let task = self
             .runtime

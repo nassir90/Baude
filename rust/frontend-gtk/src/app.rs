@@ -5097,7 +5097,8 @@ impl Shell {
 
 /// The popovers open in window (a menu: a surface of its own, so not in the window's paintable) painted over shot,
 /// each under the widget it hangs from (over it if it opens above), centred on it, as GTK places one (--snapshot's).
-fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
+/// The open popovers (menus) drawn into a window's snapshot where they show: they're surfaces of their own.
+pub fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
     let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
     while let Some(widget) = stack.pop() {
         if let Some(pop) = widget.downcast_ref::<gtk::Popover>()

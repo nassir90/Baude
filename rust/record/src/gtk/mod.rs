@@ -203,12 +203,34 @@ pub fn run(launch: Launch) -> ExitCode {
                     let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
                 });
             }
+            // (RECORD_MENU: ☰ opened a moment after it's up, for a shot of the menu)
+            if std::env::var_os("RECORD_MENU").is_some() {
+                let w = win.window.clone();
+                glib::timeout_add_seconds_local_once(2, move || {
+                    let mut stack = vec![w.upcast::<gtk::Widget>()];
+                    while let Some(widget) = stack.pop() {
+                        if let Some(button) = widget.downcast_ref::<gtk::MenuButton>()
+                            && button.icon_name().as_deref() == Some("open-menu-symbolic")
+                        {
+                            button.popup();
+                            return;
+                        }
+                        let mut child = widget.first_child();
+                        while let Some(c) = child {
+                            child = c.next_sibling();
+                            stack.push(c);
+                        }
+                    }
+                });
+            }
             // (RECORD_SHOT: the window drawn to that PNG a few seconds on (after RECORD_ACT's), then closed)
             if let Ok(path) = std::env::var("RECORD_SHOT") {
                 let (w, app) = (win.window.clone(), app.clone());
                 glib::timeout_add_seconds_local_once(5, move || {
                     let shot = gtk::Snapshot::new();
                     gtk::WidgetPaintable::new(Some(&w)).snapshot(&shot, f64::from(w.width()), f64::from(w.height()));
+                    // (an open menu with it: RECORD_MENU's ☰)
+                    frontend_gtk::snapshot_popovers(&w, &shot);
                     if let (Some(node), Some(renderer)) = (shot.to_node(), w.renderer())
                         && let Err(error) = renderer.render_texture(&node, None).save_to_png(&path)
                     {

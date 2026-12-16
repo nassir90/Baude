@@ -306,7 +306,6 @@ pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<Str
     )
 }
 
-/// A name as one part of a path: what a file's name can't hold goes from it.
 /// An Org mode key on a page (Alt and an arrow; Shift too): which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrgKey {
@@ -394,6 +393,7 @@ pub fn org_key(value: &str, cursor: usize, picked: Option<std::ops::Range<usize>
     Some(Some(OrgEdit { head, tail, put, caret }))
 }
 
+/// A name as one part of a path: what a file's name can't hold goes from it.
 pub fn file_part(name: &str) -> String {
     let clean: String = name
         .chars()

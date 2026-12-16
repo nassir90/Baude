@@ -433,29 +433,6 @@ impl Editor {
                 return glib::Propagation::Stop;
             }
         }
-        // (Alt+Up / Alt+Down on a heading: it and all under it swapped with its sibling, as Org's M-up and M-down)
-        if (key == gdk::Key::Up || key == gdk::Key::Down)
-            && state.contains(gdk::ModifierType::ALT_MASK)
-        {
-            let text = buf
-                .text(&buf.start_iter(), &buf.end_iter(), true)
-                .to_string();
-            let lines: Vec<&str> = text.split('\n').collect();
-            let at = buf.iter_at_mark(&buf.get_insert()).line() as usize;
-            if pages::heading_levels(&lines).get(at).copied().unwrap_or(0) > 0
-                && let Some((new, from, to, moved)) =
-                    pages::swap_with_sibling(&lines, at, if key == gdk::Key::Up { -1 } else { 1 })
-            {
-                let mut out: Vec<String> = lines[..from].iter().map(|s| s.to_string()).collect();
-                out.extend(new);
-                out.extend(lines[to..].iter().map(|s| s.to_string()));
-                buf.set_text(&out.join("\n"));
-                if let Some(it) = buf.iter_at_line(moved as i32) {
-                    buf.place_cursor(&it);
-                }
-                return glib::Propagation::Stop;
-            }
-        }
         glib::Propagation::Proceed
     }
 

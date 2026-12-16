@@ -445,13 +445,13 @@ impl DocsPane {
             self.next_scene();
             return;
         }
-        // (follow-chat: the shown page's first chat: link followed, as a click on it is)
+        // (follow-chat: the shown page's last chat: link followed, as a click on it is)
         if ask == "follow-chat" {
             let text = self.core.borrow().tracked().kept.clone();
-            let link = text.split("](").skip(1).find_map(|rest| {
+            let link = text.split("](").skip(1).filter_map(|rest| {
                 let uri = rest.split(')').next()?;
                 crate::bookmarks::chat_link(uri).map(|_| uri.to_owned())
-            });
+            }).last();
             match link {
                 Some(uri) => self.follow(LinkTo::Uri(uri)),
                 None => self.scene.borrow_mut().insert(0, ask),

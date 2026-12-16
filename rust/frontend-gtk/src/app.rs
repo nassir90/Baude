@@ -1701,22 +1701,27 @@ impl Shell {
             .is_some_and(|c| c.model.flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
     }
 
-    /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes
-    /// circumvent and lists a Codex model, and the chat isn't on Codex already (the "circumvent" scene: offered).
-    pub fn offers_circumvent(&self) -> bool {
+    /// Where the open chat's permissions can be handed (Circumvent, BaudeInternal#632): its host's models, where its
+    /// host takes circumvent and lists any (any model: owner, 2026-12-16, #1609); None: not offered. The "circumvent"
+    /// scene offers two.
+    pub fn circumvent_to(&self) -> Option<Rc<crate::chat::Circumvent>> {
+        let own = self.current_chat().and_then(|c| c.model.flatten());
         if self.scene.iter().any(|s| s == "circumvent") {
-            return true;
+            let models = [("codex/gpt-5.5", "GPT-5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")];
+            return Some(Rc::new(crate::chat::Circumvent { models: models.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(), own }));
         }
-        let Some(item) = self.view.borrow().selected_chat.clone() else { return false };
-        if self.current_chat().and_then(|c| c.model.flatten()).is_some_and(|m| client_core::models::program(&m) == "codex") {
-            return false;
-        }
-        self.network.read(|app| {
-            app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).is_some_and(|info| {
-                info.ops.as_ref().is_some_and(|ops| ops.iter().any(|o| o == "circumvent"))
-                    && client_core::models::models_from_info(info).iter().any(|m| client_core::models::program(&m.value) == "codex")
+        let item = self.view.borrow().selected_chat.clone()?;
+        let models = self.network.read(|app| {
+            let info = app.hosts.remotes.get(&item.host)?.info.as_ref()?;
+            info.ops.as_ref()?.iter().any(|o| o == "circumvent").then(|| {
+                client_core::models::models_from_info(info)
+                    .into_iter()
+                    .filter(|m| !m.value.is_empty())
+                    .map(|m| (m.value.clone(), m.display_name.clone().unwrap_or(m.value)))
+                    .collect::<Vec<_>>()
             })
-        })
+        })?;
+        (!models.is_empty()).then(|| Rc::new(crate::chat::Circumvent { models, own }))
     }
 
     pub fn current_chat(&self) -> Option<Session> {
@@ -1814,10 +1819,11 @@ impl Shell {
             });
         }
         let ids: Vec<String> = asks.iter().map(|a| a.request_id.clone()).collect();
-        let circumvent = self.offers_circumvent();
+        let circumvent = self.circumvent_to();
         // (and as the chat's calls change: an ask with no call shown yet placed once its call is)
         let parts = Arc::clone(&self.parts.borrow());
-        if !self.changed("asks", (&item, &ids, parts.len(), circumvent)) {
+        let offered = circumvent.as_ref().map(|c| (c.models.clone(), c.own.clone()));
+        if !self.changed("asks", (&item, &ids, parts.len(), offered)) {
             return;
         }
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
@@ -1828,10 +1834,11 @@ impl Shell {
                 let Some(item) = asked_in.clone() else { return };
                 let Some(client) = shell.network.client(&item.host) else { return };
                 // (Circumvent: handed to a Codex chat its host starts under this one; the host answers it no)
-                if matches!(how, crate::chat::AskAnswer::Circumvent) {
+                if let crate::chat::AskAnswer::Circumvent(model) = &how {
                     let message = client_core::wire::types::Circumvent {
                         session: item.id.clone(),
                         request: Some(Some(request)),
+                        model: Some(Some(model.clone())),
                         ..Default::default()
                     };
                     let task = tokio::spawn(async move {
@@ -1855,7 +1862,7 @@ impl Shell {
                     crate::chat::AskAnswer::Deny => (PermissionAnswer::Deny, false),
                     crate::chat::AskAnswer::Skip => (PermissionAnswer::Skip, false),
                     crate::chat::AskAnswer::Answered(input) => (PermissionAnswer::Answered(input), false),
-                    crate::chat::AskAnswer::Circumvent => return,
+                    crate::chat::AskAnswer::Circumvent(_) => return,
                 };
                 // (Always: its host allows it whenever the agent asks again, a head attached or not; refused, said, and
                 // this call allowed all the same)
@@ -1877,7 +1884,7 @@ impl Shell {
             holder.remove(&child);
         }
         for ask in client_core::tool_view::unplaced_asks(&parts, &asks) {
-            holder.append(&crate::chat::unplaced_ask_card(ask, answer.clone(), circumvent));
+            holder.append(&crate::chat::unplaced_ask_card(ask, answer.clone(), circumvent.clone()));
         }
         self.chat().transcript.set_asks(asks, answer, circumvent);
         self.chat().transcript.redraw_running();
@@ -3298,12 +3305,17 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else { return };
         let network = self.network.clone();
         let moving = if self.offers_background() && self.history.borrow().0.as_ref() == Some(&item) { self.history.borrow().1.backgroundable(&self.chat().transcript.asks()) } else { Vec::new() };
+        // (the queue as it's pressed: what its host's answer took out of it is shown said at once, as its host may tell
+        // a message sent mid-turn only once its agent takes it in: BaudeInternal#694)
+        let before = self.network.read(|app| client_core::queue::queued(app, &item));
         let task = tokio::spawn(async move {
             // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
             for tool_use_id in moving {
                 let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
             }
             let queue = client.queue_send_now(&item.id, &id).await?;
+            // (said before the queue's let go of them: no frame without them)
+            network.said_now(&item.host, &item.id, &client_core::queue::sent_now(&before, &id, &queue));
             network.queue_now(&item.host, &item.id, queue);
             Ok(())
         });
@@ -3656,15 +3668,39 @@ impl Shell {
         let queued = client_core::queue::message(&text);
         // (Space held while dictating: once queued, sent now by the queued message's own Send now)
         let now = self.chat().voice.dictated_now.get().then(|| (item.clone(), queued.id.clone()));
+        // (shown queued from the moment it's sent, before its host answers, never out of sight between: BaudeInternal#694)
+        self.network.queue_adding(&item.host, &item.id, &queued);
+        let (back, back_to) = (text, item.clone());
         let task = tokio::spawn(async move {
-            let queue = client.queue_add(&item.id, queued).await?;
-            network.queue_now(&item.host, &item.id, queue);
-            Ok(())
+            let id = queued.id.clone();
+            let result = client.queue_add(&item.id, queued).await.map(|queue| network.queue_now(&item.host, &item.id, queue));
+            // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
+            network.queue_added(&item.host, &item.id, &id);
+            result
         });
-        self.finish(task, move |shell, ()| {
-            shell.refresh();
-            if let Some((item, id)) = now { shell.queue_send_now_turn(item, id); }
-        });
+        self.finish_or(
+            task,
+            move |shell, ()| {
+                shell.refresh();
+                if let Some((item, id)) = now { shell.queue_send_now_turn(item, id); }
+            },
+            move |shell| {
+                // (its host wouldn't queue it: never lost. Back in its box, before anything written since; its chat left
+                // meanwhile, in what that chat keeps for its box)
+                if shell.view.borrow().selected_chat.as_ref() == Some(&back_to) {
+                    let now = shell.draft();
+                    let text = if now.trim().is_empty() { back.clone() } else { format!("{back}\n\n{now}") };
+                    shell.chat().input.buffer().set_text(&text);
+                } else {
+                    let key = Some(back_to.clone());
+                    let mut drafts = shell.drafts.borrow_mut();
+                    let kept = drafts.get(&key).cloned().unwrap_or_default();
+                    let text = if kept.trim().is_empty() { back.clone() } else { format!("{back}\n\n{kept}") };
+                    drafts.insert(key, text);
+                }
+                shell.refresh();
+            },
+        );
         true
     }
 
@@ -4396,7 +4432,7 @@ impl Shell {
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
                         serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
-                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}), shell.scene.iter().any(|s| s == "circumvent"));
+                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}), shell.circumvent_to());
                 }
                 // (with "ask-question": claude's AskUserQuestion waiting, its form in its card)
                 if shell.scene.iter().any(|s| s == "ask-question") {
@@ -4415,7 +4451,7 @@ impl Shell {
                         serde_json::from_value(serde_json::json!({"request_id": "scene-q", "tool": "AskUserQuestion", "input": {"questions": [
                             {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": "(list)"},
                             {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": "(list)"}]}})).unwrap();
-                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}), shell.scene.iter().any(|s| s == "circumvent"));
+                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}), shell.circumvent_to());
                 }
                 // (with "shell-mcp": a Bash call that runs MCP tools as commands, its input opened: what it calls under it)
                 if shell.scene.iter().any(|s| s == "shell-mcp") {

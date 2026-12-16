@@ -826,10 +826,10 @@ impl View {
             .halign(gtk::Align::Center)
             .visible(false)
             .margin_top(6)
-            .margin_bottom(10)
             .css_classes(["flat"])
             .build();
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // (10 px under its last commit, or under Show more, scrolled to its end: BaudeInternal#458)
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_bottom(10).build();
         body.append(&list);
         body.append(&more);
         let list_scroll = gtk::ScrolledWindow::builder()

@@ -122,6 +122,72 @@ impl Voice {
     }
 }
 impl Shell {
+    /// The chat a call's going on in (not Meta's), wherever the window's looking (BaudeInternal#667: a call keeps on
+    /// as you look at other chats).
+    pub(super) fn voice_owner(&self) -> Option<&HostItem> {
+        self.voice.owner.as_ref().filter(|_| self.voice.call.is_some() && !self.voice.meta)
+    }
+
+    /// Over another chat's box while a call's going on in one: its waves, Voice on <chat>, Go to Call and its end.
+    pub(super) fn voice_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let owner = self.voice_owner()?.clone();
+        if self.box_key().as_ref() == Some(&owner) {
+            return None;
+        }
+        let theme = gpui_kit::ActiveTheme::theme(&**cx).clone();
+        use super::view::{row, tinted};
+        let name = self
+            .network
+            .read(|app| app.session(&owner).map(client_core::desktop::chat_title))
+            .unwrap_or_else(|| owner.id.chars().take(8).collect());
+        let back = owner.clone();
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(6.))
+                .child(
+                    row()
+                        .id("voice-away")
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(theme.primary.opacity(0.12))
+                        .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                        .child(div().max_w(px(320.)).truncate().child(say("voice.on_title", &[("chat", name.as_str().into())])))
+                        .child(
+                            div()
+                                .id("voice-away-back")
+                                .px(px(8.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .hover(|s| s.bg(theme.primary.opacity(0.12)))
+                                .child(say("voice.go_to_call", &[]))
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(back.clone(), window, cx))),
+                        )
+                        .child(
+                            div()
+                                .id("voice-away-end")
+                                .size(px(22.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.danger.opacity(0.15)))
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.stop_tip", &[])).build(window, cx))
+                                .child(tinted("adwaita/window-close-symbolic.svg", theme.danger))
+                                .on_click(cx.listener(|this, _, _, cx| this.hang_up(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn voice_here(&self) -> bool {
         self.voice.call.is_some() && !self.voice.meta && self.voice.owner == self.box_key()
     }

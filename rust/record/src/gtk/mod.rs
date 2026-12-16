@@ -152,6 +152,9 @@ pub struct Win {
     host_setting: Cell<bool>,
     /// The right panel's toggle and its pages (Meta, Files, Git).
     panel_toggle: gtk::ToggleButton,
+    /// The notebooks' and pages' toggle; and, Maximised, what was shown before (☰ → Maximise the Chat: P827-2).
+    side_toggle: gtk::ToggleButton,
+    maximised: Cell<Option<(bool, bool)>>,
     panel_pages: adw::ViewStack,
     /// Meta, the right panel's first page: your conversation with it (meta.rs).
     meta: Rc<meta::MetaPanel>,
@@ -292,6 +295,22 @@ pub fn run(launch: Launch) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Record's window as Baude's shared dialogs' (Changelog, Mesh, Restart Daemon) window: this machine's host.
+impl frontend_gtk::AppWindow for Win {
+    fn window(&self) -> gtk::Window {
+        self.window.clone().upcast()
+    }
+    fn network(&self) -> client_core::network::Network {
+        self.network.clone()
+    }
+    fn here(&self) -> Option<String> {
+        self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+    }
+    fn toast(&self, toast: adw::Toast) {
+        self.toasts.add_toast(toast);
     }
 }
 
@@ -691,11 +710,18 @@ impl Win {
             Some(&say("window.copy_transcript", &[])),
             Some("win.copyreport"),
         );
+        // (the view: Maximise the Chat, Full-width text, Wrap long lines, as Baude's: P827-2, P791-2)
         let view = gio::Menu::new();
+        let maximise = gio::MenuItem::new(Some(&client_core::main_menu::Action::Maximise.label()), Some("win.maximise"));
+        if let Some(accel) = client_core::main_menu::Action::Maximise.accel() {
+            maximise.set_attribute_value("accel", Some(&frontend_gtk::widgets::accel(accel).to_variant()));
+        }
+        view.append_item(&maximise);
         view.append(
             Some(&say("meta_settings.full_width", &[])),
             Some("win.fullwidth"),
         );
+        view.append(Some(&client_core::main_menu::Action::CodeWrap.label()), Some("win.codewrap"));
         menu.append_section(None, &view);
         // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
         let tools = gio::Menu::new();
@@ -720,6 +746,9 @@ impl Win {
         );
         settings.set_attribute_value("accel", Some(&"<primary>comma".to_variant()));
         app_menu.append_item(&settings);
+        // (Changelog and Mesh, Baude's own dialogs over Record's window: P244-2, P344-2)
+        app_menu.append(Some(&client_core::main_menu::Action::Changelog.label()), Some("win.changelog"));
+        app_menu.append(Some(&client_core::main_menu::Action::Mesh.label()), Some("win.mesh"));
         menu.append_section(None, &app_menu);
         // (Restart Record, the menu's last: saved, and the process replaced by a fresh Record on the code built now,
         // which opens the notebook and tabs as they were)
@@ -732,6 +761,8 @@ impl Win {
         menu.append_section(None, &feedback);
         let restart = gio::Menu::new();
         restart.append(Some(&say("code_apart.restart_app", &[("app", "Record".into())])), Some("win.restart"));
+        // (Restart Daemon, last: this machine's host, once nothing runs, as Baude's: P393-2)
+        restart.append(Some(&client_core::main_menu::Action::RestartDaemon.label()), Some("win.restartdaemon"));
         menu.append_section(None, &restart);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -854,6 +885,8 @@ impl Win {
             host_list: RefCell::default(),
             host_setting: Cell::new(false),
             panel_toggle: panel_toggle.clone(),
+            side_toggle: side_toggle.clone(),
+            maximised: Cell::new(None),
             panel_pages: pages.clone(),
             meta: meta_panel,
             edits: RefCell::default(),
@@ -1223,6 +1256,35 @@ impl Win {
             self.window.add_action(&a);
         };
         add("restart", Box::new(|me| me.restart()));
+        add("changelog", Box::new(|me| frontend_gtk::changelog(me, None)));
+        add("mesh", Box::new(|me| frontend_gtk::mesh(me)));
+        add("restartdaemon", Box::new(|me| frontend_gtk::restart_daemon(me)));
+        add("maximise", Box::new(|me| me.toggle_maximised()));
+        // (Wrap long lines: settings.json's, as Baude's ☰ and Settings keep it)
+        if let Ok(file) = client_core::state::SettingsFile::open_default() {
+            use client_core::prefs::{Flag, GeneralSettings};
+            let file = Rc::new(file);
+            let wrap = gio::SimpleAction::new_stateful("codewrap", None, &file.current().flag(Flag::CodeWrap).to_variant());
+            let saving = Rc::clone(&file);
+            wrap.connect_change_state(move |a, value| {
+                if let Some(on) = value.and_then(|v| v.get::<bool>()) {
+                    a.set_state(&on.to_variant());
+                    let _ = saving.update(|s| Flag::CodeWrap.set(s, on));
+                }
+            });
+            self.window.add_action(&wrap);
+            let (a, mut changes) = (wrap.downgrade(), file.subscribe());
+            glib::spawn_future_local(async move {
+                let _file = file;
+                while changes.changed().await.is_ok() {
+                    let on = changes.borrow_and_update().flag(Flag::CodeWrap);
+                    match a.upgrade() {
+                        Some(a) => a.set_state(&on.to_variant()),
+                        None => break,
+                    }
+                }
+            });
+        }
         add("kube", Box::new(|me| me.kube().open(None, None)));
         add("databases", Box::new(|me| me.databases().open(None)));
         add("feedback", Box::new(|me| frontend_gtk::open_feedback_on(Rc::new(Feedback(me.weak())))));
@@ -1294,6 +1356,9 @@ impl Win {
         app.set_accels_for_action("win.copylink", &["<primary><shift>l"]);
         app.set_accels_for_action("win.settings", &["<primary>comma"]);
         app.set_accels_for_action("win.feedback", &["<primary>period"]);
+        if let Some(accel) = client_core::main_menu::Action::Maximise.accel() {
+            app.set_accels_for_action("win.maximise", &[&frontend_gtk::widgets::accel(accel)]);
+        }
         let keys = gtk::ShortcutController::new();
         keys.set_scope(gtk::ShortcutScope::Global);
         let weak = Rc::downgrade(self);
@@ -2648,6 +2713,23 @@ impl Win {
         }
     }
 
+    /// ☰ → Maximise the Chat (P827-2): the notebooks and the right panel put away, those shown remembered; again, back as
+    /// they were (a bar opened meanwhile: maximised again from how it is now), as Baude's.
+    fn toggle_maximised(&self) {
+        let shown = (self.side_toggle.is_active(), self.panel_toggle.is_active());
+        match self.maximised.take() {
+            Some((side, panel)) if !shown.0 && !shown.1 => {
+                self.side_toggle.set_active(side);
+                self.panel_toggle.set_active(panel);
+            }
+            _ => {
+                self.maximised.set(Some(shown));
+                self.side_toggle.set_active(false);
+                self.panel_toggle.set_active(false);
+            }
+        }
+    }
+
     /// The chat read in the tab shown, if a chat's is.
     fn shown_chat(&self) -> Option<Rc<Reader>> {
         let page = self.tabs.selected_page()?;
@@ -2657,24 +2739,44 @@ impl Win {
         })
     }
 
-    /// Copy Transcript for an Issue: the chat being read, with a header.
+    /// Copy Transcript for an Issue: the chat being read as Baude's report says one (its header: Record, the session,
+    /// its model, this machine, its folder; then each message and tool call, what's too long cut: P254-3).
     fn copy_transcript(&self) {
+        use client_core::transcript_report::{self as report, ReportEntry};
         let Some(r) = self.shown_chat() else {
             self.toast("No chat open", 4);
             return;
         };
         let chat = r.chat.borrow().clone();
-        let when = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string();
-        let head = format!(
-            "App: Record\nChat: {}\nFolder: {}\nTime: {when}\n\n",
-            chat.title, chat.cwd
-        );
-        let text = client_core::record::transcripts::chat_text(
-            Path::new(&chat.path),
-            &chat.title,
+        let entries: Vec<ReportEntry> = std::fs::read(&chat.path)
+            .unwrap_or_default()
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect();
+        let model = entries
+            .iter()
+            .rev()
+            .find_map(|e| e.message.as_ref()?.model.clone())
+            .unwrap_or_else(|| "default".into());
+        let mut head = report::head(
+            Some(&r.session()),
+            &model,
+            None,
+            None,
+            "",
+            &client_core::host_filter::this_machine(),
+            None,
             &chat.cwd,
+            "",
+            None,
+            &[],
         );
-        self.window.clipboard().set_text(&(head + &text));
+        if let Some(app) = head.first_mut() {
+            app.1 = "Record".into();
+        }
+        head.insert(1, ("Chat".into(), chat.title.clone()));
+        let text = report::report(&head, entries, report::REPORT_MOST);
+        self.window.clipboard().set_text(&text);
         self.toast("Transcript copied", 4);
     }
 

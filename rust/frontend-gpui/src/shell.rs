@@ -3472,17 +3472,6 @@ impl Shell {
 }
 
 /// The code font this process draws with: Settings' as it started (a change since is the next start's).
-fn dialogs_running_font() -> String {
-    use client_core::prefs::GeneralSettings;
-    static RUNNING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    RUNNING
-        .get_or_init(|| {
-            client_core::state::Settings::load_default()
-                .map(|s| s.code_font())
-                .unwrap_or_else(|_| client_core::prefs::DEFAULT_CODE_FONT.to_owned())
-        })
-        .clone()
-}
 
 
 impl Shell {

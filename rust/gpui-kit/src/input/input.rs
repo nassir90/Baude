@@ -271,10 +271,16 @@ impl RenderOnce for Input {
             self.cleanable && !state.loading && state.text.len() > 0 && state.mode.is_single_line();
         let has_suffix = suffix.is_some() || state.loading || self.mask_toggle || show_clear_button;
 
+        let mut key_context = gpui::KeyContext::default();
+        key_context.add(crate::input::CONTEXT);
+        if state.mode.is_multi_line() {
+            key_context.add(crate::input::MULTI_LINE_CONTEXT);
+        }
+
         div()
             .id(("input", self.state.entity_id()))
             .flex()
-            .key_context(crate::input::CONTEXT)
+            .key_context(key_context)
             .track_focus(&state.focus_handle.clone())
             .tab_index(self.tab_index)
             .when(!state.disabled, |this| {
@@ -293,7 +299,8 @@ impl RenderOnce for Input {
                     .on_action(window.listener_for(&self.state, InputState::undo))
                     .on_action(window.listener_for(&self.state, InputState::redo))
                     .when(state.mode.is_multi_line(), |this| {
-                        this.on_action(window.listener_for(&self.state, InputState::indent_inline))
+                        this.on_action(window.listener_for(&self.state, InputState::shift_enter))
+                            .on_action(window.listener_for(&self.state, InputState::indent_inline))
                             .on_action(window.listener_for(&self.state, InputState::outdent_inline))
                             .on_action(window.listener_for(&self.state, InputState::indent_block))
                             .on_action(window.listener_for(&self.state, InputState::outdent_block))

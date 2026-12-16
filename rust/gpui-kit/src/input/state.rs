@@ -86,6 +86,7 @@ actions!(
         ToggleCodeActions,
         Search,
         GoToDefinition,
+        ShiftEnter,
     ]
 );
 
@@ -98,6 +99,7 @@ pub enum InputEvent {
 }
 
 pub(super) const CONTEXT: &str = "Input";
+pub(super) const MULTI_LINE_CONTEXT: &str = "MultiLine";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -116,6 +118,7 @@ pub(crate) fn init(cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-delete", DeleteToNextWordEnd, Some(CONTEXT)),
         KeyBinding::new("enter", Enter { secondary: false }, Some(CONTEXT)),
+        KeyBinding::new("shift-enter", ShiftEnter, Some(MULTI_LINE_CONTEXT)),
         KeyBinding::new(crate::secondary!("enter"), Enter { secondary: true }, Some(CONTEXT)),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
@@ -1209,6 +1212,20 @@ impl InputState {
         self.pause_blink_cursor(cx);
     }
 
+    fn insert_newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Get current line indent
+        let indent = if self.mode.is_code_editor() {
+            self.indent_of_next_line()
+        } else {
+            "".to_string()
+        };
+
+        // Add newline and indent
+        let new_line_text = format!("\n{}", indent);
+        self.replace_text_in_range_silent(None, &new_line_text, window, cx);
+        self.pause_blink_cursor(cx);
+    }
+
     pub(super) fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_action_for_context_menu(Box::new(action.clone()), window, cx) {
             return;
@@ -1220,17 +1237,7 @@ impl InputState {
         }
 
         if self.mode.is_multi_line() {
-            // Get current line indent
-            let indent = if self.mode.is_code_editor() {
-                self.indent_of_next_line()
-            } else {
-                "".to_string()
-            };
-
-            // Add newline and indent
-            let new_line_text = format!("\n{}", indent);
-            self.replace_text_in_range_silent(None, &new_line_text, window, cx);
-            self.pause_blink_cursor(cx);
+            self.insert_newline(window, cx);
         } else {
             // Single line input, just emit the event (e.g.: In a dialog to confirm).
             cx.propagate();
@@ -1239,6 +1246,21 @@ impl InputState {
         cx.emit(InputEvent::PressEnter {
             secondary: action.secondary,
         });
+    }
+
+    pub(super) fn shift_enter(
+        &mut self,
+        _: &ShiftEnter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing() || !self.mode.is_multi_line() {
+            return;
+        }
+        if self.has_inline_completion() {
+            self.clear_inline_completion(cx);
+        }
+        self.insert_newline(window, cx);
     }
 
     pub(super) fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -535,9 +535,13 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
                                 cx.stop_propagation();
                             }
                         }))
-                        // (Enter a new line of the page, its text after the caret taken with it: the box's own Enter
-                        // makes a line inside it, caught first)
+                        // (Enter or Shift+Enter a new line of the page, its text after the caret taken with it: the
+                        // box's own newline actions caught first)
                         .capture_action(cx.listener(|this: &mut T, _: &gpui_kit::input::Enter, window, cx| {
+                            split_line(this, window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .capture_action(cx.listener(|this: &mut T, _: &gpui_kit::input::ShiftEnter, window, cx| {
                             split_line(this, window, cx);
                             cx.stop_propagation();
                         }))

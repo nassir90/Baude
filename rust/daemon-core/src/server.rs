@@ -1192,6 +1192,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 (readable, ours, server.allowed(conn, "manage_read", None))
             });
             let (dir, info, tx) = (server.dir.clone(), server.info(), server.connections[&conn].tx.clone());
+            let seen = server.last_sessions.clone();
             let made = {
                 let host = host.clone();
                 move || {
@@ -1200,21 +1201,36 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-                    let sessions: Vec<wire::Session> = listing
-                        .iter()
-                        .filter(|s| archived || s.archived != Some(true))
-                        .filter(|s| {
-                            visible.as_ref().is_none_or(|(readable, ours, others)| {
-                                if ours.contains(&s.id) { readable.contains(&s.id) } else { *others }
+                    let reply = |listing: &[wire::Session]| {
+                        let sessions: Vec<wire::Session> = listing
+                            .iter()
+                            .filter(|s| archived || s.archived != Some(true))
+                            .filter(|s| {
+                                visible.as_ref().is_none_or(|(readable, ours, others)| {
+                                    if ours.contains(&s.id) { readable.contains(&s.id) } else { *others }
+                                })
                             })
+                            .cloned()
+                            .collect();
+                        Outgoing::from(wire::Sessions {
+                            req: req.clone(),
+                            sessions: Some(sessions),
+                            server: Some(info.clone()),
+                            ..Default::default()
                         })
-                        .cloned()
-                        .collect();
-                    let _ = tx.send(
-                        Outgoing::from(wire::Sessions { req, sessions: Some(sessions), server: Some(info), ..Default::default() })
-                            .to_json(),
-                    );
-                    host.lock().unwrap().last_sessions = Arc::new(listing);
+                        .to_json()
+                    };
+                    let line = reply(&listing);
+                    // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
+                    // since (this head among those it told) answered with that, never this older one after it)
+                    let mut server = host.lock().unwrap();
+                    if Arc::ptr_eq(&server.last_sessions, &seen) {
+                        server.last_sessions = Arc::new(listing);
+                        let _ = tx.send(line);
+                    } else {
+                        let newer = server.last_sessions.clone();
+                        let _ = tx.send(reply(&newer));
+                    }
                 }
             };
             match tokio::runtime::Handle::try_current() {

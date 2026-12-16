@@ -662,8 +662,96 @@ pub fn without_to_learn(text: &str) -> String {
     )
 }
 
+/// What ⌘K and @ find in the notes (recordui.NotesNames): every notebook, the open one first, and each one's pages
+/// (Home first, then by name), a page's or a notebook's logo before it. The open notebook's pages go by their names
+/// (Spec), another's by its notebook's and its own (Garden/Spec); a notebook says how many pages it has.
+pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> Vec<crate::ref_search::RefItem> {
+    use crate::ref_search::{RefItem, RefTarget};
+    let item = |surface: String, kind: &str, what: &str, summary: String, place: String| RefItem {
+        surface,
+        canonical: String::new(),
+        icon: Some(kind.to_owned()),
+        what: what.to_owned(),
+        summary,
+        place,
+        tip: None,
+        at: None,
+        faint: false,
+        host: String::new(),
+        target: RefTarget::Name { kind: kind.to_owned() },
+    };
+    let mine = |b: &&&super::store::Notebook| current.is_some_and(|c| b.id == c);
+    let mut out = Vec::new();
+    for book in books.iter().filter(mine).chain(books.iter().filter(|b| !mine(b))) {
+        let name = book.full_name();
+        let own = current.is_some_and(|c| book.id == c);
+        let mut pages: Vec<&String> = book.pages.keys().collect();
+        pages.sort_by_key(|p| (p.as_str() != HOME, p.to_lowercase()));
+        for page in &pages {
+            let surface = if own { (*page).clone() } else { format!("{name}/{page}") };
+            out.push(item(surface, "page", "Page", name.clone(), name.clone()));
+        }
+        let n = pages.len();
+        out.push(item(name.clone(), "notebook", "Notebook", format!("{n} page{}", if n == 1 { "" } else { "s" }), String::new()));
+    }
+    out
+}
+
+/// A note ⌘K or @ found (notes_items): a notebook, or a page of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteRef {
+    Notebook(String),
+    Page { notebook: String, page: String },
+}
+
+/// Which notebook or page a notes_items item is (its notebook's id), or None if it's not one (or not there now).
+pub fn note_of(item: &crate::ref_search::RefItem, books: &[&super::store::Notebook], current: Option<&str>) -> Option<NoteRef> {
+    let crate::ref_search::RefTarget::Name { kind } = &item.target else { return None };
+    match kind.as_str() {
+        "notebook" => books.iter().find(|b| b.full_name() == item.surface).map(|b| NoteRef::Notebook(b.id.clone())),
+        "page" => {
+            if let Some(own) = current.and_then(|c| books.iter().find(|b| b.id == c))
+                && own.pages.contains_key(&item.surface)
+            {
+                return Some(NoteRef::Page { notebook: own.id.clone(), page: item.surface.clone() });
+            }
+            // (another's: its notebook's name, then the page's; the notebook's name the longest that fits)
+            books
+                .iter()
+                .filter_map(|b| {
+                    let page = item.surface.strip_prefix(&b.full_name())?.strip_prefix('/')?;
+                    b.pages.contains_key(page).then(|| (b.full_name().len(), NoteRef::Page { notebook: b.id.clone(), page: page.to_owned() }))
+                })
+                .max_by_key(|(n, _)| *n)
+                .map(|(_, r)| r)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn notes_items_and_back() {
+        use super::super::store::Notebook;
+        let book = |id: &str, name: &str, pages: &[&str]| {
+            let mut b: Notebook = serde_json::from_str("{}").unwrap();
+            b.id = id.into();
+            b.name = name.into();
+            b.pages = pages.iter().map(|p| (p.to_string(), String::new())).collect();
+            b
+        };
+        let (physics, garden) = (book("p", "Physics", &["Home", "Waves", "Waves:Interference"]), book("g", "Garden", &["Home", "Spec"]));
+        let books = [&garden, &physics];
+        let items = notes_items(&books, Some("p"));
+        let surfaces: Vec<&str> = items.iter().map(|i| i.surface.as_str()).collect();
+        assert_eq!(surfaces, ["Home", "Waves", "Waves:Interference", "Physics", "Garden/Home", "Garden/Spec", "Garden"]);
+        assert_eq!(items[3].summary, "3 pages");
+        assert_eq!(note_of(&items[1], &books, Some("p")), Some(NoteRef::Page { notebook: "p".into(), page: "Waves".into() }));
+        assert_eq!(note_of(&items[5], &books, Some("p")), Some(NoteRef::Page { notebook: "g".into(), page: "Spec".into() }));
+        assert_eq!(note_of(&items[6], &books, Some("p")), Some(NoteRef::Notebook("g".into())));
+    }
     #[test]
     fn a_hash_asks_for_github_only_where_it_starts_a_word() {
         assert_eq!(issue_query("see #12", 4).as_deref(), Some("12"));

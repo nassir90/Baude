@@ -295,6 +295,8 @@ pub struct Record {
     /// its second's tick (Telemetry's reads again) is going.
     host_pages: frontend_gpui::host_pages::HostPages,
     settings_ticking: bool,
+    /// ⌘K open (frontend_gpui::palette, Baude's).
+    palette: Option<frontend_gpui::palette::Palette>,
     card_epoch: u64,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
@@ -456,6 +458,7 @@ impl Record {
             started_theme: None,
             host_pages: Default::default(),
             settings_ticking: false,
+            palette: None,
             model_search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
                 cx.subscribe_in(&search, window, |_, _, event, _, cx| {
@@ -739,6 +742,11 @@ impl Record {
                             });
                         })
                         .detach();
+                    }
+                    // (palette[:WORDS]: ⌘K open, the words typed in its search)
+                    act if act == "palette" || act.starts_with("palette:") => {
+                        let words = act.strip_prefix("palette:").unwrap_or_default().to_owned();
+                        frontend_gpui::palette::PaletteOps::open_palette(this, &words, window, cx);
                     }
                     // (settings:PAGE: Settings opened on one of its host pages)
                     page if page.starts_with("settings:") => {
@@ -3088,6 +3096,11 @@ impl Render for Record {
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (⌘K over the window)
+        let palette = self.palette.is_some().then(|| {
+            let look = frontend_gpui::prefs_kit::Look::of(cx);
+            frontend_gpui::palette::PaletteOps::palette_view(self, look, cx)
+        });
         // (the host pages' dialogs over Settings (frontend_gpui::host_pages, Baude's): Access's host group editor,
         // Subscriptions' Add Subscription, account forms and Remove)
         let group_editor = self
@@ -3393,6 +3406,8 @@ impl Render for Record {
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
                     ("n", false) => this.new_notebook(window, cx),
+                    // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))
+                    ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),
                     // (Send Feedback…, as Baude's ⌘.; a capture pending: taken)
                     (".", false) => {
                         if this.feedback.capturing {
@@ -3479,6 +3494,7 @@ impl Render for Record {
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(group_editor)
+            .children(palette)
             .children(capture_bar)
             .children(feedback)
             .children(scene_menu)
@@ -4030,6 +4046,49 @@ impl frontend_gpui::ref_list::AtHost for Record {
             }
             (items, host)
         })
+    }
+}
+
+/// Record's window under ⌘K (frontend_gpui::palette, Baude's; recordhosts.open_palette): what @ finds (the chats, the
+/// chat read's folder's names) and the notes (every notebook and its pages), each opened where it is: a page in its tab
+/// (its notebook shown), a notebook, a chat on its Read tab, a name as its link opens it.
+impl frontend_gpui::palette::PaletteHost for Record {
+    fn palette(&mut self) -> &mut Option<frontend_gpui::palette::Palette> {
+        &mut self.palette
+    }
+
+    fn palette_ref(&self) -> Option<&frontend_gpui::palette::Palette> {
+        self.palette.as_ref()
+    }
+
+    fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
+        use frontend_gpui::ref_list::AtHost;
+        let (mut items, host) = self.at_space();
+        let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
+        items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
+        (items, host)
+    }
+
+    fn palette_open(&mut self, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::{record::pages::NoteRef, ref_search::RefTarget};
+        let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
+        match client_core::record::pages::note_of(item, &books, self.current.as_deref()) {
+            Some(NoteRef::Notebook(id)) => return self.show(Some(&id), window, cx),
+            Some(NoteRef::Page { notebook, page }) => {
+                if self.current.as_deref() != Some(notebook.as_str()) {
+                    self.show(Some(&notebook), window, cx);
+                }
+                return self.open_note(&page, true, window, cx);
+            }
+            None => {}
+        }
+        match &item.target {
+            RefTarget::Chat { item: chat, .. } => match client_core::record::transcripts::session_path(&chat.id) {
+                Some(path) => self.open_chat(&path.to_string_lossy(), true, cx),
+                None => self.toast("That chat isn't on this computer", window, cx),
+            },
+            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_name(self, &item.surface, cx),
+        }
     }
 }
 

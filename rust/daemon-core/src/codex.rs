@@ -2470,6 +2470,8 @@ pub(crate) struct CodexWire {
     /// turn of the new mode's (Codex takes a sandbox and approval policy only as a turn starts, and what's sent while
     /// one goes on is steered into it: BaudeInternal#697).
     remode: bool,
+    /// Stop pressed for the turn going on: a mode picked before it's over doesn't carry it on.
+    stopped: bool,
     limits: Option<RateLimits>,
     limits_at: f64,
     turn_at: f64,
@@ -2566,6 +2568,7 @@ fn wire(start: Start) -> CodexWire {
         starting: false,
         interrupting: false,
         remode: false,
+        stopped: false,
         limits: None,
         limits_at: 0.0,
         turn_at: 0.0,
@@ -2772,7 +2775,9 @@ impl CodexWire {
                         self.steer(io, msg);
                     }
                 }
-                self.steers.clear();
+                if !self.remode {
+                    self.steers.clear();
+                } // (interrupted for a new mode: what was sent meanwhile runs after it, as finish has it)
                 let session_id = self.thread.clone();
                 crate::agentmsg::out::emit(io, Out::System(System::CodexTurnStarted { session_id }));
             }
@@ -2904,6 +2909,7 @@ impl CodexWire {
         self.patches.clear();
         self.asks.clear();
         let remode = std::mem::take(&mut self.remode);
+        self.stopped = false;
         if remode && interrupted {
             // (interrupted for a new mode: no end said, as the work goes on at once as a turn of the new mode's, told
             // why; what was steered into the old one follows it)
@@ -3316,8 +3322,12 @@ impl CodexWire {
             return self.reject(io, rid, &format!("Unsupported Codex request: {method}"));
         };
         let tool_use_id = if name == "Bash" { item_id } else { None };
+        let accepts = params.meta.is_some()
+            || params.available_decisions.as_ref().and_then(Loose::get).is_none_or(|a| {
+                a.is_empty() || a.iter().any(|d| d.get().is_some_and(|d| d == "accept"))
+            });
         self.asks.insert(rid.key(), (rid.clone(), params));
-        if self.mode == "bypassPermissions" && !self.read_only {
+        if self.mode == "bypassPermissions" && !self.read_only && accepts {
             // (Bypass Permissions asks nothing: what Codex still asks, with a thread's approvals as they were before
             // the mode changed (its MCP tools'), or a turn started before it did, allowed at once: BaudeInternal#697)
             return self.decide(io, Some(&rid), true);
@@ -3411,6 +3421,7 @@ impl CodexWire {
             }
             Some("interrupt") => {
                 self.remode = false; // (stopped: not carried on)
+                self.stopped = self.turn.is_some() || self.starting;
                 self.interrupt(io);
                 self.reply(io, rid, Ok(Answer::Empty {}));
             }
@@ -3439,7 +3450,7 @@ impl CodexWire {
                 self.reply(io, rid, Ok(Answer::Empty {}));
                 // (a turn going on keeps the sandbox and approvals it started with: it's carried on under the new
                 // ones now, not when it's done: BaudeInternal#697)
-                if changed && !self.read_only && (self.turn.is_some() || self.starting) {
+                if changed && !self.read_only && !self.stopped && (self.turn.is_some() || self.starting) {
                     self.interrupt(io);
                     self.remode = true;
                 }
@@ -3916,6 +3927,37 @@ mod tests {
         assert_eq!(turn["params"]["approvalsReviewer"], "auto_review");
         assert!(!writes(8).iter().any(|w| w["method"] == "turn/start"));
         assert!(steps[8]["emit"].as_array().unwrap().iter().any(|e| e["type"] == "result"));
+    }
+
+    #[test]
+    fn whats_sent_as_a_turn_starts_isnt_lost_to_a_new_mode_and_a_stop_stays_a_stop() {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "and A"}})),
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "set_permission_mode", "mode": "bypassPermissions"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        let started: Vec<Value> = steps[7]["write"].as_array().unwrap().iter().filter(|w| w["method"] == "turn/start").cloned().collect();
+        assert_eq!(started.len(), 1);
+        assert!(started[0]["params"]["input"][0]["text"].as_str().unwrap().contains("Bypass Permissions"));
+        assert_eq!(started[0]["params"]["approvalPolicy"], "never");
+        // ("and A" runs next, as its own turn, once the carried-on one's over)
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "interrupt"}})),
+            ("in", json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "set_permission_mode", "mode": "auto"}})),
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        assert!(!steps[6]["write"].as_array().unwrap().iter().any(|w| w["method"] == "turn/interrupt" && w["id"] != json!(4)));
+        assert!(!steps[7]["write"].as_array().unwrap().iter().any(|w| w["method"] == "turn/start"));
+        assert!(steps[7]["emit"].as_array().unwrap().iter().any(|e| e["type"] == "result"));
     }
 
     fn golden() -> Value {

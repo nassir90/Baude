@@ -1773,11 +1773,12 @@ fn input(
             }
             session.process.as_ref().unwrap().send(value.clone());
             // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
-            let told = crate::hostkept::sent(server, session, &value, conn, start, at_turn);
+            crate::hostkept::sent(server, session, &value, start, at_turn);
             if at_turn && !session.keeps_transcript() {
                 session.sent_at_turn = true; // (claude's own to take into the turn, or after it)
             }
-            if !start && told {
+            // (told those attached at once, held or not: BaudeInternal#694)
+            if !start {
                 server.session_event(session, crate::server::claude(&sid, &json!({"type":"_said","uuid":uuid,"message":value["message"]})), true, Some(conn));
             }
             reuse(session);

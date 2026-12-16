@@ -1496,8 +1496,8 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
 /// What Send Feedback is opened over (Baude's window, Record's: B-69): the dialog's one implementation, each app
 /// giving what it has of the note's context.
 pub trait FeedbackHost {
-    /// The window the dialog's over (its toasts' and captures').
-    fn window(&self) -> gtk::Window;
+    /// The window the dialog's over (its toasts' and captures'), while it's there.
+    fn window(&self) -> Option<gtk::Window>;
     /// The note's context lines: the session, the notebook, the folder… (the app's own path is added after them).
     fn context(&self) -> Vec<String>;
     /// Whether there's a chat whose transcripts Attach would send (else Attach isn't offered).
@@ -1522,8 +1522,8 @@ pub trait FeedbackHost {
 struct ShellFeedback(std::rc::Weak<Shell>);
 
 impl FeedbackHost for ShellFeedback {
-    fn window(&self) -> gtk::Window {
-        self.0.upgrade().map(|s| s.window.clone().upcast()).unwrap_or_default()
+    fn window(&self) -> Option<gtk::Window> {
+        self.0.upgrade().map(|s| s.window.clone().upcast())
     }
     fn context(&self) -> Vec<String> {
         let Some(shell) = self.0.upgrade() else { return vec![] };
@@ -1813,7 +1813,7 @@ pub fn open_feedback_on(host: Rc<dyn FeedbackHost>) {
         enter.connect_clicked(move |_| do_save());
     }
     // (⌘↩ presses Save, as in every dialog: widgets::pointer_cursors' hook)
-    dialog.present(Some(&host.window()));
+    dialog.present(host.window().as_ref());
     note.grab_focus();
     let end = note.buffer().end_iter();
     note.buffer().place_cursor(&end);
@@ -1913,10 +1913,10 @@ fn save_feedback(
                     .button_label(say("feedback.open_folder", &[]))
                     .timeout(6)
                     .build();
-                let (f2, w2) = (folder.clone(), host.window().downgrade());
+                let (f2, w2) = (folder.clone(), host.window().map(|w| w.downgrade()));
                 t.connect_button_clicked(move |_| {
                     gtk::FileLauncher::new(Some(&gio::File::for_path(&f2))).launch(
-                        w2.upgrade().as_ref(),
+                        w2.as_ref().and_then(|w| w.upgrade()).as_ref(),
                         gio::Cancellable::NONE,
                         |_| {},
                     );
@@ -2003,10 +2003,10 @@ fn filed_toast(host: &Rc<dyn FeedbackHost>, repo: &str, result: &Result<String, 
         .build();
     if let Ok(url) = result {
         t.set_button_label(Some(&say("feedback.open_issue", &[])));
-        let (url, w) = (url.clone(), host.window().downgrade());
+        let (url, w) = (url.clone(), host.window().map(|w| w.downgrade()));
         t.connect_button_clicked(move |_| {
             gtk::UriLauncher::new(&url).launch(
-                w.upgrade().as_ref(),
+                w.as_ref().and_then(|w| w.upgrade()).as_ref(),
                 gio::Cancellable::NONE,
                 |_| {},
             );

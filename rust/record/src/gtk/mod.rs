@@ -267,12 +267,12 @@ struct Host(Weak<Win>);
 struct Feedback(Weak<Win>);
 
 impl frontend_gtk::FeedbackHost for Feedback {
-    fn window(&self) -> gtk::Window {
-        self.0.upgrade().map(|w| w.window.clone().upcast()).unwrap_or_default()
+    fn window(&self) -> Option<gtk::Window> {
+        self.0.upgrade().map(|w| w.window.clone().upcast())
     }
     fn context(&self) -> Vec<String> {
         let Some(me) = self.0.upgrade() else { return vec![] };
-        let mut lines = vec!["- app: Record".to_owned()];
+        let mut lines = vec![];
         if let Some(name) = me.with_current(|n| client_core::record::base_name(&n.name)) {
             lines.push(format!("- notebook: {name}"));
         }

@@ -322,7 +322,12 @@ impl FixesPage {
         });
         let me = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(Ok((listed, notes))) = task.await else { return };
+            // (a read that failed said as one that answered with an error is: loading over, Read Again again)
+            let (listed, notes) = match task.await {
+                Ok(Ok(read)) => read,
+                Ok(Err(e)) => (Err(e.to_string()), vec![]),
+                Err(e) => (Err(e.to_string()), vec![]),
+            };
             if let Some(me) = me.upgrade() {
                 me.was_read(listed, notes);
             }
@@ -575,7 +580,7 @@ impl FixesPage {
                 me.act(what);
             }
         });
-        dialog.present(Some(&host.window()));
+        dialog.present(host.window().as_ref());
     }
 
     /// Something done to the one selected, on the host; then read again, and a moment later too (a round's first

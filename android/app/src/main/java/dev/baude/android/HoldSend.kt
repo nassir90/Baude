@@ -50,16 +50,17 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /** How long ↵ was held, as the desktop's held Space is read (schema/tokens dictation.hold, shared with
- * voice/src/dictation.rs): let go before dictate-touch it sends; after, the hold's chip says what letting go does,
- * growing out of the button. */
+ * voice/src/dictation.rs), each time dictation.hold.touch-scale times the keyboard's: let go before Dictate's it
+ * sends; after, the hold's chip says what letting go does, growing out of the button. */
 internal enum class Hold(val label: String) {
     Tap(""), Dictate("Dictate"), Call("Call"), Configure("Configure");
 
     companion object {
-        // (the desktop's dictate is a held key's; a finger's tap on a phone runs longer: from Android's long-press time)
-        const val DICTATE = Tokens.Dictation.Hold.dictateTouchMs.toLong()
-        const val CALL = Tokens.Dictation.Hold.callMs.toLong()
-        const val CONFIGURE = Tokens.Dictation.Hold.configureMs.toLong()
+        // (the desktop's times, the keyboard's, scaled for a finger: dictation.hold.touch-scale)
+        private const val SCALE = Tokens.Dictation.Hold.touchScale.toLong()
+        const val DICTATE = Tokens.Dictation.Hold.dictateMs * SCALE
+        const val CALL = Tokens.Dictation.Hold.callMs * SCALE
+        const val CONFIGURE = Tokens.Dictation.Hold.configureMs * SCALE
 
         fun of(ms: Long) = when {
             ms >= CONFIGURE -> Configure

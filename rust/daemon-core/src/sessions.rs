@@ -372,7 +372,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
                 ask_default: Some("deny".into()),
                 ..Default::default()
             };
-            let session = Session { meta, ..Session::default() };
+            let session = Session { meta: meta.into(), ..Session::default() };
             session.save(&server.dir)?;
             server.sessions.insert(sid.to_owned(), session);
         }
@@ -599,7 +599,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }
     }
     let source_id = source.map(|o| o.session_id().to_owned());
-    let mut session = Session { meta, environment: env, ..Session::default() };
+    let mut session = Session { meta: meta.into(), environment: env, ..Session::default() };
     session.allowed.extend(spawner_allowed);
     if let Some(theirs) = &spawner_cwd {
         crate::claudetrust::inherit(theirs, &session.meta.cwd);
@@ -1846,7 +1846,7 @@ fn input(
                         .as_ref()
                         .is_none_or(|proc| !proc.initializing)
                 }) {
-                    let mut result = kept.clone();
+                    let mut result = Value::clone(kept);
                     result["models"] = json!(server.models);
                     result["current_permission_mode"] = json!(session.meta.mode);
                     server.send(
@@ -2025,7 +2025,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     proc.initializing = false;
                     if msg["response"]["subtype"] == "success" {
                         let given = &msg["response"]["response"];
-                        session.meta.init = Some(if given.is_object() { given.clone() } else { json!({}) });
+                        session.meta.init = Some(std::sync::Arc::new(if given.is_object() { given.clone() } else { json!({}) }));
                         if program(session.meta.model.as_deref()) == "claude" {
                             let mut init = json!({});
                             for field in [
@@ -2052,7 +2052,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         }
                         let _ =
                             write_json_indented(&server.dir.join("server.json"), &server.identity);
-                        msg["response"]["response"] = session.meta.init.clone().unwrap_or_default();
+                        msg["response"]["response"] = session.meta.init.as_deref().cloned().unwrap_or_default();
                         msg["response"]["response"]["models"] = json!(server.all_models());
                         let _ = session.save(&server.dir);
                         server.info_dirty = true;

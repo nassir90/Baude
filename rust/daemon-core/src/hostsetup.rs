@@ -112,13 +112,13 @@ pub(crate) fn handle(
             {
                 return Some(Some(denied(req, "manage_read").into()));
             }
-            let folders: Vec<std::path::PathBuf> = server
+            // (each chat's folder as it's written, resolved on disk off the lock: a path's every part looked up, for
+            // every chat, held the host's lock up to 86 ms: BaudeInternal#618)
+            let cwds: Vec<String> = server
                 .sessions
                 .values()
-                .filter_map(|s| {
-                    Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty())
-                        .map(|c| crate::state::real(std::path::Path::new(c)))
-                })
+                .map(|s| s.meta.cwd.clone())
+                .filter(|c| !c.is_empty())
                 .collect();
             let (kube, dbs) = (
                 server.allowed(conn, "kube_read", None),
@@ -126,6 +126,8 @@ pub(crate) fn handle(
             );
             let asked = asked.clone();
             later(tx, req.clone(), move || {
+                let folders: Vec<std::path::PathBuf> =
+                    cwds.iter().map(|c| crate::state::real(std::path::Path::new(c))).collect();
                 let mut got =
                     crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, kube, dbs);
                 got.req = req;
@@ -147,14 +149,22 @@ pub(crate) fn handle(
             None
         }
         Request::Telemetry(told) => {
-            let telemetry = telemetry(server);
-            Some(match telemetry.keep(told) {
-                Ok(changed) => {
-                    server.info_dirty |= changed;
-                    wire::TelemetryKept { req: Some(told.req.clone().flatten()), ..Default::default() }.into()
-                }
-                Err(e) => failed(req, crate::state::os_text(&e, None)).into(),
-            })
+            // (a head's telemetry kept off the lock (written to its files); the heads told again if that changed what
+            // Info says of it)
+            let (telemetry, told, host) = (telemetry(server), told.clone(), host.clone());
+            tokio::task::spawn_blocking(move || {
+                let said: Outgoing = match telemetry.keep(&told) {
+                    Ok(changed) => {
+                        if changed {
+                            host.lock().unwrap().info_dirty = true;
+                        }
+                        wire::TelemetryKept { req: Some(told.req.clone().flatten()), ..Default::default() }.into()
+                    }
+                    Err(e) => failed(req, crate::state::os_text(&e, None)).into(),
+                };
+                crate::server::send_on(&tx, said);
+            });
+            None
         }
         Request::TelemetrySet(set) => {
             // (any head's, from anywhere in the mesh: on a blocking task of its own)

@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight, Half,
-    HighlightStyle, InteractiveElement as _, IntoElement, Length, ListState, ObjectFit,
+    HighlightStyle, InteractiveElement as _, IntoElement, ListState, ObjectFit,
     ParentElement, SharedString, SharedUri, StatefulInteractiveElement, Styled, StyledImage as _,
     Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
@@ -1145,8 +1145,13 @@ impl Node {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        const DEFAULT_LENGTH: usize = 5;
-        const MAX_LENGTH: usize = 150;
+        // (each column as wide as its longest cell, in characters: at least LEAST, at most MOST, a longer cell's words
+        // wrapping in it; the table as wide as its columns, scrolled sideways inside its box where that's wider than
+        // the chat, never its columns squeezed to fit (BaudeInternal#700))
+        const DEFAULT_LENGTH: usize = 6;
+        const MAX_LENGTH: usize = 48;
+        // (a character's width, about, in rems)
+        const CHAR_REM: f32 = 0.55;
         let col_lens = match item {
             Node::Table(table) => {
                 let mut col_lens = vec![];
@@ -1173,8 +1178,16 @@ impl Node {
                 .w_full()
                 .child(
                     div()
-                        .id("table")
+                        .id("table-scroll")
                         .w_full()
+                        .overflow_x_scroll()
+                        .child(
+                    div()
+                        .id("table")
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .min_w_full()
                         .border_1()
                         .border_color(cx.theme().border)
                         .rounded(cx.theme().radius)
@@ -1187,7 +1200,7 @@ impl Node {
                                 rows.push(
                                     div()
                                         .id("row")
-                                        .w_full()
+                                        .min_w_full()
                                         .when(header, |this| {
                                             this.bg(cx.theme().foreground.opacity(0.05))
                                                 .font_weight(gpui::FontWeight::BOLD)
@@ -1224,10 +1237,10 @@ impl Node {
                                                             align == ColumnumnAlign::Right,
                                                             |this| this.justify_end(),
                                                         )
-                                                        .w(Length::Definite(relative(len as f32)))
+                                                        .flex_none()
+                                                        .w(rems(len as f32 * CHAR_REM + 1.))
                                                         .px_2()
                                                         .py_1()
-                                                        .truncate()
                                                         .child(
                                                             cell.children
                                                                 .render(node_cx, window, cx),
@@ -1240,6 +1253,7 @@ impl Node {
                             }
                             rows
                         }),
+                        ),
                 )
                 .into_any_element(),
             _ => div().into_any_element(),

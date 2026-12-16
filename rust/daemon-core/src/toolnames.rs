@@ -42,6 +42,24 @@ mod tests {
         assert_eq!(server_title("MixedCase"), "MixedCase");
         assert_eq!(key("claude.ai Slack"), "claude_ai_Slack");
     }
+
+    /// BaudeInternal#699: an MCP tool Antigravity calls is named as Claude Code names one, not "MCP Tool <name>".
+    #[test]
+    fn antigravitys_mcp_calls_are_named_as_mcp_tools() {
+        let inp = json!({"ServerName": "mesh", "ToolName": "chats", "Arguments": {"host": "Mac"}});
+        assert_eq!(
+            normalize_call("MCP Tool chats", &inp, Some("execute"), Some(true)),
+            ("mcp__mesh__chats".to_owned(), json!({"host": "Mac"}))
+        );
+        let inp = json!({"ServerName": "claude.ai Slack", "ToolName": "send", "Arguments": "{\"to\": \"x\"}"});
+        assert_eq!(normalize_call("MCP Tool send", &inp, None, Some(true)).0, "mcp__claude_ai_Slack__send");
+        assert_eq!(normalize_call("MCP Tool send", &inp, None, Some(true)).1, json!({"to": "x"}));
+        let inp = json!({"ServerName": "mesh", "ToolName": "chats"});
+        assert_eq!(normalize_call("MCP Tool chats", &inp, Some("execute"), Some(true)).1, json!({}));
+        // (a command is still a command)
+        let inp = json!({"CommandLine": "ls", "ServerName": "x", "ToolName": "y"});
+        assert_eq!(normalize_call("ls", &inp, Some("execute"), Some(true)).0, "Bash");
+    }
 }
 
 // ---- a call named by a title (an ACP agent's, Antigravity's) given a tool's name (Python's normalize_call)
@@ -211,9 +229,31 @@ fn steps_todos(steps: &Value) -> Option<Value> {
     ))
 }
 
+/// An MCP tool Antigravity called (its arguments {ServerName, ToolName, Arguments}; its title "MCP Tool <name>"): named
+/// as Claude Code names one, mcp__<server>__<tool>, with its own arguments, so its card is the server's and the tool's
+/// ("Mesh / Chats") as every MCP tool's is, not a command titled "MCP Tool chats" (BaudeInternal#699).
+/// (a tool call's input: any JSON, the MCP tool's own)
+pub(crate) fn antigravity_mcp(inp: &Map<String, Value>) -> Option<(String, Value)> {
+    let text = |k: &str| inp.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let (server, tool) = (text("ServerName")?, text("ToolName")?);
+    if inp.contains_key("CommandLine") || inp.contains_key("command") {
+        return None;
+    }
+    let args = match inp.get("Arguments") {
+        Some(Value::Object(args)) => Value::Object(args.clone()),
+        // (its arguments as JSON text, as some of its calls give them)
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| json!({})),
+        _ => json!({}),
+    };
+    Some((format!("mcp__{}__{tool}", key(server)), args))
+}
+
 /// (the tool Claude Code calls for it, its input in that tool's words) for an Antigravity tool's arguments, or None.
 /// (a tool call's input: any JSON, each tool's own shape)
 fn antigravity_input(inp: &Map<String, Value>, kind: Option<&str>) -> Option<(String, Value)> {
+    if let Some(got) = antigravity_mcp(inp) {
+        return Some(got);
+    }
     if inp.len() == 1
         && inp.contains_key("steps")
         && let Some(todos) = steps_todos(&inp["steps"])

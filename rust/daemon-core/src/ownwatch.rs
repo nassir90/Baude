@@ -57,7 +57,9 @@ fn root() -> &'static Path {
 fn ours(file: &Path) -> Option<String> {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let root =
-        ROOT.get_or_init(|| std::fs::canonicalize(root()).unwrap_or_else(|_| root().to_owned()));
+        ROOT.get_or_init(|| std::fs::canonicalize(root()).unwrap_or_else(|_| lexical(root())));
+    // (its . and .. taken as they read: a crate's ../vendor is the vendored code's, whether it's there or not)
+    let file = &lexical(file);
     let rel = file.strip_prefix(root).ok().or_else(|| {
         // (a path the compiler gave relative to the workspace: rust/'s own crates)
         file.is_relative().then_some(file)
@@ -69,6 +71,22 @@ fn ours(file: &Path) -> Option<String> {
         shown
     };
     (shown.starts_with("rust/") && !shown.starts_with("rust/vendor/")).then_some(shown)
+}
+
+/// A path with its . and .. parts taken as they read (not through the filesystem: it needn't be there).
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// A function's name without its hash, as backtrace and pprof demangle it.
@@ -524,10 +542,12 @@ mod tests {
         );
         let vendored =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/xattr-0.2.3/src/lib.rs");
+        assert_eq!(ours(&vendored), None);
         assert_eq!(
             ours(&std::fs::canonicalize(&vendored).unwrap_or(vendored)),
             None
         );
+        assert_eq!(ours(Path::new("daemon-core/src/../src/server.rs")).as_deref(), Some("rust/daemon-core/src/server.rs"));
     }
 
     /// The panic hook is global: the tests that set it or need it, one at a time.

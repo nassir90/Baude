@@ -773,13 +773,13 @@ object Mesh {
         }
     }
 
-    /** A permission handed to a Codex chat (Circumvent, BaudeInternal#632): the host starts a Codex chat under it in its
-     * folder and answers the permission no itself, saying where it went; refused (no Codex there, or no longer
-     * waiting), the permission's shown again with why. */
-    fun circumvent(chat: Chat, ask: Ask) {
+    /** A permission handed to a chat on model (Circumvent, BaudeInternal#632): the host starts a chat on it under the
+     * chat in its folder and answers the permission no itself, saying where it went; refused (a model it doesn't run,
+     * or no longer waiting), the permission's shown again with why. */
+    fun circumvent(chat: Chat, ask: Ask, model: String) {
         val c = conns[chat.hostId] ?: return
         chat.asks.remove(ask)
-        c.request(Msg.Circumvent(session = chat.sid, request = ask.rid).json()) { r ->
+        c.request(Msg.Circumvent(session = chat.sid, request = ask.rid, model = model).json()) { r ->
             if (r.optString("op") == Op.ERROR) main.post {
                 val why = Wording.Circumvent.refused(why = Msg.Error.from(r).said.orEmpty())
                 chat.said.value = why

@@ -594,8 +594,7 @@
       "configure": {"$description": "Configure (the voice options).", "$value": {"value": 1650, "unit": "ms"}},
       "abandon": {"$description": "Held this long with no key-up seen: taken for a key-up that was lost, let go of doing nothing (never left swallowing Space, or firing Configure on the next press).", "$value": {"value": 4000, "unit": "ms"}},
       "touch-scale": {"$type": "number", "$description": "The phone's ↵ hold: each of these times this many times the keyboard's (a finger's press runs longer than a key's).", "$value": 2},
-      "queue": {"$description": "While dictating or in a Call: Space let go before this is a tap (ended, the words left in the box to edit); after, it sends, queued if the chat's busy.", "$value": {"value": 300, "unit": "ms"}},
-      "send-now": {"$description": "While dictating or in a Call: Space let go after this sends at once, interrupting the turn going (the queued message's Send now).", "$value": {"value": 1000, "unit": "ms"}}
+      "send": {"$description": "While dictating or in a Call: Space held this long sends what's in the box (at once if the chat's free, queued behind its turn if not), Shift+Space held this long sends it now (the queued message's Send now); let go before, nothing. Dictation goes on listening after a send.", "$value": {"value": 450, "unit": "ms"}}
     },
     "pause": {"$description": "Silence that ends a phrase: its words are written into the box (the voice activity detector's least silence).", "$value": {"value": 0.72, "unit": "s"}},
     "send": {

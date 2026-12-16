@@ -340,14 +340,8 @@ impl Shell {
         }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
-        } else if ev.keystroke.key == "space"
-            && let Some(hold) = self.voice.call.as_mut().and_then(|c| c.release_send())
-        {
-            // (a Call's tap: ended, what's been said left in the box to edit; held, its turn sent)
-            if hold == baude_voice::SendHold::Edit {
-                self.keep_heard();
-                self.voice.stop();
-            }
+        } else if ev.keystroke.key == "space" && self.voice.call.as_mut().and_then(|c| c.release_send()).is_some() {
+            // (a Call's Space let go: its turn sent, or nothing if let go too soon)
             cx.stop_propagation();
             cx.notify();
         }
@@ -392,8 +386,8 @@ impl Shell {
             call.send_turn();
         } else if key.key == "space" && !ev.is_held && plain
             && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
-            // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now)
-            if let Some(d) = self.voice.dictation.as_mut() { d.press_send(); }
+            // (Space in the box being dictated into: held, sent; Shift+Space held, sent now; let go too soon, nothing)
+            if let Some(d) = self.voice.dictation.as_mut() { d.press_send(key.modifiers.shift); }
             self.voice.space_down = true;
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
@@ -423,9 +417,9 @@ impl Shell {
         if !editor && self.voice.call.is_some() && (if meta { self.voice.meta } else { self.voice_here() })
             && gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
             && composer.read(cx).value().is_empty() {
-            // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
+            // (a Call's turn sent by Space held, sent now by Shift+Space held; a Call → ends on Space)
             if let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
-                call.press_send();
+                call.press_send(hands_free);
                 self.voice.space_down = true;
                 return true;
             }

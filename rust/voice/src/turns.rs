@@ -172,19 +172,19 @@ impl Call {
         self.turns.send(false);
     }
 
-    /// Space down: what letting it go does is release_send's.
-    pub fn press_send(&mut self) {
-        self.turns.key.press();
+    /// Space down (`now`: Shift+Space): what letting it go does is release_send's.
+    pub fn press_send(&mut self, now: bool) {
+        self.turns.key.press(now);
     }
 
-    /// Space let go, if it was down for this call: held, the turn sent (queued); held long, sent now; a tap
-    /// (SendHold::Edit) the head's to do: the call ended, what's been said left in the box to edit.
+    /// Space let go, if it was down for this call: held past dictation.hold.send, the turn sent (queued if the
+    /// chat's at a turn); Shift+Space, sent now; let go before, nothing.
     pub fn release_send(&mut self) -> Option<super::SendHold> {
         let hold = self.turns.key.release()?;
         match hold {
             super::SendHold::Queue => self.turns.send(false),
             super::SendHold::Now => self.turns.send(true),
-            super::SendHold::Edit => {}
+            super::SendHold::Nothing => {}
         }
         Some(hold)
     }

@@ -50,7 +50,7 @@ use gpui_kit::{
     ActiveTheme, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     notification::Notification,
     text::TextView,
 };
@@ -254,6 +254,8 @@ pub struct Record {
     /// (all notebooks, title, size once it's worked out).
     settings_open: bool,
     settings_drop: bool,
+    /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
+    scene_menu: Option<Entity<PopupMenu>>,
     export_rows: Vec<(bool, String, Option<String>)>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
@@ -384,6 +386,7 @@ impl Record {
             settings: client_core::state::SettingsFile::open_default().ok(),
             settings_open: false,
             settings_drop: false,
+            scene_menu: None,
             export_rows: Vec::new(),
             hosted: hosted::Books::new(HERE_HOST),
             parked: Vec::new(),
@@ -1641,6 +1644,16 @@ impl Record {
 
     // ---- tabs
 
+    /// ☰ → Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
+    /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open(cx);
+        self.save_now();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let error = client_core::restart::exec_self(&args);
+        self.toast(error.to_string(), window, cx);
+    }
+
     fn keep_open(&mut self, cx: &mut Context<Self>) {
         let pages: Vec<String> = self
             .tabs
@@ -2579,6 +2592,12 @@ impl Record {
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
+        // (the menu scene: ☰'s menu, open under its button, the same items its button opens)
+        if self.scene_menu.is_none() && self.scene.iter().any(|s| s == "menu") {
+            let me = cx.entity();
+            self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me)));
+        }
+        let scene_menu = self.scene_menu.clone().map(|m| div().absolute().top(px(52.)).right(px(12.)).child(m));
         if self.reread {
             self.reread_notes(window, cx);
         }
@@ -2725,52 +2744,7 @@ impl Render for Record {
         let menu = Button::new("menu")
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
-            .dropdown_menu(move |menu, _, _| {
-                let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
-                    ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
-                    ("Copy Link to This Page", |r, w, cx| {
-                        let at = r.selected;
-                        r.copy_link(at, w, cx)
-                    }),
-                    ("Copy Transcript for an Issue", |r, w, cx| {
-                        r.copy_transcript(w, cx)
-                    }),
-                    ("Full-width text", |r, _, cx| {
-                        r.store.full_width = !r.store.full_width;
-                        r.save_now();
-                        cx.notify();
-                    }),
-                    // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
-                    ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
-                    ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
-                    ("Export All Notebooks…", |r, w, cx| {
-                        r.ask_export(true, w, cx)
-                    }),
-                    ("Settings…", |r, w, cx| r.settings(w, cx)),
-                ];
-                let mut menu = menu;
-                for (i, (label, f)) in items.into_iter().enumerate() {
-                    if matches!(i, 3 | 4 | 5 | 7) {
-                        menu = menu.separator();
-                    }
-                    let me = menu_me.clone();
-                    let label = if label == "Copy Transcript for an Issue" {
-                        say("window.copy_transcript", &[])
-                    } else if label == "Full-width text" {
-                        say("meta_settings.full_width", &[])
-                    } else if label == "Terminal" {
-                        say("multiplex.terminal_menu", &[])
-                    } else if label == "Settings…" {
-                        say("window.settings_title", &[])
-                    } else {
-                        label.to_string()
-                    };
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| f(this, window, cx))
-                    }));
-                }
-                menu
-            });
+            .dropdown_menu(move |menu, _, _| fill_menu(menu, menu_me.clone()));
         let title = match &self.dress.title_font {
             Some(font) => div()
                 .text_color(head_ink)
@@ -2937,6 +2911,7 @@ impl Render for Record {
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             // (Settings over the window, drawn as Baude's)
             .children(settings)
+            .children(scene_menu)
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
     }
@@ -3078,3 +3053,57 @@ fn bookmark_chat(uri: &str) -> Option<String> {
     source.session().map(str::to_owned)
 }
 
+/// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
+fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>) -> PopupMenu {
+    let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
+        ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
+        ("Copy Link to This Page", |r, w, cx| {
+            let at = r.selected;
+            r.copy_link(at, w, cx)
+        }),
+        ("Copy Transcript for an Issue", |r, w, cx| {
+            r.copy_transcript(w, cx)
+        }),
+        ("Full-width text", |r, _, cx| {
+            r.store.full_width = !r.store.full_width;
+            r.save_now();
+            cx.notify();
+        }),
+        // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
+        ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
+        ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
+        ("Export All Notebooks…", |r, w, cx| {
+            r.ask_export(true, w, cx)
+        }),
+        ("Settings…", |r, w, cx| r.settings(w, cx)),
+    ];
+    let mut menu = menu;
+    for (i, (label, f)) in items.into_iter().enumerate() {
+        if matches!(i, 3 | 4 | 5 | 7) {
+            menu = menu.separator();
+        }
+        let me = menu_me.clone();
+        let label = if label == "Copy Transcript for an Issue" {
+            say("window.copy_transcript", &[])
+        } else if label == "Full-width text" {
+            say("meta_settings.full_width", &[])
+        } else if label == "Terminal" {
+            say("multiplex.terminal_menu", &[])
+        } else if label == "Settings…" {
+            say("window.settings_title", &[])
+        } else {
+            label.to_string()
+        };
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| f(this, window, cx))
+        }));
+    }
+    // (Restart Record, the menu's last, in a section of its own: saved, and started again as it was on the code built
+    // now: B-71, C-766, as Record GTK's)
+    let me = menu_me.clone();
+    let menu = menu.separator().item(
+        PopupMenuItem::new(say("code_apart.restart_app", &[("app", "Record".into())]))
+            .on_click(move |_, window, cx| me.update(cx, |this, cx| this.restart(window, cx))),
+    );
+    menu
+}

@@ -1261,7 +1261,17 @@ impl Win {
                     me.open_view(action, host);
                 }
             });
-            popover.add_child(&frontend_gtk::main_menu::family_row_on(&self.network, &popover, action, open), action.name());
+            let row = frontend_gtk::main_menu::family_row_on(&self.network, &popover, action, open);
+            // (RECORD_MENU=<view>: that row's caret opened with ☰, for a shot of its hosts)
+            if std::env::var("RECORD_MENU").as_deref() == Ok(action.name()) {
+                let caret = row.last_child().and_downcast::<gtk::MenuButton>();
+                popover.connect_show(move |_| {
+                    if let Some(caret) = caret.clone() {
+                        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || caret.popup());
+                    }
+                });
+            }
+            popover.add_child(&row, action.name());
         }
         // (whose: the chat shown's subscription, else Claude's on this machine's host; no Subscriptions page in
         // Record, so it's a row to read)

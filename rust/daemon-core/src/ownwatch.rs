@@ -17,6 +17,7 @@ use std::{
 };
 
 use baude_wire::types as wire;
+use tokio::runtime::{EnterGuard, Handle};
 
 use crate::{server::Server, telemetry::Telemetry};
 
@@ -253,7 +254,14 @@ pub(crate) fn op(name: &str, seconds: f64) {
 // ---- the server's lock
 
 /// The server's state behind its lock, timed: how long each place that takes it waits and holds it.
-pub(crate) struct ServerLock(Mutex<Server>);
+/// It's held with the host's runtime entered: what's done to the server starts agents and tasks, which need one, and
+/// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's: accounts.rs).
+pub(crate) struct ServerLock(Mutex<Server>, Option<Handle>);
+
+/// The host's runtime entered, on a thread that's in none (its own threads are in it already).
+fn entered(runtime: Option<&Handle>) -> Option<EnterGuard<'_>> {
+    runtime.filter(|_| Handle::try_current().is_err()).map(Handle::enter)
+}
 
 /// Per place and wait (false) or hold (true): count, seconds, longest.
 type LockTimes = HashMap<(&'static Location<'static>, bool), (i64, f64, f64)>;
@@ -293,8 +301,9 @@ pub(crate) fn take_lock_times() -> Vec<(wire::TelemetryCountKind, String, (i64, 
 }
 
 impl ServerLock {
+    /// Made on the host's runtime, the one entered as it's held.
     pub(crate) fn new(server: Server) -> Self {
-        Self(Mutex::new(server))
+        Self(Mutex::new(server), Handle::try_current().ok())
     }
 
     /// The server, as Mutex::lock; its wait and hold kept once it's let go of.
@@ -309,6 +318,7 @@ impl ServerLock {
             at,
             waited: now - began,
             since: now,
+            _runtime: entered(self.1.as_ref()),
         };
         match got {
             Ok(g) => Ok(held(g)),
@@ -323,6 +333,7 @@ pub(crate) struct Held<'a> {
     at: &'static Location<'static>,
     waited: Duration,
     since: Instant,
+    _runtime: Option<EnterGuard<'a>>,
 }
 
 impl Deref for Held<'_> {
@@ -599,6 +610,35 @@ mod tests {
         );
         stopped(dir.path());
         assert!(!running_file(dir.path()).exists());
+    }
+
+    /// A chat's agent started by a thread of no runtime's (a followed wait's answer sent it) once panicked there, the
+    /// server's lock held: poisoned, and the host with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_thread_of_no_runtimes_starts_processes_on_the_hosts() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let handle = rt.handle().clone();
+        let ended = rt.block_on(async {
+            assert!(entered(Some(&handle)).is_none()); // (in it already)
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let on = handle.clone();
+            std::thread::spawn(move || {
+                assert!(Handle::try_current().is_err());
+                {
+                    let _in = entered(Some(&on));
+                    let mut child = tokio::process::Command::new("true").spawn().unwrap();
+                    tokio::spawn(async move {
+                        let _ = tx.send(child.wait().await.unwrap().success());
+                    });
+                }
+                assert!(Handle::try_current().is_err());
+            })
+            .join()
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), rx).await
+        });
+        assert!(ended.unwrap().unwrap());
     }
 
     #[test]

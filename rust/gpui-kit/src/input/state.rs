@@ -927,6 +927,12 @@ impl InputState {
         self.select_to(self.next_boundary(offset), cx);
     }
 
+    /// All its text selected, as ⌘A does, so typing replaces it (a Rename box as it opens).
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = (0..self.text.len()).into();
+        cx.notify();
+    }
+
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selected_range = (0..self.text.len()).into();
         cx.notify();

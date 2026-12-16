@@ -2458,6 +2458,32 @@ impl Shell {
         .detach();
     }
 
+    /// A chat opened by its session alone (a bookmark's source): on whichever host lists it, the open chat's first;
+    /// none, said.
+    pub(super) fn open_chat_by_id(&mut self, session: String, cx: &mut Context<Self>) {
+        let here = self.view.selected_chat.as_ref().map(|c| c.host.clone());
+        let item = self.network.read(|app| {
+            let mut hosts: Vec<&String> = app.hosts.remotes.keys().collect();
+            hosts.sort_by_key(|h| Some(*h) != here.as_ref());
+            hosts.into_iter().find_map(|h| {
+                let r = &app.hosts.remotes[h];
+                r.chats.iter().any(|c| c.id == session).then(|| HostItem { host: h.clone(), id: session.clone() })
+            })
+        });
+        let Some(item) = item else {
+            self.failure = Some(format!("@{session}: not found"));
+            cx.notify();
+            return;
+        };
+        let window = self.window;
+        cx.spawn(async move |weak, cx| {
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.open_chat(item, window, cx));
+            });
+        })
+        .detach();
+    }
+
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         // (opened, the one open clicked again too: its box given the cursor, less travel before writing)

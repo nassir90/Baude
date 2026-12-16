@@ -49,6 +49,14 @@ pub fn render(
         .pane
         .get_or_insert_with(|| cx.new(|cx| DocsPane::new(network, runtime, cx)))
         .clone();
+    // (a bookmark's chat: link followed: its chat opened here (BaudeInternal#621))
+    if first {
+        cx.subscribe(&pane, |shell, _, event: &super::super::docs_pane::DocsEvent, cx| {
+            let super::super::docs_pane::DocsEvent::OpenChat(session) = event;
+            shell.open_chat_by_id(session.clone(), cx);
+        })
+        .detach();
+    }
     let item = shell.view.selected_chat.clone();
     let chat = shell.current().cloned();
     let target = match (&item, &chat) {

@@ -55,6 +55,20 @@ impl Render for Nothing {
     }
 }
 
+/// A bookmark source's chat: link's session (client_core::record::bookmarks::Source::session).
+fn chat_link(uri: &str) -> Option<String> {
+    let source = client_core::record::bookmarks::Source { label: String::new(), link: Some(uri.trim().to_owned()) };
+    source.session().map(str::to_owned)
+}
+
+/// What a pane asks of the window it's in.
+pub enum DocsEvent {
+    /// A chat: link followed (a bookmark's source): that chat opened, on whichever host has it.
+    OpenChat(String),
+}
+
+impl gpui::EventEmitter<DocsEvent> for DocsPane {}
+
 pub struct DocsPane {
     core: DocsView,
     network: Network,
@@ -351,6 +365,12 @@ impl DocsPane {
             return self.pick(page, cx);
         }
         match to {
+            // (a bookmark's source, its chat (BaudeInternal#621): opened by the window the pane's in)
+            LinkTo::Uri(uri) if chat_link(&uri).is_some() => {
+                if let Some(session) = chat_link(&uri) {
+                    cx.emit(DocsEvent::OpenChat(session));
+                }
+            }
             LinkTo::Uri(uri) if uri.contains("://") => cx.open_url(&uri),
             LinkTo::Uri(name) | LinkTo::Ref(name) | LinkTo::Page(name) => {
                 self.toast = Some((format!("@{name}: not found"), Instant::now()));

@@ -193,6 +193,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.area.settings_scroll)
             .px(px(32.))
             .py(px(24.))
             .gap(px(24.))
@@ -530,10 +531,32 @@ impl Shell {
             look,
             cx,
         ));
-        let (title, subtitle) = prefs::version_row();
+        // (the build that runs, where it's from; then how updates stand and Check for Updates, an update found opening
+        // its confirmation (BaudeInternal#701))
+        let (title, subtitle) = prefs::version_row_for(client_core::app_update::App::Gpui);
         rows.push(
             kit::action_row(title, Some(subtitle.into()), vec![], vec![], look).into_any_element(),
         );
+        let found = super::app_update::found();
+        let status = if super::app_update::checking() {
+            say("update_bar.checking", &[])
+        } else {
+            client_core::app_update::status_summary(client_core::app_update::App::Gpui, &found)
+        };
+        let action = match found.ready().cloned() {
+            Some(ready) if !super::app_update::checking() => kit::suggested("settings-update", say("update_bar.update_to", &[("version", ready.name.as_str().into())]))
+                .on_click(cx.listener(move |this, _, _, cx| this.ask_update(ready.clone(), cx)))
+                .into_any_element(),
+            _ => gpui_kit::Disableable::disabled(kit::text_button("settings-check-updates", say("update_bar.check", &[])), super::app_update::checking())
+                .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx)))
+                .into_any_element(),
+        };
+        // (ready: said once, the version under it, its button Update to <version>; else how things stand)
+        let (status, detail) = match found.ready().filter(|_| !super::app_update::checking()) {
+            Some(ready) => (say("update_bar.ready", &[]), Some(ready.label().into())),
+            None => (status, None),
+        };
+        rows.push(kit::action_row(status, detail, vec![], vec![action], look).into_any_element());
         out.push(kit::group(None, None, rows, look).into_any_element());
         let sizes = vec![
             self.spin_row(

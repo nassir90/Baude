@@ -61,6 +61,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
+                Overlay::Update(_) => self.update_dialog_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
@@ -3133,7 +3134,25 @@ impl Shell {
             })
             .unwrap_or_default();
         match what {
-            "settings" => self.open_settings(arg.as_deref(), window, cx),
+            // (settings:PAGE:end: scrolled to its end once it's drawn, a shot's of its last rows)
+            "settings" => {
+                let (page, end) = match arg.as_deref().and_then(|a| a.strip_suffix(":end")) {
+                    Some(page) => (Some(page.to_owned()), true),
+                    None => (arg.clone(), false),
+                };
+                self.open_settings(page.as_deref(), window, cx);
+                if end {
+                    let scroll = self.area.settings_scroll.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(1500)).await;
+                        scroll.scroll_to_bottom();
+                        let _ = cx.update(|cx| cx.refresh_windows());
+                    })
+                    .detach();
+                }
+            }
+            // (an update's confirmation, as Update to <version> opens it; checkout: off a checkout's own build)
+            "update-dialog" => self.ask_update(super::app_update::preview_ready(arg.as_deref() == Some("checkout")), cx),
             "find" => {
                 self.on_open_find(&super::main_menu::OpenFind, window, cx);
                 if let Some(input) = self.find_input() {

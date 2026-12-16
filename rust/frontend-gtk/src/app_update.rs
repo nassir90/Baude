@@ -289,7 +289,12 @@ pub(crate) fn confirm(shell: &Rc<Shell>) {
     if let Some(day) = ready.published_at.as_deref().and_then(|p| p.get(..10)) {
         new.push(day.to_owned());
     }
-    row(&say("update_bar.new_version", &[]), &new.join(" · "));
+    // (the whole suite comes with it: "Includes Baude, Record, Emission, Multiplex", under it: #1670)
+    let new_said = match ready.apps_said() {
+        Some(apps) => format!("{}\n{apps}", new.join(" · ")),
+        None => new.join(" · "),
+    };
+    row(&say("update_bar.new_version", &[]), &new_said);
     // (a download checked against the site's checksum says nothing; one that couldn't be, a red line: #705)
     let notes = ready.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
     if notes.is_some() || ready.release_url.is_some() {
@@ -411,6 +416,7 @@ pub(crate) fn scene(shell: &Rc<Shell>, what: &str, arg: Option<&str>) {
             release_url: Some("https://github.com/nassir90/Baude/releases".into()),
             notes: Some("## What's new\n\n- **Bookmarks**: select a passage in a Bot's chat and pick *Bookmark…*\n- Tables fill the chat; `code_view.wrap_table` toggles wrapping\n- See [the release](https://github.com/nassir90/Baude/releases)".into()),
             commits_ahead: (arg == Some("checkout")).then_some(12),
+            apps: ["Baude", "Record", "Emission", "Multiplex"].map(String::from).to_vec(),
             switches_from_checkout: arg == Some("checkout"),
             ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)
         })

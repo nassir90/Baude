@@ -91,9 +91,13 @@ pub fn open(shell: &Rc<Shell>, page: Option<&str>) -> adw::PreferencesDialog {
         });
     }
     // (the settings:updates scene: General scrolled to its version and update rows)
-    if page == Some("updates") {
+    if let Some(name) = match page {
+        Some("updates") => Some("version-row"),
+        Some("launcher") => Some("launcher-row"),
+        _ => None,
+    } {
         let dialog = dialog.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || scroll_to_named(dialog.upcast_ref(), "version-row"));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || scroll_to_named(dialog.upcast_ref(), name));
     }
     dialog
 }
@@ -546,8 +550,18 @@ fn launcher_row() -> adw::SwitchRow {
             &[("where", app_list::place().into())],
         ))
         .active(app_list::installed())
+        .name("launcher-row")
         .build();
-    row.connect_active_notify(|row| {
+    // (while they're there: whether every app opens, and Repair where one doesn't: #1670, C-773)
+    let repair = gtk::Button::builder()
+        .label(say("install.repair", &[]))
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    row.add_suffix(&repair);
+    show_health(&row, &repair);
+    let repair_w = repair.downgrade();
+    row.connect_active_notify(move |row| {
         let on = row.is_active();
         let accent = client_core::state::Settings::load_default()
             .ok()
@@ -573,8 +587,53 @@ fn launcher_row() -> adw::SwitchRow {
             }
         };
         crate::dialogs::toast(row, &said);
+        if let Some(repair) = repair_w.upgrade() {
+            show_health(row, &repair);
+        }
+    });
+    let row_w = row.downgrade();
+    repair.connect_clicked(move |button| {
+        let Some(row) = row_w.upgrade() else { return };
+        button.set_sensitive(false);
+        let accent = client_core::state::Settings::load_default()
+            .ok()
+            .and_then(|s| s.accent().map(str::to_owned));
+        let (row, button) = (row.downgrade(), button.downgrade());
+        glib::spawn_future_local(async move {
+            let done = gtk::gio::spawn_blocking(move || app_list::repair(accent.as_deref()))
+                .await
+                .unwrap_or_else(|_| Err(std::io::Error::other("repair stopped")));
+            let (Some(row), Some(button)) = (row.upgrade(), button.upgrade()) else { return };
+            button.set_sensitive(true);
+            let said = match &done {
+                Ok(health) if health.all_ok() => say("install.repaired", &[]),
+                Ok(health) => health.summary(),
+                Err(error) => format!("launcher: {error}"),
+            };
+            show_health(&row, &button);
+            crate::dialogs::toast(&row, &said);
+        });
     });
     row
+}
+
+/// Show in Applications says how the apps stand while they're there: every one opens, or which won't (in the error
+/// colour, Repair beside it); nothing while they aren't.
+fn show_health(row: &adw::SwitchRow, repair: &gtk::Button) {
+    if !app_list::installed() {
+        row.set_subtitle("");
+        row.remove_css_class("suite-broken");
+        repair.set_visible(false);
+        return;
+    }
+    let health = app_list::health();
+    row.set_subtitle(&glib::markup_escape_text(&health.summary()));
+    if health.all_ok() {
+        row.remove_css_class("suite-broken");
+    } else {
+        row.add_css_class("suite-broken");
+    }
+    repair.set_visible(!health.all_ok());
 }
 
 /// Restart on binary change: the app opens again as it was when its own program is replaced (app::watch_rebuilds).

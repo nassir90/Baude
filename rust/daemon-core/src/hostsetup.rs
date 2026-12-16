@@ -455,25 +455,43 @@ fn local_chats(server: &Server) -> Vec<crate::localmodels::LocalChat> {
 /// hello said it is, for one with no trace of its own.
 #[derive(Default)]
 pub(crate) struct Asked {
-    asked: std::collections::VecDeque<(Value, Value, Value)>,
-    hello: Value,
+    asked: std::collections::VecDeque<AskedReq>,
+    hello: HelloSaid,
+}
+
+/// A request as Asked keeps it: its number, its op, and its trace if it sent one.
+struct AskedReq {
+    req: Option<i64>,
+    op: Option<String>,
+    trace: Option<wire::Trace>,
+}
+
+/// What a connection's hello said it is.
+#[derive(Default)]
+struct HelloSaid {
+    app: Option<String>,
+    commit: Option<String>,
+    here: bool,
+}
+
+/// A request's number as a line says it (an integer, or none).
+// (a line as the head sent it: any JSON, its req read)
+fn req_number(msg: &Value) -> Option<i64> {
+    msg.get("req").and_then(Value::as_i64)
 }
 
 impl Asked {
     /// A request come: its op and trace kept by its req.
+    // (a line as the head sent it, any JSON: read here before it's decoded)
     pub(crate) fn asking(&mut self, msg: &Value) {
+        let text = |k: &str| msg[k].as_str().map(str::to_owned);
         if msg["op"] == "hello" {
-            self.hello = serde_json::json!({"app": msg["client"], "commit": msg["commit"], "here": msg["here"] == true});
+            self.hello = HelloSaid { app: text("client"), commit: text("commit"), here: msg["here"] == true };
         }
-        let trace = if msg["trace"].is_object() {
-            msg["trace"].clone()
-        } else {
-            Value::Null
-        };
-        let req = msg.get("req").cloned().unwrap_or(Value::Null);
-        self.asked.retain(|(r, ..)| *r != req);
-        self.asked
-            .push_back((req, msg.get("op").cloned().unwrap_or(Value::Null), trace));
+        let trace = msg["trace"].is_object().then(|| serde_json::from_value(msg["trace"].clone()).ok()).flatten();
+        let req = req_number(msg);
+        self.asked.retain(|a| a.req != req);
+        self.asked.push_back(AskedReq { req, op: text("op"), trace });
         if self.asked.len() > 64 {
             self.asked.pop_front();
         }
@@ -482,6 +500,7 @@ impl Asked {
 
 /// An error answered on a connection, kept as the host's own (telemetry's errors) with the op it answered and its
 /// request's trace (who sent it: its trace's from, else the connection's own), as Python's wire_errored keeps it.
+// (msg: the line as it's written to the head, the wire's: its error's fields read)
 pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     if msg["op"] != "error" {
         return;
@@ -498,23 +517,19 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
             .map(|o| o.member.clone());
         (t, origin, server.id().to_owned())
     };
-    let req = msg.get("req").cloned().unwrap_or(Value::Null);
+    let req = req_number(msg);
     // (the request's trace as it sent it, if it's one)
-    let (op, trace) = match asked.asked.iter().find(|(r, ..)| *r == req) {
-        Some((_, op, trace)) if trace.is_object() => (op.clone(), serde_json::from_value(trace.clone()).ok()),
-        Some((_, op, _)) => (op.clone(), Some(untraced(asked, origin, &host_id))),
-        None => (Value::Null, Some(untraced(asked, origin, &host_id))),
+    let (op, trace) = match asked.asked.iter().find(|a| a.req == req) {
+        Some(AskedReq { op, trace: Some(trace), .. }) => (op.clone(), Some(trace.clone())),
+        Some(AskedReq { op, .. }) => (op.clone(), Some(untraced(asked, origin, &host_id))),
+        None => (None, Some(untraced(asked, origin, &host_id))),
     };
     let code = [&msg["code"], &msg["denied"]]
         .into_iter()
         .find(|c| crate::state::truthy(c))
         .cloned()
         .unwrap_or(Value::Null);
-    let type_ = if crate::state::truthy(&op) {
-        crate::text::str_of(&op)
-    } else {
-        "?".to_owned()
-    };
+    let type_ = op.clone().filter(|o| !o.is_empty()).unwrap_or_else(|| "?".to_owned());
     let raw = if crate::state::truthy(&msg["error"]) {
         crate::text::str_of(&msg["error"])
     } else {
@@ -532,7 +547,7 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
         if message.is_empty() { type_.clone() } else { message },
         format!("wire:{type_}:{key}"),
     );
-    err.wire_op = Some(op.as_str().map(str::to_owned));
+    err.wire_op = Some(op);
     // (an error's code, or what it denied: a string or a number)
     err.code = Some(serde_json::from_value(code).ok());
     err.trace = Some(trace);
@@ -543,14 +558,14 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
 /// host, if it's here). Its ids aren't any: only who it's from is kept of it.
 fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> wire::Trace {
     let hello = &asked.hello;
-    let app = hello["app"].as_str().filter(|a| !a.is_empty()).unwrap_or("?");
-    let here = origin.or_else(|| (hello["here"] == true).then(|| host_id.to_owned()));
+    let app = hello.app.as_deref().filter(|a| !a.is_empty()).unwrap_or("?");
+    let here = origin.or_else(|| hello.here.then(|| host_id.to_owned()));
     wire::Trace {
         from: Some(wire::TraceFrom {
             app: app.to_owned(),
             host: Some(here),
             pid: Some(None),
-            commit: Some(hello["commit"].as_str().map(str::to_owned)),
+            commit: Some(hello.commit.clone()),
             ..Default::default()
         }),
         ..Default::default()
@@ -697,4 +712,27 @@ fn codex_empty_thread(server: &Server, session: &crate::state::Session) -> bool 
         }
     }
     !lines.iter().any(|v| v["type"] == "assistant")
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_connections_requests_and_hello_are_kept_typed() {
+        let mut asked = Asked::default();
+        asked.asking(&json!({"op": "hello", "req": 1, "client": "baude", "commit": "abc", "here": true}));
+        asked.asking(&json!({"op": "attach", "req": 2, "trace": {"from": {"app": "record"}}}));
+        asked.asking(&json!({"op": "attach", "req": 2}));
+        asked.asking(&json!({"op": "subscribe", "req": "odd"}));
+        assert_eq!(asked.asked.len(), 3, "the same req's kept once, its latest");
+        let two = asked.asked.iter().find(|a| a.req == Some(2)).unwrap();
+        assert_eq!((two.op.as_deref(), two.trace.is_none()), (Some("attach"), true));
+        // (a request with no trace of its own: who sent it, from its connection's hello)
+        let from = untraced(&asked, None, "me").from.unwrap();
+        assert_eq!((from.app.as_str(), from.host, from.commit), ("baude", Some(Some("me".to_owned())), Some(Some("abc".to_owned()))));
+        let from = untraced(&asked, Some("member".into()), "me").from.unwrap();
+        assert_eq!(from.host, Some(Some("member".to_owned())));
+    }
 }

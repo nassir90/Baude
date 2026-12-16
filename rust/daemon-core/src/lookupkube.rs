@@ -1031,9 +1031,62 @@ fn pg_docker_servers() -> Result<Vec<DbServer>, String> {
     Ok(servers)
 }
 
+/// kubectl's pods, as far as finding the databases among them reads them (leniently: a field that isn't what Kubernetes
+/// says it is, as if it weren't there).
+#[derive(Default, Deserialize)]
+struct KubePods {
+    #[serde(default, deserialize_with = "crate::given::every")]
+    items: Vec<KubePod>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KubePod {
+    #[serde(deserialize_with = "crate::given::lenient")]
+    metadata: WorkloadMeta,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    spec: KubePodSpec,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    status: KubePodStatus,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KubePodSpec {
+    #[serde(deserialize_with = "crate::given::every")]
+    containers: Vec<KubeContainer>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KubePodStatus {
+    #[serde(deserialize_with = "crate::given::text")]
+    phase: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KubeContainer {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    image: Option<String>,
+    #[serde(deserialize_with = "crate::given::every")]
+    env: Vec<KubeEnv>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KubeEnv {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    value: Option<String>,
+}
+
 fn pg_k8s_servers() -> Vec<DbServer> {
     let local = local_contexts();
-    let pods: Vec<(String, Vec<Value>)> = std::thread::scope(|scope| {
+    let pods: Vec<(String, Vec<KubePod>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = local
             .iter()
             .map(|c| {
@@ -1050,10 +1103,8 @@ fn pg_k8s_servers() -> Vec<DbServer> {
                         10,
                     )
                     .ok()
-                    .and_then(|t| {
-                        serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok()
-                    })
-                    .and_then(|v| v["items"].as_array().cloned())
+                    .and_then(|t| serde_json::from_str::<KubePods>(if t.is_empty() { "{}" } else { &t }).ok())
+                    .map(|l| l.items)
                     .unwrap_or_default();
                     (c.clone(), items)
                 })
@@ -1064,13 +1115,13 @@ fn pg_k8s_servers() -> Vec<DbServer> {
     let mut out = Vec::new();
     for (c, pods) in pods {
         for p in pods {
-            if p["status"]["phase"] != "Running" {
+            if p.status.phase.as_deref() != Some("Running") {
                 continue;
             }
-            let ns = p["metadata"]["namespace"].as_str().unwrap_or("").to_owned();
-            let pod = p["metadata"]["name"].as_str().unwrap_or("").to_owned();
-            for ctr in p["spec"]["containers"].as_array().into_iter().flatten() {
-                let (repo, _) = image_parts(ctr["image"].as_str().unwrap_or(""));
+            let ns = p.metadata.namespace.clone().unwrap_or_default();
+            let pod = p.metadata.name.clone().unwrap_or_default();
+            for ctr in &p.spec.containers {
+                let (repo, _) = image_parts(ctr.image.as_deref().unwrap_or(""));
                 let exec = vec![
                     tool("kubectl"),
                     "--context".into(),
@@ -1081,7 +1132,7 @@ fn pg_k8s_servers() -> Vec<DbServer> {
                     ns.clone(),
                     pod.clone(),
                     "-c".into(),
-                    ctr["name"].as_str().unwrap_or("").to_owned(),
+                    ctr.name.clone().unwrap_or_default(),
                     "--".into(),
                 ];
                 let container = format!("{c}/{ns}/{pod}");
@@ -1097,12 +1148,11 @@ fn pg_k8s_servers() -> Vec<DbServer> {
                 if !["postgres", "postgresql", "postgis"].contains(&repo.as_str()) {
                     continue;
                 }
-                let user = ctr["env"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|e| e["name"] == "POSTGRES_USER" && e["value"].is_string())
-                    .and_then(|e| e["value"].as_str())
+                let user = ctr
+                    .env
+                    .iter()
+                    .find(|e| e.name.as_deref() == Some("POSTGRES_USER") && e.value.is_some())
+                    .and_then(|e| e.value.as_deref())
                     .filter(|u| !u.is_empty())
                     .unwrap_or("postgres")
                     .to_owned();
@@ -1375,5 +1425,26 @@ mod tests {
         );
         assert_eq!(name_pattern("{{ .Release.Name }}-x").1, 2);
         assert_eq!(fmt_age(Some(185.0)), "3m05s");
+    }
+}
+
+#[cfg(test)]
+mod pod_tests {
+    use super::*;
+
+    #[test]
+    fn kubectls_pods_read_as_far_as_finding_databases_needs() {
+        let got: KubePods = serde_json::from_str(r#"{"items": [
+            {"metadata": {"name": "db-0", "namespace": "data"}, "status": {"phase": "Running"},
+             "spec": {"containers": [{"name": "pg", "image": "postgres:16", "env": [{"name": "POSTGRES_USER", "value": "app"}, {"name": "X", "valueFrom": {}}]}]}},
+            3,
+            {"metadata": "odd", "status": {"phase": 5}}
+        ]}"#).unwrap();
+        assert_eq!(got.items.len(), 3);
+        let p = &got.items[0];
+        assert_eq!((p.metadata.name.as_deref(), p.status.phase.as_deref()), (Some("db-0"), Some("Running")));
+        assert_eq!(p.spec.containers[0].env[0].value.as_deref(), Some("app"));
+        assert_eq!(p.spec.containers[0].env[1].value, None);
+        assert_eq!(got.items[2].status.phase, None);
     }
 }

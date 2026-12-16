@@ -87,6 +87,7 @@ struct Line {
 
 #[derive(Deserialize)]
 struct LineMessage {
+    // (Claude Code's message content as its transcript keeps it: text or its own blocks, any JSON)
     #[serde(default)]
     content: Option<serde_json::Value>,
 }
@@ -119,6 +120,7 @@ fn one_line(text: &str) -> Option<String> {
 }
 
 /// A prompt's words as a title: the first text it has past any tagged sections, on one line.
+// (content: Claude Code's message content, any JSON its transcript has)
 fn title_of(content: &serde_json::Value) -> Option<String> {
     // (a message's content: Claude Code's, a string or blocks; only text read)
     match content {

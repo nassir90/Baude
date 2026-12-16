@@ -249,29 +249,14 @@ impl TranscriptView {
     }
 
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
-    /// Whether its chat's thinking is folded under › N Thoughts (its model's: history::elides_thinking).
-    pub fn set_elide_thinking(&self, elide: bool) {
-        let was = std::mem::replace(&mut self.scope.borrow_mut().elide_thinking, elide);
-        if was == elide {
-            return;
-        }
-        // (its thinking already drawn the other way (its chat moved onto another kind of model): drawn again)
-        let start = self.window_start.get();
-        let thinking: Vec<usize> = self
-            .rows
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| matches!(r.block.as_ref(), ChatBlock::Thinking(_)))
-            .map(|(i, _)| start + i)
-            .collect();
-        for index in thinking {
-            self.redraw_at(index);
-        }
-    }
-
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
         self.scope.borrow_mut().link_base = folder;
+    }
+
+    /// A chat on another host (its host, id and folder there): its HTML pages linked, opened through it
+    /// (BaudeInternal#695); None: a chat here, or none.
+    pub fn set_remote(&self, remote: Option<(String, String, Option<std::path::PathBuf>)>) {
+        self.scope.borrow_mut().remote = remote;
     }
 
     /// Its chat's permission asks (as last set).
@@ -326,10 +311,11 @@ impl TranscriptView {
     }
 
     /// Its chat's permission asks, and what answers one.
-    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk) {
+    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk, circumvent: Option<Rc<Circumvent>>) {
         let mut scope = self.scope.borrow_mut();
         scope.asks = asks;
         scope.answer = Some(answer);
+        scope.circumvent = circumvent;
     }
 
     /// What's done as it's scrolled to its top with every block held drawn (the chat's older page read).
@@ -836,23 +822,6 @@ fn render_linked_with(
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
             view.add_css_class("thinking");
-            // (a long-trace model's: folded under › N Thoughts, the dimmed trace under it once opened)
-            if with_scope(|s| s.elide_thinking) {
-                // (kept open or shut as it's drawn again, by its trace's start: one still coming in stays open as it grows)
-                let key = (format!("thoughts:{}", text.chars().take(48).collect::<String>()), true);
-                let open = disclosed.borrow().contains(&key);
-                let fold = gtk::Expander::builder().label(client_core::history::thoughts_said(text)).expanded(open).css_classes(["thoughts-fold", "dim-label"]).build();
-                fold.set_child(Some(&view));
-                let disclosed = Rc::clone(disclosed);
-                fold.connect_expanded_notify(move |f| {
-                    if f.is_expanded() {
-                        disclosed.borrow_mut().insert(key.clone());
-                    } else {
-                        disclosed.borrow_mut().remove(&key);
-                    }
-                });
-                return fold.upcast();
-            }
             view.upcast()
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
@@ -1019,14 +988,16 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
 #[derive(Default)]
 pub struct RenderScope {
     link_base: Option<std::path::PathBuf>,
+    /// A chat on another host: its host, its id and its folder there (its HTML pages linked: html_links).
+    remote: Option<(String, String, Option<std::path::PathBuf>)>,
     asks: Vec<client_core::wire::types::Ask>,
     answer: Option<AnswerAsk>,
     /// ⟳ beside a message of yours (chatparts.UserTurn): what takes it back (its block), and whether one can be now.
     revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
     /// The message a revert not sent yet takes back: it and every row after it hidden.
     hidden_from: Option<Arc<ChatBlock>>,
-    /// Its chat's model thinks in long traces (Gemini's): each folded under › N Thoughts (toolcards.ThinkingView).
-    elide_thinking: bool,
+    /// Where its permissions can be handed (Circumvent, BaudeInternal#632): its host's models; None: not offered.
+    circumvent: Option<Rc<Circumvent>>,
 }
 
 /// What ⟳ on a message of yours does, given its block.
@@ -1044,6 +1015,9 @@ pub enum AskAnswer {
     Skip,
     /// AskUserQuestion's questions answered: the call's input with its answers added.
     Answered(serde_json::Value),
+    /// Handed to a new chat on this model its host starts under this one, which does it and sends back what came of
+    /// it; the host answers the permission no (Circumvent, BaudeInternal#632; any model: #1609).
+    Circumvent(String),
 }
 
 /// What answers an ask: (request id, tool, answer).
@@ -1051,7 +1025,7 @@ pub type AnswerAsk = Rc<dyn Fn(String, String, AskAnswer)>;
 
 /// An ask no call in the chat waits on (client_core::tool_view::unplaced_asks): a card of its own at the chat's end,
 /// amber as an asking call's, its tool and what it would do, Allow, Always allow <tool>, Deny.
-pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk::Box {
+pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk, circumvent: Option<Rc<Circumvent>>) -> gtk::Box {
     let tool = ask.tool.clone().flatten().unwrap_or_default();
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "tool-card", "asking"]).build();
     card.set_margin_start(px("gap.chat-h"));
@@ -1079,31 +1053,85 @@ pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk)
     }
     let buttons = gtk::Box::builder().spacing(6).margin_start(10).margin_end(10).margin_bottom(8).build();
     let always = say("asks.always_allow", &[("tool", tool_label(&tool).as_str().into())]);
-    for (word, how, class) in [
-        (say("common.allow", &[]), 2, Some("suggested-action")),
-        (always, 1, None),
-        (say("common.deny", &[]), 0, Some("destructive-action")),
-    ] {
+    for (word, how, class) in ask_buttons(always, circumvent.is_some()) {
         let button = gtk::Button::builder().label(word).build();
         if let Some(class) = class {
             button.add_css_class(class);
         }
-        let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), tool.clone(), buttons.downgrade());
-        button.connect_clicked(move |_| {
-            if let Some(all) = all.upgrade() {
-                all.set_sensitive(false);
-            }
-            let how = match how {
-                0 => AskAnswer::Deny,
-                1 => AskAnswer::Always,
-                _ => AskAnswer::Allow,
-            };
-            answer(id.clone(), tool.clone(), how);
-        });
+        let (answer, id, tool, all, to) = (answer.clone(), ask.request_id.clone(), tool.clone(), buttons.downgrade(), circumvent.clone());
+        button.connect_clicked(move |button| ask_clicked(button, how, to.clone(), &answer, &id, &tool, &all));
         buttons.append(&button);
     }
     card.append(&buttons);
     card
+}
+
+/// Where a chat's permissions can be handed (Circumvent): its host's models (value, name), its own ticked.
+pub struct Circumvent {
+    pub models: Vec<(String, String)>,
+    pub own: Option<String>,
+}
+
+/// A permission card's button clicked (its answer's number, ask_buttons'): answered, its buttons greyed meanwhile;
+/// Circumvent asks which model first (the model palette over its host's), answered once one's picked.
+fn ask_clicked(button: &gtk::Button, how: u8, circumvent: Option<Rc<Circumvent>>, answer: &AnswerAsk, id: &str, tool: &str, all: &glib::WeakRef<gtk::Box>) {
+    let grey = {
+        let all = all.clone();
+        move || {
+            if let Some(all) = all.upgrade() {
+                all.set_sensitive(false);
+            }
+        }
+    };
+    let how = match how {
+        0 => AskAnswer::Deny,
+        1 => AskAnswer::Always,
+        3 => {
+            let Some(to) = circumvent else { return };
+            let entries: Vec<crate::model_palette::Entry> = to
+                .models
+                .iter()
+                .map(|(value, label)| crate::model_palette::Entry { value: value.clone(), label: label.clone(), not_here: None })
+                .collect();
+            let (answer, id, tool) = (answer.clone(), id.to_owned(), tool.to_owned());
+            let popover = crate::model_palette::palette(
+                &entries,
+                to.own.as_deref(),
+                Rc::new(move |model| {
+                    grey();
+                    answer(id.clone(), tool.clone(), AskAnswer::Circumvent(model));
+                }),
+            );
+            popover.set_parent(button);
+            popover.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || {
+                    if p.parent().is_some() {
+                        p.unparent();
+                    }
+                });
+            });
+            popover.popup();
+            return;
+        }
+        _ => AskAnswer::Allow,
+    };
+    grey();
+    answer(id.to_owned(), tool.to_owned(), how);
+}
+
+/// A permission card's buttons, left to right: Allow, Always allow <tool>, Deny, and Circumvent where it's offered
+/// (BaudeInternal#632); each its word, its answer's number (AskAnswer's, as the cards match it) and its style.
+fn ask_buttons(always: String, circumvent: bool) -> Vec<(String, u8, Option<&'static str>)> {
+    let mut buttons = vec![
+        (say("common.allow", &[]), 2, Some("suggested-action")),
+        (always, 1, None),
+        (say("common.deny", &[]), 0, Some("destructive-action")),
+    ];
+    if circumvent {
+        buttons.push((say("circumvent.button", &[]), 3, None));
+    }
+    buttons
 }
 
 thread_local! {
@@ -1167,17 +1195,25 @@ pub(crate) fn untrusted_markdown(source: &str) -> gtk::Box {
 /// Plain text as markup, its web addresses and the paths in it that exist linked (markdownview.link_paths).
 fn linked_text(text: &str) -> String {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-    let found = with_scope(|s| match &s.link_base {
-        _ if UNTRUSTED.get() => client_core::links::find_web(text),
-        Some(base) => client_core::links::find(text, base),
-        // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
-        None => client_core::links::find_web(text),
+    let (found, remote) = with_scope(|s| match (&s.link_base, &s.remote) {
+        _ if UNTRUSTED.get() => (client_core::links::find_web(text), None),
+        (Some(base), _) => (client_core::links::find(text, base), None),
+        // (a chat on another host: its paths aren't this machine's; its web addresses linked, and its HTML pages,
+        // opened through it: html_links)
+        (None, Some((host, id, folder))) => {
+            (client_core::links::find_remote(text, folder.as_deref()), Some((host.clone(), id.clone())))
+        }
+        (None, None) => (client_core::links::find_web(text), None),
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for f in found {
         out.push_str(&escape(&text[at..f.start]));
-        let _ = write!(out, "<a href=\"{}\">{}</a>", escape(&f.target.href()), escape(&text[f.start..f.end]));
+        let href = match (&f.target, &remote) {
+            (client_core::links::Target::File { path, .. }, Some((host, id))) => client_core::html_links::remote_href(host, id, path),
+            (target, _) => target.href(),
+        };
+        let _ = write!(out, "<a href=\"{}\">{}</a>", escape(&href), escape(&text[f.start..f.end]));
         at = f.end;
     }
     out.push_str(&escape(&text[at..]));
@@ -1369,14 +1405,16 @@ fn sel_label(markup: &str) -> gtk::Label {
         if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
             return gtk::glib::Propagation::Proceed;
         }
-        // (a file's link: shown in the side panel's code view, at its line: markdownview.open_code)
-        if let Some((path, line)) = client_core::links::parse_href(uri) {
-            crate::side_panel::views::open_code(label, &path.to_string_lossy(), line.map(i64::from));
+        // (a file's link: an HTML page as a page (this machine's in the browser, another host's in Emission); any
+        // other in the side panel's code view, at its line: markdownview.open_code)
+        if crate::html_links::activate(label, uri) {
             return gtk::glib::Propagation::Stop;
         }
         crate::side_panel::signal::activate(label, uri);
         gtk::glib::Propagation::Stop
     });
+    // (a file link's right-click: Copy Path, Open in Your Browser, Open in Internal Browser)
+    crate::html_links::menu_on(&text);
     if markup.contains("baude-ref:") {
         crate::side_panel::signal::follow(&text);
     }
@@ -1548,9 +1586,16 @@ pub fn markdown(source: &str) -> gtk::Box {
                     None => {
                         // (a [link](path) to a file that exists, relative to the chat's folder: its absolute path)
                         let file = with_scope(|s| client_core::links::resolve_link(&dest_url, s.link_base.as_deref()?));
-                        let href = match file {
-                            Some((path, line)) => client_core::links::Target::File { path, line }.href(),
-                            None => dest_url.to_string(),
+                        // (or, in a chat on another host, an HTML page there: opened through it, html_links)
+                        let remote = with_scope(|s| {
+                            let (host, id, folder) = s.remote.as_ref().filter(|_| s.link_base.is_none())?;
+                            let path = client_core::links::resolve_remote_link(&dest_url, folder.as_deref())?;
+                            Some(client_core::html_links::remote_href(host, id, path))
+                        });
+                        let href = match (file, remote) {
+                            (Some((path, line)), _) => client_core::links::Target::File { path, line }.href(),
+                            (None, Some(remote)) => remote,
+                            (None, None) => dest_url.to_string(),
                         };
                         let _ = write!(markup, "<a href=\"{}\">", escape(&href));
                         link_ends.push("</a>".into());
@@ -2114,11 +2159,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             // the card's header names the tool, so no line asks it again: windowremote.permission_card)
             let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let always = say("asks.always_allow", &[("tool", tool_label(name).as_str().into())]);
-            for (word, how, class) in [
-                (say("common.allow", &[]), 2, Some("suggested-action")),
-                (always, 1, None),
-                (say("common.deny", &[]), 0, Some("destructive-action")),
-            ] {
+            let circumvent = with_scope(|s| s.circumvent.clone());
+            for (word, how, class) in ask_buttons(always, circumvent.is_some()) {
                 let button = gtk::Button::builder().label(word).build();
                 if let Some(class) = class {
                     button.add_css_class(class);
@@ -2128,18 +2170,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
                     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                     label.set_max_width_chars(48);
                 }
-                let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| name.to_owned()), buttons.downgrade());
-                button.connect_clicked(move |_| {
-                    if let Some(all) = all.upgrade() {
-                        all.set_sensitive(false);
-                    }
-                    let how = match how {
-                        0 => AskAnswer::Deny,
-                        1 => AskAnswer::Always,
-                        _ => AskAnswer::Allow,
-                    };
-                    answer(id.clone(), tool.clone(), how);
-                });
+                let (answer, id, tool, all, to) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| name.to_owned()), buttons.downgrade(), circumvent.clone());
+                button.connect_clicked(move |button| ask_clicked(button, how, to.clone(), &answer, &id, &tool, &all));
                 buttons.append(&button);
             }
             row.append(&buttons);

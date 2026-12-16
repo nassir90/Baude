@@ -1795,11 +1795,12 @@ fn input(
             }
             session.process.as_ref().unwrap().send(value.clone());
             // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
-            let told = crate::hostkept::sent(server, session, &value, conn, start, at_turn);
+            crate::hostkept::sent(server, session, &value, start, at_turn);
             if at_turn && !session.keeps_transcript() {
                 session.sent_at_turn = true; // (claude's own to take into the turn, or after it)
             }
-            if !start && told {
+            // (told those attached at once, held or not: BaudeInternal#694)
+            if !start {
                 server.session_event(session, crate::server::claude(&sid, &json!({"type":"_said","uuid":uuid,"message":value["message"]})), true, Some(conn));
             }
             reuse(session);
@@ -2246,8 +2247,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         || server
                             .setup
                             .kept
-                            .get(&sid)
-                            .is_some_and(|k| !k.told.is_empty());
+                            .get_mut(&sid)
+                            .is_some_and(|k| std::mem::take(&mut k.followed));
                     crate::bot::child_finished(server, &mut session, followed);
                     let held = std::mem::take(&mut session.queue_held);
                     session.queue_left = held && queued(&session);

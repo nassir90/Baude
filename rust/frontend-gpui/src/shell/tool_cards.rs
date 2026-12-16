@@ -49,8 +49,9 @@ pub(super) struct Asks {
     /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
     /// ask_user call's ask shown under it (inboxview.AskInChat).
     pub inbox: std::rc::Rc<InChat>,
-    /// The chat's model thinks in long traces (Gemini's): each folded under "› N Thoughts" (history::elides_thinking).
-    pub elide_thinking: bool,
+    /// A permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): the chat's host takes circumvent
+    /// and lists Codex models, and the chat isn't on Codex itself.
+    pub circumvent: bool,
 }
 
 /// What an ask_user or revise_ask call's card draws its ask from (Shell::chat_asks).
@@ -79,6 +80,8 @@ pub(super) enum AskHow {
     Skip,
     /// AskUserQuestion's questions answered: the call's input with its answers added.
     Answered(serde_json::Value),
+    /// Circumvent (BaudeInternal#632): handed to a Codex chat on its host, which does it; the permission answered no.
+    Circumvent,
 }
 
 /// An AskUserQuestion's form as it's being filled (toolcards.QuestionForm): each question's picks (its options' places)
@@ -433,6 +436,8 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
         // (allowed now, and whenever this chat's agent asks for it again)
         .child(button("always", say("asks.always_allow", &[("tool", label.as_str().into())]), AskHow::Always, None))
         .child(button("deny", say("common.deny", &[]), |_| AskHow::Deny, Some(false)))
+        // (handed to a Codex chat instead, where the host can: BaudeInternal#632)
+        .when(c.asks.circumvent, |el| el.child(button("circumvent", say("circumvent.button", &[]), |_| AskHow::Circumvent, None)))
         .into_any_element()
 }
 
@@ -1590,7 +1595,8 @@ impl Shell {
                                     .child(button("allow", say("common.allow", &[]), AskHow::Allow, Some(true)))
                                     // (no tool named: nothing to allow always)
                                     .when(!tool.is_empty(), |el| el.child(button("always", always, AskHow::Always(tool.clone()), None)))
-                                    .child(button("deny", say("common.deny", &[]), AskHow::Deny, Some(false))),
+                                    .child(button("deny", say("common.deny", &[]), AskHow::Deny, Some(false)))
+                                    .when(asks.circumvent && tool != "AskUserQuestion", |el| el.child(button("circumvent", say("circumvent.button", &[]), AskHow::Circumvent, None))),
                             ),
                     )
                     .into_any_element()

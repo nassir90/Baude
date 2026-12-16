@@ -184,6 +184,8 @@ impl View {
         // (edge to edge on its left, a gap on its right, as the side panel's other lists are: BaudeInternal#355)
         let folding = super::lists::Folding::new(&say("tasks.no_tasks", &[]));
         folding.root.set_margin_top(10);
+        // (and as much under its last card, scrolled to its end, as the other lists: BaudeInternal#458)
+        folding.root.set_margin_bottom(10);
         folding.root.set_margin_end(px("gap.inside"));
         folding.root.set_valign(gtk::Align::Start);
         let list = folding.live.clone();

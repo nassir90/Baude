@@ -59,6 +59,9 @@ pub(super) struct Voice {
     /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
     /// mic button is Call →.
     pub(super) manual_call: bool,
+    /// Space went down for voice (a hold, Space while dictating or in a Call): its repeats swallowed till its
+    /// key-up, even once what it began is over (a hold abandoned, a send done).
+    pub(super) space_down: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -119,6 +122,72 @@ impl Voice {
     }
 }
 impl Shell {
+    /// The chat a call's going on in (not Meta's), wherever the window's looking (BaudeInternal#667: a call keeps on
+    /// as you look at other chats).
+    pub(super) fn voice_owner(&self) -> Option<&HostItem> {
+        self.voice.owner.as_ref().filter(|_| self.voice.call.is_some() && !self.voice.meta)
+    }
+
+    /// Over another chat's box while a call's going on in one: its waves, Voice on <chat>, Go to Call and its end.
+    pub(super) fn voice_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let owner = self.voice_owner()?.clone();
+        if self.box_key().as_ref() == Some(&owner) {
+            return None;
+        }
+        let theme = gpui_kit::ActiveTheme::theme(&**cx).clone();
+        use super::view::{row, tinted};
+        let name = self
+            .network
+            .read(|app| app.session(&owner).map(client_core::desktop::chat_title))
+            .unwrap_or_else(|| owner.id.chars().take(8).collect());
+        let back = owner.clone();
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(6.))
+                .child(
+                    row()
+                        .id("voice-away")
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(theme.primary.opacity(0.12))
+                        .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                        .child(div().max_w(px(320.)).truncate().child(say("voice.on_title", &[("chat", name.as_str().into())])))
+                        .child(
+                            div()
+                                .id("voice-away-back")
+                                .px(px(8.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .hover(|s| s.bg(theme.primary.opacity(0.12)))
+                                .child(say("voice.go_to_call", &[]))
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(back.clone(), window, cx))),
+                        )
+                        .child(
+                            div()
+                                .id("voice-away-end")
+                                .size(px(22.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.danger.opacity(0.15)))
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.stop_tip", &[])).build(window, cx))
+                                .child(tinted("adwaita/window-close-symbolic.svg", theme.danger))
+                                .on_click(cx.listener(|this, _, _, cx| this.hang_up(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn voice_here(&self) -> bool {
         self.voice.call.is_some() && !self.voice.meta && self.voice.owner == self.box_key()
     }
@@ -266,6 +335,9 @@ impl Shell {
     }
 
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.voice.space_down = false;
+        }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
         } else if ev.keystroke.key == "space"
@@ -281,16 +353,37 @@ impl Shell {
         }
     }
 
+    /// Whether the box the dictation writes into has the focus (the chat's box, Meta's, or an Inbox / Feedback box):
+    /// Space anywhere else is that field's own, dictating or not.
+    fn dictation_focused(&self, window: &Window, cx: &App) -> bool {
+        let focused = |e: &Entity<InputState>| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window);
+        match self.voice.draft_target {
+            Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback_note.iter())
+                .any(|e| e.entity_id() == id && focused(e)),
+            None if self.voice.dictating_meta => focused(&self.meta.input),
+            None => focused(&self.composer),
+        }
+    }
+
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &ev.keystroke;
+        // (a fresh Space (not a repeat) with a hold still pending: its key-up was lost; dropped, doing nothing, never
+        // left swallowing every Space after or firing what it reached on the next)
+        if key.key == "space" && !ev.is_held {
+            // (a fresh press: whatever the last one began, its key-up was seen or lost)
+            self.voice.space_down = false;
+            if baude_voice::Dictation::drop_stale(&mut self.voice.dictation) {
+                cx.notify();
+            }
+        }
         // (Space, or Shift+Space: a hold that dictates and sends by itself after a pause)
         let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
         if key.key == "escape" && self.voice.draft_menu.take().is_some() {
             cx.notify();
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
-            && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
+            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
             // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
-            d.send();
+            if let Some(d) = self.voice.dictation.as_mut() { d.send(); }
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
             && self.voice.dictation.is_none() && self.composer.read(cx).value().is_empty() && self.voice_here()
             && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
@@ -298,18 +391,19 @@ impl Shell {
             // (a Call's turn: Enter sends it, as Space does, when the box is empty)
             call.send_turn();
         } else if key.key == "space" && !ev.is_held && plain
-            && let Some(d) = self.voice.dictation.as_mut() && d.recording() {
-            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
-            // sent at once; the mic button stops, keeping it; Escape drops it)
-            d.press_send();
+            && self.voice.dictation.as_ref().is_some_and(|d| d.recording()) && self.dictation_focused(window, cx) {
+            // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now)
+            if let Some(d) = self.voice.dictation.as_mut() { d.press_send(); }
+            self.voice.space_down = true;
         } else if key.key == "escape" && self.voice.dictation.take().is_some() {
             cx.notify();
         } else if key.key != "space" || !plain
-            || !(self.voice.dictation.is_some()
-                || (ev.is_held && (self.voice.menu || (self.voice.call.as_ref().is_some_and(|c| c.manual())
+            || !((self.voice.dictation.is_some() && self.dictation_focused(window, cx))
+                || (ev.is_held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
                     && self.composer.read(cx).value().is_empty()
                     && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))
-                || (!ev.is_held && self.hold_space(None, key.modifiers.shift, window, cx))) {
+                // (never a new hold over a dictation going in another box)
+                || (!ev.is_held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
         window.prevent_default();
@@ -331,6 +425,7 @@ impl Shell {
             // (a Call's turn sent by Space: a tap sends it, held sends it now; a Call → ends on Space)
             if let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
                 call.press_send();
+                self.voice.space_down = true;
                 return true;
             }
             self.keep_heard();
@@ -355,6 +450,7 @@ impl Shell {
         let mut ready = false;
         let started = gesture.started();
         self.voice.dictation = Some(gesture);
+        self.voice.space_down = !click;
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()

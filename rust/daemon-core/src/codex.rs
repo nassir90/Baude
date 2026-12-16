@@ -1690,6 +1690,21 @@ pub(crate) fn effort_of(catalog: &[Choice], value: &str, effort: Option<String>)
     }
 }
 
+/// What a turn carried on under a new permission mode starts with: that the mode changed, what it lets the agent do
+/// now, and to carry on (BaudeInternal#697).
+fn remode_note(mode: &str) -> UserIn {
+    let now = match self::mode(Some(mode)) {
+        "bypassPermissions" => "Bypass Permissions: no sandbox, and nothing is asked first",
+        "auto" => "Auto: in the workspace sandbox, with Codex's reviewer approving anything outside it",
+        _ => "Manual: in the workspace sandbox, asking the person before anything outside it",
+    };
+    let text = format!(
+        "(Baude: the person changed this chat's permissions to {now}. Carry on with what you were doing, and retry \
+         anything the old permissions stopped.)"
+    );
+    serde_json::from_value(json!({"message": {"content": text}})).unwrap_or_default()
+}
+
 pub(crate) fn mode(mode: Option<&str>) -> &'static str {
     MODES
         .iter()
@@ -2451,6 +2466,12 @@ pub(crate) struct CodexWire {
     turn: Option<String>,
     starting: bool,
     interrupting: bool,
+    /// The permission mode changed while a turn went on: that turn's interrupted, and the work carried on at once as a
+    /// turn of the new mode's (Codex takes a sandbox and approval policy only as a turn starts, and what's sent while
+    /// one goes on is steered into it: BaudeInternal#697).
+    remode: bool,
+    /// Stop pressed for the turn going on: a mode picked before it's over doesn't carry it on.
+    stopped: bool,
     limits: Option<RateLimits>,
     limits_at: f64,
     turn_at: f64,
@@ -2546,6 +2567,8 @@ fn wire(start: Start) -> CodexWire {
         turn: None,
         starting: false,
         interrupting: false,
+        remode: false,
+        stopped: false,
         limits: None,
         limits_at: 0.0,
         turn_at: 0.0,
@@ -2752,7 +2775,9 @@ impl CodexWire {
                         self.steer(io, msg);
                     }
                 }
-                self.steers.clear();
+                if !self.remode {
+                    self.steers.clear();
+                } // (interrupted for a new mode: what was sent meanwhile runs after it, as finish has it)
                 let session_id = self.thread.clone();
                 crate::agentmsg::out::emit(io, Out::System(System::CodexTurnStarted { session_id }));
             }
@@ -2883,11 +2908,22 @@ impl CodexWire {
         self.tools.clear();
         self.patches.clear();
         self.asks.clear();
-        self.result(io, error, interrupted, duration);
+        let remode = std::mem::take(&mut self.remode);
+        self.stopped = false;
+        if remode && interrupted {
+            // (interrupted for a new mode: no end said, as the work goes on at once as a turn of the new mode's, told
+            // why; what was steered into the old one follows it)
+            self.inputs.push_front(remode_note(&self.mode));
+        } else {
+            self.result(io, error, interrupted, duration);
+        }
         self.last_text.clear();
         self.starting = false;
         let steers = std::mem::take(&mut self.steers);
-        self.inputs.extend(steers); // (sent as a turn that never started was: turns of their own)
+        let at = usize::from(remode && interrupted);
+        for (i, steer) in steers.into_iter().enumerate() {
+            self.inputs.insert(at + i, steer); // (sent as a turn that never started was: turns of their own)
+        }
         self.advance(io);
     }
 
@@ -3286,7 +3322,16 @@ impl CodexWire {
             return self.reject(io, rid, &format!("Unsupported Codex request: {method}"));
         };
         let tool_use_id = if name == "Bash" { item_id } else { None };
+        let accepts = params.meta.is_some()
+            || params.available_decisions.as_ref().and_then(Loose::get).is_none_or(|a| {
+                a.is_empty() || a.iter().any(|d| d.get().is_some_and(|d| d == "accept"))
+            });
         self.asks.insert(rid.key(), (rid.clone(), params));
+        if self.mode == "bypassPermissions" && !self.read_only && accepts {
+            // (Bypass Permissions asks nothing: what Codex still asks, with a thread's approvals as they were before
+            // the mode changed (its MCP tools'), or a turn started before it did, allowed at once: BaudeInternal#697)
+            return self.decide(io, Some(&rid), true);
+        }
         let request = CanUseTool {
             subtype: "can_use_tool",
             tool_name: name,
@@ -3375,6 +3420,8 @@ impl CodexWire {
                 self.reply(io, rid, Ok(Answer::Settings { applied: applied() }))
             }
             Some("interrupt") => {
+                self.remode = false; // (stopped: not carried on)
+                self.stopped = self.turn.is_some() || self.starting;
                 self.interrupt(io);
                 self.reply(io, rid, Ok(Answer::Empty {}));
             }
@@ -3397,8 +3444,16 @@ impl CodexWire {
                     .and_then(Loose::get)
                     .is_some_and(|m| MODES.contains(&m.as_str())) =>
             {
-                self.mode = text_of(&request.mode).to_owned();
+                let mode = text_of(&request.mode).to_owned();
+                let changed = mode != self.mode;
+                self.mode = mode;
                 self.reply(io, rid, Ok(Answer::Empty {}));
+                // (a turn going on keeps the sandbox and approvals it started with: it's carried on under the new
+                // ones now, not when it's done: BaudeInternal#697)
+                if changed && !self.read_only && !self.stopped && (self.turn.is_some() || self.starting) {
+                    self.interrupt(io);
+                    self.remode = true;
+                }
             }
             Some("apply_flag_settings") => {
                 let settings = request.settings.as_ref().and_then(Loose::get);
@@ -3819,6 +3874,92 @@ mod tests {
         assert_eq!(steps[6]["write"][0]["method"], "turn/start");
     }
 
+    /// BaudeInternal#697: a mode picked while a turn goes on is taken at once (the turn interrupted, the work carried
+    /// on as a turn of the new mode's, its end not said in between), and Bypass Permissions answers Codex's asks itself.
+    #[test]
+    fn a_mode_picked_mid_turn_is_taken_at_once() {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "ssh in"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            // 5: Bypass picked as it runs
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "set_permission_mode", "mode": "bypassPermissions"}})),
+            // 6: an ask of the old turn's: allowed, not asked of the person
+            ("out", json!({"id": 60, "method": "item/commandExecution/requestApproval", "params": {"threadId": "th1", "itemId": "c1",
+                "command": "ssh host", "cwd": "/w", "availableDecisions": ["accept", "decline"]}})),
+            // 7: what's sent meanwhile is steered into it
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "Continue"}})),
+            // 8: it ends as interrupted
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        let writes = |i: usize| steps[i]["write"].as_array().unwrap().clone();
+        let emits = |i: usize| steps[i]["emit"].as_array().unwrap().clone();
+        assert!(writes(5).iter().any(|w| w["method"] == "turn/interrupt"), "{:?}", writes(5));
+        assert_eq!(writes(6), vec![json!({"id": 60, "result": {"decision": "accept"}})]);
+        assert!(!emits(6).iter().any(|e| e["type"] == "control_request"));
+        let started = writes(8);
+        let turn = started.iter().find(|w| w["method"] == "turn/start").expect("carried on at once");
+        assert_eq!(turn["params"]["approvalPolicy"], "never");
+        assert_eq!(turn["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
+        let said = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(said.contains("Bypass Permissions"), "{said}");
+        assert!(!emits(8).iter().any(|e| e["type"] == "result"), "no end said between: {:?}", emits(8));
+    }
+
+    #[test]
+    fn a_mode_picked_between_turns_or_with_a_stop_doesnt_carry_on() {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "set_permission_mode", "mode": "auto"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            ("in", json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "set_permission_mode", "mode": "default"}})),
+            ("in", json!({"type": "control_request", "request_id": "r3", "request": {"subtype": "interrupt"}})),
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        let writes = |i: usize| steps[i]["write"].as_array().unwrap().clone();
+        assert!(!writes(3).iter().any(|w| w["method"] == "turn/interrupt"));
+        let turn = writes(4).into_iter().find(|w| w["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["approvalsReviewer"], "auto_review");
+        assert!(!writes(8).iter().any(|w| w["method"] == "turn/start"));
+        assert!(steps[8]["emit"].as_array().unwrap().iter().any(|e| e["type"] == "result"));
+    }
+
+    #[test]
+    fn whats_sent_as_a_turn_starts_isnt_lost_to_a_new_mode_and_a_stop_stays_a_stop() {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "and A"}})),
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "set_permission_mode", "mode": "bypassPermissions"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        let started: Vec<Value> = steps[7]["write"].as_array().unwrap().iter().filter(|w| w["method"] == "turn/start").cloned().collect();
+        assert_eq!(started.len(), 1);
+        assert!(started[0]["params"]["input"][0]["text"].as_str().unwrap().contains("Bypass Permissions"));
+        assert_eq!(started[0]["params"]["approvalPolicy"], "never");
+        // ("and A" runs next, as its own turn, once the carried-on one's over)
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+            ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+            ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+            ("out", t("turn/started", json!({"threadId": "th1", "turn": {"id": "tu1"}}))),
+            ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "interrupt"}})),
+            ("in", json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "set_permission_mode", "mode": "auto"}})),
+            ("out", t("turn/completed", json!({"threadId": "th1", "turn": {"id": "tu1", "status": "interrupted"}}))),
+        ]);
+        assert!(!steps[6]["write"].as_array().unwrap().iter().any(|w| w["method"] == "turn/interrupt" && w["id"] != json!(4)));
+        assert!(!steps[7]["write"].as_array().unwrap().iter().any(|w| w["method"] == "turn/start"));
+        assert!(steps[7]["emit"].as_array().unwrap().iter().any(|e| e["type"] == "result"));
+    }
+
     fn golden() -> Value {
         let t = |m: &str, p: Value| json!({"method": m, "params": p});
         let th = |mut p: Value| {
@@ -4098,7 +4239,7 @@ mod tests {
                 ),
                 (
                     "out",
-                    json!({"id": 5, "error": {"message": "no turn to interrupt"}}),
+                    json!({"id": 6, "error": {"message": "no turn to interrupt"}}),
                 ),
                 (
                     "out",
@@ -4119,7 +4260,7 @@ mod tests {
                 ),
                 (
                     "out",
-                    json!({"id": 6, "error": {"code": -32000, "message": "model overloaded"}}),
+                    json!({"id": 7, "error": {"code": -32000, "message": "model overloaded"}}),
                 ),
                 (
                     "in",

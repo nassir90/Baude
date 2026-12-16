@@ -574,9 +574,31 @@ pub struct ToolImage {
     pub data: std::sync::Arc<[u8]>,
 }
 
+/// An MCP tool an Antigravity chat called as its host kept it before BaudeInternal#699: Bash, with {ServerName,
+/// ToolName, Arguments, description: "MCP Tool <name>"} and no command; as mcp__<server>__<tool> with its arguments,
+/// as the host names one now (daemon toolnames::antigravity_mcp). None for any other call.
+/// (input: the tool's own arguments, free form)
+fn mcp_kept_as_command(name: &str, input: &Value) -> Option<(String, Value)> {
+    let inp = input.as_object().filter(|_| name == "Bash")?;
+    let text = |k: &str| inp.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let (server, tool) = (text("ServerName")?, text("ToolName")?);
+    if inp.contains_key("command") {
+        return None;
+    }
+    let args = match inp.get("Arguments") {
+        Some(Value::Object(args)) => Value::Object(args.clone()),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| serde_json::json!({})),
+        _ => serde_json::json!({}),
+    };
+    Some((format!("mcp__{}__{tool}", baude_toolnames::key(server)), args))
+}
+
 impl ToolCall {
     // (input: the tool's own arguments, free form; only its command is read)
     fn new(id: &str, name: &str, input: &Value) -> Self {
+        // (an MCP tool an Antigravity chat called, kept before its host named it as one: as it'd be named now)
+        let kept = mcp_kept_as_command(name, input);
+        let (name, input) = kept.as_ref().map_or((name, input), |(n, i)| (n.as_str(), i));
         let command = input
             .as_object()
             .and_then(|o| o.get("command"))
@@ -635,6 +657,10 @@ struct TranscriptRow {
     /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// A `_said` this window made up for a Send now's run of several messages (Network::said_now), whose host sends
+    /// it with a uuid of its own: its copy known by its text.
+    #[serde(default, rename = "_local")]
+    local: Option<bool>,
     /// Who began the turn a user row starts: "human" typed; another (a session, a script) started it from outside.
     #[serde(default, rename = "turnOrigin")]
     turn_origin: Option<String>,
@@ -856,6 +882,13 @@ pub struct ChatHistory {
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
+    /// Where each message said (`_said`) put its User block, by uuid: its transcript's copy, left out, gives that block
+    /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
+    /// a message sent in this window had no ⟳ till the chat was read again).
+    said_at: std::collections::HashMap<String, usize>,
+    /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
+    /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
+    local_said: Vec<(String, Option<usize>)>,
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
@@ -1199,6 +1232,14 @@ impl ChatHistory {
         if !uuid.is_empty() && !self.seen.insert(uuid) {
             return;
         }
+        if let Some(text) = match &a.prompt {
+            Some(RowContent::Text(text)) => Some(text.clone()),
+            Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+            None => None,
+        } && self.local_copy(&text).is_some()
+        {
+            return;
+        }
         // (another agent's message to this one (a subagent's hand-back, a peer's): folded, quiet, what it said inside)
         let prompt_text = match &a.prompt {
             Some(RowContent::Text(text)) => Some(text.clone()),
@@ -1231,6 +1272,13 @@ impl ChatHistory {
             }
             None => {}
         }
+    }
+
+    /// Whether text is a copy of a message said here with no uuid its host knows (local_said): let go of, as it's come;
+    /// Some(the block it put, if it put one).
+    fn local_copy(&mut self, text: &str) -> Option<Option<usize>> {
+        let at = self.local_said.iter().position(|(t, _)| t == text.trim())?;
+        Some(self.local_said.remove(at).1)
     }
 
     /// A record taken in, where its blocks end kept; a revert's mark, the chat cut back to what it keeps.
@@ -1277,6 +1325,8 @@ impl ChatHistory {
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
         self.user_marks.retain(|at, _| *at < to);
+        self.said_at.retain(|_, at| *at < to);
+        self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
         self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
         // (a stop it dropped isn't the turn's going on)
@@ -1325,7 +1375,20 @@ impl ChatHistory {
             if text.trim().is_empty() && pictures.is_empty() || !self.seen.insert(uuid.clone()) {
                 return;
             }
-            self.said.push(uuid);
+            // (a Send now's run of several, said here: left out if its host's word of it came first; its copies known
+            // by text from now on. Its host's word of one said here that way: left out)
+            if row.local == Some(true) {
+                let shown = self.blocks.iter().rev().take(8).any(|b| matches!(b, ChatBlock::User(t) if t.trim() == text.trim()));
+                if !shown {
+                    self.local_said.push((text.trim().to_owned(), Some(self.blocks.len())));
+                    self.blocks.push(ChatBlock::User(text));
+                }
+                return;
+            }
+            if self.local_copy(&text).is_some() {
+                return;
+            }
+            self.said.push(uuid.clone());
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
             // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
@@ -1335,6 +1398,7 @@ impl ChatHistory {
                 self.block(picture, true);
             }
             if !text.trim().is_empty() {
+                self.said_at.insert(uuid, self.blocks.len());
                 self.blocks.push(ChatBlock::User(text));
             }
             return;
@@ -1373,7 +1437,32 @@ impl ChatHistory {
             .iter()
             .position(|uuid| row.uuid.as_deref() == Some(uuid.as_str()))
         {
-            self.said.remove(at);
+            let uuid = self.said.remove(at);
+            // (the block it put: the record's now, to revert)
+            if row.kind == "user"
+                && let Some(block) = self.said_at.remove(&uuid)
+                && matches!(self.blocks.get(block), Some(ChatBlock::User(_)))
+            {
+                self.user_marks.entry(block).or_insert(uuid);
+            }
+            return;
+        }
+        // (the transcript's copy of a Send now's run said here: by its text, its uuid the host's own)
+        if row.kind == "user"
+            && !self.local_said.is_empty()
+            && let Some(text) = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
+                Some(RowContent::Text(text)) => Some(text.clone()),
+                Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+                None => None,
+            }
+            && let Some(block) = self.local_copy(&text)
+        {
+            if let Some(id) = row.uuid.as_deref() {
+                self.seen.insert(id.to_owned());
+                if let Some(block) = block.filter(|&b| matches!(self.blocks.get(b), Some(ChatBlock::User(_)))) {
+                    self.user_marks.entry(block).or_insert_with(|| id.to_owned());
+                }
+            }
             return;
         }
         if id.is_some_and(|id| !self.seen.insert(id.to_owned())) {
@@ -1681,32 +1770,6 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// Whether a model's thinking comes as long reasoning traces, each folded under "› N Thoughts" rather than shown
-/// (toolcards.is_gemini_model): Gemini's, and Antigravity's but its Claude.
-pub fn elides_thinking(model: &str) -> bool {
-    let m = model.to_lowercase();
-    m.contains("gemini") || (m.starts_with("antigravity/") && !m.contains("claude"))
-}
-
-/// How many thoughts a trace holds (toolcards.thought_count): its bold-headed sections, at least 1 if it says anything.
-pub fn thought_count(text: &str) -> usize {
-    static HEAD: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"(?:^|\n\n)\*\*[^*\n]{2,120}\*\*(?:\n|$)").expect("a regex"));
-    let text = text.trim();
-    if text.is_empty() {
-        return 0;
-    }
-    HEAD.find_iter(text).count().max(1)
-}
-
-/// What a folded trace's line says: 1 Thought, N Thoughts.
-pub fn thoughts_said(text: &str) -> String {
-    match thought_count(text) {
-        0 | 1 => say("tool_calls.thought_one", &[]),
-        n => say("tool_calls.thought_many", &[("n", (n as i64).into())]),
-    }
-}
-
 /// A tool's name as it's shown (toolnames.label, the one copy in baude-toolnames, as the host's own): an MCP
 /// server's tool as "Server / Tool" (one known only by an id: "MCP / Tool"), any other as it is.
 pub fn tool_label(name: &str) -> String {
@@ -1761,13 +1824,17 @@ pub fn summarize_tool(input: &Value) -> String {
 mod tests {
     use super::*;
 
+    /// BaudeInternal#699: an Antigravity chat's MCP call kept as a command titled "MCP Tool <name>" shows as the MCP
+    /// tool it was.
     #[test]
-    fn gemini_traces_counted_as_their_bold_headed_thoughts() {
-        assert!(elides_thinking("gemini-3-pro") && elides_thinking("antigravity/gemini-4-neon"));
-        assert!(!elides_thinking("claude-opus-5-5") && !elides_thinking("antigravity/claude-opus"));
-        assert_eq!(thought_count(""), 0);
-        assert_eq!(thought_count("just thinking"), 1);
-        assert_eq!(thought_count("**Reading the file**\nok\n\n**Planning the fix**\nthen"), 2);
+    fn an_antigravity_mcp_call_kept_as_a_command_is_its_tool() {
+        let kept = serde_json::json!({"Arguments": {"host": "Mac"}, "ServerName": "mesh", "ToolName": "chats", "description": "MCP Tool chats"});
+        let call = ToolCall::new("t1", "Bash", &kept);
+        assert_eq!(call.name, "mcp__mesh__chats");
+        assert_eq!(call.input, serde_json::json!({"host": "Mac"}));
+        assert_eq!(tools_said(&[call.name.clone()]), "Mesh / Chats");
+        let command = serde_json::json!({"command": "ls", "ServerName": "mesh", "ToolName": "chats"});
+        assert_eq!(ToolCall::new("t2", "Bash", &command).name, "Bash");
     }
 
     #[test]
@@ -2345,6 +2412,49 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(a), ChatBlock::Pictures(b)] if a.len() == 1 && b.len() == 1), "{:?}", history.blocks);
+    }
+
+    #[test]
+    fn a_message_said_here_can_be_reverted_once_its_transcript_has_it() {
+        // (BaudeInternal#698: shown as said, then its transcript's copy left out; its block given the record's uuid)
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u0","message":{"role":"user","content":"from before"}}"#,
+            r#"{"type":"assistant","uuid":"a0","message":{"id":"m0","role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
+            r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"said here"}}"#,
+            r#"{"type":"_said","uuid":"l1","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#,
+        ] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), None, None]);
+        transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"said here"}}"#).unwrap());
+        transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"h2","message":{"role":"user","content":"one\n\ntwo"}}"#).unwrap());
+        assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), Some("u1".into()), Some("h2".into())]);
+    }
+
+    #[test]
+    fn a_send_nows_messages_said_here_are_shown_once_through_their_hosts_word_and_transcript() {
+        // (BaudeInternal#694: one sent now, its host's word of it by its uuid; two joined, by their text)
+        let users = |rows: &[&str]| {
+            let mut transcript = Transcript::default();
+            for row in rows {
+                transcript.push_live(serde_json::from_str(row).unwrap());
+            }
+            ChatHistory::read(&transcript)
+                .blocks
+                .into_iter()
+                .filter_map(|b| match b { ChatBlock::User(t) => Some(t), _ => None })
+                .collect::<Vec<_>>()
+        };
+        let one = r#"{"type":"_said","uuid":"q1","message":{"role":"user","content":"look again"}}"#;
+        let joined = r#"{"type":"_said","uuid":"l1","_local":true,"message":{"role":"user","content":"first\n\nsecond"}}"#;
+        let host_word = r#"{"type":"_said","uuid":"h1","message":{"role":"user","content":"first\n\nsecond"}}"#;
+        let transcript_copy = r#"{"type":"user","uuid":"h1","message":{"role":"user","content":"first\n\nsecond"}}"#;
+        assert_eq!(users(&[one, one]), ["look again"]);
+        assert_eq!(users(&[joined, host_word, transcript_copy]), ["first\n\nsecond"]);
+        assert_eq!(users(&[joined, transcript_copy]), ["first\n\nsecond"]);
+        // (its host's word come first: the one said here left out)
+        assert_eq!(users(&[host_word, joined, transcript_copy]), ["first\n\nsecond"]);
     }
 
     #[test]

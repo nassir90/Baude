@@ -53,12 +53,25 @@ impl gpui::Render for SidebarDragGhost {
 }
 
 impl Shell {
-    /// The sidebar dragged wider or narrower: between its least and a share of the window.
+    /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
+    /// window's left edge, it shuts, as the side panel does dragged to the right (width::dragged's SHUT, BaudeInternal
+    /// #696): held shut while the pointer's there, opening again if it's dragged back out, its width as the drag found
+    /// it for when it's next opened.
     pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
         let Some((x, from)) = self.sidebar_drag else { return };
         let most = (f32::from(window.viewport_size().width) * SIDEBAR_MOST).max(SIDEBAR_LEAST);
-        let to = (from + f32::from(event.event.position.x) - x).clamp(SIDEBAR_LEAST, most);
-        if (to - self.sidebar_width).abs() >= 0.5 {
+        let want = from + f32::from(event.event.position.x) - x;
+        if want <= client_core::side_panel::width::SHUT as f32 {
+            if self.sidebar {
+                self.sidebar = false;
+                self.sidebar_width = from;
+                cx.notify();
+            }
+            return;
+        }
+        let to = want.clamp(SIDEBAR_LEAST, most);
+        if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar = true;
             self.sidebar_width = to;
             cx.notify();
         }
@@ -482,6 +495,7 @@ impl Render for Shell {
             .children(databases)
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
+            .children(self.link_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
@@ -1753,6 +1767,16 @@ impl Shell {
                                 }),
                         )
                     })
+                    // (the chat a call's on (BaudeInternal#667): its waves, in the accent, wherever the window's looking)
+                    .when(self.voice_owner() == Some(chat), |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("voice:{}:{}", chat.host, chat.id)))
+                                .flex_shrink_0()
+                                .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
+                        )
+                    })
                     // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
                     .when(chat_row.asleep, |el| {
                         el.child(
@@ -2320,7 +2344,8 @@ impl Shell {
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .hover(|s| s.bg(fg.opacity(0.08)))
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                            .child(tinted("adwaita/view-refresh-symbolic.svg", fg.opacity(0.6)).into_any_element())
+                            // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
+                            .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
                             });
@@ -2793,6 +2818,8 @@ impl Shell {
                             ),
                         )
                     })
+                    // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
+                    .children(self.voice_away(cx))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:
@@ -3142,22 +3169,6 @@ pub(super) fn transcript_item_beside(
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
-        // (Gemini's long reasoning traces folded, › N Thoughts, opened to the dimmed trace (toolcards.ThoughtGroup))
-        ChatBlock::Thinking(text) if cards.asks.elide_thinking => column().opacity(0.62).child(fold(
-            client_core::history::thoughts_said(text),
-            None,
-            true,
-            // (by the block, not its words: a trace still coming in stays open as it grows)
-            format!("thoughts:{key}"),
-            text,
-            disclosed,
-            shell,
-            index,
-            metrics,
-            &markdown_any,
-            window,
-            cx,
-        )),
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),

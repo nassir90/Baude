@@ -12,14 +12,37 @@ use crate::{
     state::{AppState, HostItem},
 };
 
-/// The messages queued in a chat now, oldest first.
+/// The messages queued in a chat now, oldest first: its host's queue, then those this window's queued that its host
+/// hasn't answered for yet (shown from the moment they're sent, BaudeInternal#694).
 pub fn queued(app: &AppState, item: &HostItem) -> Vec<QueuedMessage> {
-    app.hosts
-        .remotes
-        .get(&item.host)
-        .and_then(|remote| remote.queues.get(&item.id)?.as_ref())
-        .map(|queue| queue.turns.clone())
-        .unwrap_or_default()
+    let Some(remote) = app.hosts.remotes.get(&item.host) else { return Vec::new() };
+    let mut turns = remote.queues.get(&item.id).and_then(Option::as_ref).map(|queue| queue.turns.clone()).unwrap_or_default();
+    for adding in remote.queue_adding.get(&item.id).into_iter().flatten() {
+        if !turns.iter().any(|t| t.id == adding.id) {
+            turns.push(adding.clone());
+        }
+    }
+    turns
+}
+
+/// What a Send now took out of a chat's queue (before: its queue as it was pressed; upto: the message pressed; after:
+/// its queue as its host answered): the messages given its agent, in the runs its host sends them as (those of one
+/// sender joined, "\n\n" between, daemon-core's send_queue), each run's text and, for a run of one, its id (the uuid its
+/// host sends it with); a run of several goes with a uuid of its host's own.
+pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<(Option<String>, String)> {
+    let Some(at) = before.iter().position(|t| t.id == upto) else { return Vec::new() };
+    let going = &before[..=at];
+    // (still queued: not sent (an older host, or a program that takes nothing mid-turn: it goes as the turn ends))
+    if going.iter().any(|t| after.turns.iter().any(|a| a.id == t.id)) {
+        return Vec::new();
+    }
+    going
+        .chunk_by(|a, b| a.sender == b.sender)
+        .map(|run| {
+            let text = run.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n\n");
+            ((run.len() == 1).then(|| run[0].id.clone()), text)
+        })
+        .collect()
 }
 
 /// A message as it's queued: its id this window's pick, its text as it's shown and sent.
@@ -81,6 +104,18 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_now_takes_those_up_to_it_in_its_hosts_runs() {
+        // (BaudeInternal#694: what a Send now gave the agent, to show as said; none while it's still queued)
+        let (a, b, c) = (message("first"), message("second"), message("third"));
+        let before = vec![a.clone(), b.clone(), c.clone()];
+        let left = |turns: Vec<QueuedMessage>| ChatQueue { turns, ..Default::default() };
+        assert_eq!(sent_now(&before, &a.id, &left(vec![b.clone(), c.clone()])), [(Some(a.id.clone()), "first".to_owned())]);
+        assert_eq!(sent_now(&before, &b.id, &left(vec![c.clone()])), [(None, "first\n\nsecond".to_owned())]);
+        assert!(sent_now(&before, &b.id, &left(before.clone())).is_empty());
+        assert!(sent_now(&before, "gone", &left(vec![])).is_empty());
+    }
 
     #[test]
     fn a_message_is_queued_as_its_text() {

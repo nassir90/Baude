@@ -455,6 +455,24 @@ impl Element for Inline {
         });
         }
 
+        // (a link right-clicked: the app's menu for it, if it has one (a file's))
+        if !self.links.is_empty() {
+            window.on_mouse_event({
+                let links = self.links.clone();
+                let text_layout = text_layout.clone();
+                move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                    if event.button != gpui::MouseButton::Right || !bounds.contains(&event.position) || !phase.bubble() {
+                        return;
+                    }
+                    if let Some(link) = Self::link_for_position(&text_layout, &links, event.position)
+                        && super::hooks::link_menu(&link.url, event.position, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }
+            });
+        }
+
         if !is_selection {
             // click to open link
             window.on_mouse_event({

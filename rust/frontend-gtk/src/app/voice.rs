@@ -22,6 +22,11 @@ pub(super) struct VoiceUi {
     pub hold: crate::review_bar::HoldHint,
     pub bubble: gtk::Label,
     pub connection: gtk::Label,
+    /// Over its box while a call goes on in another chat (BaudeInternal#667): Voice on <chat>, Go to Call, its end.
+    pub away: gtk::Box,
+    away_title: gtk::Label,
+    away_back: gtk::Button,
+    away_end: gtk::Button,
 }
 
 impl VoiceUi {
@@ -34,11 +39,30 @@ impl VoiceUi {
             .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
             .margin_top(COMPOSER_PAD).margin_bottom(COMPOSER_PAD)
             .margin_end(112).visible(false).build();
+        // (a pill, centred over the box, in the accent: the call's waves, where it is, a step back to it, its end)
+        let away = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).visible(false).css_classes(["voice-away"]).build();
+        let waves = gtk::Image::from_icon_name("audio-volume-high-symbolic");
+        waves.add_css_class("accent");
+        away.append(&waves);
+        let away_title = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build();
+        away.append(&away_title);
+        let away_back = gtk::Button::builder().label(say("voice.go_to_call", &[])).css_classes(["flat", "accent"]).build();
+        away.append(&away_back);
+        let away_end = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(say("voice.stop_tip", &[]))
+            .css_classes(["flat", "circular", "error"])
+            .build();
+        away.append(&away_end);
         Self {
             hold: crate::review_bar::HoldHint::new(),
             bubble,
             connection: gtk::Label::builder().visible(false)
                 .ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build(),
+            away,
+            away_title,
+            away_back,
+            away_end,
         }
     }
 }
@@ -54,6 +78,8 @@ pub(super) struct Voice {
     id: Cell<u64>,
     session: RefCell<Option<SessionVoice>>,
     owner: RefCell<Option<HostItem>>,
+    /// The chat the left bar last marked as the call's (its waves): drawn again as that changes.
+    marked: RefCell<Option<HostItem>>,
     dictating_meta: Cell<bool>,
     dictation_owner: RefCell<Option<HostItem>>,
     dictation: RefCell<Option<baude_voice::Dictation>>,
@@ -87,6 +113,7 @@ impl Voice {
             id: Cell::new(0),
             session: RefCell::default(),
             owner: RefCell::default(),
+            marked: RefCell::default(),
             dictating_meta: Cell::new(false),
             dictation_owner: RefCell::default(),
             dictation: RefCell::default(),
@@ -158,6 +185,37 @@ impl Shell {
             && !v.meta.get()
             && *v.owner.borrow() == self.view.borrow().selected_chat
     }
+    /// The chat a call's going on in (not Meta's), wherever the window's looking (BaudeInternal#667: a call keeps on as
+    /// you look at other chats).
+    pub(crate) fn voice_owner(&self) -> Option<HostItem> {
+        let v = &self.chat().voice;
+        v.owner.borrow().clone().filter(|_| v.active() && !v.meta.get())
+    }
+
+    /// Over the open chat's box while a call goes on in another: Voice on <its chat>, Go to Call, its end; and the
+    /// left bar drawn again as the call's chat changes (its waves).
+    fn refresh_voice_away(&self) {
+        let owner = self.voice_owner();
+        let ui = &self.chat().voice_ui;
+        match owner.as_ref().filter(|o| self.view.borrow().selected_chat.as_ref() != Some(*o)) {
+            Some(owner) => {
+                let name = self
+                    .network
+                    .read(|app| app.session(owner).map(client_core::desktop::chat_title))
+                    .unwrap_or_else(|| owner.id.chars().take(8).collect());
+                ui.away_title.set_text(&say("voice.on_title", &[("chat", name.as_str().into())]));
+                ui.away.set_visible(true);
+            }
+            None => ui.away.set_visible(false),
+        }
+        if *self.chat().voice.marked.borrow() != owner {
+            self.chat().voice.marked.replace(owner);
+            if let Some(shell) = super::shell_for(&self.window) {
+                glib::idle_add_local_once(move || shell.sidebar.fill(&shell));
+            }
+        }
+    }
+
     pub(super) fn voice_button(&self) -> bool {
         self.chat().input.buffer().char_count() == 0 && !self.chat().attached.get_visible()
     }
@@ -210,6 +268,7 @@ impl Shell {
             "voice-idle"
         });
         send.set_opacity(1.);
+        self.refresh_voice_away();
         for class in [
             "voice-listening",
             "voice-stop",
@@ -318,8 +377,9 @@ impl Shell {
     fn hold_space(self: &Rc<Self>, meta: bool, hands_free: bool) -> bool {
         let v = &self.chat().voice;
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
-            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
-            // sent at once; the mic button stops, keeping it)
+            // (Space in the box being dictated into: tapped, ended to edit; held, sent; held long, sent now. In the
+            // other box, it's that box's own Space)
+            if meta != v.dictating_meta.get() && d.recording() { return false; }
             if d.recording() { d.press_send(); }
             return true;
         }
@@ -339,12 +399,6 @@ impl Shell {
             || (!meta && (self.pending.get() || self.chat().attached.get_visible() || !self.voice_allowed(&owner)))
         {
             return false;
-        }
-        // (its models not installed: said where to install them, in the box's own page, not started to fail quietly)
-        let wanted = Settings::load(if meta { client_core::voice_route::preference(None, true, false) } else { self.voice_preference(false) });
-        if let Err(why) = baude_voice::models_ready(wanted) {
-            if meta { self.meta.noted(why.to_string()) } else { self.noted(why.to_string()) }
-            return true;
         }
         let buffer = input.buffer();
         let draft = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
@@ -370,9 +424,20 @@ impl Shell {
             let buffer = input.buffer();
             let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             if d.needs_input() {
-                d.set_input(Settings::load(if meta {
+                let wanted = Settings::load(if meta {
                     client_core::voice_route::preference(None, true, false)
-                } else { shell.voice_preference(false) }).input);
+                } else { shell.voice_preference(false) });
+                // (a Dictate hold let go, its models not installed: said where to install them, in the box's own page,
+                // nothing started to fail quietly; asked only now, never on each Space typed)
+                if let Err(why) = baude_voice::models_ready(wanted) {
+                    slot.take();
+                    drop(slot);
+                    shell.clear_hold();
+                    if meta { shell.meta.noted(why.to_string()) } else { shell.noted(why.to_string()) }
+                    shell.refresh_voice_button(shell.is_busy());
+                    return glib::ControlFlow::Break;
+                }
+                d.set_input(wanted.input);
             }
             let pending = if meta { shell.meta.pending() } else { shell.pending.get() };
             let done = if voice.active()
@@ -496,6 +561,7 @@ impl Shell {
             }
         });
         let down = held.clone();
+        let last = Rc::new(Cell::new(std::time::Instant::now()));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -528,16 +594,28 @@ impl Shell {
                 s.call.send_turn();
                 return glib::Propagation::Stop;
             }
-            if key == gdk::Key::space && down.get() {
-                return glib::Propagation::Stop;
+            if key == gdk::Key::space {
+                // (GTK doesn't mark a key's repeats: a press while Space is down within a repeat's reach is one; one
+                // after a longer gap means its key-up was lost (another window had it), never left swallowing Space)
+                let repeat = down.get() && last.get().elapsed() < Duration::from_millis(2500);
+                last.set(std::time::Instant::now());
+                if repeat {
+                    return glib::Propagation::Stop;
+                }
+                down.set(false);
             }
+            // (only the chat's box and Meta's: Space typed anywhere else is that field's own, dictating or not)
             if key == gdk::Key::space
-                && (shell.chat().input.has_focus() || shell.meta.input.has_focus() || shell.chat().voice.dictating.get())
+                && (shell.chat().input.has_focus() || shell.meta.input.has_focus())
                 && !state.difference(gdk::ModifierType::SHIFT_MASK).intersects(gtk::accelerator_get_default_mod_mask())
             {
                 let meta = shell.meta.input.has_focus();
                 // Let the editor insert the first space. Only a hold reclaims it.
                 let voice = &shell.chat().voice;
+                // (a hold still pending from a press whose key-up was lost: dropped first, so this press isn't eaten)
+                if baude_voice::Dictation::drop_stale(&mut voice.dictation.borrow_mut()) {
+                    shell.clear_hold();
+                }
                 let consume = voice.dictation.borrow().is_some() || voice.active();
                 if shell.hold_space(meta, state.contains(gdk::ModifierType::SHIFT_MASK)) {
                     down.set(true);
@@ -631,6 +709,21 @@ impl Shell {
     /// The active well's voice buttons wired (its mic, its send held for the voice picker, its box's changes): every
     /// well's, as it's wired (Shell::wire_well).
     pub(super) fn wire_voice_well(self: &Rc<Self>) {
+        // (the pill over another chat's box: Go to Call opens the call's chat, ✕ ends the call)
+        let weak = Rc::downgrade(self);
+        self.chat().voice_ui.away_back.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade()
+                && let Some(owner) = shell.voice_owner()
+            {
+                shell.select(owner);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.chat().voice_ui.away_end.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.stop_voice();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.chat().work_mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {

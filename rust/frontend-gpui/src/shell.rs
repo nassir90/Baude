@@ -621,6 +621,8 @@ struct Shell {
     scene_ask_tints: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
+    link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -1021,6 +1023,7 @@ impl Shell {
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             group_menu: None,
+            link_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
@@ -1395,16 +1398,17 @@ impl Shell {
             }
         }
         self.take_history();
-        // (paths in replies linked against the open chat's folder, while it's on this machine)
-        let folder = self
-            .view
-            .selected_chat
-            .as_ref()
-            .filter(|c| self.frame.local.as_deref() == Some(c.host.as_str()))
-            .and_then(|_| self.current())
-            .and_then(|c| c.cwd.clone().flatten())
-            .map(PathBuf::from);
-        md_links::set_base(folder);
+        // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
+        // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
+        let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
+        let base = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
+            if self.frame.local.as_deref() == Some(c.host.as_str()) {
+                folder.clone().map(md_links::Base::Here)
+            } else {
+                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
+            }
+        });
+        md_links::set_base(base);
         self.forget_answered_asks();
         self.forget_reply();
         self.open_asked_runs();
@@ -2115,7 +2119,61 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, elide_thinking: self.current().and_then(|c| c.model.clone().flatten()).is_some_and(|m| client_core::history::elides_thinking(&m)) }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+    }
+
+    /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
+    /// says it takes circumvent and lists a Codex model, and the chat isn't on Codex already.
+    /// Whether the open chat's permissions can be handed to a chat on another model (Circumvent, BaudeInternal#632):
+    /// its host says it takes circumvent and lists models to hand to (any: owner, 2026-12-16, "it should be able to go
+    /// to any model", not only Codex).
+    fn offers_circumvent(&self) -> bool {
+        let Some(item) = self.view.selected_chat.as_ref() else { return false };
+        self.network.read(|app| {
+            app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).is_some_and(|info| {
+                info.ops.as_ref().is_some_and(|ops| ops.iter().any(|o| o == "circumvent"))
+                    && info.models.as_ref().is_some_and(|models| !models.is_empty())
+            })
+        })
+    }
+
+    /// Circumvent pressed: which model to hand it to asked first (the model palette, the chat's host's models).
+    fn circumvent_pick(&mut self, chat: HostItem, request: String, cx: &mut Context<Self>) {
+        // (its search emptied and typed into at once, as the header's palette)
+        let search = self.model_search.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            search.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            })
+        });
+        self.area.overlays.push(area::Overlay::Circumvent { chat, request });
+        cx.notify();
+    }
+
+    /// Circumvent (BaudeInternal#632): the permission handed to a new chat on model its host starts under this one,
+    /// which does it and sends back what came of it; the host answers the permission no. A refusal said, its buttons
+    /// back.
+    pub(super) fn circumvent(&mut self, chat: HostItem, request: String, model: String, cx: &mut Context<Self>) {
+        self.answered_asks.insert((chat.clone(), request.clone()));
+        let message = client_core::wire::types::Circumvent {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: chat.id.clone(),
+            request: Some(Some(request.clone())),
+            task: None,
+            model: Some(Some(model)),
+        };
+        let host = chat.host.clone();
+        self.call_host::<_, client_core::wire::types::Circumvented>(&host, message, cx, move |this, reply, cx| {
+            if let Err(why) = reply {
+                this.answered_asks.remove(&(chat, request));
+                this.failure = Some(say("circumvent.refused", &[("why", why.as_str().into())]));
+            }
+            this.refresh(cx);
+        });
+        cx.notify();
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
@@ -2228,6 +2286,9 @@ impl Shell {
     /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
     fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
         use client_core::inbox::PermissionAnswer;
+        if matches!(how, tool_cards::AskHow::Circumvent) {
+            return self.circumvent_pick(chat, request, cx);
+        }
         let Some(client) = self.network.client(&chat.host) else { return };
         self.answered_asks.insert((chat.clone(), request.clone()));
         let (asked, asked_chat) = (request.clone(), chat.clone());
@@ -2237,6 +2298,7 @@ impl Shell {
             tool_cards::AskHow::Deny => (PermissionAnswer::Deny, None),
             tool_cards::AskHow::Skip => (PermissionAnswer::Skip, None),
             tool_cards::AskHow::Answered(input) => (PermissionAnswer::Answered(input), None),
+            tool_cards::AskHow::Circumvent => return,
         };
         // (Always: its host allows the tool whenever this chat's agent asks for it, a window attached or not; refused,
         // said, and this call allowed all the same)
@@ -2592,7 +2654,6 @@ impl Shell {
             self.cwd = Some(cwd.clone());
         }
         let mut options = self.draft_options.clone();
-        options.mode.get_or_insert_with(|| self.new_mode());
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)
@@ -2608,6 +2669,11 @@ impl Shell {
         if let Some(c) = &child {
             options.model = c.model.clone().or(options.model.take());
             options.effort = c.effort.clone().or(options.effort.take());
+        }
+        // (its mode, none picked: its model's, once its model's settled (a child's is its parent's): a Codex child
+        // of a Claude draft started in Auto: BaudeInternal#697)
+        if options.mode.is_none() {
+            options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
         }
         let task = self
             .runtime
@@ -2961,21 +3027,54 @@ impl Shell {
             Vec::new()
         };
         let next_chat = chat.clone();
+        // (what's sent shown from the moment it's sent till the chat shows it said, never out of sight between:
+        // queued at once, before its host answers; a Send now's messages shown said as they leave the queue, as its
+        // host may tell them only once its agent takes them in: BaudeInternal#694)
+        let adding = match &change {
+            QueueChange::Add(queued) => {
+                self.network.queue_adding(&chat.host, &chat.id, queued);
+                Some(queued.id.clone())
+            }
+            _ => None,
+        };
+        let before = match &change {
+            QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
+            _ => Vec::new(),
+        };
+        let refused_text = match &change {
+            QueueChange::Add(queued) => Some(queued.text.clone()),
+            _ => None,
+        };
         let task = self.runtime.spawn(async move {
             for tool_use_id in moving {
                 let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
             }
             let queue = match &change {
-                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await?,
-                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,
-                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await?,
+                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await,
+                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await,
+                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await,
             };
-            network.queue_now(&chat.host, &chat.id, queue);
-            Ok::<(), client_core::connection::Error>(())
+            // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
+            let result = queue.map(|queue| {
+                if let QueueChange::SendNow(id) = &change {
+                    network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
+                }
+                network.queue_now(&chat.host, &chat.id, queue);
+            });
+            if let Some(id) = &adding {
+                network.queue_added(&chat.host, &chat.id, id);
+            }
+            result
         });
+        let window = self.window.clone();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
+                // (a message its host wouldn't queue: back in the box, if that's empty, not lost)
+                if !matches!(result, Ok(Ok(()))) && let Some(text) = refused_text.clone() && this.composer.read(cx).value().trim().is_empty() && this.view.selected_chat.as_ref() == Some(&next_chat) {
+                    let composer = this.composer.clone();
+                    let _ = window.update(cx, |_, window, cx| composer.update(cx, |input, cx| input.set_value(text, window, cx)));
+                }
                 match result {
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
                     Err(error) => this.failure = Some(error.to_string()),

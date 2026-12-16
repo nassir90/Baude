@@ -611,7 +611,9 @@ fn list(
     }
     let finished = v.finished();
     let open = !shell.side.tasks.finished_folded;
-    let mut page = div().pt(px(10.)).pr(px(6.)).flex().flex_col().gap(px(8.)).child(card);
+    // (10 px under its last card too, scrolled to its end, as the side panel's other lists keep (widgets::inset):
+    // BaudeInternal#458)
+    let mut page = div().pt(px(10.)).pb(px(10.)).pr(px(6.)).flex().flex_col().gap(px(8.)).child(card);
     if !finished.is_empty() {
         page = page.child(lists::finished_header("tasks-finished", open, &theme).cursor_pointer().on_click(cx.listener(
             |shell, _, _, cx| {

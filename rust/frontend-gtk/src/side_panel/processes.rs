@@ -393,6 +393,56 @@ fn stop(shell: &Rc<Shell>, task_id: &str) {
     tokio::spawn(async move { work::stop_task(&client, &id, &tid).await });
 }
 
+/// What a chat's agent runs in the background, as its host lists it (its session's commands): the list Rotate Anyway's
+/// dialog shows, drawn as this page's rows (running, its command as code, how long ago it started), each with its Stop
+/// where the host takes control (client given), gone once clicked (BaudeInternal#616).
+pub fn running_rows(
+    commands: &[client_core::wire::types::Command],
+    session: &str,
+    client: Option<client_core::connection::Client>,
+) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for command in commands {
+        let what = command.what.clone().unwrap_or_default();
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&what).as_str())
+            .title_lines(1)
+            .subtitle_lines(1)
+            .activatable(false)
+            .build();
+        if let Some(since) = command.since.as_ref().and_then(serde_json::Number::as_f64) {
+            row.set_subtitle(&glib::markup_escape_text(&client_core::side_panel::signal::ago(since)));
+        }
+        if let Some(label) = title_of(&row) {
+            label.add_css_class("monospace");
+            title_label(&label, &what, true);
+        }
+        row.add_prefix(&lists::status_box(Mark::Running));
+        if let Some(client) = client.clone()
+            && !command.id.is_empty()
+        {
+            let stop = gtk::Button::builder()
+                .icon_name("media-playback-stop-symbolic")
+                .tooltip_text(say("side_panel.stop_process", &[]))
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            let (id, tid) = (session.to_owned(), command.id.clone());
+            stop.connect_clicked(move |stop| {
+                stop.set_visible(false);
+                let (client, id, tid) = (client.clone(), id.clone(), tid.clone());
+                tokio::spawn(async move { work::stop_task(&client, &id, &tid).await });
+            });
+            row.add_suffix(&stop);
+        }
+        list.append(&row);
+    }
+    list
+}
+
 /// The output of the open chat's processes read again: those running (and every one, all).
 fn read_outputs(shell: &Rc<Shell>, all: bool) {
     let Some(asks) = lists::with(shell, |chat, listing, item| {

@@ -303,6 +303,112 @@ fn move_to_group(shell: &Rc<Shell>, ids: &[String], group: &str) {
     });
 }
 
+/// A group's menu (the Groups filter's right-click, sessionsidebar.group_menu): Rename Group…, Delete Group.
+/// Only a group the settings hold (made, or a chat's): not a host's own, as Claude Desktop's.
+pub(crate) fn group_menu(shell: &Rc<Shell>, group: &str, row: &gtk::Widget, x: f64, y: f64) {
+    let s = shell.settings.current();
+    let ours = s.group_names.as_ref().is_some_and(|g| g.iter().any(|g| g == group))
+        || s.chat_groups.as_ref().is_some_and(|g| g.values().any(|v| v == group));
+    if !ours || group.is_empty() {
+        return;
+    }
+    let actions = gio::SimpleActionGroup::new();
+    let rename = gio::SimpleAction::new("rename", None);
+    let (weak, name) = (Rc::downgrade(shell), group.to_owned());
+    rename.connect_activate(move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            ask_rename_group(&shell, &name);
+        }
+    });
+    actions.add_action(&rename);
+    let delete = gio::SimpleAction::new("delete", None);
+    let (weak, name) = (Rc::downgrade(shell), group.to_owned());
+    delete.connect_activate(move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            delete_group(&shell, &name);
+        }
+    });
+    actions.add_action(&delete);
+    row.insert_action_group("group", Some(&actions));
+    let menu = gio::Menu::new();
+    menu.append(Some(&format!("{}…", say("sidebar.rename_group_ellipsis", &[]))), Some("group.rename"));
+    menu.append(Some(&say("sidebar.delete_group", &[])), Some("group.delete"));
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_has_arrow(false);
+    popover.set_parent(row);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    popover.popup();
+}
+
+/// Rename Group…: its new name asked for (its old one picked, typed over); its chats moved into it, the Groups filter
+/// picking it still. Blank, or the same, does nothing.
+fn ask_rename_group(shell: &Rc<Shell>, old: &str) {
+    shell.sidebar.groups_menu.popdown();
+    let entry = gtk::Entry::builder().text(old).activates_default(true).width_chars(28).build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(say("new_session.rename_group", &[]))
+        .extra_child(&entry)
+        .default_response("rename")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("rename", &say("common.rename", &[]));
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    let (weak, old_name, typed) = (Rc::downgrade(shell), old.to_owned(), entry.clone());
+    dialog.connect_response(Some("rename"), move |_, _| {
+        let Some(shell) = weak.upgrade() else { return };
+        let Some(new) = client_core::row_menu::group_name(&typed.text()).filter(|n| *n != old_name) else { return };
+        let _ = shell.settings.update(|s| client_core::row_menu::rename_group(s, &old_name, &new));
+        {
+            let mut view = shell.view.borrow_mut();
+            if view.sidebar_groups.remove(&old_name) {
+                view.sidebar_groups.insert(new);
+            }
+        }
+        shell.sidebar.refresh(&shell);
+    });
+    dialog.present(Some(&shell.window));
+    crate::widgets::focus_all(&entry);
+}
+
+/// Delete Group: its chats in none, said with Undo, which puts back it and its chats as they were
+/// (sessionsidebar.delete_group_with_undo).
+fn delete_group(shell: &Rc<Shell>, name: &str) {
+    shell.sidebar.groups_menu.popdown();
+    let mut before = None;
+    let _ = shell.settings.update(|s| {
+        before = Some(client_core::row_menu::GroupsBefore::of(s, name));
+        client_core::row_menu::delete_group(s, name);
+    });
+    let picked = shell.view.borrow_mut().sidebar_groups.remove(name);
+    shell.sidebar.refresh(shell);
+    let Some(before) = before else { return };
+    let toast = adw::Toast::builder()
+        .title(glib::markup_escape_text(&say("sidebar.group_deleted", &[("name", name.into())])).as_str())
+        .button_label(say("common.undo", &[]))
+        .timeout(5)
+        .build();
+    let (weak, before) = (Rc::downgrade(shell), RefCell::new(Some(before)));
+    toast.connect_button_clicked(move |_| {
+        let (Some(shell), Some(before)) = (weak.upgrade(), before.take()) else { return };
+        let name = before.name().to_owned();
+        let _ = shell.settings.update(|s| before.restore(s));
+        if picked {
+            shell.view.borrow_mut().sidebar_groups.insert(name);
+        }
+        shell.sidebar.refresh(&shell);
+    });
+    crate::dialogs::window_toast(toast);
+}
+
 /// New Group…: a group's name asked for (blank does nothing), made, and the chat moved to it, if one's given.
 fn ask_new_group(shell: &Rc<Shell>, chat: Option<String>) {
     let entry = gtk::Entry::builder().activates_default(true).width_chars(28).build();
@@ -403,12 +509,40 @@ fn rotate(shell: &Rc<Shell>, item: &HostItem, demote: bool, anyway: bool) {
         match done {
             Err(e) if e.code() == Some(&client_core::wire::types::ErrorCode::BackgroundRunning) && !anyway => {
                 let what = e.detail().unwrap_or_default().to_owned();
+                // (what's running, as its host lists it (its session's commands in the background), drawn as the
+                // Processes page's rows, each with its Stop where the host takes control (BaudeInternal#616); the
+                // host's own words where its listing has none)
+                let (running, control) = shell.network.read(|app| {
+                    let running: Vec<_> = app
+                        .session(&item)
+                        .and_then(|s| s.commands.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|c| c.background == Some(true))
+                        .collect();
+                    let control = app
+                        .hosts
+                        .remotes
+                        .get(&item.host)
+                        .and_then(|r| r.info.as_ref()?.ops.clone())
+                        .is_none_or(|ops| ops.iter().any(|o| o == "control"));
+                    (running, control)
+                });
+                let body = if running.is_empty() {
+                    say("sidebar.rotate_anyway_body", &[("what", what.as_str().into())])
+                } else {
+                    say("sidebar.rotate_anyway_stops", &[])
+                };
                 let dialog = adw::AlertDialog::builder()
                     .heading(say("sidebar.rotate_anyway_heading", &[]))
-                    .body(say("sidebar.rotate_anyway_body", &[("what", what.as_str().into())]))
+                    .body(body)
                     .default_response("cancel")
                     .close_response("cancel")
                     .build();
+                if !running.is_empty() {
+                    let client = control.then(|| shell.network.client(&item.host)).flatten();
+                    dialog.set_extra_child(Some(&crate::side_panel::processes::running_rows(&running, &item.id, client)));
+                }
                 dialog.add_response("cancel", &say("common.cancel", &[]));
                 dialog.add_response("go", &say("sidebar.rotate_anyway", &[]));
                 dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);
@@ -446,10 +580,10 @@ fn rename(shell: &Rc<Shell>, info: &Info) {
     dialog.add_response("cancel", &say("common.cancel", &[]));
     dialog.add_response("rename", &say("common.rename", &[]));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-    let (weak, item, bot) = (Rc::downgrade(shell), info.item.clone(), info.bot.is_some());
+    let (weak, item, bot, typed) = (Rc::downgrade(shell), info.item.clone(), info.bot.is_some(), entry.clone());
     dialog.connect_response(Some("rename"), move |_, _| {
         let Some(shell) = weak.upgrade() else { return };
-        let name: String = entry.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        let name: String = typed.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
         if name.is_empty() {
             return;
         }
@@ -462,6 +596,7 @@ fn rename(shell: &Rc<Shell>, info: &Info) {
         }
     });
     dialog.present(Some(&shell.window));
+    crate::widgets::focus_all(&entry);
 }
 
 pub(crate) fn ask_trash(shell: &Rc<Shell>, item: &HostItem, title: &str) {

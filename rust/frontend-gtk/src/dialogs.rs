@@ -485,16 +485,17 @@ fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
     dialog.add_response("cancel", &say("common.cancel", &[]));
     dialog.add_response("rename", &say("common.rename", &[]));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-    let (weak, key) = (Rc::downgrade(shell), key.to_owned());
+    let (weak, key, typed) = (Rc::downgrade(shell), key.to_owned(), entry.clone());
     dialog.connect_response(Some("rename"), move |_, _| {
         if let Some(shell) = weak.upgrade() {
-            shell.network.rename(&key, entry.text().as_str());
+            shell.network.rename(&key, typed.text().as_str());
             if let Some(then) = &then {
                 then();
             }
         }
     });
     dialog.present(Some(parent));
+    crate::widgets::focus_all(&entry);
 }
 
 fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {

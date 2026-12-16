@@ -131,6 +131,11 @@ impl Window {
         }
         let chrome = Chrome::new(&profile);
         let view = adw::TabView::builder().vexpand(true).build();
+        // (hosted: its pages are shown in its host's window (take_content), where the tab view's own keys (Ctrl+Tab,
+        // Ctrl+Page Up/Down, Alt+1…9…) would take the host's: none, as the host's terminal tabs and Browser mirror)
+        if launch.hosted {
+            view.set_shortcuts(adw::TabViewShortcuts::NONE);
+        }
         chrome.tab_bar.set_view(Some(&view));
         let banner = adw::Banner::builder()
             .button_label(say("common.show", &[]))

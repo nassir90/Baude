@@ -143,9 +143,10 @@ pub enum SendHold {
 pub(crate) struct SendKey(Option<(Instant, bool)>);
 
 impl SendKey {
-    /// `now`: Shift held, sent now.
+    /// `now`: Shift held, sent now. A fresh press (the heads never pass key repeats) always starts over: one
+    /// whose key-up was lost leaves no stale time or Shift behind.
     pub(crate) fn press(&mut self, now: bool) {
-        self.0.get_or_insert_with(|| (Instant::now(), now));
+        self.0 = Some((Instant::now(), now));
     }
     fn hold(at: Instant, now: bool) -> SendHold {
         match (at.elapsed() >= timings().send, now) {
@@ -1028,6 +1029,17 @@ fn space_held_sends_shift_space_held_sends_now_and_a_short_press_does_nothing() 
     let mut d = let_go(d, t.send, true);
     drop(tx);
     assert_eq!(d.poll_editor("urgent"), Some(Ok(SpaceAction::SendNow("urgent".into()))));
+}
+
+#[test]
+fn a_lost_key_up_leaves_no_stale_send() {
+    // Space+Shift held long, its key-up lost; then a short press: nothing, not a stale Send now.
+    let (mut d, _tx) = recording(Dictation::gesture("words"));
+    d.press_send(true);
+    d.pressed.0 = d.pressed.0.map(|(at, now)| (at - timings().send * 2, now));
+    let mut d = let_go(d, Duration::ZERO, false);
+    assert!(!d.asked && !d.now);
+    assert_eq!(d.poll_editor("words"), None);
 }
 
 #[test]

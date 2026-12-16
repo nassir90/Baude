@@ -8,7 +8,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    rc::{Rc, Weak},
+    rc::Rc,
     time::Duration,
 };
 
@@ -27,6 +27,7 @@ use super::{
     dock::{LogsTab, Tab},
     Frame, Side,
 };
+use super::ResourceHost;
 use crate::{app::Shell, settings::tokio_call};
 
 /// How often the list's read again while it's open.
@@ -56,7 +57,10 @@ struct State {
 
 pub struct DockerView {
     pub(super) frame: Rc<Frame>,
-    shell: Weak<Shell>,
+    /// The window it's shown in (Baude's, or Record's: P479-2).
+    app: Rc<dyn ResourceHost>,
+    /// Its own handle on settings.json (the context shown last, the inspect format, filters, log wrap).
+    settings: Option<client_core::state::SettingsFile>,
     context_dd: gtk::DropDown,
     format_dd: gtk::DropDown,
     state: RefCell<State>,
@@ -69,7 +73,7 @@ thread_local! {
 
 /// ☰ → Docker (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = DockerView::new(shell, false);
+    let view = DockerView::new(&super::shell_resources(shell), false);
     shell.host.add_overlay(&view.frame.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
@@ -125,22 +129,20 @@ pub fn scene(arg: Option<&str>) {
 }
 
 impl DockerView {
-    pub(super) fn new(shell: &Rc<Shell>, embedded: bool) -> Rc<Self> {
+    pub fn new(app: &Rc<dyn ResourceHost>, embedded: bool) -> Rc<Self> {
+        let settings = super::settings_file();
         let frame = Frame::new("window.docker", "docker.output", true, embedded);
         let context_dd = gtk::DropDown::from_strings(&[]);
         context_dd.set_tooltip_text(Some(&say("docker.context_tip", &[])));
         frame.add_picker(&context_dd);
         let format_dd = gtk::DropDown::from_strings(&["JSON", "YAML"]);
-        format_dd.set_selected(u32::from(shell.settings.current().docker_inspect.as_deref() == Some("yaml")));
+        format_dd.set_selected(u32::from(settings.as_ref().and_then(|f| f.current().docker_inspect).as_deref() == Some("yaml")));
         format_dd.set_tooltip_text(Some(&say("docker.format_tip", &[])));
         frame.details_extras.append(&format_dd);
-        let view = Rc::new(Self { frame, shell: Rc::downgrade(shell), context_dd, format_dd, state: RefCell::new(State::default()), syncing: Cell::new(false) });
-        let weak = Rc::downgrade(shell);
-        view.frame.on_close(move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.chat().input.grab_focus();
-            }
-        });
+        let view = Rc::new(Self { frame, app: Rc::clone(app), settings, context_dd, format_dd, state: RefCell::new(State::default()), syncing: Cell::new(false) });
+        view.frame.show_out(app.can_pop_out());
+        let app_w = Rc::clone(app);
+        view.frame.on_close(move || app_w.focus_back());
         let weak = Rc::downgrade(&view);
         view.context_dd.connect_selected_notify(move |dd| {
             let Some(view) = weak.upgrade() else { return };
@@ -156,20 +158,19 @@ impl DockerView {
         view.format_dd.connect_selected_notify(move |dd| {
             let Some(view) = weak.upgrade() else { return };
             let yaml = dd.selected() == 1;
-            if let Some(shell) = view.shell.upgrade() {
-                let _ = shell.settings.update(|s| s.docker_inspect = Some(if yaml { "yaml" } else { "json" }.to_owned()));
-            }
+            view.update_settings(|s| s.docker_inspect = Some(if yaml { "yaml" } else { "json" }.to_owned()));
             view.inspect();
         });
         let hooks = &view.frame.hooks;
         let weak = Rc::downgrade(&view);
         *hooks.out.borrow_mut() = Some(Rc::new(move |()| {
             let Some(view) = weak.upgrade() else { return };
-            let (Some(shell), host) = (view.shell.upgrade(), view.state.borrow().host.clone()) else { return };
+            let host = view.state.borrow().host.clone();
             // (the same view, on the same host, in a frame window of its own; then this one closed)
-            match crate::frames::open(&shell, "docker", host) {
-                Ok(_) => view.frame.close(),
-                Err(e) => crate::dialogs::toast(&shell.window, &e),
+            match view.app.pop_out("docker", host) {
+                Some(Ok(())) => view.frame.close(),
+                Some(Err(e)) => view.app.toast(&e),
+                None => {}
             }
         }));
         let weak = Rc::downgrade(&view);
@@ -212,8 +213,8 @@ impl DockerView {
         }));
         let weak = Rc::downgrade(&view);
         *hooks.filters.borrow_mut() = Some(Rc::new(move |(page, saved)| {
-            let Some(shell) = weak.upgrade().and_then(|v| v.shell.upgrade()) else { return };
-            let _ = shell.settings.update(|s| {
+            let Some(view) = weak.upgrade() else { return };
+            view.update_settings(|s| {
                 let all = s.docker_filters.get_or_insert_default();
                 if saved.is_empty() {
                     all.remove(&page);
@@ -231,21 +232,36 @@ impl DockerView {
         view
     }
 
+    /// settings.json as it is now (the defaults where it couldn't be read).
+    fn settings(&self) -> client_core::state::Settings {
+        self.settings.as_ref().map(|f| f.current()).unwrap_or_default()
+    }
+
+    /// A change to settings.json.
+    fn update_settings(&self, change: impl FnOnce(&mut client_core::state::Settings)) {
+        if let Some(f) = &self.settings {
+            let _ = f.update(change);
+        }
+    }
+
+    /// What's put over the window it's shown in (its frame).
+    pub fn root(&self) -> gtk::Widget {
+        self.frame.root.clone().upcast()
+    }
+
     fn client(&self) -> Option<client_core::connection::Client> {
-        let shell = self.shell.upgrade()?;
         let key = self.state.borrow().host.clone()?;
-        shell.network.client(&key)
+        self.app.network()?.client(&key)
     }
 
     /// Shown, on host (else the one picked in the window's host dropdown), on context (else the one shown there last,
     /// else docker's current one).
     pub fn open(self: &Rc<Self>, host: Option<String>, context: Option<String>) {
-        let Some(shell) = self.shell.upgrade() else { return };
-        let Some(key) = host.or_else(|| shell.sidebar.new_host()).or_else(|| shell.here()) else { return };
+        let Some(key) = host.or_else(|| self.app.picked_host()) else { return };
         let same = self.state.borrow().host.as_deref() == Some(key.as_str());
         if !same {
             self.leave_host();
-            let name = host_name(&shell, &key);
+            let name = self.app.network().map_or_else(|| key.clone(), |n| super::host_name_on(&n, &key));
             self.frame.host_label.set_label(&name);
             let mut state = self.state.borrow_mut();
             state.host = Some(key);
@@ -309,10 +325,9 @@ impl DockerView {
             self.frame.read();
             return self.frame.say(&say("docker.no_context", &[]));
         }
-        let Some(shell) = self.shell.upgrade() else { return };
-        let here = self.state.borrow().host == shell.here();
+        let here = self.state.borrow().host == self.app.here();
         let last = if here {
-            shell.settings.current().docker_context
+            self.settings().docker_context
         } else {
             let state = self.state.borrow();
             state.host.as_ref().and_then(|h| state.last_context.get(h).cloned())
@@ -366,10 +381,9 @@ impl DockerView {
     }
 
     fn switch_context(self: &Rc<Self>, name: &str) {
-        let Some(shell) = self.shell.upgrade() else { return };
-        let here = self.state.borrow().host == shell.here();
+        let here = self.state.borrow().host == self.app.here();
         if here {
-            let _ = shell.settings.update(|s| s.docker_context = Some(name.to_owned()));
+            self.update_settings(|s| s.docker_context = Some(name.to_owned()));
         } else {
             let mut state = self.state.borrow_mut();
             if let Some(h) = state.host.clone() {
@@ -435,7 +449,7 @@ impl DockerView {
         let raw = r.rows.unwrap_or_default();
         let rows: Vec<Row> = raw.iter().map(|row| Row::docker(row, now)).collect();
         self.state.borrow_mut().rows = raw.into_iter().map(|row| (row.id.clone(), row)).collect();
-        let saved = self.shell.upgrade().and_then(|s| s.settings.current().docker_filters).and_then(|mut all| all.remove(&page.key));
+        let saved = self.settings().docker_filters.and_then(|mut all| all.remove(&page.key));
         self.frame.show_rows(&page.key, what, columns, rows, saved.as_ref());
     }
 
@@ -532,14 +546,11 @@ impl DockerView {
         if let Some(tab) = self.frame.dock.find(&key) {
             return self.frame.dock.show(&tab);
         }
-        let Some(shell) = self.shell.upgrade() else { return };
-        let wrap = shell.settings.current().kube_log_wrap == Some(true);
-        let (weak_shell, weak) = (Rc::downgrade(&shell), Rc::downgrade(self));
+        let wrap = self.settings().kube_log_wrap == Some(true);
+        let weak = Rc::downgrade(self);
         let logs = LogsTab::new(wrap, move |on| {
-            if let Some(shell) = weak_shell.upgrade() {
-                let _ = shell.settings.update(|s| s.kube_log_wrap = Some(on));
-            }
             if let Some(view) = weak.upgrade() {
+                view.update_settings(|s| s.kube_log_wrap = Some(on));
                 view.frame.dock.wrap_all(on);
             }
         });
@@ -596,8 +607,8 @@ impl DockerView {
     fn show_shell(self: &Rc<Self>, id: &str) {
         let Some(row) = self.state.borrow().rows.get(id).cloned() else { return };
         let Some(argv) = row.shell.clone().filter(|a| !a.is_empty()) else { return };
-        let (Some(shell), Some(key), Some(context)) = (self.shell.upgrade(), self.state.borrow().host.clone(), self.state.borrow().context.clone()) else { return };
-        let Some(mut run) = crate::terminal::view::hosted_run(&shell, &key) else { return };
+        let (Some(shell), Some(key), Some(context)) = (self.app.network(), self.state.borrow().host.clone(), self.state.borrow().context.clone()) else { return };
+        let Some(mut run) = crate::terminal::view::hosted_run_on(&shell, &key) else { return };
         if let crate::terminal::Run::Hosted(h) = &mut run {
             h.argv = Some(argv);
         }
@@ -645,7 +656,7 @@ impl DockerView {
 
     /// Ask before removing it: what it is, its name, the context, and what goes with it.
     fn ask_remove(self: &Rc<Self>, row: &DockerRow) {
-        let (Some(context), Some(page), Some(shell)) = (self.state.borrow().context.clone(), self.frame.table_page(), self.shell.upgrade()) else { return };
+        let (Some(context), Some(page)) = (self.state.borrow().context.clone(), self.frame.table_page()) else { return };
         let (heading, body) = resources::docker_remove_ask(&page, &row.name, &context, row.running == Some(true));
         let dialog = adw::AlertDialog::builder().heading(heading).body(body).default_response("cancel").close_response("cancel").build();
         dialog.add_response("cancel", &say("common.cancel", &[]));
@@ -658,7 +669,7 @@ impl DockerView {
                 view.run(&row, DockerAct::Remove);
             }
         });
-        dialog.present(Some(&shell.window));
+        dialog.present(self.app.window().as_ref());
     }
 
     fn run(self: &Rc<Self>, row: &DockerRow, act: DockerAct) {

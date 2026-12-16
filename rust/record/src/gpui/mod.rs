@@ -1378,6 +1378,13 @@ impl Record {
                 return self.open_citation(&uri, window, cx);
             }
             LinkTo::Uri(uri) if uri.contains("://") || uri.starts_with("mailto:") => return cx.open_url(&uri),
+            // (a bookmark's source, its chat (BaudeInternal#621): opened as a citation's is, from its top)
+            LinkTo::Uri(uri) if bookmark_chat(&uri).is_some() => {
+                let Some(path) = bookmark_chat(&uri).and_then(|s| client_core::record::transcripts::session_path(&s)) else {
+                    return self.toast("That chat isn't on this computer", window, cx);
+                };
+                return self.open_chat(&path.to_string_lossy(), true, cx);
+            }
             LinkTo::Uri(uri) => uri.trim_end_matches(".md").replace("%20", " "),
             LinkTo::Ref(_) => return,
         };
@@ -1708,6 +1715,31 @@ impl Record {
             }
             None => self.toast("Select a passage to cite first", window, cx),
         }
+    }
+
+    /// ⌘D (Ctrl+D) in a chat: the passage selected kept on the notebook shown's Bookmarks page (made if it isn't
+    /// there), its chat as its source (BaudeInternal#621, client_core::record::bookmarks::add_to_notebook).
+    fn bookmark_passage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::record::bookmarks::{Bookmark, Source, add_to_notebook};
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
+        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let passage = picked.and_then(|(view, passage)| {
+            (0..c.records.items.len()).any(|i| view == said_id(&c.chat.path, i).to_string()).then_some(passage)
+        });
+        let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
+            return self.toast("Select a passage to bookmark first", window, cx);
+        };
+        let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        let bookmark = Bookmark::new(passage.trim(), "", Some(Source::chat(&c.chat.title, &session)));
+        let Some(book) = self.notebook_mut() else {
+            return self.toast("Pick a notebook to keep the bookmark in first", window, cx);
+        };
+        let name = book.full_name();
+        add_to_notebook(book, &bookmark);
+        self.save_now();
+        self.reread_notes(window, cx);
+        self.toast(format!("Bookmarked on {name}'s Bookmarks page"), window, cx);
+        cx.notify();
     }
 
     fn copy_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2803,6 +2835,8 @@ impl Render for Record {
                     }
                     // (a passage selected in a chat: a link to it, found again by its words (GTK's reader))
                     ("c", true) if matches!(this.tabs.get(this.selected), Some(Tab::Chat(_))) => this.copy_citation(window, cx),
+                    // (the passage selected bookmarked on the notebook's Bookmarks page (BaudeInternal#621))
+                    ("d", false) if matches!(this.tabs.get(this.selected), Some(Tab::Chat(_))) => this.bookmark_passage(window, cx),
                     (",", false) => this.settings(window, cx),
                     ("w", false) if !this.tabs.is_empty() => {
                         let at = this.selected;
@@ -2993,4 +3027,10 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 /// message by: the same place in another chat isn't it).
 fn said_id(chat: &str, i: usize) -> gpui::ElementId {
     gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+}
+
+/// A bookmark source's chat: link's session (client_core::record::bookmarks::Source::session).
+fn bookmark_chat(uri: &str) -> Option<String> {
+    let source = client_core::record::bookmarks::Source { label: String::new(), link: Some(uri.trim().to_owned()) };
+    source.session().map(str::to_owned)
 }

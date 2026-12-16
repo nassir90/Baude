@@ -311,7 +311,7 @@ impl TranscriptView {
     }
 
     /// Its chat's permission asks, and what answers one.
-    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk, circumvent: bool) {
+    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk, circumvent: Option<Rc<Circumvent>>) {
         let mut scope = self.scope.borrow_mut();
         scope.asks = asks;
         scope.answer = Some(answer);
@@ -996,9 +996,8 @@ pub struct RenderScope {
     revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
     /// The message a revert not sent yet takes back: it and every row after it hidden.
     hidden_from: Option<Arc<ChatBlock>>,
-    /// Its permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes circumvent and
-    /// lists a Codex model, and the chat isn't on Codex.
-    circumvent: bool,
+    /// Where its permissions can be handed (Circumvent, BaudeInternal#632): its host's models; None: not offered.
+    circumvent: Option<Rc<Circumvent>>,
 }
 
 /// What ⟳ on a message of yours does, given its block.
@@ -1016,9 +1015,9 @@ pub enum AskAnswer {
     Skip,
     /// AskUserQuestion's questions answered: the call's input with its answers added.
     Answered(serde_json::Value),
-    /// Handed to a new Codex chat its host starts under this one, which does it and sends back what came of it; the
-    /// host answers the permission no (Circumvent, BaudeInternal#632).
-    Circumvent,
+    /// Handed to a new chat on this model its host starts under this one, which does it and sends back what came of
+    /// it; the host answers the permission no (Circumvent, BaudeInternal#632; any model: #1609).
+    Circumvent(String),
 }
 
 /// What answers an ask: (request id, tool, answer).
@@ -1026,7 +1025,7 @@ pub type AnswerAsk = Rc<dyn Fn(String, String, AskAnswer)>;
 
 /// An ask no call in the chat waits on (client_core::tool_view::unplaced_asks): a card of its own at the chat's end,
 /// amber as an asking call's, its tool and what it would do, Allow, Always allow <tool>, Deny.
-pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk, circumvent: bool) -> gtk::Box {
+pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk, circumvent: Option<Rc<Circumvent>>) -> gtk::Box {
     let tool = ask.tool.clone().flatten().unwrap_or_default();
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "tool-card", "asking"]).build();
     card.set_margin_start(px("gap.chat-h"));
@@ -1054,28 +1053,71 @@ pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk,
     }
     let buttons = gtk::Box::builder().spacing(6).margin_start(10).margin_end(10).margin_bottom(8).build();
     let always = say("asks.always_allow", &[("tool", tool_label(&tool).as_str().into())]);
-    for (word, how, class) in ask_buttons(always, circumvent) {
+    for (word, how, class) in ask_buttons(always, circumvent.is_some()) {
         let button = gtk::Button::builder().label(word).build();
         if let Some(class) = class {
             button.add_css_class(class);
         }
-        let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), tool.clone(), buttons.downgrade());
-        button.connect_clicked(move |_| {
-            if let Some(all) = all.upgrade() {
-                all.set_sensitive(false);
-            }
-            let how = match how {
-                0 => AskAnswer::Deny,
-                1 => AskAnswer::Always,
-                3 => AskAnswer::Circumvent,
-                _ => AskAnswer::Allow,
-            };
-            answer(id.clone(), tool.clone(), how);
-        });
+        let (answer, id, tool, all, to) = (answer.clone(), ask.request_id.clone(), tool.clone(), buttons.downgrade(), circumvent.clone());
+        button.connect_clicked(move |button| ask_clicked(button, how, to.clone(), &answer, &id, &tool, &all));
         buttons.append(&button);
     }
     card.append(&buttons);
     card
+}
+
+/// Where a chat's permissions can be handed (Circumvent): its host's models (value, name), its own ticked.
+pub struct Circumvent {
+    pub models: Vec<(String, String)>,
+    pub own: Option<String>,
+}
+
+/// A permission card's button clicked (its answer's number, ask_buttons'): answered, its buttons greyed meanwhile;
+/// Circumvent asks which model first (the model palette over its host's), answered once one's picked.
+fn ask_clicked(button: &gtk::Button, how: u8, circumvent: Option<Rc<Circumvent>>, answer: &AnswerAsk, id: &str, tool: &str, all: &glib::WeakRef<gtk::Box>) {
+    let grey = {
+        let all = all.clone();
+        move || {
+            if let Some(all) = all.upgrade() {
+                all.set_sensitive(false);
+            }
+        }
+    };
+    let how = match how {
+        0 => AskAnswer::Deny,
+        1 => AskAnswer::Always,
+        3 => {
+            let Some(to) = circumvent else { return };
+            let entries: Vec<crate::model_palette::Entry> = to
+                .models
+                .iter()
+                .map(|(value, label)| crate::model_palette::Entry { value: value.clone(), label: label.clone(), not_here: None })
+                .collect();
+            let (answer, id, tool) = (answer.clone(), id.to_owned(), tool.to_owned());
+            let popover = crate::model_palette::palette(
+                &entries,
+                to.own.as_deref(),
+                Rc::new(move |model| {
+                    grey();
+                    answer(id.clone(), tool.clone(), AskAnswer::Circumvent(model));
+                }),
+            );
+            popover.set_parent(button);
+            popover.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || {
+                    if p.parent().is_some() {
+                        p.unparent();
+                    }
+                });
+            });
+            popover.popup();
+            return;
+        }
+        _ => AskAnswer::Allow,
+    };
+    grey();
+    answer(id.to_owned(), tool.to_owned(), how);
 }
 
 /// A permission card's buttons, left to right: Allow, Always allow <tool>, Deny, and Circumvent where it's offered
@@ -2117,7 +2159,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             // the card's header names the tool, so no line asks it again: windowremote.permission_card)
             let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let always = say("asks.always_allow", &[("tool", tool_label(name).as_str().into())]);
-            for (word, how, class) in ask_buttons(always, with_scope(|s| s.circumvent)) {
+            let circumvent = with_scope(|s| s.circumvent.clone());
+            for (word, how, class) in ask_buttons(always, circumvent.is_some()) {
                 let button = gtk::Button::builder().label(word).build();
                 if let Some(class) = class {
                     button.add_css_class(class);
@@ -2127,19 +2170,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
                     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                     label.set_max_width_chars(48);
                 }
-                let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| name.to_owned()), buttons.downgrade());
-                button.connect_clicked(move |_| {
-                    if let Some(all) = all.upgrade() {
-                        all.set_sensitive(false);
-                    }
-                    let how = match how {
-                        0 => AskAnswer::Deny,
-                        1 => AskAnswer::Always,
-                        3 => AskAnswer::Circumvent,
-                        _ => AskAnswer::Allow,
-                    };
-                    answer(id.clone(), tool.clone(), how);
-                });
+                let (answer, id, tool, all, to) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| name.to_owned()), buttons.downgrade(), circumvent.clone());
+                button.connect_clicked(move |button| ask_clicked(button, how, to.clone(), &answer, &id, &tool, &all));
                 buttons.append(&button);
             }
             row.append(&buttons);

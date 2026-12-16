@@ -68,6 +68,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.key.type
@@ -741,16 +742,32 @@ fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Cla
                 Mesh.answer(chat, ask, allow = true, always = true)
             }
             Button(Wording.Common.deny, destructive = true, enabled = writes) { Mesh.answer(chat, ask, allow = false) }
-            if (circumventable(chat)) Button(Wording.Circumvent.button, enabled = writes) { Mesh.circumvent(chat, ask) }
+            if (circumventable(chat)) CircumventButton(chat, ask, enabled = writes)
         }
     }
 }
 
-/** Whether a permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host takes circumvent and
- * lists Codex models, and the chat isn't on Codex already. */
-fun circumventable(chat: Chat): Boolean =
-    takes(chat.hostId, "circumvent") && models(chat.hostId).any { program(it.value) == "codex" } &&
-        program(Mesh.session(chat.hostId, chat.sid)?.model?.ifBlank { null }) != "codex"
+/** Whether a permission can be handed to a chat on another model (Circumvent, BaudeInternal#632): its host takes
+ * circumvent and lists models (any program's, on any chat's: Codex's too). */
+fun circumventable(chat: Chat): Boolean = takes(chat.hostId, "circumvent") && models(chat.hostId).isNotEmpty()
+
+/** Circumvent (BaudeInternal#632, as the desktop's): tapped, the model picker's list over the chat's host's models, the
+ * chat's own ticked, asks which; picked, the permission's handed to a chat on it. */
+@Composable
+fun CircumventButton(chat: Chat, ask: Ask, enabled: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var anchor by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+        Button(Wording.Circumvent.button, enabled = enabled) { open = true; query = "" }
+        val choices = models(chat.hostId)
+        val own = Mesh.session(chat.hostId, chat.sid)?.model?.ifBlank { null } ?: defaultModel(chat.hostId)
+        ModelMenu(open, anchor, query, { query = it }, choices, chosen(choices, own)?.value, close = { open = false }) { v ->
+            open = false
+            Mesh.circumvent(chat, ask, v)
+        }
+    }
+}
 
 /** claude's questions (AskUserQuestion), as Baude's QuestionForm: each its options (one picked, or several if it
  * says so) and Other, to write your own. Answer sends {question: what's picked, comma-joined}; Skip, none. */

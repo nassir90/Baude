@@ -203,7 +203,13 @@ mod serve {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let secret = uuid::Uuid::new_v4().simple().to_string();
-        let reader = Arc::new(Mutex::new((client, session.to_owned())));
+        let reader = Arc::new(Mutex::new((client.clone(), session.to_owned())));
+        // (served meanwhile, by a click as quick as this one: that one's kept, this listener dropped)
+        let mut served = SERVED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(served) = served.get(&key) {
+            *served.reader.lock().unwrap_or_else(|e| e.into_inner()) = (client, session.to_owned());
+            return Ok(link(served.port, &served.secret));
+        }
         let (root, prefix, readers) = (root.to_path_buf(), format!("/{secret}/"), Arc::clone(&reader));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -214,7 +220,7 @@ mod serve {
             }
         });
         let url = link(port, &secret);
-        SERVED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Served { port, secret, reader });
+        served.insert(key, Served { port, secret, reader });
         Ok(url)
     }
 

@@ -49,8 +49,6 @@ pub(super) struct Asks {
     /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
     /// ask_user call's ask shown under it (inboxview.AskInChat).
     pub inbox: std::rc::Rc<InChat>,
-    /// The chat's model thinks in long traces (Gemini's): each folded under "› N Thoughts" (history::elides_thinking).
-    pub elide_thinking: bool,
     /// A permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): the chat's host takes circumvent
     /// and lists Codex models, and the chat isn't on Codex itself.
     pub circumvent: bool,

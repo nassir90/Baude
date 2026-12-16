@@ -20,8 +20,6 @@ struct Draft {
     hint: HoldHint,
     gesture: RefCell<Option<Dictation>>,
     down: Cell<bool>,
-    /// The last Space press: GTK doesn't mark repeats, so one long after it while `down` means a lost key-up.
-    last: Cell<std::time::Instant>,
     margin: i32,
 }
 
@@ -54,7 +52,6 @@ pub(crate) fn attach(
         hint,
         gesture: RefCell::default(),
         down: Cell::new(false),
-        last: Cell::new(std::time::Instant::now()),
         margin: input.right_margin(),
     });
     let weak = Rc::downgrade(&d);
@@ -102,16 +99,8 @@ pub(crate) fn attach(
             state.stop();
         }
         if key == gdk::Key::space && !mods.intersects(gtk::accelerator_get_default_mod_mask()) {
-            // (a repeat while Space is down; a press long after one means its key-up was lost: the pending hold
-            // dropped, doing nothing, and this press its own, never left swallowing Space)
-            let repeat = state.down.get() && state.last.get().elapsed() < Duration::from_millis(2500);
-            state.last.set(std::time::Instant::now());
-            if repeat {
+            if state.down.get() {
                 return glib::Propagation::Stop;
-            }
-            state.down.set(false);
-            if Dictation::drop_stale(&mut state.gesture.borrow_mut()) {
-                state.sync();
             }
             if state.begin(false) {
                 return glib::Propagation::Stop;

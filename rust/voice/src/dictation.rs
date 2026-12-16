@@ -26,7 +26,6 @@ struct Timings {
     dictate: u128,
     call: u128,
     configure: u128,
-    abandon: Duration,
     queue: Duration,
     send_now: Duration,
     pause: Duration,
@@ -46,7 +45,6 @@ fn timings() -> &'static Timings {
             dictate: token("hold.dictate", 190).as_millis(),
             call: token("hold.call", 850).as_millis(),
             configure: token("hold.configure", 1650).as_millis(),
-            abandon: token("hold.abandon", 4000),
             queue: token("hold.queue", 300),
             send_now: token("hold.send-now", 1000),
             pause: token("pause", 720),
@@ -401,22 +399,6 @@ impl Dictation {
         }
     }
 
-    /// A hold not let go yet (no tier picked, nothing recording). A fresh Space press while one is pending means
-    /// its key-up was lost: the head drops it (Dictation::drop_stale) rather than swallowing every Space after.
-    pub fn pending_hold(&self) -> bool {
-        self.events.is_none() && self.released.is_none()
-    }
-
-    /// A fresh Space press (not a key repeat): a pending hold whose key-up never came is dropped, doing nothing.
-    /// Whether one was.
-    pub fn drop_stale(slot: &mut Option<Self>) -> bool {
-        if slot.as_ref().is_some_and(Self::pending_hold) {
-            *slot = None;
-            return true;
-        }
-        false
-    }
-
     pub fn needs_input(&self) -> bool {
         self.released == Some(Tier::Dictate) && !self.recording()
     }
@@ -524,15 +506,6 @@ impl Dictation {
                 }
                 _ => 0.,
             };
-            // (held past hold.abandon with no key-up: taken for one lost, let go of doing nothing, never left to
-            // fire whatever it reached on the next Space)
-            if self.released.is_none() && elapsed >= timings().abandon {
-                self.released = Some(Tier::Tap);
-                self.label = "";
-                self.expansion = 0.;
-                self.fill = 0.;
-                return Some(Ok(SpaceAction::Draft(String::new())));
-            }
             if self.released.is_none() {
                 let t = ((elapsed.as_millis().saturating_sub(dictate)) as f32 / 170.).min(1.);
                 self.expansion = t * t * (3. - 2. * t);
@@ -1000,27 +973,6 @@ fn the_chip_names_what_letting_space_go_does() {
     let mut slot = Some(d);
     Dictation::key_up(&mut slot);
     assert_eq!(slot.unwrap().label, "");
-}
-
-#[test]
-fn a_lost_key_up_never_leaves_space_swallowed() {
-    // A fresh press while a hold's pending: its key-up was lost; dropped, doing nothing.
-    let mut slot = Some(Dictation::gesture(""));
-    slot.as_mut().unwrap().started -= Duration::from_millis(2000);
-    assert!(slot.as_ref().unwrap().pending_hold());
-    assert!(Dictation::drop_stale(&mut slot));
-    assert!(slot.is_none());
-    // (one let go, or recording, isn't stale)
-    let mut released = Dictation::gesture("");
-    released.release();
-    let mut slot = Some(released);
-    assert!(!Dictation::drop_stale(&mut slot));
-    // Held past hold.abandon with no key-up: let go of, doing nothing (never Configure on the next Space).
-    let mut d = Dictation::gesture("");
-    d.started -= timings().abandon;
-    assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
-    assert_eq!(d.label, "");
-    assert!(!d.pending_hold());
 }
 
 #[test]

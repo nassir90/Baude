@@ -322,6 +322,8 @@ button.access-more { border-radius: 99px; min-height: 22px; padding: 1px 10px; b
 .table-wrap image { -gtk-icon-size: 12px; }
 .table-wrap:hover { background: mix(@view_bg_color, @view_fg_color, 0.12); }
 .table-wrap.unwrapped { color: @accent_color; }
+/* (Show in Applications: an app that won't open said in the error colour, Repair beside it: #1670) */
+row.suite-broken .subtitle { color: @error_color; opacity: 1; }
 .md-table { border: 1px solid @baude_rule; border-radius: 8px; }
 .md-table .md-head { background: @baude_raised; padding: 5px 12px;
                      border-bottom: 1px solid @baude_rule; }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use client_core::{
     app_list,
     copy::say,
+    meta_settings,
     prefs::{self, Flag, GeneralSettings, Pick, Scale},
     state::Settings,
 };
@@ -16,7 +17,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
-use crate::prefs_kit::{self as kit, Look};
+use crate::{model_palette, prefs_kit::{self as kit, Look}};
 
 /// The window whose Settings these rows are in: settings.json (as it is now, and a change written), the drop-down
 /// open, the theme's own accent (System's), the themes this machine's host keeps, its toasts, its restart, its name.
@@ -35,6 +36,10 @@ pub trait SettingsHost: Sized + 'static {
     fn app_name(&self) -> &'static str;
     /// Where the theme picked isn't the one it started with and it takes one only as it starts: what Theme's row says
     /// (and Restart beside it). None: it applies a theme at once (Baude's).
+    /// The models Meta's Model lists (client_core::meta_settings::models over the app's network).
+    fn meta_offered(&self) -> Vec<client_core::meta_settings::MetaModel>;
+    /// The model palette's search (typed into as it opens).
+    fn model_search(&self) -> &gpui::Entity<gpui_kit::input::InputState>;
     fn theme_next_start(&self) -> Option<String> {
         None
     }
@@ -189,6 +194,157 @@ pub fn spin_row<H: SettingsHost>(
             minus.into_any_element(),
             plus.into_any_element(),
         ],
+        look,
+    )
+    .into_any_element()
+}
+
+/// Settings → Meta (meta.settings_group, Baude's and Record's): Model (the model palette), Provider, Effort, Run
+/// commands.
+pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
+    let s = host.settings_now();
+    let offered = host.meta_offered();
+    let listed = meta_settings::listed(&s, &offered);
+    let value = meta_settings::model(&s);
+    let picked = meta_settings::entry(&value, &offered).cloned();
+    let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
+    let mut rows = vec![];
+    let face_icon = picked
+        .as_ref()
+        .and_then(|m| client_core::models::icon(&m.value, &m.label))
+        .map(|i| {
+            kit::icon(kit::icon_path(&i), 16.)
+                .text_color(look.fg)
+                .into_any_element()
+        });
+    let open = host.settings_drop().as_deref() == Some("meta-model");
+    let face = kit::drop_face(
+        "drop-meta-model",
+        meta_settings::ellipsize(&name, 30),
+        face_icon,
+        look,
+    )
+    .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+        *this.settings_drop() = if this.settings_drop().as_deref() == Some("meta-model") {
+            None
+        } else {
+            // (the header's palette: its search emptied and typed into at once)
+            this.model_search().clone().update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+            Some("meta-model".to_owned())
+        };
+        cx.notify();
+    }));
+    let list = open.then(|| {
+        let entries: Vec<model_palette::Entry> = listed
+            .iter()
+            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+            .collect();
+        let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
+        let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, _, cx| {
+            *this.settings_drop() = None;
+            this.save_settings(|s| s.meta_model = Some(value));
+            cx.notify();
+        });
+        let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx);
+        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body], look, 300.)))
+            .with_priority(2)
+    });
+    rows.push(
+        kit::action_row(
+            say("common.model", &[]),
+            None,
+            vec![],
+            vec![
+                div()
+                    .relative()
+                    .child(face)
+                    .children(list)
+                    .into_any_element(),
+            ],
+            look,
+        )
+        .into_any_element(),
+    );
+    if let Some((hosts, pid)) = meta_settings::providers(&s, &offered) {
+        let count: usize = hosts.iter().map(|(_, l)| l.len()).sum();
+        let options: Vec<(String, Option<AnyElement>, bool, Option<String>)> = hosts
+            .iter()
+            .flat_map(|(host, list)| {
+                list.iter().map(move |(id, name)| {
+                    (meta_settings::provider_face(host, name), id.clone())
+                })
+            })
+            .map(|(label, id)| {
+                let to = meta_settings::provider_model(&s, &offered, &id);
+                (label, None, id == pid, to)
+            })
+            .collect();
+        let picker = drop_row(host,
+            "meta-provider",
+            say("meta_settings.provider", &[]),
+            None,
+            options,
+            Pick::MetaModel,
+            vec![],
+            count > 1,
+            look,
+            cx,
+        );
+        // (its tip, as GTK's: which subscription Meta's model runs on)
+        rows.push(
+            div()
+                .id("meta-provider-tip")
+                .w_full()
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta_settings.provider_picker", &[])).build(window, cx))
+                .child(picker)
+                .into_any_element(),
+        );
+    }
+    let efforts = meta_settings::efforts(&s, &offered);
+    let effort = meta_settings::effort(&s, &offered);
+    let mut options = vec![(
+        say("meta_settings.effort_default", &[]),
+        None,
+        effort.is_none(),
+        None,
+    )];
+    options.extend(efforts.iter().map(|l| {
+        (
+            meta_settings::effort_label(l),
+            None,
+            effort.as_deref() == Some(l),
+            Some((*l).to_owned()),
+        )
+    }));
+    rows.push(drop_row(host,
+        "meta-effort",
+        say("meta_settings.effort", &[]),
+        meta_settings::effort_note(&s, &offered),
+        options,
+        Pick::MetaEffort,
+        vec![],
+        !efforts.is_empty(),
+        look,
+        cx,
+    ));
+    let takes = meta_settings::takes_commands(&s, &offered);
+    rows.push(switch_row(host,
+        "meta-commands",
+        say("meta_settings.run_commands", &[]),
+        takes && meta_settings::commands_on(&s),
+        takes,
+        meta_settings::commands_note(&s, &offered),
+        Flag::MetaCommands,
+        look,
+        cx,
+    ));
+    kit::group(
+        Some(say("meta_settings.title", &[]).into()),
+        None,
+        rows,
         look,
     )
     .into_any_element()

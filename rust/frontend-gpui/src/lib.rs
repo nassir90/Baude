@@ -66,6 +66,8 @@ pub mod signal_ui;
 /// Settings' rows as Baude draws them, Baude's window's and Record's.
 #[cfg(feature = "gpui")]
 pub mod settings_ui;
+/// The model palette (a search over the models by family): Baude's header's and both apps' Settings → Meta.
+pub mod model_palette;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
 #[cfg(feature = "gpui")]

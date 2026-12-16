@@ -1145,119 +1145,116 @@ impl Node {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        // (each column as wide as its longest cell, in characters: at least LEAST, at most MOST, a longer cell's words
-        // wrapping in it; the table as wide as its columns, scrolled sideways inside its box where that's wider than
-        // the chat, never its columns squeezed to fit (BaudeInternal#700))
-        const DEFAULT_LENGTH: usize = 6;
-        const MAX_LENGTH: usize = 48;
-        // (a character's width, about, in rems)
-        const CHAR_REM: f32 = 0.55;
-        let col_lens = match item {
-            Node::Table(table) => {
-                let mut col_lens = vec![];
-                for row in table.children.iter() {
-                    for (ix, cell) in row.children.iter().enumerate() {
-                        if col_lens.len() <= ix {
-                            col_lens.push(DEFAULT_LENGTH);
-                        }
-
-                        let len = cell.children.text_len();
-                        if len > col_lens[ix] {
-                            col_lens[ix] = len;
-                        }
-                    }
-                }
-                col_lens
-            }
-            _ => vec![],
+        // (as Baude's tables are (frontend-gtk chat.rs markdown_table): each column as wide as its longest cell, up to
+        // MOST characters, a longer cell's words wrapping inside that, never running into the next column; the table as
+        // wide as its columns from the left, not stretched; wider than the chat, scrolled sideways inside its box with a
+        // scrollbar (BaudeInternal#700))
+        const LEAST: usize = 3;
+        const MOST: usize = 40;
+        // (a column squeezed to let the table fit the chat goes no narrower than this, in characters (its own width if
+        // that's less): past that, the table scrolls sideways instead)
+        const SQUEEZED: usize = 20;
+        // (a character's width, about, in rems: a little over the body font's average, so a cell that fits isn't
+        // wrapped for want of a pixel; one that doesn't wraps, which is always safe)
+        const CHAR_REM: f32 = 0.6;
+        // (a cell's padding, both sides, in rems: px_2)
+        const PAD_REM: f32 = 1.0;
+        let Node::Table(table) = item else {
+            return div().into_any_element();
         };
-
-        match item {
-            Node::Table(table) => div()
-                .pb(rems(1.))
-                .w_full()
-                .child(
-                    div()
-                        .id("table-scroll")
-                        .w_full()
-                        .overflow_x_scroll()
-                        .child(
-                    div()
-                        .id("table")
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .min_w_full()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .rounded(cx.theme().radius)
-                        .children({
-                            let mut rows = Vec::with_capacity(table.children.len());
-                            for (row_ix, row) in table.children.iter().enumerate() {
-                                // (the header row bold on a raised fill with a rule under it, faint rules between the rest,
-                                // as the chat's tables are in Baude: markdownview's table)
-                                let header = row_ix == 0;
-                                rows.push(
-                                    div()
-                                        .id("row")
-                                        .min_w_full()
-                                        .when(header, |this| {
-                                            this.bg(cx.theme().foreground.opacity(0.05))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                        })
-                                        .when(row_ix < table.children.len() - 1, |this| {
-                                            this.border_b_1()
-                                        })
-                                        .border_color(if header {
-                                            cx.theme().border
-                                        } else {
-                                            cx.theme().border.opacity(0.5)
-                                        })
-                                        .flex()
-                                        .flex_row()
-                                        .children({
-                                            let mut cells = Vec::with_capacity(row.children.len());
-                                            for (ix, cell) in row.children.iter().enumerate() {
-                                                let align = table.column_align(ix);
-                                                let len = col_lens
-                                                    .get(ix)
-                                                    .copied()
-                                                    .unwrap_or(MAX_LENGTH)
-                                                    .min(MAX_LENGTH);
-
-                                                cells.push(
-                                                    div()
-                                                        .id("cell")
-                                                        .flex()
-                                                        .when(
-                                                            align == ColumnumnAlign::Center,
-                                                            |this| this.justify_center(),
-                                                        )
-                                                        .when(
-                                                            align == ColumnumnAlign::Right,
-                                                            |this| this.justify_end(),
-                                                        )
-                                                        .flex_none()
-                                                        .w(rems(len as f32 * CHAR_REM + 1.))
-                                                        .px_2()
-                                                        .py_1()
-                                                        .child(
-                                                            cell.children
-                                                                .render(node_cx, window, cx),
-                                                        ),
-                                                )
-                                            }
-                                            cells
-                                        }),
-                                )
-                            }
-                            rows
-                        }),
-                        ),
-                )
-                .into_any_element(),
-            _ => div().into_any_element(),
+        let mut cols: Vec<usize> = vec![];
+        for row in table.children.iter() {
+            for (ix, cell) in row.children.iter().enumerate() {
+                if cols.len() <= ix {
+                    cols.push(LEAST);
+                }
+                cols[ix] = cols[ix].max(cell.children.text_len().min(MOST));
+            }
         }
+        let widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
+        let least: Vec<f32> = cols.iter().map(|&n| n.min(SQUEEZED) as f32 * CHAR_REM + PAD_REM).collect();
+        let total: f32 = widths.iter().sum();
+        let total_least: f32 = least.iter().sum();
+        // (each table its own scroll, kept by where it is in its document: never another table's)
+        let key = ElementId::Name(SharedString::from(format!("md-table-{:p}", table as *const Table)));
+        let scroll = window
+            .use_keyed_state(key.clone(), cx, |_, _| gpui::ScrollHandle::default())
+            .read(cx)
+            .clone();
+        let theme = cx.theme().clone();
+        let last = table.children.len().saturating_sub(1);
+        let mut rows = Vec::with_capacity(table.children.len());
+        for (row_ix, row) in table.children.iter().enumerate() {
+            // (the header row bold on a raised fill with a rule under it, faint rules between the rest, as the chat's
+            // tables are in Baude: markdownview's table)
+            let header = row_ix == 0;
+            let mut cells = Vec::with_capacity(widths.len());
+            for (ix, width) in widths.iter().enumerate() {
+                let align = table.column_align(ix);
+                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, window, cx));
+                // (its own width, given up in proportion to it where the chat's narrower, down to its least)
+                cells.push(
+                    div()
+                        .flex_basis(rems(*width))
+                        .flex_shrink(1.)
+                        .flex_grow_0()
+                        .min_w(rems(least[ix]))
+                        .overflow_hidden()
+                        .px_2()
+                        .py_1()
+                        .when(align == ColumnumnAlign::Center, |this| this.text_center())
+                        .when(align == ColumnumnAlign::Right, |this| this.text_right())
+                        .children(body.map(|b| div().w_full().min_w_0().child(b))),
+                );
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .when(header, |this| {
+                        this.bg(theme.foreground.opacity(0.05)).font_weight(gpui::FontWeight::BOLD)
+                    })
+                    .when(row_ix < last, |this| this.border_b_1())
+                    .border_color(if header { theme.border } else { theme.border.opacity(0.5) })
+                    .children(cells),
+            );
+        }
+        let boxed = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(rems(total + 0.125))
+            .min_w(rems(total_least + 0.125))
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .overflow_hidden()
+            .children(rows);
+        div()
+            .pb(rems(1.))
+            .w_full()
+            .relative()
+            .child(
+                div()
+                    .id(key)
+                    .w_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    // (room under it for the scrollbar, drawn over its foot)
+                    .pb(px(10.))
+                    .child(boxed),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(rems(1.))
+                    .h(px(10.))
+                    .child(crate::scroll::Scrollbar::horizontal(&scroll).scrollbar_show(crate::scroll::ScrollbarShow::Always).id(ElementId::Name(SharedString::from(format!("md-table-bar-{:p}", table as *const Table))))),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_root(

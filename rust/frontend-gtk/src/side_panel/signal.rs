@@ -508,7 +508,8 @@ fn watch(host: &Rc<dyn SignalHost>, signal: &Arc<Signal>) {
         while changes.changed().await.is_ok() {
             // (its own window's Signal looked at: never held over an await, where another window's code runs; a
             // window gone, or another Signal made since: stopped)
-            if with_of(key, |w| w.watched != Some(id)) {
+            // (looked at without making it again: a window forgotten leaves nothing behind)
+            if WIN.with(|w| w.borrow().get(&key).is_none_or(|w| w.watched != Some(id))) {
                 break;
             }
             glib::timeout_future(Duration::from_millis(120)).await;

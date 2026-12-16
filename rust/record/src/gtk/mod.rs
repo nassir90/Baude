@@ -295,12 +295,9 @@ impl frontend_gtk::side_panel::signal::SignalHost for Names {
         }
     }
     fn relink(&self) {
-        if let Some(me) = self.0.upgrade() {
-            for (_, tab) in me.open.borrow().iter() {
-                if let Tab::Chat(r) = tab {
-                    r.redraw();
-                }
-            }
+        // (the chat shown's, the one Signal's for)
+        if let Some(r) = self.0.upgrade().and_then(|me| me.shown_chat()) {
+            r.redraw();
         }
     }
     fn show_git(&self, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
@@ -2482,12 +2479,32 @@ impl Win {
             return;
         }
         self.panel_follow();
-        // (the chat read's names linked as Signal links them, in its folder: B-48)
-        if let Some(r) = self.shown_chat() {
+        // (the chat read's names linked as Signal links them, in its folder: B-48; only the shown chat's, Signal being
+        // the window's one chat's at a time)
+        let shown = self.shown_chat();
+        for (_, tab) in self.open.borrow().iter() {
+            if let Tab::Chat(r) = tab {
+                r.linking.set(shown.as_ref().is_some_and(|s| Rc::ptr_eq(s, r)));
+            }
+        }
+        if let Some(r) = shown {
             let chat = r.chat.borrow().clone();
             let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-            let item = here.map(|host| client_core::state::HostItem { host, id: r.session() });
-            frontend_gtk::side_panel::signal::attach(Rc::new(Names(self.weak())), item, &chat.cwd);
+            match here {
+                Some(host) => {
+                    let item = client_core::state::HostItem { host, id: r.session() };
+                    frontend_gtk::side_panel::signal::attach(Rc::new(Names(self.weak())), Some(item), &chat.cwd);
+                }
+                // (this machine's host not known yet (Record just started): looked for again in a moment)
+                None => {
+                    let me = self.weak();
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                        if let Some(me) = me.upgrade() {
+                            me.tab_shown();
+                        }
+                    });
+                }
+            }
         }
         if let Some(e) = self.shown_editor() {
             let page = e.page.borrow().clone();

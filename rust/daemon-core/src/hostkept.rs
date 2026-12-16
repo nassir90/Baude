@@ -15,6 +15,8 @@ use crate::{server::Server, state::Session};
 pub(crate) struct Kept {
     queued: Vec<(Value, String)>,
     writing: Option<String>,
+    /// Messages were still held at its turn's end (sent at it, never taken in): they follow it (bot::child_finished).
+    pub(crate) followed: bool,
 }
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid
@@ -113,6 +115,7 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
     }
     if kind == "result" {
         let entry = server.setup.kept.entry(sid).or_default();
+        entry.followed = !entry.queued.is_empty();
         for (message, said) in std::mem::take(&mut entry.queued) {
             keep(server, session, "user", &message, Some(&said));
         }

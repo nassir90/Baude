@@ -2225,8 +2225,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         || server
                             .setup
                             .kept
-                            .get(&sid)
-                            .is_some_and(|k| !k.told.is_empty());
+                            .get_mut(&sid)
+                            .is_some_and(|k| std::mem::take(&mut k.followed));
                     crate::bot::child_finished(server, &mut session, followed);
                     let held = std::mem::take(&mut session.queue_held);
                     session.queue_left = held && queued(&session);

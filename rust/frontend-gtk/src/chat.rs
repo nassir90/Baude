@@ -253,6 +253,12 @@ impl TranscriptView {
         self.scope.borrow_mut().link_base = folder;
     }
 
+    /// A chat on another host (its host, id and folder there): its HTML pages linked, opened through it
+    /// (BaudeInternal#695); None: a chat here, or none.
+    pub fn set_remote(&self, remote: Option<(String, String, Option<std::path::PathBuf>)>) {
+        self.scope.borrow_mut().remote = remote;
+    }
+
     /// Its chat's permission asks (as last set).
     pub fn asks(&self) -> Vec<client_core::wire::types::Ask> {
         self.scope.borrow().asks.clone()
@@ -982,6 +988,8 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
 #[derive(Default)]
 pub struct RenderScope {
     link_base: Option<std::path::PathBuf>,
+    /// A chat on another host: its host, its id and its folder there (its HTML pages linked: html_links).
+    remote: Option<(String, String, Option<std::path::PathBuf>)>,
     asks: Vec<client_core::wire::types::Ask>,
     answer: Option<AnswerAsk>,
     /// ⟳ beside a message of yours (chatparts.UserTurn): what takes it back (its block), and whether one can be now.
@@ -1145,17 +1153,25 @@ pub(crate) fn untrusted_markdown(source: &str) -> gtk::Box {
 /// Plain text as markup, its web addresses and the paths in it that exist linked (markdownview.link_paths).
 fn linked_text(text: &str) -> String {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-    let found = with_scope(|s| match &s.link_base {
-        _ if UNTRUSTED.get() => client_core::links::find_web(text),
-        Some(base) => client_core::links::find(text, base),
-        // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
-        None => client_core::links::find_web(text),
+    let (found, remote) = with_scope(|s| match (&s.link_base, &s.remote) {
+        _ if UNTRUSTED.get() => (client_core::links::find_web(text), None),
+        (Some(base), _) => (client_core::links::find(text, base), None),
+        // (a chat on another host: its paths aren't this machine's; its web addresses linked, and its HTML pages,
+        // opened through it: html_links)
+        (None, Some((host, id, folder))) => {
+            (client_core::links::find_remote(text, folder.as_deref()), Some((host.clone(), id.clone())))
+        }
+        (None, None) => (client_core::links::find_web(text), None),
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for f in found {
         out.push_str(&escape(&text[at..f.start]));
-        let _ = write!(out, "<a href=\"{}\">{}</a>", escape(&f.target.href()), escape(&text[f.start..f.end]));
+        let href = match (&f.target, &remote) {
+            (client_core::links::Target::File { path, .. }, Some((host, id))) => client_core::html_links::remote_href(host, id, path),
+            (target, _) => target.href(),
+        };
+        let _ = write!(out, "<a href=\"{}\">{}</a>", escape(&href), escape(&text[f.start..f.end]));
         at = f.end;
     }
     out.push_str(&escape(&text[at..]));
@@ -1347,14 +1363,16 @@ fn sel_label(markup: &str) -> gtk::Label {
         if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
             return gtk::glib::Propagation::Proceed;
         }
-        // (a file's link: shown in the side panel's code view, at its line: markdownview.open_code)
-        if let Some((path, line)) = client_core::links::parse_href(uri) {
-            crate::side_panel::views::open_code(label, &path.to_string_lossy(), line.map(i64::from));
+        // (a file's link: an HTML page as a page (this machine's in the browser, another host's in Emission); any
+        // other in the side panel's code view, at its line: markdownview.open_code)
+        if crate::html_links::activate(label, uri) {
             return gtk::glib::Propagation::Stop;
         }
         crate::side_panel::signal::activate(label, uri);
         gtk::glib::Propagation::Stop
     });
+    // (a file link's right-click: Copy Path, Open in Your Browser, Open in Internal Browser)
+    crate::html_links::menu_on(&text);
     if markup.contains("baude-ref:") {
         crate::side_panel::signal::follow(&text);
     }
@@ -1526,9 +1544,16 @@ pub fn markdown(source: &str) -> gtk::Box {
                     None => {
                         // (a [link](path) to a file that exists, relative to the chat's folder: its absolute path)
                         let file = with_scope(|s| client_core::links::resolve_link(&dest_url, s.link_base.as_deref()?));
-                        let href = match file {
-                            Some((path, line)) => client_core::links::Target::File { path, line }.href(),
-                            None => dest_url.to_string(),
+                        // (or, in a chat on another host, an HTML page there: opened through it, html_links)
+                        let remote = with_scope(|s| {
+                            let (host, id, folder) = s.remote.as_ref().filter(|_| s.link_base.is_none())?;
+                            let path = client_core::links::resolve_remote_link(&dest_url, folder.as_deref())?;
+                            Some(client_core::html_links::remote_href(host, id, path))
+                        });
+                        let href = match (file, remote) {
+                            (Some((path, line)), _) => client_core::links::Target::File { path, line }.href(),
+                            (None, Some(remote)) => remote,
+                            (None, None) => dest_url.to_string(),
                         };
                         let _ = write!(markup, "<a href=\"{}\">", escape(&href));
                         link_ends.push("</a>".into());

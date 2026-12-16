@@ -1596,6 +1596,12 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         self.chat().transcript.set_link_base(base);
+        let selected = self.view.borrow().selected_chat.clone();
+        let remote = match (self.current_chat(), selected) {
+            (Some(chat), Some(item)) if !self.is_here(&item.host) => Some((item.host.clone(), item.id.clone(), chat.cwd.clone().flatten().map(PathBuf::from))),
+            _ => None,
+        };
+        self.chat().transcript.set_remote(remote);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
@@ -2102,7 +2108,8 @@ impl Shell {
             .mode
             .clone()
             .or_else(|| said.mode.clone())
-            .unwrap_or_else(|| "default".into());
+            // (none said yet: the shown model's own (Auto on Claude, Manual on Codex: BaudeInternal#697))
+            .unwrap_or_else(|| client_core::chat::default_mode(shown.as_ref().map(|s| s.value.as_str())).into());
         // (the chat's subscriptions, where its host has more than one for its model: a chat's, not a new one's draft)
         let account = listing.as_ref().zip(item.as_ref()).and_then(|(chat, item)| {
             // (its model as picked, else as its host lists it)

@@ -108,6 +108,22 @@ pub fn find_web(text: &str) -> Vec<Found> {
 
 /// The links in text, in order, not overlapping: web addresses, and paths that exist (base: the chat's folder).
 pub fn find(text: &str, base: &Path) -> Vec<Found> {
+    find_where(text, base, |_, p| exists(p))
+}
+
+/// The links in a chat on another host's text: web addresses, and the HTML pages it names (absolute, or relative to
+/// base, its folder there): what can be opened from here, its files not being this machine's to look for
+/// (BaudeInternal#695: html_links).
+pub fn find_remote(text: &str, base: Option<&Path>) -> Vec<Found> {
+    // (~ is that host's home, not this machine's; relative only with its folder known)
+    let known = base.is_some();
+    find_where(text, base.unwrap_or(Path::new("/")), |raw, p| {
+        !raw.starts_with('~') && (known || raw.starts_with('/')) && crate::html_links::is_html(p)
+    })
+}
+
+/// The links in text: web addresses, and paths (absolute, or relative to base) keep says to link.
+fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Vec<Found> {
     let mut found: Vec<Found> = URL
         .find_iter(text)
         .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_alphanumeric() || c == '/'))
@@ -124,7 +140,7 @@ pub fn find(text: &str, base: &Path) -> Vec<Found> {
             continue;
         }
         let path = absolute(raw.as_str(), base);
-        if exists(&path) {
+        if keep(raw.as_str(), &path) {
             let line = caps.get(2).and_then(|l| l.as_str().parse().ok());
             found.push(Found { start: whole.start(), end: whole.end(), target: Target::File { path, line } });
         }
@@ -146,6 +162,21 @@ pub fn resolve_link(target: &str, base: &Path) -> Option<(PathBuf, Option<u32>)>
     };
     let path = absolute(written, base);
     exists(&path).then_some((path, line))
+}
+
+/// Where a [link](target) in a chat on another host points, if at an HTML page there (absolute, or relative to
+/// base, its folder there): its path (BaudeInternal#695).
+pub fn resolve_remote_link(target: &str, base: Option<&Path>) -> Option<PathBuf> {
+    if target.trim().is_empty() || target.starts_with('~') || (target.contains("://") && !target.starts_with("file://")) {
+        return None;
+    }
+    let written = target.strip_prefix("file://").unwrap_or(target);
+    let written = written.split(['#', '?']).next().unwrap_or_default();
+    if !Path::new(written).is_absolute() && base.is_none() {
+        return None;
+    }
+    let path = absolute(written, base.unwrap_or(Path::new("/")));
+    crate::html_links::is_html(&path).then_some(path)
 }
 
 /// A file link's href taken apart again: its path and line (the label's link handler's).
@@ -412,5 +443,19 @@ mod web_image_tests {
         ] {
             assert!(!ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn remote_chats_link_their_html_pages_only() {
+        use super::{Target, find_remote, resolve_remote_link};
+        use std::path::{Path, PathBuf};
+        let found = find_remote("see /srv/site/index.html, ~/x.html, notes.md and https://a.b/c", None);
+        let targets: Vec<_> = found.iter().map(|f| f.target.clone()).collect();
+        assert_eq!(targets, vec![Target::File { path: PathBuf::from("/srv/site/index.html"), line: None }, Target::Web("https://a.b/c".into())]);
+        let relative = find_remote("open out/report.htm", Some(Path::new("/srv/p")));
+        assert_eq!(relative[0].target, Target::File { path: PathBuf::from("/srv/p/out/report.htm"), line: None });
+        assert_eq!(resolve_remote_link("page.html#top", Some(Path::new("/srv/p"))), Some(PathBuf::from("/srv/p/page.html")));
+        assert_eq!(resolve_remote_link("page.html", None), None);
+        assert_eq!(resolve_remote_link("/srv/a.md", None), None);
     }
 }

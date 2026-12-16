@@ -95,6 +95,7 @@ pub struct Win {
     terminal: RefCell<Option<Rc<frontend_gtk::terminal::view::TerminalView>>>,
     /// ☰ → Kubernetes' and Databases' views (Baude's own, over this window: B-67), made as they're first opened.
     kube: RefCell<Option<Rc<frontend_gtk::resources::kube::KubeView>>>,
+    docker: RefCell<Option<Rc<frontend_gtk::resources::docker::DockerView>>>,
     databases: RefCell<Option<Rc<frontend_gtk::resources::databases::DatabasesView>>>,
     store: RefCell<Store>,
     /// The notebook open, by id.
@@ -367,6 +368,20 @@ impl frontend_gtk::side_panel::signal::SignalHost for Names {
 /// tabs (or the notebooks) as they close.
 struct Resources(Weak<Win>);
 
+impl Resources {
+    /// This machine's host's key in the network.
+    fn here_key(&self) -> Option<String> {
+        let me = self.0.upgrade()?;
+        me.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+    }
+}
+
+/// ☰'s views over the window, in Baude's order (client_core::main_menu::sections); no VTE on Windows, no Terminal.
+const RECORD_VIEWS: [client_core::main_menu::Action; 5] = {
+    use client_core::main_menu::Action::*;
+    [Kubernetes, Docker, Databases, Terminal, Browser]
+};
+
 impl frontend_gtk::resources::ResourceHost for Resources {
     fn network(&self) -> Option<client_core::network::Network> {
         self.0.upgrade().map(|me| me.network.clone())
@@ -378,8 +393,7 @@ impl frontend_gtk::resources::ResourceHost for Resources {
         self.here()
     }
     fn here(&self) -> Option<String> {
-        let me = self.0.upgrade()?;
-        me.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+        self.here_key()
     }
     fn focus_back(&self) {
         if let Some(me) = self.0.upgrade()
@@ -723,12 +737,21 @@ impl Win {
         );
         view.append(Some(&client_core::main_menu::Action::CodeWrap.label()), Some("win.codewrap"));
         menu.append_section(None, &view);
-        // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
+        // (Baude's views over the window, each Baude's split row (its name: this machine's host; its caret: another):
+        // P506-2; their rows put in once the window's up (menu_rows))
         let tools = gio::Menu::new();
-        tools.append(Some(&say("multiplex.terminal_menu", &[])), Some("win.terminal"));
-        tools.append(Some(&client_core::main_menu::Action::Kubernetes.label()), Some("win.kube"));
-        tools.append(Some(&client_core::main_menu::Action::Databases.label()), Some("win.databases"));
+        for action in RECORD_VIEWS.into_iter().filter(|a| cfg!(not(windows)) || *a != client_core::main_menu::Action::Terminal) {
+            let item = gio::MenuItem::new(None, None);
+            item.set_attribute_value("custom", Some(&action.name().to_variant()));
+            tools.append_item(&item);
+        }
         menu.append_section(None, &tools);
+        // (the chat's subscription's usage, Baude's ☰ row: P501-2)
+        let usage = gio::Menu::new();
+        let item = gio::MenuItem::new(None, None);
+        item.set_attribute_value("custom", Some(&"usage".to_variant()));
+        usage.append_item(&item);
+        menu.append_section(None, &usage);
         let notebooks = gio::Menu::new();
         notebooks.append(
             Some(&format!("Export {}…", book(false))),
@@ -834,6 +857,7 @@ impl Win {
             over,
             terminal: RefCell::new(None),
             kube: RefCell::new(None),
+            docker: RefCell::new(None),
             databases: RefCell::new(None),
             window,
             store: RefCell::new(store),
@@ -1013,6 +1037,7 @@ impl Win {
         });
         me.tabs.set_menu_model(Some(&tab_menu()));
         me.actions(app);
+        me.menu_rows();
         let weak = Rc::downgrade(&me);
         me.window.connect_close_request(move |_| {
             if let Some(me) = weak.upgrade() {
@@ -1192,18 +1217,19 @@ impl Win {
         frontend_gtk::terminal::bots::terminals().set_app("record", None);
         let runtime = runtime().handle().clone();
         const HERE: &str = "here";
+        let network = self.network.clone();
         let hosts = Hosts {
             picked: Box::new(|| Some(HERE.to_owned())),
-            run: Box::new(move |key, attach| {
-                (key == HERE).then(|| {
-                    hosted_on(
-                        HERE,
-                        client_core::terminal::this_name(),
-                        client_core::connection::Endpoint::Local,
-                        runtime.clone(),
-                        attach,
-                    )
-                })
+            // (this machine's host straight on its socket; another (☰'s caret: P416-2) through the network)
+            run: Box::new(move |key, attach| match key {
+                HERE => Some(hosted_on(
+                    HERE,
+                    client_core::terminal::this_name(),
+                    client_core::connection::Endpoint::Local,
+                    runtime.clone(),
+                    attach,
+                )),
+                _ => frontend_gtk::terminal::view::hosted_in(&network, key, attach, runtime.clone()),
             }),
         };
         let weak = Rc::downgrade(self);
@@ -1217,6 +1243,81 @@ impl Win {
         });
         self.over.add_overlay(&view.root);
         *self.terminal.borrow_mut() = Some(Rc::clone(&view));
+        view
+    }
+
+    /// ☰'s split rows (Baude's: P506-2) and its usage row (P501-2), put in the menu button's popover.
+    fn menu_rows(self: &Rc<Self>) {
+        let Some(popover) = frontend_gtk::main_menu::menu_button(self.window.upcast_ref())
+            .and_then(|b| b.popover())
+            .and_downcast::<gtk::PopoverMenu>()
+        else {
+            return;
+        };
+        for action in RECORD_VIEWS.into_iter().filter(|a| cfg!(not(windows)) || *a != client_core::main_menu::Action::Terminal) {
+            let weak = self.weak();
+            let open: Rc<dyn Fn(Option<String>)> = Rc::new(move |host| {
+                if let Some(me) = weak.upgrade() {
+                    me.open_view(action, host);
+                }
+            });
+            popover.add_child(&frontend_gtk::main_menu::family_row_on(&self.network, &popover, action, open), action.name());
+        }
+        // (whose: the chat shown's subscription, else Claude's on this machine's host; no Subscriptions page in
+        // Record, so it's a row to read)
+        use frontend_gtk::main_menu::UsageView;
+        let weak = self.weak();
+        let whose = Box::new(move || {
+            let me = weak.upgrade()?;
+            let here = Resources(me.weak()).here_key()?;
+            if let Some(reader) = me.shown_chat()
+                && let Some(found) = UsageView::chat_target(&me.network, &here, &reader.session())
+            {
+                return Some(found);
+            }
+            Some(UsageView::claude_on(here))
+        });
+        let usage = UsageView::new_on(&self.network, &popover, whose, None);
+        popover.add_child(&usage.button, "usage");
+        popover.connect_show(move |_| usage.refresh());
+    }
+
+    /// A view over the window opened from ☰ on a host (None: this machine's).
+    fn open_view(self: &Rc<Self>, action: client_core::main_menu::Action, host: Option<String>) {
+        use client_core::main_menu::Action;
+        let here = Resources(self.weak()).here_key();
+        match action {
+            Action::Kubernetes => self.kube().open(host, None),
+            Action::Docker => self.docker().open(host, None),
+            Action::Databases => self.databases().open(host),
+            Action::Terminal => self.terminal().open(host.filter(|h| Some(h) != here.as_ref())),
+            Action::Browser => match host.filter(|h| Some(h) != here.as_ref()) {
+                // (another host's browser in a window of its own: Baude's)
+                Some(remote) => frontend_gtk::side_panel::browser::remote_profile_on(self.network.clone(), self.window.application(), remote),
+                // (this machine's: its host brings Emission's window up, else starts it)
+                None => {
+                    let client = here.and_then(|k| self.network.client(&k));
+                    let weak = self.weak();
+                    frontend_gtk::main_menu::browser_here(client, move |e| {
+                        if let Some(me) = weak.upgrade() {
+                            me.toast(e, 4);
+                        }
+                    });
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// ☰ → Docker's view over the window (Baude's own), on this machine's host or the one picked.
+    fn docker(self: &Rc<Self>) -> Rc<frontend_gtk::resources::docker::DockerView> {
+        if let Some(view) = &*self.docker.borrow() {
+            return Rc::clone(view);
+        }
+        let host: Rc<dyn frontend_gtk::resources::ResourceHost> = Rc::new(Resources(self.weak()));
+        let view = frontend_gtk::resources::docker::DockerView::new(&host, false);
+        self.over.add_overlay(&view.root());
+        *self.docker.borrow_mut() = Some(Rc::clone(&view));
         view
     }
 
@@ -1287,6 +1388,7 @@ impl Win {
         }
         add("kube", Box::new(|me| me.kube().open(None, None)));
         add("databases", Box::new(|me| me.databases().open(None)));
+        add("docker", Box::new(|me| me.docker().open(None, None)));
         add("feedback", Box::new(|me| frontend_gtk::open_feedback_on(Rc::new(Feedback(me.weak())))));
         add("fixes", Box::new(|me| me.open_feedback_tab()));
         add("openchat", Box::new(|me| me.choose_chat()));

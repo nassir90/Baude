@@ -122,6 +122,16 @@ pub fn hosted_run_on(network: &client_core::network::Network, key: &str) -> Opti
 }
 
 fn hosted_on_network(network: &client_core::network::Network, key: &str, attach: Option<String>) -> Option<Run> {
+    hosted_in(network, key, attach, tokio::runtime::Handle::current())
+}
+
+/// A terminal on the host by key, from the network, its calls on `runtime` (Record's ☰ → Terminal on a host: C-781).
+pub fn hosted_in(
+    network: &client_core::network::Network,
+    key: &str,
+    attach: Option<String>,
+    runtime: tokio::runtime::Handle,
+) -> Option<Run> {
     let (address, name) = network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;
         let name = if remote.mine() {
@@ -132,7 +142,7 @@ fn hosted_on_network(network: &client_core::network::Network, key: &str, attach:
         Some((remote.address.clone(), name))
     })?;
     let endpoint = Endpoint::try_from(address).ok()?;
-    Some(hosted_on(key, name, endpoint, tokio::runtime::Handle::current(), attach))
+    Some(hosted_on(key, name, endpoint, runtime, attach))
 }
 
 /// The host a new terminal goes on: the one picked in the window's host dropdown, else this machine's.

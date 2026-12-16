@@ -693,14 +693,3 @@ impl DockerView {
         });
     }
 }
-
-/// What the window calls a host by its key: this machine's name, else its label.
-pub(crate) fn host_name(shell: &Shell, key: &str) -> String {
-    shell
-        .network
-        .read(|app| {
-            let remote = app.hosts.remotes.get(key)?;
-            Some(if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() })
-        })
-        .unwrap_or_else(|| key.to_owned())
-}

@@ -20,7 +20,7 @@ use gpui_kit::{Disableable, input::Input};
 
 use super::{
     Shell,
-    area::{AccountForm, AlertAction, Choice, DRAFT, FormKind, Overlay, ToastAction},
+    area::{AccountForm, AlertAction, Choice, FormKind, Overlay, ToastAction},
     prefs_kit::{self as kit, Look, Response},
 };
 
@@ -51,8 +51,8 @@ impl Shell {
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),
                 Overlay::WaitingFor { .. } => self.waiting_view(i, look, cx),
-                Overlay::Feedback => self.feedback_view(look, window, cx),
-                Overlay::MarkRegions { .. } => self.regions_view(i, look, cx),
+                Overlay::Feedback => frontend_gpui::feedback_ui::dialog(self, look, cx),
+                Overlay::MarkRegions => frontend_gpui::feedback_ui::regions(self, look, cx),
                 Overlay::BotSettings { .. } => self.bot_view(i, look, cx),
                 Overlay::ChatAccess { .. } => self.chat_access_view(i, look, cx),
                 Overlay::AddKind { .. } => self.add_kind_view(i, look, cx),
@@ -2530,592 +2530,24 @@ impl Shell {
 
     // ---- Send Feedback
 
+    /// Send Feedback…: frontend_gpui::feedback_ui's dialog (Record's too), a menu open under it shut first.
     pub(super) fn open_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = DRAFT.with(|d| d.borrow().clone());
-        // (markdown formatted as it's typed, kept as markdown: the note's box as the chat's)
-        let text = draft.text.clone();
-        let note = cx.new(|cx| {
-            // (growing with what's written, wrapped at the card's width, as the chat's box: a fixed two-row box
-            // scrolled the earlier lines out of sight, BaudeInternal#671, #672)
-            let mut state = gpui_kit::input::InputState::new(window, cx)
-                .auto_grow(5, 18)
-                .styled(super::markdown_input::styler());
-            state.set_value(text, window, cx);
-            state
-        });
-        // (typed into at once: the note's box focused as it opens; a menu open under it shut, as one's drawn over
-        // every dialog and would take the clicks meant for the note)
-        note.update(cx, |s, cx| s.focus(window, cx));
         self.menu = None;
         self.area.drop = None;
-        cx.subscribe(&note, |_, _, event, cx| {
-            if matches!(event, super::InputEvent::Change) { cx.notify(); }
-        }).detach();
-        self.area.feedback_note = Some(note);
-        self.area
-            .overlays
-            .retain(|o| !matches!(o, Overlay::Feedback));
-        self.area.overlays.push(Overlay::Feedback);
-        cx.notify();
+        frontend_gpui::feedback_ui::open(self, window, cx);
     }
 
-    fn feedback_view(
-        &mut self,
-        look: Look,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(note) = self.area.feedback_note.clone() else {
-            return div().into_any_element();
-        };
-        let text = note.read(cx).value().to_string();
-        DRAFT.with(|d| d.borrow_mut().text = text);
-        let draft = DRAFT.with(|d| d.borrow().clone());
-        let mut strip = kit::row().gap(px(8.));
-        for (n, cap) in draft.captures.iter().enumerate() {
-            let png = cap.marked_png(look_accent(look));
-            let scale = 160. / cap.width.max(cap.height).max(1) as f32;
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(format!("thumb-{n}")))
-                    .relative()
-                    .cursor_pointer()
-                    .child(
-                        img(Arc::new(gpui::Image::from_bytes(
-                            gpui::ImageFormat::Png,
-                            png,
-                        )))
-                        .w(px(cap.width as f32 * scale))
-                        .h(px(cap.height as f32 * scale)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(4.))
-                            .left(px(4.))
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .bg(gpui::black().opacity(0.6))
-                            .text_color(gpui::white())
-                            .text_size(px(11.))
-                            .child(cap.tag()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("thumb-x-{n}")))
-                            .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(20.))
-                            .rounded_full()
-                            .bg(gpui::black().opacity(0.6))
-                            .text_color(gpui::white())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child("×")
-                            .cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                DRAFT.with(|d| {
-                                    let mut d = d.borrow_mut();
-                                    if n < d.captures.len() {
-                                        d.captures.remove(n);
-                                    }
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.area.overlays.push(Overlay::MarkRegions {
-                            at: n,
-                            then_feedback: false,
-                            drag: None,
-                        });
-                        cx.notify();
-                    })),
-            );
-        }
-        let add = div()
-            .id("feedback-add")
-            .size(px(28.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(look.fg.opacity(0.08)))
-            .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.area
-                    .overlays
-                    .retain(|o| !matches!(o, Overlay::Feedback));
-                this.capture_pending = true;
-                cx.notify();
-            }));
-        // (a click anywhere on the card puts the caret in the note: the box is only as tall as what's written in it)
-        let focus_note = note.clone();
-        let card = div()
-            .id("feedback-card")
-            .relative()
-            .cursor_text()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                focus_note.update(cx, |s, cx| s.focus(window, cx));
-            })
-            // (⌘↩, Ctrl+↩ elsewhere, saves it, as the dialog's other keys do (press_main): taken before the note's own
-            // Enter puts a new line in)
-            .capture_action(cx.listener(|this, enter: &gpui_kit::input::Enter, _, cx| {
-                if enter.secondary {
-                    cx.stop_propagation();
-                    this.save_feedback(cx);
-                }
-            }))
-            .w_full()
-            .min_w_0()
-            .min_h(px(140.))
-            .rounded(px(12.))
-            .bg(look.card)
-            .border_1()
-            .border_color(look.border)
-            .p(px(8.))
-            .pb(px(38.))
-            .child(Input::new(&note).appearance(false).w_full())
-            .child(kit::row().absolute().bottom(px(6.)).right(px(6.)).child(add)
-                .child(self.draft_action(&note, |this, _, cx| this.save_feedback(cx), cx)));
-        let attach_on = draft.send_transcript;
-        let attach = kit::row()
-            .id("feedback-attach")
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(look.fg.opacity(0.4))
-                    .when(attach_on, |d| d.bg(look.accent)),
-            )
-            .child(say("feedback.attach_transcripts", &[]))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                DRAFT.with(|d| d.borrow_mut().send_transcript = !attach_on);
-                cx.notify();
-            }));
-        let body = kit::column()
-            .gap(px(10.))
-            .px(px(18.))
-            .pt(px(12.))
-            .pb(px(18.))
-            .when(!draft.captures.is_empty(), |c| c.child(strip))
-            .child(card)
-            .when(self.view.selected_chat.is_some(), |c| c.child(attach));
-        let cancel = kit::text_button("feedback-cancel", say("common.cancel", &[])).on_click(
-            cx.listener(|this, _, _, cx| {
-                DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
-                this.area
-                    .overlays
-                    .retain(|o| !matches!(o, Overlay::Feedback));
-                cx.notify();
-            }),
-        );
-        let save = kit::suggested("feedback-save", say("common.save", &[]))
-            .disabled(!draft.can_save())
-            .on_click(cx.listener(|this, _, _, cx| this.save_feedback(cx)));
-        let header = kit::header(
-            vec![cancel.into_any_element()],
-            kit::heading(say("feedback.title", &[])).into_any_element(),
-            vec![save.into_any_element()],
-        );
-        kit::dialog(
-            "feedback",
-            560.,
-            None,
-            header,
-            body.into_any_element(),
-            look,
-        )
-        .into_any_element()
+    pub(super) fn save_feedback(&mut self, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::save(self, cx);
     }
 
-    fn save_feedback(&mut self, cx: &mut Context<Self>) {
-        let mut draft = DRAFT.with(|d| d.borrow().clone());
-        if let Some(note) = self.area.feedback_note.clone() {
-            draft.text = note.read(cx).value().to_string();
-            self.stop_draft(&note);
-        }
-        if !draft.can_save() { return; }
-        let mut context = vec![];
-        if let Some(item) = self.view.selected_chat.clone() {
-            let title = self
-                .network
-                .read(|app| {
-                    app.hosts
-                        .remotes
-                        .get(&item.host)
-                        .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
-                        .and_then(|s| s.title.clone())
-                })
-                .flatten();
-            context.push(format!(
-                "- session: {} ({})",
-                item.id,
-                title.unwrap_or_default()
-            ));
-        }
-        context.push(say(
-            "report.folder_line",
-            &[("folder", self.cwd.clone().unwrap_or_default().into())],
-        ));
-        context.push(format!(
-            "- app: {}",
-            std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        ));
-        if draft.send_transcript
-            && let Some(text) = self.report(feedback::REPORT_MOST)
-        {
-            context.extend(feedback::report_lines(&[(
-                say("report.the_chat", &[]),
-                text,
-            )]));
-        }
-        let accent = look_accent(Look::of(cx));
-        let files = feedback::note_files(&draft, &context, accent);
-        let task = cx.background_executor().spawn(async move {
-            let repo = feedback::issues_repo();
-            let saved = feedback::save(files);
-            (repo, saved)
-        });
-        cx.spawn(async move |weak, cx| {
-            let (repo, saved) = task.await;
-            let _ = weak.update(cx, |this, cx| match saved {
-                feedback::Saved::Folder(folder) => {
-                    DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
-                    this.area
-                        .overlays
-                        .retain(|o| !matches!(o, Overlay::Feedback));
-                    this.toast_with(
-                        say(
-                            if repo.is_some() {
-                                "feedback.saved_filing"
-                            } else {
-                                "feedback.saved"
-                            },
-                            &[],
-                        ),
-                        Some((
-                            say("feedback.open_folder", &[]),
-                            ToastAction::OpenFolder(folder.clone()),
-                        )),
-                        6,
-                        cx,
-                    );
-                    if let Some(repo) = repo {
-                        this.file_feedback(move || feedback::file_issue(&folder, &repo, false), cx);
-                    }
-                }
-                feedback::Saved::Unsaved(unsaved) => match repo {
-                    None => this.toast_with(say("feedback.disk_full_kept", &[]), None, 10, cx),
-                    Some(repo) => {
-                        this.toast_with(
-                            say(
-                                "feedback.disk_full_filing",
-                                &[("repo", repo.clone().into())],
-                            ),
-                            None,
-                            10,
-                            cx,
-                        );
-                        this.file_feedback(move || feedback::file_unsaved(&unsaved, &repo), cx);
-                    }
-                },
-                feedback::Saved::Failed(why) => this.toast(why, cx),
-            });
-        })
-        .detach();
-    }
-
-    fn file_feedback(
-        &mut self,
-        file: impl FnOnce() -> Result<String, String> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let repo = feedback::issues_repo().unwrap_or_default();
-        let task = cx.background_executor().spawn(async move { file() });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                let said = feedback::filed_said(&repo, &result);
-                let button = result.as_ref().ok().map(|url| {
-                    (
-                        say("feedback.open_issue", &[]),
-                        ToastAction::OpenUrl(url.clone()),
-                    )
-                });
-                if result.is_ok() {
-                    DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
-                    this.area
-                        .overlays
-                        .retain(|o| !matches!(o, Overlay::Feedback));
-                }
-                this.toast_with(said, button, if result.is_ok() { 8 } else { 10 }, cx);
-            });
-        })
-        .detach();
-    }
-
-    /// The Capture bar, at the window's foot under its content (render puts it there), while a capture's pending.
+    /// The Capture bar at the window's foot (render puts it there), while a capture's pending.
     pub(super) fn capture_bar(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let cancel = kit::text_button("capture-cancel", say("common.cancel", &[])).on_click(
-            cx.listener(|this, _, window, cx| {
-                this.capture_pending = false;
-                this.open_feedback(window, cx);
-            }),
-        );
-        let capture = kit::suggested("capture-go", say("feedback.capture", &[]))
-            .on_click(cx.listener(|this, _, _, cx| this.take_capture(cx)));
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .child(
-                kit::row()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .bg(look.dialog)
-                    .border_t_1()
-                    .border_color(look.border)
-                    .child(kit::icon("adwaita/camera-photo-symbolic.svg", 16.).text_color(look.fg))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child(say("feedback.capture_bar", &[])),
-                    )
-                    .child(cancel)
-                    .child(capture),
-            )
-            .into_any_element()
+        frontend_gpui::feedback_ui::capture_bar(self, look, cx)
     }
 
-    /// Capture pressed: the bar hidden, the window captured (xcap) after 120 ms, then Mark regions over it.
-    pub(super) fn take_capture(&mut self, cx: &mut Context<Self>) {
-        self.capture_pending = false;
-        cx.notify();
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(120))
-                .await;
-            let bounds = weak
-                .update(cx, |this, cx| {
-                    this.window
-                        .update(cx, |_, window, _| {
-                            let b = window.bounds();
-                            let s = window.scale_factor();
-                            (
-                                (f32::from(b.origin.x) * s) as i32,
-                                (f32::from(b.origin.y) * s) as i32,
-                                (f32::from(b.size.width) * s) as i32,
-                                (f32::from(b.size.height) * s) as i32,
-                            )
-                        })
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            let shot = cx
-                .background_executor()
-                .spawn(async move { super::capture::window_png(bounds) })
-                .await;
-            let _ = weak.update(cx, |this, cx| match shot {
-                Some((png, w, h)) => {
-                    let at = DRAFT.with(|d| {
-                        let mut d = d.borrow_mut();
-                        d.captures.push(feedback::Capture {
-                            png,
-                            width: w,
-                            height: h,
-                            items: vec![],
-                            regions: vec![],
-                        });
-                        d.captures.len() - 1
-                    });
-                    this.area.overlays.push(Overlay::MarkRegions {
-                        at,
-                        then_feedback: true,
-                        drag: None,
-                    });
-                    cx.notify();
-                }
-                None => this.toast("Couldn't capture the window", cx),
-            });
-        })
-        .detach();
-    }
-
-    fn regions_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::MarkRegions {
-            at,
-            then_feedback,
-            drag,
-        } = &self.area.overlays[i]
-        else {
-            return div().into_any_element();
-        };
-        let (at, then_feedback, drag) = (*at, *then_feedback, *drag);
-        let Some(cap) = DRAFT.with(|d| d.borrow().captures.get(at).cloned()) else {
-            return div().into_any_element();
-        };
-        // (fitted whole into 1060 × 660)
-        let (bw, bh) = (1060f32, 660f32);
-        let s = (bw / cap.width.max(1) as f32).min(bh / cap.height.max(1) as f32);
-        let (w, h) = (cap.width as f32 * s, cap.height as f32 * s);
-        let mut pic = div()
-            .id("regions-pic")
-            .relative()
-            .w(px(w))
-            .h(px(h))
-            .cursor(gpui::CursorStyle::Crosshair)
-            .child(
-                img(Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Png,
-                    cap.png.clone(),
-                )))
-                .size_full(),
-            );
-        for (n, (x, y, rw, rh)) in cap.regions.iter().enumerate() {
-            let (x, y, rw, rh) = (*x as f32 * s, *y as f32 * s, *rw as f32 * s, *rh as f32 * s);
-            pic = pic
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(rw))
-                        .h(px(rh))
-                        .border_2()
-                        .border_color(look.accent)
-                        .rounded(px(3.)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x + rw - 22.))
-                        .top(px(if y >= 22. { y - 20. } else { y }))
-                        .px(px(5.))
-                        .bg(look.accent)
-                        .text_color(gpui::white())
-                        .text_size(px(12.))
-                        .child((n + 1).to_string()),
-                );
-        }
-        if let Some((x0, y0, x1, y1)) = drag {
-            pic = pic.child(
-                div()
-                    .absolute()
-                    .left(px(x0.min(x1)))
-                    .top(px(y0.min(y1)))
-                    .w(px((x1 - x0).abs()))
-                    .h(px((y1 - y0).abs()))
-                    .border_2()
-                    .border_color(look.accent),
-            );
-        }
-        let pic = pic
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    let p = ev.position;
-                    if let Some(Overlay::MarkRegions { drag, .. }) = this.area.overlays.get_mut(i) {
-                        *drag = Some((
-                            f32::from(p.x),
-                            f32::from(p.y),
-                            f32::from(p.x),
-                            f32::from(p.y),
-                        ));
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if let Some(Overlay::MarkRegions { drag: Some(d), .. }) =
-                    this.area.overlays.get_mut(i)
-                {
-                    d.2 = f32::from(ev.position.x);
-                    d.3 = f32::from(ev.position.y);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseUpEvent, window, cx| {
-                    let Some(Overlay::MarkRegions { drag, .. }) = this.area.overlays.get_mut(i)
-                    else {
-                        return;
-                    };
-                    let Some((x0, y0, _, _)) = drag.take() else {
-                        return;
-                    };
-                    let (x1, y1) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    // (the picture's place on screen: centred in the window under the header)
-                    let size = window.viewport_size();
-                    let left = (f32::from(size.width) - w) / 2.;
-                    let top = (f32::from(size.height) - h) / 2. + 30.;
-                    let to = |x: f32, y: f32| {
-                        (
-                            ((x - left) / s).clamp(0., cap.width as f32),
-                            ((y - top) / s).clamp(0., cap.height as f32),
-                        )
-                    };
-                    let (a, b) = (to(x0.min(x1), y0.min(y1)), to(x0.max(x1), y0.max(y1)));
-                    let (rw, rh) = ((b.0 - a.0).round() as i32, (b.1 - a.1).round() as i32);
-                    if rw > 4 && rh > 4 {
-                        DRAFT.with(|d| {
-                            if let Some(c) = d.borrow_mut().captures.get_mut(at) {
-                                c.regions
-                                    .push((a.0.round() as i32, a.1.round() as i32, rw, rh));
-                            }
-                        });
-                    }
-                    cx.notify();
-                }),
-            );
-        let clear = kit::text_button("regions-clear", say("common.clear", &[])).on_click(
-            cx.listener(move |_, _, _, cx| {
-                DRAFT.with(|d| {
-                    if let Some(c) = d.borrow_mut().captures.get_mut(at) {
-                        c.regions.clear();
-                    }
-                });
-                cx.notify();
-            }),
-        );
-        let done = kit::suggested("regions-done", say("common.done", &[])).on_click(cx.listener(
-            move |this, _, window, cx| {
-                this.area.overlays.remove(i);
-                if then_feedback {
-                    this.open_feedback(window, cx);
-                }
-                cx.notify();
-            },
-        ));
-        let header = kit::header(
-            vec![clear.into_any_element()],
-            kit::heading(say("feedback_regions.title", &[])).into_any_element(),
-            vec![done.into_any_element()],
-        );
-        let body = kit::column()
-            .items_center()
-            .gap(px(6.))
-            .child(kit::dim(say("feedback_regions.hint", &[]), look))
-            .child(pic);
-        kit::dialog(
-            "mark-regions",
-            1100.,
-            Some(760.),
-            header,
-            body.into_any_element(),
-            look,
-        )
-        .into_any_element()
+    pub(super) fn take_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::take_capture(self, window, cx);
     }
 
     /// A scene's dialog, page or menu (--open): as the GTK app's dialogs::open_scene.
@@ -3239,7 +2671,7 @@ impl Shell {
             // (the host menu's Add Host… dialog open)
             "add-host" => self.ask_add_host(window, cx),
             "capture" => {
-                self.capture_pending = true;
+                self.area.feedback.capturing = true;
                 cx.notify();
             }
             "menu" => {
@@ -3284,7 +2716,7 @@ impl Shell {
                 let which = arg.clone().unwrap_or_else(|| "chat".into());
                 match which.as_str() {
                     "feedback" => {
-                        DRAFT.with(|d| d.borrow_mut().text = sample.to_owned());
+                        frontend_gpui::feedback_ui::DRAFT.with(|d| d.borrow_mut().text = sample.to_owned());
                         self.open_feedback(window, cx);
                     }
                     "side" | "inbox" => {
@@ -3419,4 +2851,91 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
 
 fn restored() -> Option<restart::RestartState> {
     RESTORED.with_borrow(Clone::clone)
+}
+
+/// Send Feedback in Baude's window: its state in the area, shown as its overlays, the open chat's context and transcript
+/// with the note, its toasts, and dictation in the note's corner.
+impl frontend_gpui::feedback_ui::FeedbackHost for Shell {
+    fn feedback(&mut self) -> &mut frontend_gpui::feedback_ui::FeedbackState {
+        &mut self.area.feedback
+    }
+
+    fn feedback_ref(&self) -> &frontend_gpui::feedback_ui::FeedbackState {
+        &self.area.feedback
+    }
+
+    fn feedback_show(&mut self, shown: Option<frontend_gpui::feedback_ui::Shown>, cx: &mut Context<Self>) {
+        use frontend_gpui::feedback_ui::Shown;
+        // (the note shut: dictation into it let go of)
+        if shown != Some(Shown::Note)
+            && let Some(note) = self.area.feedback.note.clone()
+        {
+            self.stop_draft(&note);
+        }
+        self.area.overlays.retain(|o| !matches!(o, Overlay::Feedback | Overlay::MarkRegions));
+        match shown {
+            Some(Shown::Note) => self.area.overlays.push(Overlay::Feedback),
+            Some(Shown::Marks) => self.area.overlays.push(Overlay::MarkRegions),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn feedback_offers_transcript(&self) -> bool {
+        self.view.selected_chat.is_some()
+    }
+
+    fn feedback_context(&self, send_transcript: bool, _cx: &mut Context<Self>) -> Vec<String> {
+        let mut context = vec![];
+        if let Some(item) = self.view.selected_chat.clone() {
+            let title = self
+                .network
+                .read(|app| {
+                    app.hosts
+                        .remotes
+                        .get(&item.host)
+                        .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
+                        .and_then(|s| s.title.clone())
+                })
+                .flatten();
+            context.push(format!("- session: {} ({})", item.id, title.unwrap_or_default()));
+        }
+        context.push(say("report.folder_line", &[("folder", self.cwd.clone().unwrap_or_default().into())]));
+        context.push(format!(
+            "- app: {}",
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        ));
+        if send_transcript && let Some(text) = self.report(feedback::REPORT_MOST) {
+            context.extend(feedback::report_lines(&[(say("report.the_chat", &[]), text)]));
+        }
+        context
+    }
+
+    fn feedback_toast(
+        &mut self,
+        said: String,
+        link: Option<(String, frontend_gpui::feedback_ui::Link)>,
+        secs: u64,
+        cx: &mut Context<Self>,
+    ) {
+        use frontend_gpui::feedback_ui::Link;
+        let button = link.map(|(label, to)| {
+            (
+                label,
+                match to {
+                    Link::Folder(folder) => ToastAction::OpenFolder(folder),
+                    Link::Url(url) => ToastAction::OpenUrl(url),
+                },
+            )
+        });
+        self.toast_with(said, button, secs, cx);
+    }
+
+    fn feedback_note_action(
+        &mut self,
+        note: &gpui::Entity<gpui_kit::input::InputState>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(self.draft_action(note, |this, _, cx| this.save_feedback(cx), cx))
+    }
 }

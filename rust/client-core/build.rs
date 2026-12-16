@@ -28,7 +28,39 @@ fn main() -> std::io::Result<()> {
         Path::new(&env::var("OUT_DIR").unwrap()).join("copy.rs"),
         code,
     )?;
+    built_from();
     page_scripts()
+}
+
+/// What this build is (app_update.rs reads it, BaudeInternal#701): a release's (BAUDE_RELEASE 0.1.N, set by CI), or,
+/// built in a checkout, its commit and its folder (BAUDE_BUILT_COMMIT, BAUDE_BUILT_CHECKOUT): built again as its
+/// HEAD moves (a pull, a commit, a checkout).
+fn built_from() {
+    println!("cargo:rerun-if-env-changed=BAUDE_RELEASE");
+    println!("cargo:rerun-if-env-changed=BAUDE_COMMIT");
+    if env::var_os("BAUDE_COMMIT").is_some_and(|c| !c.is_empty()) {
+        return;
+    }
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|s| !s.is_empty())
+    };
+    let (Some(commit), Some(top), Some(dir)) = (
+        git(&["rev-parse", "HEAD"]),
+        git(&["rev-parse", "--show-toplevel"]),
+        git(&["rev-parse", "--absolute-git-dir"]),
+    ) else {
+        return;
+    };
+    println!("cargo:rustc-env=BAUDE_BUILT_COMMIT={commit}");
+    println!("cargo:rustc-env=BAUDE_BUILT_CHECKOUT={top}");
+    // (HEAD's log moves with every commit, pull and checkout; a path that isn't there would build this every time)
+    for file in ["HEAD", "logs/HEAD"] {
+        let path = Path::new(&dir).join(file);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
 }
 
 /// The page scripts every browser runs (schema/emission/*.js, the Android app's too), as Rust string constants.

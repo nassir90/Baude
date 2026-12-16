@@ -1681,32 +1681,6 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// Whether a model's thinking comes as long reasoning traces, each folded under "› N Thoughts" rather than shown
-/// (toolcards.is_gemini_model): Gemini's, and Antigravity's but its Claude.
-pub fn elides_thinking(model: &str) -> bool {
-    let m = model.to_lowercase();
-    m.contains("gemini") || (m.starts_with("antigravity/") && !m.contains("claude"))
-}
-
-/// How many thoughts a trace holds (toolcards.thought_count): its bold-headed sections, at least 1 if it says anything.
-pub fn thought_count(text: &str) -> usize {
-    static HEAD: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"(?:^|\n\n)\*\*[^*\n]{2,120}\*\*(?:\n|$)").expect("a regex"));
-    let text = text.trim();
-    if text.is_empty() {
-        return 0;
-    }
-    HEAD.find_iter(text).count().max(1)
-}
-
-/// What a folded trace's line says: 1 Thought, N Thoughts.
-pub fn thoughts_said(text: &str) -> String {
-    match thought_count(text) {
-        0 | 1 => say("tool_calls.thought_one", &[]),
-        n => say("tool_calls.thought_many", &[("n", (n as i64).into())]),
-    }
-}
-
 /// A tool's name as it's shown (toolnames.label, the one copy in baude-toolnames, as the host's own): an MCP
 /// server's tool as "Server / Tool" (one known only by an id: "MCP / Tool"), any other as it is.
 pub fn tool_label(name: &str) -> String {
@@ -1760,15 +1734,6 @@ pub fn summarize_tool(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn gemini_traces_counted_as_their_bold_headed_thoughts() {
-        assert!(elides_thinking("gemini-3-pro") && elides_thinking("antigravity/gemini-4-neon"));
-        assert!(!elides_thinking("claude-opus-5-5") && !elides_thinking("antigravity/claude-opus"));
-        assert_eq!(thought_count(""), 0);
-        assert_eq!(thought_count("just thinking"), 1);
-        assert_eq!(thought_count("**Reading the file**\nok\n\n**Planning the fix**\nthen"), 2);
-    }
 
     #[test]
     fn tools_said_names_mcp_tools_as_their_servers_and_titles() {

@@ -1,5 +1,5 @@
 {
-  "description": "Thinking between steps: Claude's brief narration is shown inline, dimmed; Gemini's verbose thinking traces are elided into a collapsible disclosure line (› 1 Thought / › N Thoughts) matching ToolGroup's style.",
+  "description": "Thinking between steps: the model's narration is shown inline, dimmed, whatever the model (Gemini's traces too: no longer folded, BaudeInternal#693).",
   "apps": [
     "baude",
     "phone"
@@ -9,30 +9,21 @@
   ],
   "code": [
     "toolcards.py:ThinkingView",
-    "toolcards.py:ThoughtGroup",
     "windowview.py:WindowView.add_thought",
     "windowdrafts.py:WindowDrafts.h_stream_event",
-    "windowdrafts.py:WindowDrafts.render_assistant",
-    "android:ToolCard.kt:ThoughtGroup"
+    "windowdrafts.py:WindowDrafts.render_assistant"
   ],
-  "copy": [
-    "tool_calls.thought_one",
-    "tool_calls.thought_many"
-  ],
+  "copy": [],
   "parts": [
     {
       "name": "text",
       "shows": "Full column width, drawn as markdown (see Reply), the whole thing at 62% opacity. Links in it work as a reply's do."
-    },
-    {
-      "name": "elided disclosure (Gemini)",
-      "shows": "A single disclosure line (› 1 Thought / › N Thoughts) matching ToolGroup, collapsed by default (with a spinner while streaming). Clicking/tapping opens the dimmed thinking trace(s) under it."
     }
   ],
   "states": [
     {
       "name": "streaming",
-      "shows": "Appears only once its first words arrive, then grows like a reply (or shows a spinner on › N Thoughts for Gemini)."
+      "shows": "Appears only once its first words arrive, then grows like a reply."
     },
     {
       "name": "empty / signed-only",

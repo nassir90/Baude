@@ -61,7 +61,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
-                Overlay::Update(_) => self.update_dialog_view(i, look, cx),
+                Overlay::Update(_) => self.update_dialog_view(i, look, window, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
@@ -2603,8 +2603,13 @@ impl Shell {
                     self.openrouter_form(&host, on, window, cx);
                 }
             }
-            // (an update's confirmation, as Update to <version> opens it; checkout: off a checkout's own build)
-            "update-dialog" => self.ask_update(super::app_update::preview_ready(arg.as_deref() == Some("checkout")), cx),
+            // (an update's confirmation, as Update to <version> opens it; checkout: off a checkout's own build;
+            // unverified: its checksum couldn't be checked)
+            "update-dialog" => {
+                let arg = arg.as_deref().unwrap_or("");
+                let ready = super::app_update::preview_ready(arg.contains("checkout"), !arg.contains("unverified"));
+                self.ask_update(ready, cx)
+            }
             "find" => {
                 self.on_open_find(&super::main_menu::OpenFind, window, cx);
                 if let Some(input) = self.find_input() {

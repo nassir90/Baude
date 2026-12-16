@@ -168,7 +168,7 @@ impl Shell {
     /// The update's confirmation (BaudeInternal#701): the build running, the version offered (its commits, when it was
     /// published), that its download's checksum was checked (and its size), what's new with a link to its release, and,
     /// off a checkout's own build, that it moves off it; Later and Restart & Update.
-    pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         use super::prefs_kit::{self as kit, Response};
         let Some(super::area::Overlay::Update(ready)) = self.area.overlays.get(i) else {
             return div().into_any_element();
@@ -192,6 +192,9 @@ impl Shell {
         if let Some(at) = ready.published_at.as_deref().filter(|a| !a.is_empty()) {
             said.push(at.get(..10).unwrap_or(at).to_owned());
         }
+        if let Some(size) = ready.size {
+            said.push(format!("{:.1} MB", size as f64 / 1_000_000.));
+        }
         if !said.is_empty() {
             new_version.push(kit::dim(said.join(" · "), look).into_any_element());
         }
@@ -199,34 +202,43 @@ impl Shell {
             field(say("update_bar.current_build", &[]), div().child(built.label()).into_any_element()),
             field(say("update_bar.new_version", &[]), kit::column().gap(px(2.)).children(new_version).into_any_element()),
         ];
-        if ready.sha256.is_some() || ready.size.is_some() {
-            let mut badge = vec![say("update_bar.sha_verified", &[])];
-            if let Some(sha) = ready.sha256.as_deref() {
-                badge.push(sha.get(..12).unwrap_or(sha).to_owned());
-            }
-            if let Some(size) = ready.size {
-                badge.push(format!("{:.1} MB", size as f64 / 1_000_000.));
-            }
-            rows.push(field(
-                String::new(),
+        // (a checksum checked says nothing; one that couldn't be, a red panel: BaudeInternal#705)
+        if ready.sha256.is_none() {
+            let danger = cx.theme().danger;
+            rows.push(
                 kit::row()
-                    .gap(px(6.))
-                    .text_color(look.dim)
-                    .child(kit::icon("adwaita/object-select-symbolic.svg", 14.).text_color(look.accent))
-                    .child(badge.join(" · "))
+                    .id("update-unverified")
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(danger.opacity(0.6))
+                    .bg(danger.opacity(0.14))
+                    .text_color(danger)
+                    .child(kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(danger))
+                    .child(div().flex_1().min_w_0().child(say("update_bar.sha_unverified", &[])))
                     .into_any_element(),
-            ));
+            );
         }
         if ready.notes.as_deref().is_some_and(|n| !n.trim().is_empty()) || ready.release_url.is_some() {
             let mut whats = kit::column().gap(px(6.));
             if let Some(notes) = ready.notes.as_deref().filter(|n| !n.trim().is_empty()) {
                 whats = whats.child(
+                    // (the release's notes as Markdown, as a reply's drawn: BaudeInternal#706)
                     div()
                         .id("update-notes")
-                        .max_h(px(140.))
+                        .max_h(px(180.))
                         .overflow_y_scroll()
-                        .text_color(look.dim)
-                        .child(notes.trim().to_owned()),
+                        .child(
+                            gpui_kit::text::TextView::markdown("update-notes-text", notes.trim().to_owned(), window, cx).style(
+                                // (headings a step over its text, under the dialog's title; paragraphs as a reply's)
+                                gpui_kit::text::TextViewStyle::default()
+                                    .paragraph_gap(gpui::rems(0.35))
+                                    .heading_font_size(|level, _| px(if level <= 2 { 16. } else { 15. })),
+                            ),
+                        ),
                 );
             }
             if let Some(url) = ready.release_url.clone() {
@@ -310,10 +322,11 @@ impl Shell {
                 // was checked; its tooltip from what to what)
                 let from = app_update::build_info(App::Gpui).label();
                 let tip = format!("{from} → {}", ready.label());
+                // (its new commits, muted; a checksum that couldn't be checked, in red; a checked one, nothing)
                 let sub = match (ready.commits_ahead, ready.sha256.is_some()) {
-                    (Some(n), _) => Some(say("update_bar.commits_ahead", &[("n", (n as i64).into())])),
-                    (None, true) => Some(say("update_bar.sha_verified", &[])),
-                    _ => None,
+                    (_, false) => Some((say("update_bar.sha_unverified", &[]), theme.danger)),
+                    (Some(n), true) => Some((say("update_bar.commits_ahead", &[("n", (n as i64).into())]), theme.muted_foreground)),
+                    (None, true) => None,
                 };
                 let asked = ready.clone();
                 div()
@@ -327,7 +340,7 @@ impl Shell {
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .child(div().text_color(theme.primary).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
-                    .children(sub.map(|s| div().text_xs().text_color(theme.muted_foreground).child(s)))
+                    .children(sub.map(|(s, color)| div().text_xs().text_color(color).child(s)))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_update(asked.clone(), cx)))
                     .into_any_element()
             }
@@ -356,23 +369,23 @@ impl Shell {
 
 /// The update scenes' version shown as ready (nothing downloaded, nothing restarted onto), as a feed says one: its
 /// commit, checksum, size, date, page and notes; checkout: off a checkout's own build, its new commits.
-pub(super) fn preview_ready(checkout: bool) -> app_update::Ready {
+pub(super) fn preview_ready(checkout: bool, verified: bool) -> app_update::Ready {
     app_update::Ready {
         commit: Some("9e7909d0d4292f1b77d5d98c0d767d9d1939be0e".into()),
-        sha256: Some("3f2a91c07be45d1e8a6f0c2b9d7e41a5c6b8f0e2d4a1c3b5e7f9a0b2c4d6e8f0".into()),
+        sha256: verified.then(|| "3f2a91c07be45d1e8a6f0c2b9d7e41a5c6b8f0e2d4a1c3b5e7f9a0b2c4d6e8f0".into()),
         size: Some(48_312_064),
         published_at: Some("2026-12-16T14:02:11Z".into()),
         release_url: Some("https://github.com/nassir90/Baude/releases/tag/rust-v0.1.57".into()),
-        notes: Some("- Tables in replies wrap inside their columns and scroll sideways when wide\n- A call goes on as you look at other chats\n- Bookmark a passage of a Bot's chat".into()),
+        notes: Some("## What's changed\n\n- **Tables** in replies wrap inside their columns and scroll sideways when wide\n- A call goes on as you look at other chats\n- Bookmark a passage of a Bot's chat with `⌘D`\n- Record: ☰ → **Send Feedback** (`⌘.`)\n\nFull list on [the release page](https://github.com/nassir90/Baude/releases).".into()),
         commits_ahead: checkout.then_some(12),
         switches_from_checkout: checkout,
         ..app_update::Ready::preview(PathBuf::from("/nonexistent"), "0.1.57", 1_057)
     }
 }
 
-/// The update-bar scene: a new version shown as ready.
-pub(super) fn preview() {
-    FOUND.set(Found::Ready(preview_ready(false)));
+/// The update-bar scene: a new version shown as ready (verified: its checksum checked).
+pub(super) fn preview(verified: bool) {
+    FOUND.set(Found::Ready(preview_ready(false, verified)));
 }
 
 /// The update-failed scene: why one couldn't be had, with Retry.

@@ -259,6 +259,8 @@ pub struct Record {
     scene_menu: Option<Entity<PopupMenu>>,
     /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
     scene_at: Option<(f32, f32)>,
+    /// The window's toasts set to come over its bottom (once its Root's there).
+    toasts_placed: bool,
     /// Send Feedback (Baude's own dialog: frontend_gpui::feedback_ui): its state, which of its dialogs is shown, and the
     /// window its toasts go to (B-69).
     feedback: frontend_gpui::feedback_ui::FeedbackState,
@@ -403,6 +405,7 @@ impl Record {
             settings_open: false,
             scene_menu: None,
             scene_at: None,
+            toasts_placed: false,
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
@@ -884,7 +887,7 @@ impl Record {
     }
 
     fn toast(&self, said: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-        window.push_notification(Notification::new().message(said), cx);
+        window.push_notification(toast_of(said), cx);
     }
 
     // ---- saving
@@ -2000,7 +2003,7 @@ impl Record {
                         let _ = me.update(cx, |_, cx| {
                             if let Some(w) = cx.windows().first() {
                                 let _ = w.update(cx, |_, window, cx| {
-                                    window.push_notification(Notification::new().message(said), cx)
+                                    window.push_notification(toast_of(said), cx)
                                 });
                             }
                         });
@@ -2521,6 +2524,23 @@ impl Record {
                         t.focus(window, cx);
                     });
                 }
+                // (keys:K,K…: those keys pressed in it once its caret's put (edit:LINE), each as the keyboard sends
+                // it, through the window's bindings and listeners: a heading's Alt+arrows, for a shot of what they do)
+                else if let Some(at) = self.scene.iter().position(|s| s.starts_with("keys:")) {
+                    // (a scene's, read once at start: kept for the run, as Keystroke::parse wants)
+                    let asked: &'static str = Box::leak(self.scene.remove(at).into_boxed_str());
+                    let strokes: Vec<gpui::Keystroke> =
+                        asked["keys:".len()..].split(',').filter_map(|k| gpui::Keystroke::parse(k).ok()).collect();
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                        let _ = cx.update(move |window, cx| {
+                            for stroke in strokes {
+                                window.dispatch_keystroke(stroke, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
                 let me = cx.entity().downgrade();
                 let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
@@ -2679,6 +2699,18 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (toasts over the bottom of the window, centred, as recordwindow's Adw.ToastOverlay: B-58; the Root that
+        // draws them is there once the window's drawn)
+        if !self.toasts_placed
+            && let Some(Some(root)) = window.root::<Root>()
+        {
+            let list = root.read(cx).notification.clone();
+            list.update(cx, |list, cx| {
+                list.at_bottom = true;
+                cx.notify();
+            });
+            self.toasts_placed = true;
+        }
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
         let (kube, databases) = {
@@ -3262,6 +3294,11 @@ fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> Popup
     )
 }
 
+/// What a toast of Record's says, shown for 4 s, as recordwindow's (Adw.Toast(timeout=4)) (B-58).
+fn toast_of(said: impl Into<SharedString>) -> Notification {
+    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
+}
+
 /// ☰'s items; full: Full-width text is on (its item checked, as a toggle in the view section: B-66).
 fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>, full: bool) -> PopupMenu {
     let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 10] = [
@@ -3390,7 +3427,7 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
         let Some(handle) = self.handle else { return };
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let mut note = Notification::new().message(said);
+                let mut note = toast_of(said);
                 if let Some((label, to)) = link {
                     let target = match to {
                         frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),

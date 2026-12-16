@@ -6,7 +6,8 @@
 
 use client_core::markdown_page::{self as page, LinkTo};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent,
     ParentElement, Styled, Window, div, px,
 };
 use gpui_kit::input::{Enter, Input, InputState};
@@ -181,6 +182,95 @@ pub fn enter_continues_list(input: &Entity<InputState>, window: &mut Window, cx:
     true
 }
 
+/// Alt and an arrow on a heading or a list item, as Org mode's (diaryfind._heading_key): Up or Down, the heading (all
+/// under it going along) or the item (and what's nested in it) past its sibling that way; Alt Left or Right, the
+/// heading's level (every heading's in the selection) one up or down; Shift too, its children's with it. True if the key
+/// was one of these where it applies (with nothing to do, as no sibling or a level past 1 to 6, nothing's done):
+/// elsewhere it's the box's as always.
+pub fn heading_key(input: &Entity<InputState>, key: &str, shift: bool, window: &mut Window, cx: &mut App) -> bool {
+    use client_core::record::pages::{heading_levels, list_item_start, shift_headings, subtree_end, swap_list_item, swap_with_sibling};
+    if !matches!(key, "up" | "down" | "left" | "right") || input.read(cx).is_composing() {
+        return false;
+    }
+    let (value, cursor, picked) = {
+        let s = input.read(cx);
+        (s.value().to_string(), s.cursor(), s.has_selection().then(|| s.selection_range()))
+    };
+    let lines: Vec<&str> = value.split('\n').collect();
+    let line_of = |byte: usize| value[..byte.min(value.len())].matches('\n').count();
+    let at = line_of(cursor);
+    let column = cursor - value[..cursor.min(value.len())].rfind('\n').map_or(0, |n| n + 1);
+    let levels = heading_levels(&lines);
+    // (the new lines, the caret's line and column)
+    let moved: Option<(Vec<String>, usize, usize)> = match key {
+        "up" | "down" if !shift => {
+            let by = if key == "up" { -1 } else { 1 };
+            let swapped = if levels[at] > 0 {
+                swap_with_sibling(&lines, at, by)
+            } else if list_item_start(&lines, at).is_some() {
+                swap_list_item(&lines, at, by)
+            } else {
+                return false;
+            };
+            swapped.map(|(new, from, to, now)| {
+                let whole: Vec<String> =
+                    lines[..from].iter().map(|l| l.to_string()).chain(new).chain(lines[to..].iter().map(|l| l.to_string())).collect();
+                (whole, now, column)
+            })
+        }
+        "left" | "right" => {
+            let rows: Vec<usize> = if shift {
+                if levels[at] == 0 { vec![] } else { (at..subtree_end(&levels, at)).filter(|&i| levels[i] > 0).collect() }
+            } else if let Some(range) = picked {
+                let (first, last) = (line_of(range.start), line_of(range.end));
+                // (a selection ending at a line's start doesn't take that line)
+                let last = if last > first && value[..range.end].ends_with('\n') { last - 1 } else { last };
+                (first..=last).filter(|&i| levels[i] > 0).collect()
+            } else if levels[at] > 0 {
+                vec![at]
+            } else {
+                vec![]
+            };
+            if rows.is_empty() {
+                return false;
+            }
+            let by = if key == "right" { 1 } else { -1 };
+            let column = if rows.contains(&at) { (column as i32 + by).max(0) as usize } else { column };
+            shift_headings(&lines, &rows, by).map(|new| (new, at, column))
+        }
+        _ => return false,
+    };
+    let Some((new, line, column)) = moved else { return true };
+    let text = new.join("\n");
+    // (only what differs replaced, so it undoes as one step and the rest stays where it is)
+    let head = value.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+    let head = (0..=head).rev().find(|&h| value.is_char_boundary(h) && text.is_char_boundary(h)).unwrap_or(0);
+    let tail = value[head..].bytes().rev().zip(text[head..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let tail = (0..=tail)
+        .rev()
+        .find(|&t| value.is_char_boundary(value.len() - t) && text.is_char_boundary(text.len() - t))
+        .unwrap_or(0);
+    let put = text[head..text.len() - tail].to_owned();
+    let start: usize = new[..line].iter().map(|l| l.len() + 1).sum();
+    let mut caret = start + column.min(new[line].len());
+    while !text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    input.update(cx, |c, cx| {
+        c.replace_range(head..value.len() - tail, put, window, cx);
+        c.set_cursor(caret, window, cx);
+    });
+    true
+}
+
+/// A word move come as Alt and an arrow: heading_key's if it's on a heading, its propagation stopped.
+fn word_key(input: &Entity<InputState>, key: &str, shift: bool, window: &mut Window, cx: &mut App) {
+    let m = window.modifiers();
+    if m.alt && !m.control && !m.platform && heading_key(input, key, shift, window, cx) {
+        cx.stop_propagation();
+    }
+}
+
 /// The link, if any, at byte `at` of a page's text.
 pub fn link_at(text: &str, at: usize) -> Option<LinkTo> {
     let start = text[..at.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
@@ -196,10 +286,35 @@ pub fn view(
     size: f32,
     follow: impl Fn(LinkTo, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let (enter_input, click_input) = (input.clone(), input.clone());
+    let (enter_input, click_input, key_input) = (input.clone(), input.clone(), input.clone());
     div()
         .id(id)
         .w_full()
+        // (Alt and an arrow on a heading or a list item, as Org mode's: B-45; elsewhere the key's as it always is)
+        .capture_key_down(move |e: &KeyDownEvent, window, cx| {
+            let m = e.keystroke.modifiers;
+            if m.alt && !m.control && !m.platform && heading_key(&key_input, &e.keystroke.key, m.shift, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        // (Alt Left and Right are the box's word moves on a Mac, bound, so they come as those actions before any key
+        // listener: taken here where Alt is down on a heading; Ctrl, the same moves elsewhere, left alone)
+        .capture_action({
+            let input = input.clone();
+            move |_: &gpui_kit::input::MoveToPreviousWord, window, cx| word_key(&input, "left", false, window, cx)
+        })
+        .capture_action({
+            let input = input.clone();
+            move |_: &gpui_kit::input::MoveToNextWord, window, cx| word_key(&input, "right", false, window, cx)
+        })
+        .capture_action({
+            let input = input.clone();
+            move |_: &gpui_kit::input::SelectToPreviousWordStart, window, cx| word_key(&input, "left", true, window, cx)
+        })
+        .capture_action({
+            let input = input.clone();
+            move |_: &gpui_kit::input::SelectToNextWordEnd, window, cx| word_key(&input, "right", true, window, cx)
+        })
         .capture_action(move |e: &Enter, window, cx| {
             if !e.secondary && enter_continues_list(&enter_input, window, cx) {
                 cx.stop_propagation();

@@ -70,6 +70,8 @@ pub struct Notification {
     message: Option<SharedString>,
     icon: Option<Icon>,
     autohide: bool,
+    /// How long it's shown before it hides by itself (autohide), 5 s unless set.
+    shown_for: Duration,
     action_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button>>,
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -124,6 +126,7 @@ impl Notification {
             type_: None,
             icon: None,
             autohide: true,
+            shown_for: Duration::from_secs(5),
             action_builder: None,
             content_builder: None,
             on_click: None,
@@ -205,6 +208,12 @@ impl Notification {
     }
 
     /// Set the auto hide of the notification, default is true.
+    /// How long it's shown before it hides by itself (libadwaita's toast timeout), 5 s unless set.
+    pub fn shown_for(mut self, shown_for: Duration) -> Self {
+        self.shown_for = shown_for;
+        self
+    }
+
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide = autohide;
         self
@@ -366,6 +375,8 @@ pub struct NotificationList {
     pub(crate) notifications: VecDeque<Entity<Notification>>,
     expanded: bool,
     _subscriptions: HashMap<NotificationId, Subscription>,
+    /// Drawn over the bottom of the window, centred, as libadwaita's toasts are (Record's), instead of top right.
+    pub at_bottom: bool,
 }
 
 impl NotificationList {
@@ -374,6 +385,7 @@ impl NotificationList {
             notifications: VecDeque::new(),
             expanded: false,
             _subscriptions: HashMap::new(),
+            at_bottom: false,
         }
     }
 
@@ -385,7 +397,7 @@ impl NotificationList {
     ) {
         let notification = notification.into();
         let id = notification.id.clone();
-        let autohide = notification.autohide;
+        let (autohide, shown_for) = (notification.autohide, notification.shown_for);
 
         // Remove the notification by id, for keep unique.
         self.notifications.retain(|note| note.read(cx).id != id);
@@ -402,9 +414,9 @@ impl NotificationList {
 
         self.notifications.push_back(notification.clone());
         if autohide {
-            // Sleep for 5 seconds to autohide the notification
+            // (hidden once it's been shown for its time: shown_for, 5 s unless set)
             cx.spawn_in(window, async move |_, cx| {
-                Timer::after(Duration::from_secs(5)).await;
+                Timer::after(shown_for).await;
 
                 if let Err(err) =
                     notification.update_in(cx, |note, window, cx| note.dismiss(window, cx))
@@ -449,6 +461,16 @@ impl Render for NotificationList {
         let size = window.viewport_size();
         let items = self.notifications.iter().rev().take(10).rev().cloned();
 
+        if self.at_bottom {
+            return div()
+                .absolute()
+                .bottom(px(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(v_flex().id("notification-list").gap_3().children(items));
+        }
         div().absolute().top_4().right_4().child(
             v_flex()
                 .id("notification-list")

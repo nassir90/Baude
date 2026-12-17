@@ -1388,7 +1388,9 @@ impl Shell {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     // (stopping or restarting, how far along (P253-1): said as it goes, in place of its link's state,
                     // the health light lit for it; this machine's as the Daemon)
-                    let stopping = remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() });
+                    let stopping = (!remote.deactivated)
+                        .then(|| remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() }))
+                        .flatten();
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }

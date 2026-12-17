@@ -3,7 +3,8 @@
 //! host (chat::first_read reads on from where what's held ends). Kept by its host's own id and the chat's, with when
 //! it was last rotated: a Bot rotated since (a new conversation) or a transcript shorter than what's kept (another
 //! one) lets it go. Only its last KEEP bytes: what a chat opens on (chat::TRANSCRIPT_FIRST) and a little more; older
-//! pages are read from the host as they're scrolled to.
+//! pages are read from the host as they're scrolled to. (A transcript is only ever added to, its conversation begun anew
+//! only by rotating a Bot; what the host sends that disagrees with what's held throws what's held away: Transcript.)
 
 use std::fs;
 use std::io;
@@ -39,10 +40,8 @@ fn safe(part: &str) -> Option<&str> {
         .then_some(part)
 }
 
-fn paths(root: &std::path::Path, host_id: &str, session: &str) -> Option<(PathBuf, PathBuf)> {
-    let dir = root.join(safe(host_id)?);
-    let session = safe(session)?;
-    Some((dir.join(format!("{session}.jsonl")), dir.join(format!("{session}.json"))))
+fn path(root: &std::path::Path, host_id: &str, session: &str) -> Option<PathBuf> {
+    Some(root.join(safe(host_id)?).join(format!("{}.jsonl", safe(session)?)))
 }
 
 /// The end of what's held of transcript, KEEP long at most, contiguous: (where it starts, its bytes).
@@ -74,18 +73,23 @@ pub fn save(host_id: &str, session: &str, rotated: Option<f64>, transcript: &Tra
 }
 
 fn save_in(root: &std::path::Path, host_id: &str, session: &str, rotated: Option<f64>, transcript: &Transcript) -> io::Result<()> {
-    let Some((bytes_path, kept_path)) = paths(root, host_id, session) else { return Ok(()) };
+    let Some(path) = path(root, host_id, session) else { return Ok(()) };
     let Some((offset, bytes)) = tail(transcript) else { return Ok(()) };
-    fs::create_dir_all(bytes_path.parent().expect("in its host's folder"))?;
+    fs::create_dir_all(path.parent().expect("in its host's folder"))?;
+    // (one file: a line saying where it starts and when the chat was rotated, then the bytes; written aside under a
+    // name of its own and moved into place, so a quit or another save mid-write never leaves half of one or a pair
+    // that don't match)
     let kept = Kept { offset, rotated: rotated.map(f64::to_bits) };
-    // (written aside and moved into place: a quit mid-write never leaves half of one)
-    let write = |path: &PathBuf, data: &[u8]| -> io::Result<()> {
-        let part = path.with_extension("part");
-        fs::write(&part, data)?;
-        fs::rename(&part, path)
-    };
-    write(&bytes_path, &bytes)?;
-    write(&kept_path, &serde_json::to_vec(&kept).map_err(io::Error::other)?)
+    let mut data = serde_json::to_vec(&kept).map_err(io::Error::other)?;
+    data.push(b'\n');
+    data.extend_from_slice(&bytes);
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = path.with_extension(format!("{}.{n}.part", std::process::id()));
+    fs::write(&part, &data)?;
+    fs::rename(&part, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
 }
 
 /// What's kept of a chat's transcript, if it's still the one its host has: (where it starts, its bytes). size: the
@@ -96,12 +100,19 @@ pub fn load(host_id: &str, session: &str, rotated: Option<f64>, size: u64) -> Op
 }
 
 fn load_in(root: &std::path::Path, host_id: &str, session: &str, rotated: Option<f64>, size: u64) -> Option<(u64, Vec<u8>)> {
-    let (bytes_path, kept_path) = paths(root, host_id, session)?;
-    let kept: Kept = serde_json::from_slice(&fs::read(&kept_path).ok()?).ok()?;
-    let bytes = fs::read(&bytes_path).ok()?;
-    if kept.rotated != rotated.map(f64::to_bits) || kept.offset + bytes.len() as u64 > size || bytes.is_empty() {
-        let _ = fs::remove_file(bytes_path);
-        let _ = fs::remove_file(kept_path);
+    let path = path(root, host_id, session)?;
+    let data = fs::read(&path).ok()?;
+    let split = data.iter().position(|b| *b == b'\n')?;
+    let kept: Kept = serde_json::from_slice(&data[..split]).ok()?;
+    let bytes = data[split + 1..].to_vec();
+    let end = kept.offset + bytes.len() as u64;
+    if kept.rotated != rotated.map(f64::to_bits) || end > size || bytes.is_empty() {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    // (grown far past it since: what's newest read as a chat with nothing kept is (its last TRANSCRIPT_FIRST), not
+    // all that came between)
+    if size - end > crate::chat::TRANSCRIPT_FIRST {
         return None;
     }
     Some((kept.offset, bytes))
@@ -109,9 +120,8 @@ fn load_in(root: &std::path::Path, host_id: &str, session: &str, rotated: Option
 
 /// A chat's kept transcript let go of.
 pub fn forget(host_id: &str, session: &str) {
-    if let Some((bytes_path, kept_path)) = paths(&root(), host_id, session) {
-        let _ = fs::remove_file(bytes_path);
-        let _ = fs::remove_file(kept_path);
+    if let Some(path) = path(&root(), host_id, session) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -185,6 +195,9 @@ mod tests {
         assert_eq!((offset, &bytes[..]), (0, &file[..]));
         // (the transcript grown since: still good, what's newer fetched)
         assert!(load(host, "chat-1", None, file.len() as u64 + 100).is_some());
+        // (grown far past it: not put in place (its newest read as usual), but kept)
+        assert!(load(host, "chat-1", None, file.len() as u64 + crate::chat::TRANSCRIPT_FIRST + 1).is_none());
+        assert!(load(host, "chat-1", None, file.len() as u64).is_some());
         // (rotated since: a new conversation, let go)
         assert!(load(host, "chat-1", Some(1.0), file.len() as u64).is_none());
         assert!(load(host, "chat-1", None, file.len() as u64).is_none(), "gone once let go");

@@ -1860,7 +1860,7 @@ impl Shell {
         // one connection)
         held_attach(&chat, 1);
         // (the chat left: what's held of its transcript kept here, for the next time it's opened (P644))
-        if let Some(previous) = &self.attached {
+        if let Some(previous) = self.attached.as_ref().filter(|p| **p != chat) {
             client_core::mirror::keep(&self.network, previous);
         }
         if let Some(previous) = self.attached.replace(chat.clone())

@@ -268,6 +268,8 @@ pub struct CallResult {
     pub error: Option<String>,
     pub text: Option<String>,
     pub handled: Option<bool>,
+    /// A save_pdf's PDF, base64 (data: true).
+    pub data: Option<String>,
 }
 
 type Asked = (Client, Whose, PaneCall, oneshot::Sender<Result<CallResult, String>>);

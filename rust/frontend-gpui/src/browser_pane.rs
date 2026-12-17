@@ -26,6 +26,7 @@ use gpui_kit::{
     ActiveTheme, Disableable, Icon, Root, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
+    menu::DropdownMenu as _,
 };
 
 use crate::{
@@ -312,6 +313,18 @@ impl BrowserPane {
             .detach();
         });
         cx.notify();
+    }
+
+    /// Save as PDF… (browserpane.ask_pdf): where, asked (Downloads, the page's name), then the page in front made a PDF
+    /// where the Bot's browser is and written there, "Saved <name>" said on the page's line.
+    fn ask_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.pane.pdf_name() else { return };
+        let asked = cx.prompt_for_new_path(&client_core::emission::address::downloads_folder(), Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = asked.await else { return };
+            let _ = this.update(cx, |this, cx| this.act(|p| p.save_pdf(path), cx));
+        })
+        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,6 +637,26 @@ impl Render for BrowserPane {
                 .children(host_pick)
                 .children(exit_pick)
                 .child(lock)
+                // (its menu, Emission's own window's (emissiongtk.Chrome): Save as PDF… of the page in front)
+                .child({
+                    let me = cx.entity().downgrade();
+                    Button::new("b-menu")
+                        .ghost()
+                        .small()
+                        .size(px(28.))
+                        // (a browser on a phone: nothing asked of it from here)
+                        .disabled(self.pane.phoned)
+                        .child(Icon::empty().path("adwaita/open-menu-symbolic.svg").size(px(16.)))
+                        .tooltip(say("chat_header.menu", &[]))
+                        .dropdown_menu(move |menu, _, _| {
+                            let me = me.clone();
+                            menu.item(gpui_kit::menu::PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |this, cx| this.ask_pdf(cx));
+                                }
+                            }))
+                        })
+                })
         } else {
             row()
                 .w_full()

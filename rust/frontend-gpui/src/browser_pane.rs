@@ -826,7 +826,7 @@ impl Render for BrowserPane {
                 bounds
             },
             move |_, bounds, window, _| {
-                let (Some(look), Some((x, y, w, h, sx, sy))) = (look, frame_at(bounds).or(rect)) else {
+                let (Some(look), Some((x, y, w, h, sx, sy))) = (look, frame_at(bounds)) else {
                     return;
                 };
                 let o = bounds.origin;

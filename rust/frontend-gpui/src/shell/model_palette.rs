@@ -42,8 +42,9 @@ impl Shell {
             .models
             .models
             .iter()
+            // (picked by its key: two models of one name told apart by their digests (P194-1))
             .map(|m| Entry {
-                value: m.value.clone(),
+                value: m.key.clone(),
                 label: m.label.clone(),
                 not_here: (going && client_core::models::runs_on(&m.value) != own)
                     .then(|| say("host_errors.other_model", &[])),
@@ -57,14 +58,15 @@ impl Shell {
     }
 
     /// A model picked in the header: the chat's (a new session's on a host that offers it, this one if it does).
-    pub(super) fn pick_header_model(&mut self, value: String, cx: &mut Context<Self>) {
+    pub(super) fn pick_header_model(&mut self, key: String, cx: &mut Context<Self>) {
+        let value = self.frame.models.models.iter().find(|m| m.key == key).map_or_else(|| key.clone(), |m| m.value.clone());
         if !self.chat_going() {
             // (where it'd start: the open draft's host, else the one beside New session)
             let draft = self.view.selected_chat.clone();
             let here = draft.as_ref().map(|d| d.host.clone()).or_else(|| self.host_for_new());
             let hosts = self
                 .network
-                .read(|app| client_core::models::ModelChoices::hosts_with(app, &value, here.as_deref()));
+                .read(|app| client_core::models::ModelChoices::hosts_with_key(app, &key, here.as_deref()));
             if let Some(there) = hosts.first().filter(|h| Some(h.as_str()) != here.as_deref()) {
                 self.new_host = Some(there.clone());
                 if draft.is_some() {

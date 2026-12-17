@@ -2179,7 +2179,15 @@ impl Shell {
                 match menu {
                     Menu::Model => {
                         // (Settings → Meta's palette too: model_palette; made as it opens, never an older one's)
-                        let picked = self.frame.models.find(picked_model.as_deref()).map(|c| c.value.clone());
+                        // (by its key: one of several of its name, the one on the chat's host (P194-1))
+                        let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+                        let picked = self.frame.models.find(picked_model.as_deref()).map(|c| {
+                            let value = c.value.clone();
+                            match &host {
+                                Some(host) => self.network.read(|app| self.frame.models.key_on(app, host, &value)),
+                                None => c.key.clone(),
+                            }
+                        });
                         let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
                         let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
                         entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx));

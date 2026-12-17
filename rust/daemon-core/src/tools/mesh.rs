@@ -420,6 +420,10 @@ pub(crate) struct Followed {
     pub host_name: Option<String>,
     /// Taken up again as the host started, its chat had a later turn since: not to be sent.
     pub superseded: bool,
+    /// It ran out, or its chat's turn ended saying nothing: nothing to tell a chat that didn't wait on it (a notify
+    /// wait's), whose agent would be woken only to read that (BaudeInternal, 2026-12-17: 93 "The wait ran out." kept
+    /// for the orchestrator).
+    pub quiet: bool,
 }
 
 impl Mesh {
@@ -436,6 +440,7 @@ impl Mesh {
                     host: w.host.clone(),
                     host_name: None,
                     superseded: false,
+                    quiet: false,
                 };
             }
         };
@@ -450,6 +455,7 @@ impl Mesh {
                 host,
                 host_name,
                 superseded: false,
+                quiet: true,
             };
         }
         let kind = match w.kind {
@@ -484,6 +490,7 @@ impl Mesh {
             host,
             host_name,
             superseded: got.superseded,
+            quiet: got.quiet(),
         }
     }
 }
@@ -528,6 +535,18 @@ impl Answered {
             return say("held_answer.lost", &[]);
         }
         say("held_answer.nothing", &[])
+    }
+
+    /// Whether it says nothing a waiter needs told: no answer, no ask, no failure; it ran out still working, or the
+    /// turn ended saying nothing.
+    pub(crate) fn quiet(&self) -> bool {
+        self.asking.is_none()
+            && self.answer.clone().flatten().is_none_or(|a| a.trim().is_empty())
+            && self.interrupted.is_none()
+            && self.exited.is_none()
+            && self.lost != Some(true)
+            && !matches!(&self.error, Some(Failed::Said(why)) if !why.trim().is_empty())
+            && !matches!(self.error, Some(Failed::Ended(true)))
     }
 
     /// How the turn it says ended (hostreports' over), or None if it hasn't.
@@ -2801,6 +2820,22 @@ mod tests {
         );
         let asked = format!("Can I stop getting stuff like this: {note}");
         assert_eq!(record(&format!(r#"{{"type":"user","message":{{"content":"{asked}"}}}}"#)), Some(("user".into(), asked, false)));
+    }
+
+    #[test]
+    fn a_wait_that_ran_out_or_heard_nothing_tells_nothing() {
+        // (a notify wait's: only a real answer, an ask or a failure is kept to tell the chat that made it)
+        let of = || Answered::of("s");
+        assert!(of().quiet(), "ended saying nothing");
+        assert!(Answered { still_working: Some(true), ..of() }.quiet(), "ran out still working");
+        assert!(Answered { answer: Some(Some("  ".into())), ..of() }.quiet());
+        assert!(!Answered { answer: Some(Some("Done.".into())), ..of() }.quiet(), "an answer");
+        assert!(!Answered { asking: Some("Bash".into()), ..of() }.quiet(), "a permission it waits on");
+        assert!(!Answered { exited: Some(Some(1.into())), ..of() }.quiet(), "its agent exited");
+        assert!(!Answered { lost: Some(true), ..of() }.quiet(), "lost");
+        assert!(!Answered { interrupted: Some("cut"), ..of() }.quiet(), "cut short by a restart");
+        assert!(!Answered { error: Some(Failed::Said("no such chat".into())), ..of() }.quiet(), "an error");
+        assert!(!Answered { error: Some(Failed::Ended(true)), ..of() }.quiet(), "its turn failed, saying nothing");
     }
 
     #[test]

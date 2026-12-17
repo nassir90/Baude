@@ -891,6 +891,8 @@ fn session_request(
             meta.bot_child_archive_at = None;
             if archive {
                 meta.waits_on.clear();
+                // (what was kept to tell it: never sent to a chat put away, and not kept for ever either)
+                meta.reports.clear();
             }
             if !archive && std::mem::take(&mut meta.bot_child_done) {
                 meta.bot_child_reused = true;

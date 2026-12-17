@@ -1386,7 +1386,13 @@ impl Shell {
                 .values()
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
-                    let link = match &remote.link {
+                    // (stopping or restarting, how far along (P253-1): said as it goes, in place of its link's state,
+                    // the health light lit for it; this machine's as the Daemon)
+                    let stopping = remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() });
+                    if let Some(said) = &stopping {
+                        problems.push(said.clone());
+                    }
+                    let link = if stopping.is_some() { stopping } else { match &remote.link {
                         LinkState::Connecting => {
                             Some(say("hosts.looking", &[("host", label.as_str().into())]))
                         }
@@ -1407,7 +1413,7 @@ impl Shell {
                         LinkState::Deactivated => {
                             Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
                         }
-                    };
+                    } };
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
                         for item in &health.items {

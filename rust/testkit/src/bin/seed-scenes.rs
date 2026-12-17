@@ -190,7 +190,7 @@ fn account(socket: &str) {
 }
 
 /// The fixture token account's limits as a turn of its last said them, five minutes ago (usage_seen.json in the host's
-/// state dir, keyed by its id): its card's bars with "Last update 5 minutes ago" (P523-1).
+/// state dir, keyed by its id): its card's bars with "Last update 5m ago" (P523-1).
 fn seen(socket: &str, state: &str) {
     let mut host = Host::open(socket);
     host.req = 1;
@@ -231,6 +231,6 @@ fn main() {
         ["--account", socket] => account(socket),
         ["--seen", socket, state] => seen(socket, state),
         [socket, path] => seed(socket, path),
-        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET"),
+        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE"),
     }
 }

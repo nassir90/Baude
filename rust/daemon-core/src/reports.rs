@@ -53,6 +53,7 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
     let sender = tidied(sender);
     // (the same words from the same chat kept already: not kept twice)
     if reports.iter().any(|r| r.text == text && same_sender(r.sender.as_ref(), Some(&sender))) {
+        let _ = s.save(&dir);
         return give(server, sid);
     }
     reports.push(Report {

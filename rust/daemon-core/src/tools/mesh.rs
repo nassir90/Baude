@@ -546,6 +546,7 @@ impl Answered {
             && self.exited.is_none()
             && self.lost != Some(true)
             && !matches!(&self.error, Some(Failed::Said(why)) if !why.trim().is_empty())
+            && !matches!(self.error, Some(Failed::Ended(true)))
     }
 
     /// How the turn it says ended (hostreports' over), or None if it hasn't.
@@ -2834,6 +2835,7 @@ mod tests {
         assert!(!Answered { lost: Some(true), ..of() }.quiet(), "lost");
         assert!(!Answered { interrupted: Some("cut"), ..of() }.quiet(), "cut short by a restart");
         assert!(!Answered { error: Some(Failed::Said("no such chat".into())), ..of() }.quiet(), "an error");
+        assert!(!Answered { error: Some(Failed::Ended(true)), ..of() }.quiet(), "its turn failed, saying nothing");
     }
 
     #[test]

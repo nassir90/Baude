@@ -1845,6 +1845,16 @@ pub(crate) fn takes(request: &Request) -> bool {
     )
 }
 
+/// Does a chat's task request need a shell's worth of leave too: a task run, bound, or set is a script run on this host
+/// with its Bot's authority, each triggered run after it too (P537; access.py's).
+pub(crate) fn needs_shell(request: &Request) -> bool {
+    match request {
+        Request::RunTask(_) | Request::TaskBind(_) => true,
+        Request::Tasks(t) => t.set.is_some(),
+        _ => false,
+    }
+}
+
 /// Is a chat's task request a read (manage_read), not a write?
 pub(crate) fn reads(request: &Request) -> bool {
     match request {
@@ -4143,6 +4153,21 @@ mod task_request {
         let again = serde_json::to_value(&run).unwrap();
         assert!(again.get("dry").is_none(), "{again}");
         assert!(serde_json::to_value(wire::TaskRun::default()).unwrap().get("dry").is_none(), "the wire has no dry mark");
+    }
+}
+
+#[cfg(test)]
+mod shell_leave {
+    use super::*;
+
+    #[test]
+    fn running_binding_or_setting_a_task_needs_shell() {
+        let op = |v: serde_json::Value| -> Request { Request::decode(&v).unwrap_or_else(|e| panic!("{v}: {e}")) };
+        assert!(needs_shell(&op(serde_json::json!({"op": "run_task", "session": "s", "id": "t1"}))));
+        assert!(needs_shell(&op(serde_json::json!({"op": "task_bind", "session": "s", "id": "t1", "name": "n"}))));
+        assert!(needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s", "set": {"id": "t1", "name": "x"}}))));
+        assert!(!needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s"}))), "a listing");
+        assert!(!needs_shell(&op(serde_json::json!({"op": "task", "session": "s", "id": "t1"}))));
     }
 }
 

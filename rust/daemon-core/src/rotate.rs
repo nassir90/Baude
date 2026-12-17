@@ -455,3 +455,34 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, asked: &wire::Rotat
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P511: only a Bot is rotated, and not while it works, has an ask open, or a task's ask waits on it.
+    #[test]
+    fn a_bot_is_rotated_only_when_its_idle() {
+        let mut s = Session::default();
+        assert!(can_rotate(&s, false, false).is_err(), "not a Bot");
+        s.meta.bot = Some(Default::default());
+        assert!(can_rotate(&s, false, false).is_ok());
+        s.busy = true;
+        assert!(can_rotate(&s, true, false).is_err(), "at a turn, even anyway");
+        s.busy = false;
+        s.asks.insert("r1".into(), serde_json::json!({}));
+        assert!(can_rotate(&s, false, false).is_err(), "an ask open");
+        s.asks.clear();
+        assert!(can_rotate(&s, false, true).is_err(), "a task's ask waits on it");
+    }
+
+    /// P532: moved onto another kind of model, its mode and effort kept only where that program has them.
+    #[test]
+    fn a_bot_moved_onto_another_kind_of_model_keeps_what_that_program_takes() {
+        assert_eq!(launch("opus", Some("plan"), Some("high".into())), ("claude", "plan".to_owned(), Some("high".into())));
+        assert_eq!(launch("codex/gpt-5.5", Some("plan"), Some("high".into())).1, "default", "Codex has no plan mode");
+        assert_eq!(launch("codex/gpt-5.5", Some("auto"), None).1, "auto");
+        assert_eq!(launch("antigravity/gemini-3", Some("acceptEdits"), Some("high".into())), ("antigravity", "acceptEdits".to_owned(), None), "no effort");
+        assert_eq!(launch("apple", Some("auto"), Some("high".into())), ("apple", "default".to_owned(), None));
+    }
+}

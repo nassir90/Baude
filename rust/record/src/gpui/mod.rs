@@ -944,6 +944,8 @@ impl Record {
     fn deactivate_host(&mut self, key: &str, off: bool, cx: &mut Context<Self>) {
         let name = self.network.read(|app| app.hosts.remotes.get(key).map(|r| r.label().unwrap_or(key).to_owned()));
         let Some(name) = name else { return };
+        // (on the runtime the network's calls run on: it tells this machine's host process)
+        let _inside = bots_runtime().enter();
         self.network.deactivate(key, off);
         let said = say(if off { "hosts.now_deactivated" } else { "hosts.now_activated" }, &[("host", name.into())]);
         frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, 4, cx);
@@ -3437,7 +3439,12 @@ impl Render for Record {
             // (once the network lists it, there or not: a host out of reach shows what's said of it)
             if let Some((key, ..)) = self.note_hosts().into_iter().find(|(_, n, _)| *n == name) {
                 self.scene.remove(at);
-                self.pick_host(key, window, cx);
+                self.pick_host(key.clone(), window, cx);
+                // (deactivate-host: then its menu's Deactivate, as a right-click would (P211-3))
+                if let Some(at) = self.scene.iter().position(|s| s == "deactivate-host") {
+                    self.scene.remove(at);
+                    self.deactivate_host(&key, true, cx);
+                }
             }
         }
         if std::mem::take(&mut self.want_first) && self.current.is_none() {

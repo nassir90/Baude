@@ -2220,15 +2220,7 @@ impl Shell {
             Menu::Host => 194.,
             Menu::Hosts | Menu::Groups => 224.,
         };
-        column()
-            .id("menu")
-            .w(px(width))
-            .p_1()
-            .rounded_lg()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .shadow_md()
-            .occlude()
+        frontend_gpui::menu_ui::panel("menu", width, cx)
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
                 // (a group's own menu shut with the Groups list it came from)

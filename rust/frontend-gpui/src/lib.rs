@@ -60,6 +60,10 @@ pub mod fixes_ui;
 /// The @ list over a box, and the row every list of names draws: Baude's chat box and Record's pages.
 #[cfg(feature = "gpui")]
 pub mod ref_list;
+#[cfg(feature = "gpui")]
+pub mod menu_ui;
+#[cfg(feature = "gpui")]
+pub mod browser_pane;
 /// Signal in a chat's window: names linked in replies, their popovers, the Signal page (Baude's chat, Record's reader).
 #[cfg(feature = "gpui")]
 pub mod signal_ui;

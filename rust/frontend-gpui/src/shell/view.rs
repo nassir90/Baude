@@ -357,6 +357,10 @@ impl Render for Shell {
         skin.set_dark(theme.mode.is_dark());
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
+        // (the chat's well kept 8 under the bar only where the bar's a colour of its own: owner, 2026-12-17)
+        // (a scene's: the bar is the scene itself and the chat a pane of glass floating over it, as the sidebar's is,
+        // both kept off the bar alike)
+        let top_gap = if skin.scened() || header_apart(&skin, theme.background) { 8. } else { 0. };
         // (a theme's ui font; its label font is only for the presents' tags)
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         if self.quad_scene.is_some() && self.frame.local.is_some(){
@@ -385,7 +389,7 @@ impl Render for Shell {
         }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
-        self.show_scene(metrics, window);
+        self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         let body = if let Some(aside) = self.aside {
@@ -434,17 +438,17 @@ impl Render for Shell {
         let chat = column()
             .flex_1()
             .min_w_0()
-            // (as far from the bar above as from the window's foot below: owner, 2026-12-17, IceWM's well butted on its
-            // title bar)
-            .pt(px(if self.quad.is_some() { 0. } else { gutter }))
+            // (as far from the bar above as from the window's foot below where the bar's a colour of its own (IceWM's
+            // well butted on its title bar); flush under a bar the window's own colour, as the default's: owner,
+            // 2026-12-17; no gutters, none)
+            .pt(px(if self.quad.is_some() || skin.look.gutterless { 0. } else { top_gap }))
             // (no gutters: no card round the chat, but its composer clear of the window's foot (and of its right
             // edge with the panel shut), as claude.ai's floats)
             .pb(px(if self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
-            .when(skin.look.gutterless && panel.is_none() && self.quad.is_none(), |el| el.pr(px(16.)))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
             .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { gutter }))
-            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { gutter }))
+            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
             && self.aside != Some(super::Aside::Meta)).then(|| self.meta_drawer(window, cx));
@@ -746,7 +750,7 @@ impl Shell {
     /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
-    fn show_scene(&mut self, metrics: Metrics, window: &Window) {
+    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
         let Some(backdrop) = self.backdrop.as_mut() else {
@@ -763,12 +767,12 @@ impl Shell {
         let left = left_edge;
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
-        // (where the chat's well is: 8 under the bar, 8 above the window's foot)
+        // (where the chat's well is: top_gap under the bar, 8 above the window's foot)
         let stage = rect(
             left,
-            metrics.bar + 8.,
+            metrics.bar + top_gap,
             (w - left - right).max(1.),
-            (h - metrics.bar - 16.).max(1.),
+            (h - metrics.bar - top_gap - 8.).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {
@@ -1882,7 +1886,7 @@ impl Shell {
                         )
                     })
                     // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
-                    .when(client_core::held::has_held(&chat_row.chat), |el| {
+                    .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
                         el.child(
                             div()
                                 .flex_shrink_0()
@@ -2795,7 +2799,14 @@ impl Shell {
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
-            .text_color(theme.muted_foreground)
+            // (a skin's "status": "accent" (Claude's): its words in the theme's accent, not dimmed)
+            // (the accent as words are drawn in it: the theme's accent_color, not its primary buttons' fill, which a
+            // theme may make ink)
+            .text_color(if skin.look.status.as_deref() == Some("accent") {
+                frontend_gpui::theme::token("libadwaita.accent_color", cx).unwrap_or_else(|| frontend_gpui::theme::accent_text(cx))
+            } else {
+                theme.muted_foreground
+            })
             .child(dots)
             .child(chip(host))
             // (the folder: click to work in another, as ☰'s Open folder did: change_folder)
@@ -2987,10 +2998,8 @@ impl Shell {
                         .child(composer)
                         .children(at_list)
                     })
-                    // (a skin's "status" (Claude's): the line under the composer quiet, or not drawn)
-                    .when(skin.look.status.as_deref() != Some("hidden"), |el| {
-                        el.child(status.when(skin.look.status.as_deref() == Some("quiet"), |s| s.opacity(0.45)))
-                    }),
+                    // (a skin's "status": "quiet", the line under the composer dimmed ("accent": its words' colour, above))
+                    .child(status.when(skin.look.status.as_deref() == Some("quiet"), |s| s.opacity(0.45))),
             );
         // (as narrow as the room it's given, whatever's in it (a status line, a bubble's buttons, a wide code line):
         // they clip at its edge, never hold it wider than its column, under the right panel (owner, 2026-12-14))
@@ -3803,4 +3812,21 @@ pub(super) fn host_chip(text: String, size: f32, theme: &gpui_kit::Theme) -> gpu
         .font_family(theme.mono_font_family.clone())
         .text_size(px(size))
         .child(text)
+}
+
+/// Whether the header bar is drawn apart from the window's ground (its own gradient or picture, or a colour plainly
+/// not the ground's: IceWM's grey, XP's blue): the chat's well then kept a gap below it, as from the window's foot.
+/// A bar the ground's own colour (the default's) runs on into it, and the well sits flush under it (owner,
+/// 2026-12-17).
+fn header_apart(skin: &Skin, ground: gpui::Hsla) -> bool {
+    let bar = skin.css(&[FRAME, Node::new("headerbar", &[])]);
+    if bar.background_image.as_ref().is_some_and(|layers| !layers.is_empty()) {
+        return true;
+    }
+    // (as it shows: the bar's colour laid over the ground, a faint wash no colour of its own)
+    bar.background_color.map(hsla).is_some_and(|c| {
+        let (a, b) = (c.to_rgb(), ground.to_rgb());
+        let shown = |x: f32, y: f32| x * a.a + y * (1. - a.a);
+        [(shown(a.r, b.r) - b.r), (shown(a.g, b.g) - b.g), (shown(a.b, b.b) - b.b)].iter().any(|d| d.abs() > 0.02)
+    })
 }

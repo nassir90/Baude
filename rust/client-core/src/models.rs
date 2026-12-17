@@ -209,6 +209,17 @@ impl ModelChoices {
         Self::new(&listed)
     }
 
+    /// offered, and extra's models after them (a scene's: models no host here has).
+    pub fn offered_with(app: &AppState, preferred: Option<&str>, extra: &[RawModel]) -> Self {
+        let remotes = &app.hosts.remotes;
+        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
+            remotes.iter().filter(|(id, _)| Some(id.as_str()) != preferred).map(|(_, host)| host),
+        );
+        let mut listed: Vec<RawModel> = hosts.filter_map(|host| host.info.as_ref()).flat_map(host_models).collect();
+        listed.extend(extra.iter().cloned());
+        Self::new(&listed)
+    }
+
     /// The hosts that offer the model picked by key (its value and, for one of several of its name, its digest),
     /// preferred first if it does: where a new session on it starts (P194-1: another host's other model of the same
     /// name isn't it).
@@ -516,6 +527,23 @@ mod tests {
         assert_eq!(family("antigravity/x", "X"), Some("gemini"));
         assert_eq!(family("mystery", "Mystery"), None);
     }
+}
+
+/// The digest-models scene's models: two hosts' Ollama coder:latest (one window, other digests), and qwen3:8b,
+/// the same model on both (P194-1's shot).
+pub fn digest_scene() -> Vec<RawModel> {
+    let ollama = |value: &str, digest: &str| RawModel {
+        value: value.into(),
+        window: Some(32768),
+        digest: Some(digest.into()),
+        ..RawModel::default()
+    };
+    vec![
+        ollama("ollama/coder:latest", "sha256:b31e04f9aa21"),
+        ollama("ollama/qwen3:8b", "sha256:500a1f067a9f"),
+        ollama("ollama/coder:latest", "sha256:7f22595c1170"),
+        ollama("ollama/qwen3:8b", "sha256:500a1f067a9f"),
+    ]
 }
 
 /// A digest's first seven characters, its "sha256:" left off: what tells apart two models only it does.

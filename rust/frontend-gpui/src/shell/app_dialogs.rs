@@ -176,6 +176,7 @@ impl Shell {
     // ---- Changelog
 
     pub(super) fn open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
+        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "Changelog.dialog", None);
         self.area.overlays.push(Overlay::Changelog {
             commit: commit.or_else(prefs::started),
             all: false,
@@ -232,6 +233,7 @@ impl Shell {
     // ---- Mesh
 
     pub(super) fn open_mesh(&mut self, cx: &mut Context<Self>) {
+        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "MeshVersions.dialog", None);
         self.area.overlays.push(Overlay::Mesh);
         self.tick_area(cx);
         cx.notify();
@@ -1400,6 +1402,11 @@ impl Shell {
                     self.host_list_opened(window, cx);
                     self.area.drop = Some(format!("family-{name}"));
                 }
+                cx.notify();
+            }
+            // (the health menu: what's wrong, each host's line)
+            "health" => {
+                self.menu = Some(super::Menu::Health);
                 cx.notify();
             }
             // (the header's subscription picker opened, when there's one: account_menu.rs)

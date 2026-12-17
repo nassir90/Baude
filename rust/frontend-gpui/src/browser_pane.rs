@@ -242,6 +242,10 @@ impl BrowserPane {
     /// drawn here themselves; the takeover asked for if it isn't yet (emission/host.rs want), streamed meanwhile.
     #[cfg(target_os = "macos")]
     fn hosted(&self, window: &Window, cx: &mut App) -> Option<Entity<crate::emission::EmissionView>> {
+        // (a scene's picture of a page (browser-frame): drawn as it is, not this Mac's real page over it)
+        if self.pane.still() {
+            return None;
+        }
         let whose = self.pane.whose.as_ref().filter(|w| !w.default)?;
         // (only this Mac's own host's Bots: another host's browser is its own machine's)
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
@@ -806,13 +810,23 @@ impl Render for BrowserPane {
             _ => None,
         };
         let picture_cell = self.picture.clone();
+        // (where the frame sits for the picture's size as it's laid out this frame, not as render last saw it: mid
+        // resize the glow and the Bot's pointer fit the page now, P543)
+        let place = self.pane.frame_place();
+        let frame_at = move |b: Bounds<Pixels>| {
+            place?.rect((f64::from(f32::from(b.size.width)), f64::from(f32::from(b.size.height))))
+        };
         let presence = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, _| {
+                // (laid out at a new size: drawn again, render then making the glow at it and asking for frames at it)
+                if picture_cell.get().size != bounds.size {
+                    window.request_animation_frame();
+                }
                 picture_cell.set(bounds);
                 bounds
             },
             move |_, bounds, window, _| {
-                let (Some(look), Some((x, y, w, h, sx, sy))) = (look, rect) else {
+                let (Some(look), Some((x, y, w, h, sx, sy))) = (look, frame_at(bounds)) else {
                     return;
                 };
                 let o = bounds.origin;

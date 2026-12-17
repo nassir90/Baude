@@ -4172,6 +4172,27 @@ mod shell_leave {
 }
 
 #[cfg(test)]
+mod stop_on_kept {
+    use super::*;
+
+    /// P927 / P933: a task's stop_on is kept as given (each once), a text or a list of them; one that isn't a text, an
+    /// empty or overlong one, or too many, is refused.
+    #[test]
+    fn stop_on_is_kept_as_given_or_refused() {
+        let given = |v: serde_json::Value| serde_json::from_value::<StopOnGiven>(v).unwrap();
+        assert_eq!(clean_stop_on(None).unwrap(), Vec::<String>::new());
+        assert_eq!(clean_stop_on(Some(&given(json!("FAILED")))).unwrap(), ["FAILED"]);
+        assert_eq!(clean_stop_on(Some(&given(json!(["Error", "error", "Error"])))).unwrap(), ["Error", "error"], "as given, case and all, each once");
+        assert!(clean_stop_on(Some(&given(json!(["ok", 3])))).is_err(), "not a text");
+        assert!(clean_stop_on(Some(&given(json!([""])))).is_err(), "empty");
+        assert!(clean_stop_on(Some(&given(json!("x".repeat(STOP_ON_LEN + 1))))).is_err(), "too long");
+        let many: Vec<String> = (0..=STOP_ON_MAX).map(|i| i.to_string()).collect();
+        assert!(clean_stop_on(Some(&given(json!(many)))).is_err(), "too many");
+        assert!(clean_stop_on(Some(&given(json!({"a": 1})))).is_err(), "not a text or a list");
+    }
+}
+
+#[cfg(test)]
 mod description_tests {
     #[test]
     fn a_description_is_kept_as_one_short_line() {

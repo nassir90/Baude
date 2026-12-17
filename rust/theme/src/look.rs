@@ -140,7 +140,8 @@ pub struct Look {
     /// The skin's "sidebar": {"search": "row"}: a plain Search row in the sidebar for its search box and filters
     /// (shown as it's clicked).
     pub search_row: bool,
-    /// The skin's "status": the line under the composer (its host, folder, cost, context) "quiet" or "hidden".
+    /// The skin's "status": the line under the composer (its host, folder, cost, context) "quiet" (dimmed) or
+    /// "accent" (in the theme's accent colour).
     pub status: Option<String>,
     pub avatars: Option<(Vec<Color>, Color)>,
     pub welcome: Option<Picture>,
@@ -414,7 +415,7 @@ impl Theme {
         let sidebar = sk.get("sidebar");
         look.sidebar_full = sidebar.and_then(|s| s.get("height")).and_then(Value::as_str) == Some("full");
         look.search_row = sidebar.and_then(|s| s.get("search")).and_then(Value::as_str) == Some("row");
-        look.status = sk.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "quiet" | "hidden")).map(str::to_owned);
+        look.status = sk.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "quiet" | "accent")).map(str::to_owned);
         if let Some(avatars) = sk.get("avatars") {
             let colors = list(&avatars["colors"]);
             if !colors.is_empty() {

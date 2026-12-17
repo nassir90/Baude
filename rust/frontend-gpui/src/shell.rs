@@ -225,6 +225,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
+            // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
+            // resize (P543's glow); not settled first, so what lags a frame behind shows)
+            let resize = launch.scene.iter().find_map(|s| {
+                let (w, h) = s.strip_prefix("resize:")?.split_once('x')?;
+                Some(gpui::size(gpui::px(w.parse().ok()?), gpui::px(h.parse().ok()?)))
+            });
             let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
             let first_kept = first.clone();
             let mut launch = launch;
@@ -271,7 +277,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, resize, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -297,6 +303,7 @@ fn snapshot_once_settled(
     path: PathBuf,
     wait: u64,
     frame_scene: bool,
+    resize: Option<gpui::Size<gpui::Pixels>>,
     cx: &mut App,
 ) {
     let ready = path.with_extension("ready");
@@ -336,6 +343,10 @@ fn snapshot_once_settled(
         cx.background_executor()
             .timer(Duration::from_millis(500))
             .await;
+        if let Some(size) = resize {
+            let _ = cx.update_window(any, |_, window, _| window.resize(size));
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
@@ -551,12 +562,27 @@ struct Shell {
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
     /// The held:TEXT scene: answers drawn as held for the open chat, from a subagent (\n a new line).
     scene_held: Vec<client_core::held::Held>,
+    /// The stopping:LEFT:TOTAL scene: this machine's host drawn as stopping, LEFT of TOTAL processes to stop.
+    scene_stopping: Option<(i64, i64)>,
+    /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
+    scene_digest_models: bool,
+    _counters_now: (),
+    /// The settings-end scene: Settings' page scrolled to its end.
+    scene_settings_end: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
     new_child: Option<client_core::chat::ChildOf>,
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
+    /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
+    /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
+    inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
+    peek_asked: BTreeMap<HostItem, std::time::Instant>,
+    /// The chats whose peek is still unanswered: not asked again till it is (a slow host isn't asked over and over).
+    peek_flying: std::collections::BTreeSet<HostItem>,
+    /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
+    peek_clock: Option<gpui::Task<()>>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
     /// The window's other chat wells (wells.rs: their state while another's active), the last one's number, which
@@ -675,6 +701,9 @@ struct Shell {
     scene_ask_tints: bool,
     /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
     scene_inbox_dismissed: bool,
+    /// inbox-peek: Running's working chats shown with a sample of what their tools look at (a browser page, a
+    /// terminal's last lines), as peek would say them, for a shot without a browser at work.
+    scene_inbox_peek: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
@@ -1020,8 +1049,22 @@ impl Shell {
                 })
                 .collect(),
             held_going: BTreeSet::new(),
+            scene_stopping: launch.scene.iter().find_map(|s| {
+                let (left, total) = s.strip_prefix("stopping:")?.split_once(':')?;
+                Some((left.parse().ok()?, total.parse().ok()?))
+            }),
+            scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
+            // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
+            scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
+            _counters_now: if launch.scene.iter().any(|s| s == "counters-now") {
+                client_core::counters::set_flush(2.);
+            },
             new_child: None,
             inbox_fetching: BTreeMap::new(),
+            inbox_peeks: BTreeMap::new(),
+            peek_asked: BTreeMap::new(),
+            peek_flying: Default::default(),
+            peek_clock: None,
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
@@ -1099,6 +1142,7 @@ impl Shell {
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
+            scene_inbox_peek: launch.scene.iter().any(|s| s == "inbox-peek"),
             group_menu: None,
             link_menu: None,
             sel_menu: None,
@@ -1397,7 +1441,11 @@ impl Shell {
                     // the health light lit for it; this machine's as the Daemon)
                     let stopping = (!remote.deactivated)
                         .then(|| remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() }))
-                        .flatten();
+                        .flatten()
+                        .or_else(|| {
+                            let (left, total) = self.scene_stopping.filter(|_| remote.mine())?;
+                            Some(client_core::hosts::stopping_line("Daemon", false, Some(left), Some(total)))
+                        });
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }
@@ -1448,7 +1496,11 @@ impl Shell {
                 host_lines,
                 // (and the groups made in settings, empty or not, as GTK's: desktop::filter_groups)
                 all_groups: desktop::filter_groups(state, &self.area.settings),
-                models: ModelChoices::offered(state, preferred),
+                models: if self.scene_digest_models {
+                    ModelChoices::offered_with(state, preferred, &client_core::models::digest_scene())
+                } else {
+                    ModelChoices::offered(state, preferred)
+                },
                 local,
                 current,
                 problems,

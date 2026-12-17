@@ -429,14 +429,16 @@ impl Render for Shell {
                     cx.notify();
                 }))
         });
+        // (a skin without gutters (Claude's): the chat edge to edge, no margin round it)
+        let gutter = if skin.look.gutterless { 0. } else { 8. };
         let chat = column()
             .flex_1()
             .min_w_0()
-            .pb(px(if self.quad.is_some() { 0. } else { 8. }))
+            .pb(px(if self.quad.is_some() { 0. } else { gutter }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
-            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { 8. }))
-            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
+            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { gutter }))
+            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { gutter }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
             && self.aside != Some(super::Aside::Meta)).then(|| self.meta_drawer(window, cx));
@@ -2450,9 +2452,10 @@ impl Shell {
         // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
+        // (a skin without gutters: the chat no inset card, no edge or corners)
         let mut inside = column()
             .flex_1()
-            .when(self.quad.is_none(),|el|el.rounded(px(4.)).border_1())
+            .when(self.quad.is_none() && !skin.look.gutterless, |el| el.rounded(px(4.)).border_1())
             .overflow_hidden();
         inside = match glass {
             _ if home => inside.border_color(gpui::transparent_black()),

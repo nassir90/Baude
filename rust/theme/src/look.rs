@@ -130,6 +130,9 @@ pub struct Look {
     pub cards: BTreeMap<String, String>,
     pub leaf: Vec<String>,
     pub classic_scrollbars: bool,
+    /// The skin's "gutters": false (Claude's apps): the sidebar, the chat and the side panel flush, edge to edge, the
+    /// chat no inset card (no margin round it, no edge, no corners).
+    pub gutterless: bool,
     pub avatars: Option<(Vec<Color>, Color)>,
     pub welcome: Option<Picture>,
     /// welcome without a picture still greets.
@@ -398,6 +401,7 @@ impl Theme {
             .filter_map(|kind| kind.as_str().map(str::to_owned))
             .collect();
         look.classic_scrollbars = sk.get("scrollbars").and_then(Value::as_str) == Some("classic");
+        look.gutterless = sk.get("gutters").and_then(Value::as_bool) == Some(false);
         if let Some(avatars) = sk.get("avatars") {
             let colors = list(&avatars["colors"]);
             if !colors.is_empty() {

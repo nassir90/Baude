@@ -308,10 +308,23 @@ pub fn icon_button(id: impl Into<ElementId>, icon: &str, tip: String) -> Button 
     Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost().tooltip(tip)
 }
 
+/// A dialog's own button (its header's Cancel and Save, a form's answer, an action bar's): Adwaita's 34 tall, 12
+/// either side of its words, as kit::response's; text_button and suggested are the small ones a row holds.
+pub fn dialog_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label.into())
+}
+
+/// A dialog's own main button (dialog_button's size), in the accent.
+pub fn dialog_suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label.into()).primary()
+}
+
+/// A small button a row holds (Restart beside a setting, a toast's).
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label.into()).small()
 }
 
+/// A small button a row holds, in the accent.
 pub fn suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label.into()).small().primary()
 }

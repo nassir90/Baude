@@ -718,7 +718,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         if on {
             extra = extra.child(
-                gpui_kit::button::ButtonVariants::danger(kit::text_button(
+                gpui_kit::button::ButtonVariants::danger(kit::dialog_button(
                     "openrouter-remove",
                     say("subscriptions.openrouter_remove", &[]),
                 ))
@@ -997,7 +997,7 @@ pub trait HostPagesOps: HostPagesHost {
             .is_some_and(|c| c.cancel || c.code_box || c.again);
         if !card_busy {
             extra = extra.child(
-                kit::suggested("form-submit", button)
+                kit::dialog_suggested("form-submit", button)
                     .tab_index(3)
                     .disabled(busy)
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(cx))),
@@ -1077,7 +1077,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .gap(px(6.))
                     .child(div().flex_1().child(Input::new(code)))
                     .child(
-                        kit::suggested("code-go", say("common.continue", &[])).on_click(
+                        kit::dialog_suggested("code-go", say("common.continue", &[])).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 let text = c.read(cx).value().trim().to_owned();
                                 c.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1105,7 +1105,7 @@ pub trait HostPagesOps: HostPagesHost {
                             .child(device.clone()),
                     )
                     .child(
-                        kit::suggested("copy-code", say("common.copy", &[])).cursor_pointer().on_click(cx.listener(
+                        kit::dialog_suggested("copy-code", say("common.copy", &[])).cursor_pointer().on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(d.clone()));
                                 this.res_toast(say("subscriptions.code_copied", &[]), cx);
@@ -1120,7 +1120,7 @@ pub trait HostPagesOps: HostPagesHost {
         let mut buttons = kit::row().gap(px(6.));
         if card.again {
             buttons = buttons.child(
-                kit::suggested("signin-again", say("common.try_again", &[])).on_click(
+                kit::dialog_suggested("signin-again", say("common.try_again", &[])).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.form_submit(cx)
                     }),
@@ -1129,7 +1129,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         if card.codex && card.device {
             buttons = buttons.child(
-                kit::text_button("signin-device", say("subscriptions.device_instead", &[]))
+                kit::dialog_button("signin-device", say("subscriptions.device_instead", &[]))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(SubDialog::Account(f)) = this.hp().sub_dialog.as_ref() {
                             let name = f.name.read(cx).value().to_string();
@@ -1144,7 +1144,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         if card.cancel {
             buttons = buttons.child(
-                kit::text_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(
+                kit::dialog_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
                             f.sign_in = None;

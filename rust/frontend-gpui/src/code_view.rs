@@ -1,0 +1,455 @@
+//! A file's code, read-only (codeview.CodeView, P224-2): its lines numbered, coloured as its language is (off the
+//! thread that draws), selectable and copied as the chat's code is (gpui-kit's shared selection), a marked line and a
+//! shaded range of lines (the class around it), long lines scrolled sideways or wrapped (code_wrap), Find over it
+//! (FindInText: Ctrl/⌘+F, every match shaded and the current one more, "3 of 12", Enter and Shift+Enter, Esc), and its
+//! own text size, the same in every code view and apart from the chat's (code_zoom: Ctrl/⌘ + − 0, Ctrl+scroll).
+//! Its host (Baude's tab beside the chat, Record's) keeps the settings: Wrap and Zoom are said to it (CodeEvent).
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use client_core::code_view::{Doc, Find, ZOOM_STEP, zoom_clamped};
+use client_core::copy::say;
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListState, ParentElement, Render, ScrollStrategy,
+    ScrollEvent, SharedString, Styled, UniformListScrollHandle, Window, div, list,
+    prelude::FluentBuilder as _, px, uniform_list,
+};
+use gpui_kit::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    input::{Input, InputEvent, InputState},
+};
+
+/// The code's text size at a zoom of 1 (the chat's code blocks' size).
+const SIZE: f32 = 13.;
+
+/// What the code view says to its host.
+pub enum CodeEvent {
+    /// Wrap turned on or off (kept as code_wrap, shared with the chat's code blocks).
+    Wrap(bool),
+    /// The code's text size now (kept as code_zoom, every code view sized to it).
+    Zoom(f64),
+}
+
+pub struct CodeView {
+    doc: Option<Rc<Doc>>,
+    /// Each line's coloured pieces, once they've been worked out (for the theme's light or dark).
+    colours: Rc<Vec<Vec<(Range<usize>, [u8; 3])>>>,
+    /// (the load they're for, light or dark): worked out again for another.
+    colours_for: Option<(u64, bool)>,
+    load: u64,
+    /// The marked line (0-based) and the shaded lines.
+    marked: Option<usize>,
+    shade: Option<Range<usize>>,
+    find: Find,
+    finding: bool,
+    find_input: Entity<InputState>,
+    wrap: bool,
+    zoom: f64,
+    /// Ctrl+scroll not yet a whole step, and when it came (CodeView.zoom_scroll).
+    scrolled: (f32, std::time::Instant),
+    rows: UniformListScrollHandle,
+    /// The first line drawn, as the rows were last drawn (where Find starts looking).
+    top: Rc<std::cell::Cell<Option<usize>>>,
+    wrapped: ListState,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<CodeEvent> for CodeView {}
+
+impl Focusable for CodeView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl CodeView {
+    /// One wrapping or not, at a text size (the settings' code_wrap and code_zoom).
+    pub fn new(wrap: bool, zoom: f64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(say("code_view.find", &[])));
+        cx.subscribe_in(&find_input, window, |this, input, event, window, cx| match event {
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                this.search(&q, true);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.step(if window.modifiers().shift { -1 } else { 1 }, cx);
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        Self {
+            doc: None,
+            colours: Rc::default(),
+            colours_for: None,
+            load: 0,
+            marked: None,
+            shade: None,
+            find: Find::default(),
+            finding: false,
+            find_input,
+            wrap,
+            zoom: zoom_clamped(zoom),
+            scrolled: (0., std::time::Instant::now()),
+            rows: UniformListScrollHandle::new(),
+            top: Rc::default(),
+            wrapped: ListState::new(0, ListAlignment::Top, px(800.)),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// Show text (path picks its colours), line (1-based) marked and a third of the way down, the lines of shade
+    /// (1-based, inclusive) shaded; Find, if it's open, finds the same in it.
+    pub fn load(&mut self, path: &str, text: &str, line: Option<usize>, shade: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        let doc = Rc::new(Doc::new(path, text));
+        self.load += 1;
+        self.colours = Rc::new(vec![Vec::new(); doc.line_count()]);
+        self.colours_for = None;
+        self.wrapped.reset(doc.line_count());
+        self.top.set(None);
+        self.doc = Some(doc);
+        if self.finding {
+            let q = self.find.query.clone();
+            self.search(&q, false);
+        }
+        self.mark(line, shade, cx);
+    }
+
+    /// The file shown, if any.
+    pub fn path(&self) -> Option<&str> {
+        self.doc.as_deref().map(|d| d.path.as_str())
+    }
+
+    /// The marked line (1-based).
+    pub fn marked_line(&self) -> Option<usize> {
+        self.marked.map(|l| l + 1)
+    }
+
+    /// Mark line (1-based) and shade the lines of shade (1-based, inclusive), the line scrolled into view.
+    pub fn mark(&mut self, line: Option<usize>, shade: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        self.marked = line.filter(|l| *l > 0).map(|l| l - 1);
+        self.shade = shade.map(|(a, z)| a.saturating_sub(1)..z);
+        if let Some(l) = self.marked {
+            self.show_line(l);
+        }
+        cx.notify();
+    }
+
+    fn show_line(&mut self, line: usize) {
+        if self.wrap {
+            // (a third of the way down, as near as rows of unknown height let it be: a few lines above it at the top)
+            self.wrapped.scroll_to(gpui::ListOffset { item_ix: line.saturating_sub(8), offset_in_item: px(0.) });
+        } else {
+            self.rows.scroll_to_item(line, ScrollStrategy::Center);
+        }
+    }
+
+    pub fn set_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.wrap != on {
+            self.wrap = on;
+            if let Some(doc) = &self.doc {
+                self.wrapped.reset(doc.line_count());
+            }
+            cx.notify();
+        }
+    }
+
+    /// The code's text size (another code view's changed it, or the settings have).
+    pub fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
+        let zoom = zoom_clamped(zoom);
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            if let Some(doc) = &self.doc {
+                self.wrapped.reset(doc.line_count());
+            }
+            cx.notify();
+        }
+    }
+
+    fn zoom_to(&mut self, zoom: f64, cx: &mut Context<Self>) {
+        let zoom = zoom_clamped(zoom);
+        if zoom != self.zoom {
+            self.set_zoom(zoom, cx);
+            cx.emit(CodeEvent::Zoom(zoom));
+        }
+    }
+
+    /// Find opened (Ctrl/⌘+F, the bar's button): its box focused, what's in it found again.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = true;
+        let q = self.find_input.read(cx).value().to_string();
+        if !q.is_empty() && self.find.matches.is_empty() {
+            self.search(&q, true);
+        }
+        self.find_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Find opened with text in its box, found (a scene's, Find's from elsewhere).
+    pub fn find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.find_input.update(cx, |s, cx| s.set_value(text, window, cx));
+        let q = self.find_input.read(cx).value().to_string();
+        self.search(&q, true);
+        self.open_find(window, cx);
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.find = Find::default();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn finding(&self) -> bool {
+        self.finding
+    }
+
+    fn search(&mut self, q: &str, scroll: bool) {
+        let Some(doc) = self.doc.clone() else { return };
+        // (the first at or after the top of what's shown)
+        // (none drawn yet: from the marked line, where it'll be shown)
+        let top = match self.top.get() {
+            None => self.marked.unwrap_or(0),
+            Some(_) if self.wrap => self.wrapped.logical_scroll_top().item_ix,
+            Some(top) => top,
+        };
+        self.find.search(&doc, q, top);
+        if scroll && let Some(l) = self.find.current_line() {
+            self.show_line(l);
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &App) {
+        if self.find.matches.is_empty() {
+            let q = self.find_input.read(cx).value().to_string();
+            self.search(&q, true);
+            return;
+        }
+        self.find.step(by);
+        if let Some(l) = self.find.current_line() {
+            self.show_line(l);
+        }
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let cmd = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
+        match k.key.as_str() {
+            "f" if cmd => self.open_find(window, cx),
+            "g" if cmd => {
+                self.step(if k.modifiers.shift { -1 } else { 1 }, cx);
+                cx.notify();
+            }
+            "escape" if self.finding => self.close_find(window, cx),
+            "=" | "+" if cmd => self.zoom_to(self.zoom + ZOOM_STEP, cx),
+            "-" if cmd => self.zoom_to(self.zoom - ZOOM_STEP, cx),
+            "0" if cmd => self.zoom_to(1.0, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Ctrl+scroll over the code: a wheel's notch a step, a touchpad's small deltas adding up to steps (50 px to one),
+    /// from nothing again after a pause or on turning back (CodeView.zoom_scroll).
+    fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !(e.modifiers.control || e.modifiers.platform) {
+            return;
+        }
+        let (dy, pixels) = match e.delta {
+            gpui::ScrollDelta::Pixels(p) => (f32::from(p.y), true),
+            gpui::ScrollDelta::Lines(l) => (l.y, false),
+        };
+        let (mut total, last) = self.scrolled;
+        if last.elapsed().as_millis() > 400 || total * dy < 0. {
+            total = 0.;
+        }
+        total += if pixels { dy / 50. } else { dy };
+        let steps = total.trunc();
+        self.scrolled = (total - steps, std::time::Instant::now());
+        if steps != 0. {
+            self.zoom_to(self.zoom + f64::from(steps) * ZOOM_STEP, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// The colours, worked out off the thread that draws for this load in light or dark.
+    fn colour(&mut self, dark: bool, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else { return };
+        if self.colours_for == Some((self.load, dark)) {
+            return;
+        }
+        self.colours_for = Some((self.load, dark));
+        let (load, doc) = (self.load, (*doc).clone());
+        cx.spawn(async move |this, cx| {
+            let colours = cx.background_executor().spawn(async move { doc.colours(dark) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.load == load {
+                    this.colours = Rc::new(colours);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// A colour (rgb) as gpui's.
+fn rgb(c: [u8; 3]) -> Hsla {
+    gpui::Rgba { r: f32::from(c[0]) / 255., g: f32::from(c[1]) / 255., b: f32::from(c[2]) / 255., a: 1. }.into()
+}
+
+impl Render for CodeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        self.colour(dark, cx);
+        let mono: SharedString = theme.mono_font_family.clone();
+        let size = SIZE * self.zoom as f32;
+        let line_h = (size * 1.45).round();
+        // (the marked line and the shaded range: codeview's paragraph backgrounds)
+        let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {
+            (gpui::rgba(0xffd66633).into(), gpui::rgba(0x78a0ff14).into())
+        } else {
+            (gpui::rgba(0xffc80038).into(), gpui::rgba(0x3584e40f).into())
+        };
+        let found = crate::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx);
+        let found_now = crate::theme::token_or("found.current", gpui::hsla(0.1, 1., 0.5, 0.7), cx);
+        let count = self.doc.as_ref().map_or(0, |d| d.line_count());
+        let gutter_w = (count.max(1).to_string().len().max(2) as f32) * size * 0.62 + 18.;
+        let (doc, colours, find) = (self.doc.clone(), self.colours.clone(), Rc::new(self.find.clone()));
+        let (marked, shade, wrap) = (self.marked, self.shade.clone(), self.wrap);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let id_base = SharedString::from(format!("code:{}", self.path().unwrap_or_default()));
+        let row = Rc::new(move |n: usize, window: &mut Window, cx: &mut App| {
+            let Some(doc) = doc.as_ref() else { return div().into_any_element() };
+            let text = doc.line(n);
+            let mut highlights: Vec<(Range<usize>, HighlightStyle)> = colours
+                .get(n)
+                .map(|l| l.iter().map(|(r, c)| (r.clone(), HighlightStyle { color: Some(rgb(*c)), ..Default::default() })).collect())
+                .unwrap_or_default();
+            // (the matches over the colours: gpui wants highlights apart, so a match's colour cut out of what's under it)
+            let mut hits: Vec<(Range<usize>, bool)> = find.on_line(n).collect();
+            if !hits.is_empty() {
+                hits.sort_by_key(|(r, _)| r.start);
+                let mut apart = Vec::new();
+                for (r, s) in highlights {
+                    let mut from = r.start;
+                    for (h, _) in hits.iter().filter(|(h, _)| h.start < r.end && h.end > r.start) {
+                        if h.start > from {
+                            apart.push((from..h.start, s));
+                        }
+                        from = from.max(h.end);
+                    }
+                    if from < r.end {
+                        apart.push((from..r.end, s));
+                    }
+                }
+                for (h, now) in &hits {
+                    let color = colours.get(n).and_then(|l| l.iter().find(|(r, _)| r.start <= h.start && h.start < r.end)).map(|(_, c)| rgb(*c));
+                    apart.push((h.clone(), HighlightStyle { color, background_color: Some(if *now { found_now } else { found }), ..Default::default() }));
+                }
+                apart.retain(|(r, _)| r.start < r.end);
+                apart.sort_by_key(|(r, _)| r.start);
+                highlights = apart;
+            }
+            let shown: SharedString = if text.is_empty() { " ".into() } else { text.to_owned().into() };
+            let words = gpui_kit::text::SharedText::new(SharedString::from(format!("{id_base}:{n}")), shown, highlights, window, cx);
+            let is_marked = marked == Some(n);
+            div()
+                .flex()
+                .w_full()
+                .min_h(px(line_h))
+                .when(shade.as_ref().is_some_and(|s| s.contains(&n)), |el| el.bg(shade_bg))
+                .when(is_marked, |el| el.bg(marked_bg))
+                .child(
+                    div()
+                        .w(px(gutter_w))
+                        .flex_shrink_0()
+                        .pr(px(10.))
+                        .text_right()
+                        .text_color(if is_marked { fg } else { muted.opacity(0.7) })
+                        .child((n + 1).to_string()),
+                )
+                .child(div().flex_1().min_w_0().pr(px(10.)).when(!wrap, |el| el.whitespace_nowrap()).child(words))
+                .into_any_element()
+        });
+        let body = if wrap {
+            let (row, top) = (row.clone(), self.top.clone());
+            list(self.wrapped.clone(), move |n, window, cx| {
+                top.set(Some(top.get().map_or(n, |t| t.min(n))));
+                row(n, window, cx)
+            })
+            .size_full()
+            .into_any_element()
+        } else {
+            let (row, top) = (row.clone(), self.top.clone());
+            uniform_list(SharedString::from("code-rows"), count, move |range, window, cx| {
+                top.set(Some(range.start));
+                range.map(|n| row(n, window, cx)).collect()
+            })
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .track_scroll(&self.rows)
+            .size_full()
+            .into_any_element()
+        };
+        let bar = self.finding.then(|| {
+            let label = self.find.label();
+            let flat = |id: &'static str, icon: &'static str, tip: String| {
+                Button::new(id).ghost().small().icon(gpui_kit::Icon::empty().path(icon)).tooltip(tip)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(8.))
+                .py(px(4.))
+                .border_b_1()
+                .border_color(theme.border)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "escape" {
+                        this.close_find(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().flex_1().child(Input::new(&self.find_input).small()))
+                .child(div().min_w(px(72.)).text_right().text_size(px(12.)).text_color(muted).child(label))
+                .child(flat("code-find-prev", "adwaita/go-up-symbolic.svg", say("find.previous", &[])).on_click(cx.listener(|this, _, _, cx| {
+                    this.step(-1, cx);
+                    cx.notify();
+                })))
+                .child(flat("code-find-next", "adwaita/go-down-symbolic.svg", say("find.next", &[])).on_click(cx.listener(|this, _, _, cx| {
+                    this.step(1, cx);
+                    cx.notify();
+                })))
+                .child(flat("code-find-close", "adwaita/window-close-symbolic.svg", say("common.close", &[])).on_click(cx.listener(|this, _, window, cx| {
+                    this.close_find(window, cx);
+                })))
+        });
+        div()
+            .id("code-view")
+            .track_focus(&self.focus)
+            .key_context("CodeView")
+            .on_key_down(cx.listener(Self::on_key))
+            .on_scroll(cx.listener(Self::on_wheel))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .children(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pt(px(6.))
+                    .font_family(mono)
+                    .text_size(px(size))
+                    .line_height(px(line_h))
+                    .child(body),
+            )
+    }
+}

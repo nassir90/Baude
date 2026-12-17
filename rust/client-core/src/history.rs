@@ -893,6 +893,15 @@ pub struct ChatHistory {
     /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
     /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
     local_said: Vec<(String, Option<usize>)>,
+    /// The texts of the messages taken in from the transcript (or its host's word of one), how many of each: a Send now's run said here (`_local`)
+    /// that one of them already is, read after it (the chat read again from the start: an attach again, a reconnect,
+    /// an older page come), isn't shown a second time at the chat's end. Looked for only among the last 8 blocks, every
+    /// run ever sent with Send now came back at the bottom on each (BaudeInternal, 2026-12-17: "a boatload of
+    /// duplicated messages").
+    taken_texts: std::collections::HashMap<String, usize>,
+    /// The live frame being taken was taken before (the chat read again from the start): one said here is looked for
+    /// among all the texts taken in (taken_texts), not only the last few blocks.
+    replaying: bool,
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
@@ -980,6 +989,8 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
+        // (live frames read before: those an attach again kept (said here) or all of them, read again from the start)
+        let read_before = if transcript.live.len() < self.live { transcript.live.len() } else { self.live };
         if replaced || earlier {
             // (the pages decoded kept: those still there, the same bytes, read again from them)
             let decoded = std::mem::take(&mut self.decoded);
@@ -1056,11 +1067,13 @@ impl ChatHistory {
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for raw in &transcript.live[self.live..] {
+        for (at, raw) in transcript.live.iter().enumerate().skip(self.live) {
             if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
+                self.replaying = at < read_before;
                 self.take(row, true);
             }
         }
+        self.replaying = false;
         self.live = transcript.live.len();
         let before = self.blocks.len();
         for block in self.stream.clone() {
@@ -1240,9 +1253,11 @@ impl ChatHistory {
             Some(RowContent::Text(text)) => Some(text.clone()),
             Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
             None => None,
-        } && self.local_copy(&text).is_some()
-        {
-            return;
+        } {
+            if self.local_copy(&text).is_some() {
+                return;
+            }
+            self.taken(&text);
         }
         // (another agent's message to this one (a subagent's hand-back, a peer's): folded, quiet, what it said inside)
         let prompt_text = match &a.prompt {
@@ -1280,6 +1295,14 @@ impl ChatHistory {
 
     /// Whether text is a copy of a message said here with no uuid its host knows (local_said): let go of, as it's come;
     /// Some(the block it put, if it put one).
+    /// A message's text taken in from the transcript (taken_texts).
+    fn taken(&mut self, text: &str) {
+        let text = text.trim();
+        if !text.is_empty() {
+            *self.taken_texts.entry(text.to_owned()).or_default() += 1;
+        }
+    }
+
     fn local_copy(&mut self, text: &str) -> Option<Option<usize>> {
         let at = self.local_said.iter().position(|(t, _)| t == text.trim())?;
         Some(self.local_said.remove(at).1)
@@ -1382,7 +1405,19 @@ impl ChatHistory {
             // (a Send now's run of several, said here: left out if its host's word of it came first; its copies known
             // by text from now on. Its host's word of one said here that way: left out)
             if row.local == Some(true) {
-                let shown = self.blocks.iter().rev().take(8).any(|b| matches!(b, ChatBlock::User(t) if t.trim() == text.trim()));
+                // (read again: its transcript's copy, or its host's word, may be anywhere before it; said just now: its
+                // host's word only just come)
+                let shown = if self.replaying {
+                    match self.taken_texts.get_mut(text.trim()) {
+                        Some(n) if *n > 0 => {
+                            *n -= 1;
+                            true
+                        }
+                        _ => false,
+                    }
+                } else {
+                    self.blocks.iter().rev().take(8).any(|b| matches!(b, ChatBlock::User(t) if t.trim() == text.trim()))
+                };
                 if !shown {
                     self.local_said.push((text.trim().to_owned(), Some(self.blocks.len())));
                     self.blocks.push(ChatBlock::User(text));
@@ -1402,6 +1437,8 @@ impl ChatHistory {
                 self.block(picture, true);
             }
             if !text.trim().is_empty() {
+                // (its host's word of a Send now's run, said here too: that one left out by this text)
+                self.taken(&text);
                 self.said_at.insert(uuid, self.blocks.len());
                 self.blocks.push(ChatBlock::User(text));
             }
@@ -1471,6 +1508,15 @@ impl ChatHistory {
         }
         if id.is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return;
+        }
+        if row.kind == "user"
+            && let Some(text) = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
+                Some(RowContent::Text(text)) => Some(text.clone()),
+                Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+                None => None,
+            }
+        {
+            self.taken(&text);
         }
         if let Some(cost) = row.total_cost_usd {
             self.cost = Some(cost);
@@ -2440,6 +2486,40 @@ mod turn_tests {
     }
 
     #[test]
+    fn a_send_nows_run_is_shown_once_after_the_chat_is_read_again() {
+        // (BaudeInternal, 2026-12-17, Call Bot: "a boatload of duplicated messages". A Send now's run kept as said
+        // through an attach again, read after its transcript's copy, came back at the bottom once it was more than 8
+        // blocks back)
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        let mut history = ChatHistory::default();
+        transcript.push_live(v(r#"{"type":"_said","uuid":"l1","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#));
+        history.update(&transcript);
+        let mut file = String::from(r#"{"type":"user","uuid":"h1","message":{"role":"user","content":"one\n\ntwo"}}"#);
+        file.push('\n');
+        for i in 0..12 {
+            file.push_str(&format!(r#"{{"type":"assistant","uuid":"a{i}","message":{{"id":"m{i}","role":"assistant","content":[{{"type":"text","text":"reply {i}"}}]}}}}"#));
+            file.push('\n');
+        }
+        transcript.seed_bytes(0, file.len() as u64, file.clone().into_bytes());
+        history.update(&transcript);
+        let users = |h: &ChatHistory| h.blocks.iter().filter(|b| matches!(b, ChatBlock::User(_))).count();
+        assert_eq!(users(&history), 1, "{:?}", history.blocks);
+        for _ in 0..3 {
+            // (attached again: live dropped but what was said here, the chat read again from the start)
+            transcript.clear_live();
+            history.update(&transcript);
+            assert_eq!(users(&history), 1, "{:?}", history.blocks);
+            assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(r)) if r == "reply 11"));
+        }
+        // (the same words sent with Send now again, later: shown at once, not taken for the earlier one's copy)
+        transcript.push_live(v(r#"{"type":"_said","uuid":"l2","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#));
+        history.update(&transcript);
+        assert_eq!(users(&history), 2, "{:?}", history.blocks);
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::User(t)) if t == "one\n\ntwo"));
+    }
+
+    #[test]
     fn a_message_said_here_can_be_reverted_once_its_transcript_has_it() {
         // (BaudeInternal#698: shown as said, then its transcript's copy left out; its block given the record's uuid)
         let mut transcript = Transcript::default();
@@ -2640,5 +2720,241 @@ mod paging_bench {
             h.take(row, false);
         }
         eprintln!("take only, once: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
+#[cfg(test)]
+mod callbot_replay {
+    //! The Call Bot transcript (BaudeInternal, 2026-12-17: "a boatload of duplicated messages") read every way a window
+    //! reads one: whole, tail first, forward in chunks, live then from disk, across attaches again.
+    use super::*;
+    use crate::state::Transcript;
+    use std::collections::HashMap;
+
+    const PATH: &str = "/tmp/callbot.jsonl";
+
+    fn said(h: &ChatHistory) -> Vec<String> {
+        h.blocks
+            .iter()
+            .filter_map(|b| match b {
+                ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.chars().take(80).collect()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dups(h: &ChatHistory, base: &[String]) -> Vec<String> {
+        let mut want: HashMap<&String, i32> = HashMap::new();
+        for s in base {
+            *want.entry(s).or_default() += 1;
+        }
+        let mut got: HashMap<String, i32> = HashMap::new();
+        for s in said(h) {
+            *got.entry(s).or_default() += 1;
+        }
+        let mut out: Vec<String> = got
+            .into_iter()
+            .filter(|(s, n)| *n > *want.get(s).unwrap_or(&0))
+            .map(|(s, n)| format!("{n}x {s}"))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn file() -> Option<Vec<u8>> {
+        std::fs::read(PATH).ok()
+    }
+
+    #[test]
+    #[ignore]
+    fn callbot_every_way() {
+        let Some(bytes) = file() else { return };
+        let size = bytes.len() as u64;
+        let mut whole = Transcript::default();
+        whole.seed_bytes(0, size, bytes.clone());
+        let base_h = ChatHistory::read(&whole);
+        let base = said(&base_h);
+        eprintln!("baseline: {} blocks, {} said", base_h.blocks.len(), base.len());
+
+        // tail first, then pages back
+        let mut t = Transcript::default();
+        let mut h = ChatHistory::default();
+        let mut from = size.saturating_sub(128 * 1024);
+        t.seed_bytes(from, size, bytes[from as usize..].to_vec());
+        h.update(&t);
+        while from > 0 {
+            let held = t.held().unwrap().0;
+            let start = held.saturating_sub(512 * 1024);
+            t.seed_bytes(start, size, bytes[start as usize..held as usize].to_vec());
+            h.update(&t);
+            from = t.held().unwrap().0;
+            if from == held { break }
+        }
+        eprintln!("tail-first: {} blocks, dups {:?}", h.blocks.len(), dups(&h, &base));
+        let tools = |h: &ChatHistory| -> Vec<String> {
+            h.blocks.iter().filter_map(|b| match b {
+                ChatBlock::Tool(t) => Some(format!("{} out:{} img:{}", t.id, t.output.is_some(), t.images.len())),
+                _ => None,
+            }).collect()
+        };
+        let base_tools = tools(&base_h);
+        let lost: Vec<_> = tools(&h).into_iter().zip(&base_tools).filter(|(a, b)| a != *b).map(|(a, b)| format!("{a} (whole: {b})")).collect();
+        eprintln!("tail-first tools differing: {lost:?}");
+        // tail first while the end grows: the last 200 lines come after, as the file grows, between older pages
+        let lines_at: Vec<u64> = std::iter::once(0).chain(bytes.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i as u64 + 1)).collect();
+        let cut = lines_at[lines_at.len() - 200];
+        let mut t = Transcript::default();
+        let mut h = ChatHistory::default();
+        let mut end = cut;
+        let from = end.saturating_sub(128 * 1024);
+        t.seed_bytes(from, end, bytes[from as usize..end as usize].to_vec());
+        h.update(&t);
+        let mut grow = lines_at.len() - 200;
+        loop {
+            // (the file grows by 10 lines)
+            if grow + 10 < lines_at.len() {
+                let next = lines_at[grow + 10];
+                t.seed_bytes(end, next, bytes[end as usize..next as usize].to_vec());
+                h.update(&t);
+                end = next;
+                grow += 10;
+            }
+            let held = t.held().unwrap().0;
+            if held == 0 { break }
+            let start = held.saturating_sub(512 * 1024);
+            t.seed_bytes(start, end, bytes[start as usize..held as usize].to_vec());
+            h.update(&t);
+        }
+        if end < size {
+            t.seed_bytes(end, size, bytes[end as usize..].to_vec());
+            h.update(&t);
+        }
+        let lost: Vec<_> = tools(&h).into_iter().zip(&base_tools).filter(|(a, b)| a != *b).map(|(a, b)| format!("{a} (whole: {b})")).collect();
+        eprintln!("tail-first growing: {} blocks, tools differing: {lost:?}", h.blocks.len());
+        assert!(lost.is_empty(), "growing");
+        // as the host reads it (state.rs read_lines): limit bytes, read on past it till a newline, cut to the last
+        let host_page = |file: &[u8], offset: u64, limit: u64| -> (u64, Vec<u8>) {
+            let size = file.len() as u64;
+            let mut end = offset;
+            loop {
+                let to = (end + limit).min(size);
+                let got = &file[end as usize..to as usize];
+                end = to;
+                if got.is_empty() || got.contains(&b'\n') || end - offset >= (64 << 20) { break }
+            }
+            let data = &file[offset as usize..end as usize];
+            let keep = data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+            (size, data[..keep].to_vec())
+        };
+        for (grow_by, fixed) in [(0usize, false), (0, true), (10, true)] {
+            let mut t = Transcript::default();
+            let mut h = ChatHistory::default();
+            let mut len = lines_at[lines_at.len() - 200] as usize;
+            let mut grow = lines_at.len() - 200;
+            // (opened: read_chat_from(size - 128 KB), 1 MB at a time)
+            let read_from = |t: &mut Transcript, h: &mut ChatHistory, len: usize, mut at: u64| loop {
+                let (size, data) = host_page(&bytes[..len], at, 1 << 20);
+                let next = at + data.len() as u64;
+                t.seed_bytes(at, size, data);
+                h.update(t);
+                if !(next < size && next > at) { break }
+                at = next;
+            };
+            read_from(&mut t, &mut h, len, (len as u64).saturating_sub(128 * 1024));
+            loop {
+                if grow_by > 0 && grow + grow_by < lines_at.len() {
+                    let end = t.held().unwrap().1;
+                    grow += grow_by;
+                    len = lines_at[grow] as usize;
+                    read_from(&mut t, &mut h, len, end);
+                }
+                let before = t.held().unwrap().0;
+                if before == 0 { break }
+                // (chat.rs read_chat_before: on up to `before`, a page its host ended short of it)
+                let mut start = before.saturating_sub(512 * 1024);
+                while start < before {
+                    let (size, data) = host_page(&bytes[..len], start, before - start);
+                    let next = start + data.len() as u64;
+                    t.seed_bytes(start, size, data);
+                    h.update(&t);
+                    if next <= start || !fixed { break }
+                    start = next;
+                }
+                if t.held().unwrap().0 == before {
+                    eprintln!("stuck at {before}");
+                    break;
+                }
+            }
+            let end = t.held().unwrap().1;
+            read_from(&mut t, &mut h, bytes.len(), end);
+            let lost: Vec<_> = tools(&h).into_iter().zip(&base_tools).filter(|(a, b)| a != *b).map(|(a, b)| format!("{a} (whole: {b})")).collect();
+            eprintln!("as the host pages it (growing by {grow_by}, read on to before: {fixed}): {} blocks, tools differing: {lost:?}, said same: {}", h.blocks.len(), said(&h) == base);
+            if fixed {
+                assert!(lost.is_empty() && h.blocks.len() == base_h.blocks.len() && said(&h) == base, "as the host pages it");
+            }
+        }
+
+        assert_eq!(said(&h), base, "growing");
+
+        assert_eq!(said(&h), base, "tail first");
+
+        // forward chunks of 1 MB
+        let mut t = Transcript::default();
+        let mut h = ChatHistory::default();
+        let mut at = 0;
+        while at < size {
+            let end = (at + (1 << 20)).min(size);
+            t.seed_bytes(at, size, bytes[at as usize..end as usize].to_vec());
+            h.update(&t);
+            at = end;
+        }
+        assert_eq!(said(&h), base, "forward");
+
+        // live then disk: lines up to k on disk, k..m live, then attach again (live cleared) and the rest from disk
+        let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+        for (k, m, local) in [(290, 420, false), (600, 1060, false), (1200, 1260, false), (290, 420, true), (600, 1060, true), (1200, 1260, true), (1340, 1381, false)] {
+            let m = m.min(lines.len());
+            let off = |i: usize| lines[..i].iter().map(|l| l.len() as u64).sum::<u64>();
+            let (ok, om) = (off(k), off(m));
+            let mut t = Transcript::default();
+            let mut h = ChatHistory::default();
+            t.seed_bytes(0, ok, bytes[..ok as usize].to_vec());
+            h.update(&t);
+            for l in &lines[k..m] {
+                let v: Value = serde_json::from_slice(l).unwrap();
+                // (a message sent mid-turn: its _said as this window sent it, before the transcript keeps it)
+                if v["type"] == "attachment" && v["attachment"]["type"] == "queued_command" && v["attachment"]["commandMode"] == "prompt" {
+                    let uuid = v["attachment"]["source_uuid"].clone();
+                    let frame = if local {
+                        serde_json::json!({"type":"_said","uuid":format!("local-{uuid}"),"_local":true,"message":{"role":"user","content":v["attachment"]["prompt"].clone()}})
+                    } else {
+                        serde_json::json!({"type":"_said","uuid":uuid,"message":{"role":"user","content":v["attachment"]["prompt"].clone()}})
+                    };
+                    t.push_live(frame);
+                    h.update(&t);
+                    // (and the transcript's copy, as it's kept)
+                    t.push_live(v);
+                    h.update(&t);
+                    continue;
+                }
+                t.push_live(v);
+                h.update(&t);
+            }
+            // the disk catching up while still attached
+            t.seed_bytes(ok, om, bytes[ok as usize..om as usize].to_vec());
+            h.update(&t);
+            let d1 = dups(&h, &base);
+            // attach again: live cleared, the rest from disk
+            t.clear_live();
+            t.seed_bytes(om, size, bytes[om as usize..].to_vec());
+            h.update(&t);
+            let d2 = dups(&h, &base);
+            // and once more (another reconnect, or an older page come: read again from the start)
+            t.clear_live();
+            h.update(&t);
+            let d3 = dups(&h, &base);
+            eprintln!("live at {k}..{m} (local {local}): attached dups {d1:?}; after attach again {d2:?}; again {d3:?}");
+            assert!(d1.is_empty() && d2.is_empty() && d3.is_empty(), "live at {k}");
+        }
     }
 }

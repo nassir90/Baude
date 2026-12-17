@@ -410,18 +410,28 @@ impl Client {
 
     /// The page of a chat's transcript before `before` (where what's held of it starts): read as it's scrolled up
     /// to, a long chat having been opened at its end (TRANSCRIPT_PAGE).
+    /// Its host ends a page at its last whole line: a page whose last line runs on past `before` (an image a tool read,
+    /// one line of base64, often over 1 MB) ends where that line starts, short of what's held. What's between is read
+    /// on, up to `before` (its host reads the line on to its end), or the line was never held whole and that call
+    /// showed no output or picture for good (Call Bot, 2026-12-17).
     pub async fn read_chat_before(&self, session: &str, before: u64) -> Result<(), Error> {
-        let start = before.saturating_sub(TRANSCRIPT_PAGE);
-        let _: TranscriptReply = self
-            .call(&TranscriptRequest {
-                op: TranscriptOp::Value,
-                req: None,
-                trace: None,
-                session: session.to_owned(),
-                offset: Some((start as i64).into()),
-                limit: Some(((before - start) as i64).into()),
-            })
-            .await?;
+        let mut start = before.saturating_sub(TRANSCRIPT_PAGE);
+        while start < before {
+            let got: TranscriptReply = self
+                .call(&TranscriptRequest {
+                    op: TranscriptOp::Value,
+                    req: None,
+                    trace: None,
+                    session: session.to_owned(),
+                    offset: Some((start as i64).into()),
+                    limit: Some(((before - start) as i64).into()),
+                })
+                .await?;
+            match got.next.as_ref().and_then(baude_wire::Integer::as_i64).map(|n| n.max(0) as u64) {
+                Some(next) if next > start => start = next,
+                _ => break,
+            }
+        }
         Ok(())
     }
 

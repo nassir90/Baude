@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use client_core::{
     access_rules as ar, bot_settings,
     copy::say,
-    feedback, host_filter, mesh_versions, prefs, restart,
+    feedback, host_filter, prefs, restart,
     transcript_report,
 };
 use gpui::{
@@ -188,75 +188,20 @@ impl Shell {
             return div().into_any_element();
         };
         let (commit, all) = (commit.clone(), *all);
-        let entries = prefs::changelog(commit.as_deref());
-        let subtitle = prefs::version(commit.as_deref())
-            .map(|(s, m)| {
-                say(
-                    "changelog.version_made",
-                    &[("commit", s.into()), ("made", prefs::made_when(m).into())],
-                )
-            })
-            .unwrap_or_default();
-        let shown = if all {
-            entries.len()
-        } else {
-            entries.len().min(prefs::CHANGELOG_FIRST)
-        };
-        let mut rows: Vec<AnyElement> = entries[..shown]
-            .iter()
-            .map(|c| {
-                kit::action_row(
-                    c.subject.clone(),
-                    Some(prefs::made_when(c.made).into()),
-                    vec![],
-                    vec![],
-                    look,
-                )
-                .into_any_element()
-            })
-            .collect();
-        if shown < entries.len() {
-            rows.push(
-                kit::row()
-                    .id("changelog-more")
-                    .w_full()
-                    .min_h(px(kit::ROW_MIN_H))
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(say(
-                        "meta.show_more",
-                        &[("n", (entries.len() - shown).into())],
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Overlay::Changelog { all, .. }) = this.area.overlays.get_mut(i)
-                        {
-                            *all = true;
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if entries.is_empty() {
-            rows.push(
-                kit::action_row(say("changelog.empty", &[]), None, vec![], vec![], look)
-                    .into_any_element(),
-            );
-        }
-        let body = kit::column()
-            .id("changelog-body")
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .child(kit::group(None, None, rows, look));
+        // (frontend_gpui::app_dialogs_ui's, Record's too)
+        let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
+        let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, move |this: &mut Shell, _| {
+            if let Some(Overlay::Changelog { all, .. }) = this.area.overlays.get_mut(i) {
+                *all = true;
+            }
+        });
         self.simple_dialog(
             "changelog",
             640.,
             Some(720.),
-            kit::window_title(say("changelog.title", &[]), Some(subtitle.into()), look)
-                .into_any_element(),
+            kit::window_title(title, Some(subtitle.into()), look).into_any_element(),
             vec![],
-            body.into_any_element(),
+            body,
             look,
             cx,
         )
@@ -293,205 +238,18 @@ impl Shell {
     }
 
     fn mesh_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let got = self.network.read(mesh_versions::machines);
-        let mut groups: Vec<AnyElement> = vec![];
-        let mut update_all = false;
-        match got {
-            None => groups.push(kit::dim(say("mesh_versions.none", &[]), look).into_any_element()),
-            Some((newest, machines)) => {
-                update_all = machines.iter().any(mesh_versions::Machine::can_update);
-                for m in machines {
-                    let mut suffix = kit::row().gap(px(6.));
-                    if m.can_update() {
-                        let m2 = m.clone();
-                        suffix = suffix.child(
-                            kit::text_button(
-                                SharedString::from(format!("update-{}", m.id)),
-                                say("update_bar.update", &[]),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.mesh_update(&m2, cx))),
-                        );
-                    }
-                    if let Some(key) = m.key.clone() {
-                        let (k1, k2) = (key.clone(), key.clone());
-                        let label = m.name.clone();
-                        suffix = suffix
-                            .child(
-                                kit::round_button(SharedString::from(format!("rename-{key}")), "✎")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let alias = this
-                                            .network
-                                            .read(|app| {
-                                                app.hosts
-                                                    .remotes
-                                                    .get(&k1)
-                                                    .and_then(|r| r.alias.clone())
-                                            })
-                                            .unwrap_or_default();
-                                        let entry = this.rename_entry("", &alias, window, cx);
-                                        this.area.overlays.push(Overlay::MeshRename {
-                                            key: k1.clone(),
-                                            entry,
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                kit::round_button(SharedString::from(format!("remove-{key}")), "🗑")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.area.overlays.push(Overlay::Alert {
-                                            id: "mesh-remove",
-                                            heading: say(
-                                                "mesh_versions.remove_heading",
-                                                &[("host", label.clone().into())],
-                                            ),
-                                            body: Some(say("mesh_versions.remove_body", &[])),
-                                            choices: vec![
-                                                Choice {
-                                                    id: "cancel",
-                                                    label: say("common.cancel", &[]),
-                                                    kind: Response::Plain,
-                                                },
-                                                Choice {
-                                                    id: "remove",
-                                                    label: say("common.remove", &[]),
-                                                    kind: Response::Destructive,
-                                                },
-                                            ],
-                                            action: AlertAction::RemoveHost { key: k2.clone() },
-                                        });
-                                        cx.notify();
-                                    })),
-                            );
-                    }
-                    let rows: Vec<AnyElement> = m
-                        .rows()
-                        .into_iter()
-                        .map(|(title, code)| self.version_row(&title, &code, &newest, look, cx))
-                        .collect();
-                    let mut g = kit::column()
-                        .gap(px(8.))
-                        .when(m.down.is_some(), |g| g.opacity(0.5));
-                    g = g.child(
-                        kit::row()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child(m.name.clone()),
-                            )
-                            .child(suffix),
-                    );
-                    if let Some(down) = &m.down {
-                        g = g.child(kit::dim(down.clone(), look));
-                    }
-                    if !rows.is_empty() {
-                        g = g.child(kit::boxed(rows, look));
-                    }
-                    groups.push(g.into_any_element());
-                }
-            }
-        }
-        let end: Vec<AnyElement> = update_all
-            .then(|| {
-                kit::dialog_suggested("update-all", say("mesh_versions.update_all", &[]))
-                    .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        if let Some((_, machines)) = this.network.read(mesh_versions::machines) {
-                            for m in machines.iter().filter(|m| m.can_update()) {
-                                this.mesh_update(m, cx);
-                            }
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .into_iter()
-            .collect();
-        let body = kit::column()
-            .id("mesh-body")
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
-            .children(groups);
+        // (frontend_gpui::app_dialogs_ui's, Record's too)
+        let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
         self.simple_dialog(
             "mesh",
             640.,
             Some(720.),
             kit::heading(say("mesh_versions.title", &[])).into_any_element(),
             end,
-            body.into_any_element(),
+            body,
             look,
             cx,
         )
-    }
-
-    fn version_row(
-        &mut self,
-        title: &str,
-        code: &mesh_versions::Code,
-        newest: &mesh_versions::Newest,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (kind, said) = mesh_versions::standing(code, newest);
-        let commit: AnyElement =
-            match &code.commit {
-                Some(c) => {
-                    let c2 = c.clone();
-                    div()
-                        .id(SharedString::from(format!("commit-{title}-{c}")))
-                        .font_family("monospace")
-                        .text_color(look.accent)
-                        .cursor_pointer()
-                        .child(c.chars().take(7).collect::<String>())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_changelog(Some(c2.clone()), cx)
-                        }))
-                        .into_any_element()
-                }
-                None => kit::dim(say("updates.version_unknown", &[]), look).into_any_element(),
-            };
-        let standing = div()
-            .w(px(130.))
-            .text_right()
-            .text_color(if kind == "newest" {
-                look.dim
-            } else {
-                look.warning
-            })
-            .child(said);
-        kit::row()
-            .w_full()
-            .px(px(12.))
-            .py(px(5.))
-            .gap(px(12.))
-            .child(div().flex_1().truncate().child(title.to_owned()))
-            .child(commit)
-            .child(standing)
-            .into_any_element()
-    }
-
-    fn mesh_update(&mut self, m: &mesh_versions::Machine, cx: &mut Context<Self>) {
-        let Some(key) = m.ask.clone() else { return };
-        let name = m.name.clone();
-        let k = key.clone();
-        self.call_host::<_, client_core::wire::types::Updating>(
-            &key,
-            mesh_versions::update_msg(),
-            cx,
-            move |this, reply, cx| {
-                let (said, state) = mesh_versions::update_said(&reply, &name);
-                this.toast_with(said, None, 6, cx);
-                if let Some(state) = state {
-                    this.area.overlays.push(Overlay::WaitingFor {
-                        host: Some(k.clone()),
-                        initial: Some(state),
-                        own: vec![],
-                    });
-                }
-            },
-        );
     }
 
     /// A chat's row's Rename… or New Group…: a heading, the entry, Cancel and the answer (blank does nothing).
@@ -874,81 +632,9 @@ impl Shell {
         }
     }
 
-    /// ☰ → Restart Daemon.
+    /// ☰ → Restart Daemon (frontend_gpui::app_dialogs_ui's, Record's too).
     pub(super) fn restart_daemon(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.network.read(|app| {
-            app.hosts
-                .remotes
-                .values()
-                .find(|r| r.mine())
-                .map(|r| r.key.clone())
-        }) else {
-            self.toast(say("hosts.daemon_restarted", &[]), cx);
-            return;
-        };
-        let k = key.clone();
-        let client = self.client_for(&key);
-        let task = self
-            .runtime
-            .spawn(async move { restart::send_restart(client, &restart::restart_msg(false)).await });
-        cx.spawn(async move |weak, cx| {
-            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = weak.update(cx, |this, cx| {
-                match reply {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
-                        let client = this.client_for(&k);
-                        let older = this.runtime.spawn(async move {
-                            restart::send_quit(client, &restart::older_msg(false)).await
-                        });
-                        cx.spawn(async move |weak, cx| {
-                            if let Ok(Ok(restart::QuitReply::Busy(busy))) = older.await {
-                                let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.toast(
-                                        say("hosts.restart_waiting", &[("n", n.into())]),
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .detach();
-                        return;
-                    }
-                    Ok(Err(err)) => {
-                        this.toast(
-                            say("hosts.restart_failed", &[("why", err.error.into())]),
-                            cx,
-                        );
-                        return;
-                    }
-                    Err(why) => {
-                        this.toast(say("hosts.restart_failed", &[("why", why.into())]), cx);
-                        return;
-                    }
-                }
-                let state = this.network.read(|app| {
-                    app.hosts
-                        .remotes
-                        .get(&k)
-                        .and_then(|r| r.info.as_ref())
-                        .and_then(|i| i.restart.clone().flatten())
-                });
-                if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
-                    this.toast_with(
-                        said,
-                        Some((
-                            say("hosts.restart_details", &[]),
-                            ToastAction::WaitingFor(k.clone()),
-                        )),
-                        10,
-                        cx,
-                    );
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        frontend_gpui::app_dialogs_ui::restart_daemon(self, cx);
     }
 
     /// ☰ → Quit Baude: the daemon (asked first when something runs), every Emission, then Baude.
@@ -1985,5 +1671,40 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         Some(self.draft_action(note, |this, _, cx| this.save_feedback(cx), cx))
+    }
+}
+
+/// Baude's window as ☰'s app dialogs' host (frontend_gpui::app_dialogs_ui): its toasts, its overlays for a rename,
+/// a removal and what a restart waits for.
+impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
+    fn ad_toast(&mut self, said: String, waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
+        let button = waiting.map(|k| (say("hosts.restart_details", &[]), ToastAction::WaitingFor(k)));
+        self.toast_with(said, button, secs, cx);
+    }
+    fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
+        self.open_changelog(commit, cx);
+    }
+    fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let alias = self.network.read(|app| app.hosts.remotes.get(&key).and_then(|r| r.alias.clone())).unwrap_or_default();
+        let entry = self.rename_entry("", &alias, window, cx);
+        self.area.overlays.push(Overlay::MeshRename { key, entry });
+        cx.notify();
+    }
+    fn ad_remove_host(&mut self, key: String, label: String, _window: &mut Window, cx: &mut Context<Self>) {
+        self.area.overlays.push(Overlay::Alert {
+            id: "mesh-remove",
+            heading: say("mesh_versions.remove_heading", &[("host", label.into())]),
+            body: Some(say("mesh_versions.remove_body", &[])),
+            choices: vec![
+                Choice { id: "cancel", label: say("common.cancel", &[]), kind: Response::Plain },
+                Choice { id: "remove", label: say("common.remove", &[]), kind: Response::Destructive },
+            ],
+            action: AlertAction::RemoveHost { key },
+        });
+        cx.notify();
+    }
+    fn ad_waiting_for(&mut self, key: String, state: client_core::wire::types::RestartState, cx: &mut Context<Self>) {
+        self.area.overlays.push(Overlay::WaitingFor { host: Some(key), initial: Some(state), own: vec![] });
+        cx.notify();
     }
 }

@@ -266,6 +266,10 @@ pub struct Record {
     /// open it again), its open drop-down (a split row's host list) and its usage row's read.
     menu_open: bool,
     menu_shut: Option<std::time::Instant>,
+    /// ☰'s Changelog or Mesh over the window (frontend_gpui::app_dialogs_ui's, Baude's own: C-780).
+    app_dialog: Option<AppDialog>,
+    /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
+    maximised: Option<(bool, bool)>,
     menu_drop: Option<String>,
     menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)>,
     /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
@@ -449,6 +453,8 @@ impl Record {
             scene_menu: None,
             menu_open: false,
             menu_shut: None,
+            app_dialog: None,
+            maximised: None,
             menu_drop: None,
             menu_usage: None,
             scene_at: None,
@@ -636,6 +642,24 @@ impl Record {
         }
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
+        }
+        // (changelog, mesh: ☰'s dialogs, Baude's (Mesh once the network knows its hosts); maximise: Maximise the Chat:
+        // C-780)
+        for ask in ["changelog", "mesh", "maximise"] {
+            if launch.scene.iter().any(|s| s == ask) {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update_in(cx, |this, _, cx| match ask {
+                        "changelog" => frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_open_changelog(this, None, cx),
+                        "mesh" => {
+                            this.app_dialog = Some(AppDialog::Mesh);
+                            cx.notify();
+                        }
+                        _ => this.toggle_maximised(cx),
+                    });
+                })
+                .detach();
+            }
         }
         // (docker: ☰ → Docker opened on this machine's host, once the network knows it: C-781)
         if launch.scene.iter().any(|s| s == "docker") {
@@ -2184,14 +2208,36 @@ impl Record {
             self.toast("No chat open", window, cx);
             return;
         };
+        // (Baude's report of it (client_core::transcript_report, Baude's Copy Transcript for an Issue): App Record,
+        // the chat, its session, model, host and folder, then each message and tool call with when, what's too long
+        // cut: P791-2)
+        use client_core::transcript_report::{self as report, ReportEntry};
         let chat = c.chat.clone();
-        let when = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string();
-        let text = format!(
-            "App: Record\nChat: {}\nFolder: {}\nTime: {when}\n\n{}",
-            chat.title,
-            chat.cwd,
-            chat_text(Path::new(&chat.path), &chat.title, &chat.cwd)
+        let entries: Vec<ReportEntry> = std::fs::read(&chat.path)
+            .unwrap_or_default()
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect();
+        let model = entries.iter().rev().find_map(|e| e.message.as_ref()?.model.clone()).unwrap_or_else(|| "default".into());
+        let session = Path::new(&chat.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut head = report::head(
+            Some(&session),
+            &model,
+            None,
+            None,
+            "",
+            &client_core::host_filter::this_machine(),
+            None,
+            &chat.cwd,
+            "",
+            None,
+            &[],
         );
+        if let Some(app) = head.first_mut() {
+            app.1 = "Record".into();
+        }
+        head.insert(1, ("Chat".into(), chat.title.clone()));
+        let text = report::report(&head, entries, report::REPORT_MOST);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         self.toast("Transcript copied", window, cx);
     }
@@ -3153,6 +3199,7 @@ impl Render for Record {
                 self.menu_drop = Some(format!("family-{view}"));
             }
         }
+        let app_dialog = self.app_dialog_view(cx);
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -3420,6 +3467,12 @@ impl Render for Record {
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
                 }
+                // (Ctrl+Shift+Enter: Maximise the Chat, as Baude's: P344-2)
+                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift {
+                    this.toggle_maximised(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 // (Ctrl+Alt+B: the right panel shown or hidden, as Baude's side panel)
                 if right_panel::is_toggle_key(ev) {
                     let show = !this.right_open;
@@ -3542,6 +3595,7 @@ impl Render for Record {
             .children(palette)
             .children(capture_bar)
             .children(feedback)
+            .children(app_dialog)
             .children(scene_menu)
             .children(main_menu)
             .children(Root::render_dialog_layer(window, cx))
@@ -3779,7 +3833,18 @@ impl Record {
                     r.copy_transcript(w, cx)
                 }),
             ],
-            vec![menu_ui::item_row(
+            vec![
+                menu_ui::item_row(
+                    "rmenu-maximise",
+                    Action::Maximise.label(),
+                    None,
+                    Action::Maximise.accel().map(accel_said),
+                    true,
+                    look,
+                    cx,
+                    |r: &mut Record, _, cx| r.toggle_maximised(cx),
+                ),
+                menu_ui::item_row(
                 "rmenu-full",
                 say("meta_settings.full_width", &[]),
                 Some(self.store.full_width),
@@ -3791,7 +3856,24 @@ impl Record {
                     r.store.full_width = !r.store.full_width;
                     r.save_now();
                 },
-            )],
+                ),
+                // (Wrap long lines: settings.json's, as Baude's ☰ and Settings keep it)
+                menu_ui::item_row(
+                    "rmenu-wrap",
+                    Action::CodeWrap.label(),
+                    Some(self.res_settings.flag(client_core::prefs::Flag::CodeWrap)),
+                    None,
+                    true,
+                    look,
+                    cx,
+                    |r: &mut Record, _, _| {
+                        use client_core::prefs::Flag;
+                        use frontend_gpui::resources::ResourcesHost;
+                        let on = r.res_settings.flag(Flag::CodeWrap);
+                        r.res_save_setting(|s| Flag::CodeWrap.set(s, !on));
+                    },
+                ),
+            ],
         ];
         // (no terminals on Windows)
         let views = [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser];
@@ -3813,16 +3895,25 @@ impl Record {
                 r.ask_export(true, w, cx)
             }),
         ]);
-        sections.push(vec![menu_ui::item_row(
-            "rmenu-settings",
-            say("window.settings_title", &[]),
-            None,
-            Action::Settings.accel().map(accel_said),
-            true,
-            look,
-            cx,
-            |r: &mut Record, w, cx| r.settings(w, cx),
-        )]);
+        // (Settings, then Changelog and Mesh, Baude's own dialogs over Record's window: P244-2, P254-3)
+        sections.push(vec![
+            menu_ui::item_row(
+                "rmenu-settings",
+                say("window.settings_title", &[]),
+                None,
+                Action::Settings.accel().map(accel_said),
+                true,
+                look,
+                cx,
+                |r: &mut Record, w, cx| r.settings(w, cx),
+            ),
+            menu_ui::item_row("rmenu-changelog", Action::Changelog.label(), None, None, true, look, cx, |r: &mut Record, _, cx| {
+                frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_open_changelog(r, None, cx)
+            }),
+            menu_ui::item_row("rmenu-mesh", Action::Mesh.label(), None, None, true, look, cx, |r: &mut Record, _, _| {
+                r.app_dialog = Some(AppDialog::Mesh)
+            }),
+        ]);
         // (Send Feedback… (⌘.), its own dialog over whatever's open (B-69); Ongoing Feedback, its page in a tab (B-70))
         sections.push(vec![
             menu_ui::item_row("rmenu-feedback", say("fixes.send_feedback", &[]), None, Action::Feedback.accel().map(accel_said), true, look, cx, |r: &mut Record, w, cx| {
@@ -3830,17 +3921,23 @@ impl Record {
             }),
             menu_ui::item_row("rmenu-fixes", say("window.ongoing_feedback", &[]), None, None, true, look, cx, |r: &mut Record, _, cx| r.open_fixes(cx)),
         ]);
-        // (Restart Record, last, in a section of its own: saved, and started again as it was on the code built now: B-71)
-        sections.push(vec![menu_ui::item_row(
-            "rmenu-restart",
-            say("code_apart.restart_app", &[("app", "Record".into())]),
-            None,
-            None,
-            true,
-            look,
-            cx,
-            |r: &mut Record, w, cx| r.restart(w, cx),
-        )]);
+        // (Restart Record: saved, and started again as it was on the code built now (B-71); Restart Daemon last, this
+        // machine's host once nothing runs (P393-2))
+        sections.push(vec![
+            menu_ui::item_row(
+                "rmenu-restart",
+                say("code_apart.restart_app", &[("app", "Record".into())]),
+                None,
+                None,
+                true,
+                look,
+                cx,
+                |r: &mut Record, w, cx| r.restart(w, cx),
+            ),
+            menu_ui::item_row("rmenu-restart-daemon", Action::RestartDaemon.label(), None, None, true, look, cx, |r: &mut Record, _, cx| {
+                frontend_gpui::app_dialogs_ui::restart_daemon(r, cx)
+            }),
+        ]);
         let mut rows = vec![];
         for part in sections.into_iter().filter(|p| !p.is_empty()) {
             if !rows.is_empty() {
@@ -3849,6 +3946,110 @@ impl Record {
             rows.extend(part);
         }
         rows
+    }
+}
+
+/// ☰'s app dialog over Record's window.
+enum AppDialog {
+    Changelog { commit: Option<String>, all: bool },
+    Mesh,
+}
+
+impl Record {
+    /// Maximise the Chat (☰, Ctrl+Shift+Enter): the left bar and the right panel put away, and again, back as they
+    /// were (P344-2).
+    fn toggle_maximised(&mut self, cx: &mut Context<Self>) {
+        match self.maximised.take() {
+            Some((side, right)) => {
+                self.side = side;
+                right_panel::set_open(self, right, cx);
+            }
+            None => {
+                self.maximised = Some((self.side, self.right_open));
+                self.side = false;
+                right_panel::set_open(self, false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// ☰'s Changelog or Mesh, Baude's dialogs (frontend_gpui::app_dialogs_ui), with a close button at the header's end.
+    fn app_dialog_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use frontend_gpui::prefs_kit as kit;
+        let look = kit::Look::of(cx);
+        let (id, title, end, body) = match self.app_dialog.as_ref()? {
+            AppDialog::Changelog { commit, all } => {
+                let (commit, all) = (commit.clone(), *all);
+                let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
+                let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, |r: &mut Record, _| {
+                    if let Some(AppDialog::Changelog { all, .. }) = r.app_dialog.as_mut() {
+                        *all = true;
+                    }
+                });
+                ("changelog", kit::window_title(title, Some(subtitle.into()), look).into_any_element(), vec![], body)
+            }
+            AppDialog::Mesh => {
+                let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
+                ("mesh", kit::heading(say("mesh_versions.title", &[])).into_any_element(), end, body)
+            }
+        };
+        let mut end = end;
+        end.push(
+            kit::round_button(SharedString::from(format!("{id}-close")), "✕")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.app_dialog = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        Some(kit::dialog(id, 640., Some(720.), kit::header(vec![], title, end), body, look).into_any_element())
+    }
+}
+
+/// Record's window as ☰'s app dialogs' host (frontend_gpui::app_dialogs_ui, Baude's): its toasts, its own asks for a
+/// host's new name and its removal.
+impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
+    fn ad_toast(&mut self, said: String, _waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
+    }
+    fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
+        self.app_dialog = Some(AppDialog::Changelog { commit: commit.or_else(client_core::prefs::started), all: false });
+        cx.notify();
+    }
+    fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (label, own, alias) = self.network.read(|app| {
+            let r = app.hosts.remotes.get(&key);
+            (
+                r.and_then(|r| r.label().map(str::to_owned)).unwrap_or_else(|| key.clone()),
+                r.and_then(|r| r.info.as_ref().and_then(|i| i.name.clone())).unwrap_or_default(),
+                r.and_then(|r| r.alias.clone()).unwrap_or_default(),
+            )
+        });
+        Self::ask_text(
+            say("mesh_versions.rename_heading", &[("host", label.into())]),
+            say("mesh_versions.rename_body", &[("name", own.into())]),
+            alias,
+            say("common.rename", &[]),
+            window,
+            cx,
+            move |this, text, _, cx| {
+                this.network.rename(&key, &text);
+                cx.notify();
+            },
+        );
+    }
+    fn ad_remove_host(&mut self, key: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        Self::ask_sure(
+            say("mesh_versions.remove_heading", &[("host", label.into())]),
+            say("mesh_versions.remove_body", &[]),
+            say("common.remove", &[]),
+            window,
+            cx,
+            move |this, _, cx| {
+                this.network.remove(&key);
+                cx.notify();
+            },
+        );
     }
 }
 

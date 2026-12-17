@@ -63,6 +63,8 @@ pub mod ref_list;
 #[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]
+pub mod app_dialogs_ui;
+#[cfg(feature = "gpui")]
 pub mod browser_pane;
 /// Signal in a chat's window: names linked in replies, their popovers, the Signal page (Baude's chat, Record's reader).
 #[cfg(feature = "gpui")]

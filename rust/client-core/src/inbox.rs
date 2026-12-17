@@ -315,6 +315,13 @@ fn permission_title(ask: &baude_wire::types::Ask) -> String {
 }
 
 /// A host's subscription near a limit.
+/// What a working chat's tools look at now (peek): its browser's page (JPEG bytes), its terminal's last lines.
+#[derive(Clone, Debug, Default)]
+pub struct Peeked {
+    pub browser: Option<Vec<u8>>,
+    pub terminal: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warning {
     pub host: String,
@@ -693,6 +700,18 @@ impl crate::connection::Client {
             })
             .await?;
         Ok(())
+    }
+
+    /// What a working chat's turn's tools look at now (the Inbox's Running's pictures): its browser's page, small, and
+    /// its terminal's last lines.
+    pub async fn peek(&self, session: &str) -> Result<Peeked, crate::connection::Error> {
+        use base64::Engine;
+        use baude_wire::types::{Peek, PeekOp, PeekReply};
+        let reply: PeekReply = self.call(&Peek { op: PeekOp::Value, req: None, trace: None, session: session.to_owned() }).await?;
+        Ok(Peeked {
+            browser: reply.browser.and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.jpeg.as_bytes()).ok()),
+            terminal: reply.terminal.unwrap_or_default(),
+        })
     }
 
     /// A usage alert dismissed in every app till its window resets.

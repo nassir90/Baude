@@ -363,7 +363,8 @@ pub struct Record {
     hosted_error: Option<String>,
     /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
     /// with each retry, until one goes through.
-    save_failed: std::collections::BTreeSet<String>,
+    /// (each host's notebooks whose write it refused: said as the first goes in, not while any's still refused)
+    save_failed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// What the scenes ask (edit:LINE: the note in front written in at that line).
     scene: Vec<String>,
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
@@ -1164,10 +1165,15 @@ impl Record {
             // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
             match wrote {
                 Ok(()) => {
-                    self.save_failed.remove(&key);
+                    if let Some(ids) = self.save_failed.get_mut(&key) {
+                        ids.remove(&id);
+                    }
                 }
                 Err(why) => {
-                    if self.save_failed.insert(key.clone()) {
+                    let ids = self.save_failed.entry(key.clone()).or_default();
+                    let first = ids.is_empty();
+                    ids.insert(id);
+                    if first {
                         let host = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key, |(_, n, _)| n);
                         said.push(say("hosts.not_saved", &[("host", host.as_str().into()), ("why", why.as_str().into())]));
                     }
@@ -1870,6 +1876,14 @@ impl Record {
             return self.palette_open(&item, window, cx);
         }
         let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty());
+        // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
+        if let (Some((repo, n)), Some(f)) = (name.rsplit_once('#'), folder.as_deref()) {
+            if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
+                if client_core::side_panel::signal::resolve::github_repo(f).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
+                    return cx.open_url(&format!("https://github.com/{repo}/issues/{n}"));
+                }
+            }
+        }
         let said = match folder {
             Some(f) => say("references.not_found_in", &[("name", name.into()), ("folders", short_dir(&f).as_str().into())]),
             None => say("references.not_found_no_folder", &[("name", name.into())]),

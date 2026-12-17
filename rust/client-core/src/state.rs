@@ -770,6 +770,8 @@ settings! {
     full_width: bool,
     /// Code blocks wrap rather than scroll.
     code_wrap: bool,
+    /// The code views' own text size (a file's code, Ctrl/⌘ + − 0 or Ctrl+scroll in it), kept across restarts; unset: 1.
+    code_zoom: f64,
     /// Notifications (on unless false).
     notify: bool,
     /// Restart on update (off unless true).

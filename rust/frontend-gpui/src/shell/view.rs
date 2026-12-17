@@ -2775,6 +2775,22 @@ impl Shell {
                             .child(cwd),
                     ),
             )
+            // (the subscription it runs on out (P765, P805): said quietly here, as the status light says it, never a banner
+            // over the chat; what's sent meanwhile waits in its queue on the host; a click opens Subscriptions)
+            .when_some(self.current().and_then(client_core::chat::subscription_out), |el, said| {
+                el.child(
+                    div()
+                        .id("subscription-out")
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.title", &[])).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some("subscriptions"), window, cx)))
+                        .child(said),
+                )
+            })
             // (what runs in the background, the panel a click away: update_tasks_indicator)
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),

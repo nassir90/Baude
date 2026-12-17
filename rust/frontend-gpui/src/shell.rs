@@ -564,6 +564,9 @@ struct Shell {
     scene_held: Vec<client_core::held::Held>,
     /// The stopping:LEFT:TOTAL scene: this machine's host drawn as stopping, LEFT of TOTAL processes to stop.
     scene_stopping: Option<(i64, i64)>,
+    /// The subscription-exhausted:SECS scene: the chat shown runs on a subscription exhausted on its host, its limit
+    /// resetting SECS from now (P765's shots).
+    scene_sub_exhausted: Option<f64>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
     _counters_now: (),
@@ -1053,6 +1056,7 @@ impl Shell {
                 let (left, total) = s.strip_prefix("stopping:")?.split_once(':')?;
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
+            scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1410,6 +1414,15 @@ impl Shell {
                 .selected_chat
                 .clone()
                 .filter(|chat| !chat.host.is_empty());
+            // (the subscription-exhausted scene: the chat shown's subscription out, as its host would list it)
+            let scene_exhausted = self.scene_sub_exhausted.map(|secs| client_core::when::now() + secs);
+            let exhaust = |mut chat: Session| {
+                if let Some(at) = scene_exhausted {
+                    chat.account_exhausted = Some(true);
+                    chat.account_resets = serde_json::Number::from_f64(at).map(Some);
+                }
+                chat
+            };
             let current = selected.as_ref().and_then(|chat| {
                 let remote = state.hosts.remotes.get(&chat.host)?;
                 remote
@@ -1418,7 +1431,8 @@ impl Shell {
                     .find(|row| row.id == chat.id)
                     .cloned()
                     .or_else(|| remote.attached.get(&chat.id)?.session.clone())
-            });
+            })
+            .map(exhaust);
             let cwd = current
                 .as_ref()
                 .and_then(|chat| chat.cwd.clone().flatten())
@@ -1472,6 +1486,16 @@ impl Shell {
                             Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
                         }
                     } };
+                    // (a subscription out on it, once however many of its chats run on it (P765): the status light's)
+                    let outs: std::collections::BTreeSet<String> = remote
+                        .chats
+                        .iter()
+                        .filter_map(client_core::chat::subscription_out)
+                        .chain(current.as_ref().filter(|c| scene_exhausted.is_some() && remote.chats.iter().any(|r| r.id == c.id)).and_then(client_core::chat::subscription_out))
+                        .collect();
+                    for said in outs {
+                        problems.push(format!("{label}: {said}"));
+                    }
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
                         for item in &health.items {

@@ -845,10 +845,17 @@ impl Shell {
         let theme = cx.theme().clone();
         let item = ask.item();
         let id = ask.ask.id.clone();
-        if std::mem::take(&mut self.inbox_inputs.forward_scene) {
+        // (the scene's: once there are Bots to pick, on the ask opened)
+        let first_bot = if self.inbox_inputs.forward_scene && self.inbox_inputs.open.as_ref() == Some(&item) {
+            self.network.read(inboxask::forward_bots).first().map(|b| (b.host.clone(), b.session.clone()))
+        } else {
+            None
+        };
+        if let Some(first) = first_bot {
+            self.inbox_inputs.forward_scene = false;
             self.inbox_inputs.forward_open = Some(item.clone());
             self.list_opened(&say("inbox.search_bots", &[]), window, cx);
-            self.inbox_inputs.forward_pick = self.network.read(inboxask::forward_bots).first().map(|b| (b.host.clone(), b.session.clone()));
+            self.inbox_inputs.forward_pick = Some(first);
         }
         let open = self.inbox_inputs.forward_open.as_ref() == Some(&item);
         let face = div().id(gpui::SharedString::from(format!("forward-{id}"))).cursor_pointer()

@@ -3047,6 +3047,19 @@ impl Record {
                         t.focus(window, cx);
                     });
                 }
+                // (title:TEXT: TEXT typed over the page's title, as a hand would (its row and tab follow it: P247-1))
+                if let Some(at) = self.scene.iter().position(|s| s.starts_with("title:")) {
+                    let typed = self.scene.remove(at)["title:".len()..].to_owned();
+                    let title = title.clone();
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                        let _ = title.update_in(cx, |t, window, cx| {
+                            let end = t.value().len();
+                            t.replace_range(0..end, typed, window, cx);
+                        });
+                    })
+                    .detach();
+                }
                 // (at:QUERY, after edit:LINE: an @ typed at the caret, then QUERY after it, as typing would: @'s list up;
                 // at:+QUERY and at:#QUERY, + and #'s)
                 else if let Some(at) = self.scene.iter().position(|s| s.starts_with("at:")) {
@@ -3421,7 +3434,8 @@ impl Render for Record {
         // (host:NAME, a scene's: that host picked once the network knows it)
         if let Some(at) = self.scene.iter().position(|s| s.starts_with("host:")) {
             let name = self.scene[at]["host:".len()..].to_owned();
-            if let Some((key, ..)) = self.note_hosts().into_iter().find(|(_, n, alive)| *n == name && *alive) {
+            // (once the network lists it, there or not: a host out of reach shows what's said of it)
+            if let Some((key, ..)) = self.note_hosts().into_iter().find(|(_, n, _)| *n == name) {
                 self.scene.remove(at);
                 self.pick_host(key, window, cx);
             }

@@ -8,7 +8,6 @@ use gpui::Context;
 
 use super::{Shell, area::Overlay};
 
-pub(super) use frontend_gpui::host_pages::limit_grid;
 
 impl HostPagesHost for Shell {
     fn hp(&self) -> &HostPages {

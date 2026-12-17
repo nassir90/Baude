@@ -1295,6 +1295,10 @@ impl Shell {
         // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
         cx.on_app_quit(|this, cx| {
             this.leave_draft(cx);
+            // (the open chat's transcript kept for the next run (P644))
+            if let Some(chat) = &this.attached {
+                client_core::mirror::keep_now(&this.network, chat);
+            }
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             async move { timer.await }
         })
@@ -1855,6 +1859,10 @@ impl Shell {
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
         held_attach(&chat, 1);
+        // (the chat left: what's held of its transcript kept here, for the next time it's opened (P644))
+        if let Some(previous) = self.attached.as_ref().filter(|p| **p != chat) {
+            client_core::mirror::keep(&self.network, previous);
+        }
         if let Some(previous) = self.attached.replace(chat.clone())
             && held_attach(&previous, -1) == 0
             && let Some(old) = self.network.client(&previous.host)
@@ -1864,6 +1872,9 @@ impl Shell {
             });
         }
         let id = chat.id.clone();
+        // (none of it held yet, opened before (an earlier run): what was kept of it shown at once, only what's newer
+        // read from its host (client.py's mirror, P644))
+        client_core::mirror::restore(&self.network, &chat);
         // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's)
         let from = self.network.read(|app| client_core::chat::first_read(app, &chat));
         let task = self

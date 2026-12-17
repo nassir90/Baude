@@ -6,21 +6,14 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Emission, Baude's browser: tabs of pages on a profile of their own, which a Bot's browser tools drive"
 
-# (one for each frontend, named for it: emission-gtk and emission-gpui, side by side in target/; each opens its own)
-[[bin]]
-name = "emission-gtk"
-path = "src/main.rs"
-required-features = ["gtk"]
-
+# (named for its frontend, GPUI, as the app list and packaging look for it)
 [[bin]]
 name = "emission-gpui"
 path = "src/main.rs"
 required-features = ["gpui"]
 
 [features]
-# The gtk-rs frontend (pages drawn by WebKitGTK 6 on Linux, WKWebView in the GTK window on macOS), the GPUI one (wry: WKWebView, WebView2, WebKitGTK), or
-# both: `emission --frontend gpui` picks one when both are built.
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:emission-gtk", "emission-gtk/gtk", "dep:frontend-gtk", "frontend-gtk/gtk"]
+# The GPUI frontend (pages by wry: WKWebView, WebView2, WebKitGTK).
 gpui = ["dep:gpui", "dep:gpui-kit", "gpui-kit/webview", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2", "dep:gtk3", "dep:x11-dl", "dep:raw-window-handle"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the GPUI window's own frame read back into a PNG once it's settled (its bar and tab strip; the pages
@@ -34,10 +27,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-frontend-gtk = { path = "../frontend-gtk", optional = true }
-emission-gtk = { path = "../emission-gtk", optional = true }
-gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
-libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 frontend-gpui = { path = "../frontend-gpui", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
@@ -45,9 +34,7 @@ gpui_platform = { workspace = true, optional = true }
 baude-scene = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit6 = { version = "0.6", optional = true, features = ["v2_44"] }
 x11-dl = { version = "2", optional = true }
-gdk4-x11 = { version = "0.11", optional = true }
 # (wry's pages on Linux are WebKitGTK on GTK 3: started and its events run on GPUI's thread)
 gtk3 = { package = "gtk", version = "0.18", optional = true }
 raw-window-handle = { version = "0.6", optional = true }

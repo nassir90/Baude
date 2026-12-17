@@ -1,6 +1,6 @@
 //! ButterBench's inputs (rust/parity/butterbench): how a probe scrolls the chat, as where the input's got to at each
 //! moment (px, up negative). The probe steps the chat by that each frame; the judge compares what's on screen with it.
-//! Every head plays the same profiles, by the same names, from here (frontend-gtk's butterbench.rs, shared).
+//! Every head plays the same profiles, by the same names, from here.
 
 /// A ButterBench input.
 #[derive(Clone, Debug, PartialEq)]

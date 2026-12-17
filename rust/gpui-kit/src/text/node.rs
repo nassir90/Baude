@@ -1145,7 +1145,7 @@ impl Node {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        // (as Baude's tables are (frontend-gtk chat.rs markdown_table): each column as wide as its longest cell, up to
+        // (as Baude's tables are: each column as wide as its longest cell, up to
         // MOST characters, a longer cell's words wrapping inside that, never running into the next column; the table as
         // wide as its columns from the left, not stretched; wider than the chat, scrolled sideways inside its box with a
         // scrollbar (BaudeInternal#700))

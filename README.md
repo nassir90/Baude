@@ -1,7 +1,7 @@
 # Baude
 
 Baude is a desktop app for [Claude Code](https://claude.com/claude-code) and other agents, written in Rust
-([rust/](rust/BUILDING.md)): a GTK4 / libadwaita desktop and a GPUI one, the host process every machine runs (the
+([rust/](rust/BUILDING.md)): a GPUI desktop, the host process every machine runs (the
 daemon), and three companion apps, Record, Emission and Multiplex. It runs the `claude` CLI and shows the chat, its tool
 calls and every session on the machine.
 
@@ -9,7 +9,7 @@ calls and every session on the machine.
 
 ## Desktop
 
-Baude's hardware-accelerated **GPUI** desktop brings together all of your hosts, Bots, chats, live Git history, project files, and companion tools in one native Rust window (light and dark modes, with a GTK4 / libadwaita build also available on Linux).
+Baude's hardware-accelerated **GPUI** desktop brings together all of your hosts, Bots, chats, live Git history, project files, and companion tools in one native Rust window (light and dark modes).
 
 | | |
 |---|---|
@@ -200,8 +200,7 @@ unless its context length is raised), which is too small for pi's instructions a
 ## Running it
 
 Download a release (GitHub's `rust-v0.1.N` pre-releases: the desktop for your system, and the daemon for a host with no
-desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.99+, GTK 4 and libadwaita 1.7+ for
-the gtk-rs desktop, and the `claude` CLI, signed in.
+desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.99+ and the `claude` CLI, signed in.
 
 Installed, the desktop writes `~/.local/bin/baude`, `record`, `emission`, `multiplex`, `baude-oneshot` and `baude-mcp`,
 and `baude-daemon install` writes `~/.local/bin/baude-headless`, the host process. Another machine (Baude, the phone,
@@ -241,8 +240,8 @@ Emission is Baude's browser, a window of its own for now: tabs, back and forward
 too, and profiles (made, renamed and removed from the profile menu). Each profile keeps its own cookies and logins, so
 a site signed in to once stays signed in there. A profile is open in one Emission at a time: start another on it,
 and its page opens as a tab in the one already there. Downloads go to your
-Downloads folder. Pages are WebKit's: Apple's WKWebView on macOS 14 or later, and WebKitGTK 6.0 on Linux
-(`gir1.2-webkit-6.0` on Debian and Ubuntu, `webkitgtk-6.0` on Arch). On a Linux host with no display it starts a
+Downloads folder. Pages are the system's web view (through wry): Apple's WKWebView on macOS 14 or later, WebView2 on Windows, and
+WebKitGTK 4.1 on Linux (`libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch). On a Linux host with no display it starts a
 virtual one of its own, with `xvfb-run` installed (package `xvfb`).
 
 ```bash
@@ -276,7 +275,7 @@ the browser is Safari (as its engine is); `EMISSION_USER_AGENT` sets another.
 
 ## Multiplex
 
-Multiplex is Baude's terminal, a window of tabs, each a terminal (VTE's GTK 4 widget, or GPUI's own). The Kubernetes view's shell button opens one
+Multiplex is Baude's terminal, a window of tabs, each a terminal (alacritty_terminal's, drawn by GPUI). The Kubernetes view's shell button opens one
 in a pod (`kubectl exec -it`), docked under the table where the pod's logs go.
 
 ```bash
@@ -301,7 +300,7 @@ to a window of their own; closing that window puts them back.
 
 `baude-headless` is a machine's host process for Claude Code sessions: one for each user, which owns that user's
 sessions there and their claude processes, for Baude to start, watch and steer from that machine or another. It needs
-no GTK, and runs any model Baude can that its machine has: Claude's with `claude`, Apple's with
+no desktop, and runs any model Baude can that its machine has: Claude's with `claude`, Apple's with
 `apple-claude` once built, and MLX's, Ollama's and an OpenAI-compatible server's with `pi-claude` (`baude-headless
 models` lists them). It listens only on a Unix
 socket in a folder of its user's own, with no port on the network. Baude on the same machine uses the socket, and reads

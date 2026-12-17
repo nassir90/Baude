@@ -32,8 +32,8 @@ const APPS: [App; 4] = [
         category: "public.app-category.developer-tools",
         entry: &[
             "GenericName=Claude Code client",
-            "Comment=GTK front-end for the claude CLI",
-            "Categories=Development;GTK;",
+            "Comment=A desktop app for the claude CLI",
+            "Categories=Development;",
             "Keywords=claude;ai;agent;chat;",
             "StartupNotify=true",
         ],
@@ -48,7 +48,7 @@ const APPS: [App; 4] = [
         category: "public.app-category.productivity",
         entry: &[
             "Comment=Read AI prose with a peer who knows what you know",
-            "Categories=Utility;GTK;",
+            "Categories=Utility;",
         ],
         small: None,
     },
@@ -62,7 +62,7 @@ const APPS: [App; 4] = [
         entry: &[
             "GenericName=Web Browser",
             "Comment=Baude's browser",
-            "Categories=Network;WebBrowser;GTK;",
+            "Categories=Network;WebBrowser;",
         ],
         small: Some("emission-16"),
     },
@@ -76,7 +76,7 @@ const APPS: [App; 4] = [
         entry: &[
             "GenericName=Terminal",
             "Comment=Baude's terminal",
-            "Categories=System;TerminalEmulator;GTK;",
+            "Categories=System;TerminalEmulator;",
         ],
         small: Some("multiplex-16"),
     },
@@ -330,35 +330,21 @@ fn which(name: &str) -> Option<PathBuf> {
 
 // ---- the suite's programs: where each is (BaudeInternal: "open in Record can't find the binary")
 
-/// Whether this process is a GPUI one (its program's file name says so): its companions' GPUI builds first.
-fn prefers_gpui() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .is_some_and(|n| n.contains("gpui"))
-}
-
-/// A suite app's program in a folder: "baude" (Baude's own frontend: frontend-gpui, frontend-gtk), or a companion
-/// (record, emission, multiplex: <name>-gpui, <name>-gtk, <name>), this app's flavour first, with the platform's
-/// suffix (.exe on Windows).
-pub fn suite_bin(dir: &Path, name: &str, prefer_gpui: bool) -> Option<PathBuf> {
+/// A suite app's program in a folder: "baude" (Baude's own frontend: frontend-gpui), or a companion (record,
+/// emission, multiplex: <name>-gpui, else <name>), with the platform's suffix (.exe on Windows).
+pub fn suite_bin(dir: &Path, name: &str) -> Option<PathBuf> {
     let stem = if name == "baude" { "frontend" } else { name };
-    let flavours = if prefer_gpui { ["gpui", "gtk"] } else { ["gtk", "gpui"] };
     let suffix = std::env::consts::EXE_SUFFIX;
-    flavours
-        .iter()
-        .map(|f| format!("{stem}-{f}{suffix}"))
+    std::iter::once(format!("{stem}-gpui{suffix}"))
         .chain((name != "baude").then(|| format!("{name}{suffix}")))
         .map(|n| dir.join(n))
         .find(|p| p.is_file())
 }
 
-/// The folders the site's installed packages keep their programs in (app_update's apps folder): this app's
-/// flavour's first.
-fn installed_dirs(prefer_gpui: bool) -> Vec<PathBuf> {
+/// The folders the site's installed packages keep their programs in (app_update's apps folder).
+fn installed_dirs() -> Vec<PathBuf> {
     use crate::app_update::{App, installed_program};
-    let order = if prefer_gpui { [App::Gpui, App::Gtk] } else { [App::Gtk, App::Gpui] };
-    order.into_iter().filter_map(installed_program).filter_map(|p| p.parent().map(Path::to_path_buf)).collect()
+    installed_program(App::Gpui).into_iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect()
 }
 
 /// What a command Baude wrote in ~/.local/bin runs: the program its `exec` names (None for any other file).
@@ -405,29 +391,27 @@ fn runnable_command(command: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Where a suite app's program is, and every place looked: beside this one's (this app's flavour first), in the
+/// Where a suite app's program is, and every place looked: beside this one's, in the
 /// site's installed packages, its command in ~/.local/bin (if what it runs is there), on the PATH.
 pub fn companion_looked(name: &str) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let gpui = prefers_gpui();
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         dirs.push(here);
     }
-    dirs.extend(installed_dirs(gpui));
-    find_companion(name, gpui, &dirs, &command(name), which)
+    dirs.extend(installed_dirs());
+    find_companion(name, &dirs, &command(name), which)
 }
 
 /// companion_looked's search: in each folder, then the command (if what it runs is there), then on the PATH (on_path).
 fn find_companion(
     name: &str,
-    gpui: bool,
     dirs: &[PathBuf],
     command: &Path,
     on_path: impl Fn(&str) -> Option<PathBuf>,
 ) -> (Option<PathBuf>, Vec<PathBuf>) {
     let mut looked = Vec::new();
     for dir in dirs {
-        if let Some(found) = suite_bin(dir, name, gpui) {
+        if let Some(found) = suite_bin(dir, name) {
             return (Some(found), looked);
         }
         looked.push(dir.clone());
@@ -511,12 +495,9 @@ fn install_bins_from(from: Option<&Path>) -> io::Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let here = from.map(Path::to_path_buf).unwrap_or_else(|| me.parent().map(Path::to_path_buf).unwrap_or_default());
-    let gpui = prefers_gpui();
     let packaged = !built_in_checkout(&here);
-    let installed = installed_dirs(gpui);
-    let exe = |name: &str| {
-        std::iter::once(&here).chain(installed.iter()).find_map(|dir| suite_bin(dir, name, gpui))
-    };
+    let installed = installed_dirs();
+    let exe = |name: &str| std::iter::once(&here).chain(installed.iter()).find_map(|dir| suite_bin(dir, name));
     let daemon = daemon_bin(&here);
     let folder = bins_folder();
     fs::create_dir_all(&folder)?;
@@ -849,20 +830,20 @@ mod tests {
     }
 
     #[test]
-    fn a_suite_app_is_found_by_its_flavour_and_baude_is_its_frontend() {
+    fn a_suite_app_is_found_by_its_name_and_baude_is_its_frontend() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let x = std::env::consts::EXE_SUFFIX;
-        program(&d.join(format!("record-gtk{x}")));
         program(&d.join(format!("record-gpui{x}")));
-        program(&d.join(format!("multiplex-gpui{x}")));
-        assert_eq!(suite_bin(d, "record", true), Some(d.join(format!("record-gpui{x}"))));
-        assert_eq!(suite_bin(d, "record", false), Some(d.join(format!("record-gtk{x}"))));
+        program(&d.join(format!("multiplex{x}")));
+        assert_eq!(suite_bin(d, "record"), Some(d.join(format!("record-gpui{x}"))));
+        // (a plain name: an older build's)
+        assert_eq!(suite_bin(d, "multiplex"), Some(d.join(format!("multiplex{x}"))));
         // ("baude" is Baude's own frontend: never another app of the suite)
-        assert_eq!(suite_bin(d, "baude", true), None);
+        assert_eq!(suite_bin(d, "baude"), None);
         program(&d.join(format!("frontend-gpui{x}")));
-        assert_eq!(suite_bin(d, "baude", false), Some(d.join(format!("frontend-gpui{x}"))));
-        assert_eq!(suite_bin(d, "emission", true), None);
+        assert_eq!(suite_bin(d, "baude"), Some(d.join(format!("frontend-gpui{x}"))));
+        assert_eq!(suite_bin(d, "emission"), None);
     }
 
     #[test]
@@ -874,21 +855,21 @@ mod tests {
         write_mode(&command, format!("{MARK} record\nexec {} \"$@\"\n", shell_quote(&target.display().to_string())).as_bytes(), 0o755).unwrap();
         assert_eq!(wrapper_target(&command), Some(target.clone()));
         // (its program pruned: not found there, the PATH looked at next, every place said)
-        let (found, looked) = find_companion("record", true, &[d.join("nowhere")], &command, |_| None);
+        let (found, looked) = find_companion("record", &[d.join("nowhere")], &command, |_| None);
         assert_eq!(found, None);
         assert_eq!(looked, vec![d.join("nowhere"), command.clone()]);
         // (the PATH giving the same command back: still not taken)
         let same = command.clone();
-        assert_eq!(find_companion("record", true, &[], &command, |_| Some(same.clone())).0, None);
+        assert_eq!(find_companion("record", &[], &command, |_| Some(same.clone())).0, None);
         // (its program there: the command's taken)
         program(&target);
-        assert_eq!(find_companion("record", true, &[d.join("nowhere")], &command, |_| None).0, Some(command.clone()));
+        assert_eq!(find_companion("record", &[d.join("nowhere")], &command, |_| None).0, Some(command.clone()));
         // (beside this app first, the installed package's next)
-        let installed = d.join("apps/gtk/1061/bin");
-        program(&installed.join(format!("record-gtk{}", std::env::consts::EXE_SUFFIX)));
+        let installed = d.join("apps/gpui/1061/bin");
+        program(&installed.join(format!("record-gpui{}", std::env::consts::EXE_SUFFIX)));
         assert_eq!(
-            find_companion("record", true, &[d.join("nowhere"), installed.clone()], &command, |_| None).0,
-            Some(installed.join(format!("record-gtk{}", std::env::consts::EXE_SUFFIX)))
+            find_companion("record", &[d.join("nowhere"), installed.clone()], &command, |_| None).0,
+            Some(installed.join(format!("record-gpui{}", std::env::consts::EXE_SUFFIX)))
         );
         // (a quote in its path read back as written)
         let odd = d.join("it's here/record-gpui");

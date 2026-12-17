@@ -219,6 +219,19 @@ fn seen(socket: &str, state: &str) {
     println!("fixture account: seen");
 }
 
+/// A task of the Bot chat session's, run now, waiting on a press in the Inbox (baudetask.inbox): a run waiting for
+/// input, for days if it must (P516-1).
+fn asking(socket: &str, session: &str) {
+    let mut host = Host::open(socket);
+    // (a desktop host takes no Bot as a chat starts: made one here)
+    host.request(json!({"op": "bot", "session": session, "bot": {"name": "Juniper"}}));
+    let script = "import baudetask\nbaudetask.inbox(\"Ship tonight's build?\", [\"Ship\", \"Hold\"]).wait()\n";
+    host.request(json!({"op": "tasks", "session": session,
+                        "set": {"id": "nightly", "name": "Nightly build", "runtime": "python", "script": script}}));
+    let started = host.request(json!({"op": "run_task", "session": session, "id": "nightly"}));
+    println!("fixture task: {}", started["op"].as_str().unwrap_or("run"));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -230,7 +243,8 @@ fn main() {
         ["--answers", path] => println!("{}", fixture(path)["answers"]),
         ["--account", socket] => account(socket),
         ["--seen", socket, state] => seen(socket, state),
+        ["--asking", socket, session] => asking(socket, session),
         [socket, path] => seed(socket, path),
-        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE"),
+        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION"),
     }
 }

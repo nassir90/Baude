@@ -62,6 +62,8 @@ pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done
 ids=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$here/fixture.json")
 id() { sed -E 's/.*"'"$1"'":"([^"]+)".*/\1/' <<<"$ids"; }
+# (ASKING=1: the Bot Juniper's task "Nightly build" run, waiting on a press in the Inbox: a run waiting for input)
+if [ -n "${ASKING:-}" ]; then "$seed" --asking "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture task"; sleep 2; fi
 # (SCENE_SETUP: a script sourced here, the host up and seeded, to add what a scene needs: more hosts, their
 # servers.json; a process it starts goes in pids to be stopped)
 [ -n "${SCENE_SETUP:-}" ] && source "$SCENE_SETUP"

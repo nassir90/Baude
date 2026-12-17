@@ -432,6 +432,9 @@ impl Render for Shell {
         let chat = column()
             .flex_1()
             .min_w_0()
+            // (as far from the bar above as from the window's foot below: owner, 2026-12-17, IceWM's well butted on its
+            // title bar)
+            .pt(px(if self.quad.is_some() { 0. } else { 8. }))
             .pb(px(if self.quad.is_some() { 0. } else { 8. }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
@@ -745,11 +748,12 @@ impl Shell {
         let left = left_edge;
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
+        // (where the chat's well is: 8 under the bar, 8 above the window's foot)
         let stage = rect(
             left,
-            metrics.bar,
+            metrics.bar + 8.,
             (w - left - right).max(1.),
-            (h - metrics.bar - 8.).max(1.),
+            (h - metrics.bar - 16.).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {
@@ -1030,9 +1034,11 @@ impl Shell {
             .active(gpui::transparent_black())
             .border(gpui::transparent_black())
             .foreground(button_ink);
-        let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(34.));
+        // (Adwaita's 34; a slimmer bar (a theme's gap.bar: IceWM's) its buttons 6 short of it)
+        let size = (metrics.bar - 6.).min(34.);
+        let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(size));
         let label_button =
-            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(34.)).px(px(10.));
+            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.));
         // (where the package paints none, GTK's flat header button: a shade while it's on)
         let plain = |look: &super::skin::CssLook, on: bool| !look.rest.has_background() && on;
         let wear = |id: &'static str, look: &super::skin::CssLook, on: bool, button: Button| {

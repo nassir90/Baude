@@ -145,6 +145,14 @@ impl Shell {
             Some(body) => body,
             None => self.general_page(look, window, cx),
         };
+        // (settings-end, a scene's: the page scrolled to its end, its last groups in the shot)
+        if self.scene_settings_end {
+            let end = self.area.settings_scroll.max_offset().y;
+            if end > gpui::px(0.) {
+                self.area.settings_scroll.set_offset(gpui::point(gpui::px(0.), -end));
+            }
+            window.request_animation_frame();
+        }
         let page = kit::column()
             .id("settings-page")
             .flex_1()

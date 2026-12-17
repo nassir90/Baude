@@ -1032,8 +1032,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if msg["op"] == "ping" {
         return Dispatch::Continue;
     }
+    // (decoded before the host's lock is taken: a request's typing needs none of its state)
+    let decoded = Request::decode(&msg);
     let mut server = host.lock().unwrap();
-    let mut request = match Request::decode(&msg) {
+    let mut request = match decoded {
         Ok(request) => request,
         Err(not) => {
             server.send(conn, not_a_request(&msg, &not));
@@ -1184,7 +1186,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     .collect();
                 (readable, ours, server.allowed(conn, "manage_read", None))
             });
-            let (dir, info, tx) = (server.dir.clone(), server.info(), server.connections[&conn].tx.clone());
+            // (its Info as the look last made it: one newer goes to every app subscribed at the next look anyway. Made
+            // again for each subscribe (the mesh, the heads, every model), it was most of subscribe's time under the
+            // lock: BaudeInternal#618)
+            let info = server.last_info.clone().unwrap_or_else(|| server.info());
+            let (dir, tx) = (server.dir.clone(), server.connections[&conn].tx.clone());
             let seen = server.last_sessions.clone();
             let made = {
                 let host = host.clone();

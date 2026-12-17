@@ -1499,16 +1499,40 @@ impl Shell {
                 .map(|(_, element)| element)
         };
         // (a flat button's row, sidebar_action's: 28 tall, its icon and its word 10 apart, lit as a flat button is)
-        let nav_row = |id: &'static str, path: &'static str, label: String| {
-            row()
-                .id(id)
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(10.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                .child(icon(path).text_color(theme.foreground))
+        // (a package's own CSS for the sidebar's actions, as its GTK look has them (.session-sidebar .sidebar-action:
+        // IceWM's raised buttons, New session, the first box's, its Start button with its picture), else libadwaita's
+        // flat rows)
+        let nav_path = |first: bool, current: bool| {
+            let classes: &'static [&'static str] = if current { &["sidebar-action", "current"] } else { &["sidebar-action"] };
+            [
+                FRAME,
+                Node::new("box", &["baude-sidebar", "session-sidebar"]),
+                Node::new("box", &["sidebar-top"]),
+                Node::new("box", &[]).at(first, !first),
+                Node::new("button", classes),
+            ]
+        };
+        // (a row the package dresses shows it's the one open its own way (its .current), not with the lit fill)
+        let nav_dressed = |first: bool, current: bool| !skin.css(&nav_path(first, current)).is_empty();
+        let nav_row = |id: &'static str, path: &'static str, label: String, first: bool, current: bool| {
+            let css = skin.css(&nav_path(first, current));
+            let face = row().id(id).h(px(28.)).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
+            if css.is_empty() {
+                return face
+                    .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                    .child(icon(path).text_color(theme.foreground))
+                    .child(label);
+            }
+            // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
+            // raised button's is)
+            // (its icon hidden where the package hides it: its picture drawn in its place)
+            let mut at = nav_path(first, current).to_vec();
+            at.push(Node::new("image", &[]));
+            let hidden = skin.css(&at).opacity == Some(0.);
+            let ink = css.color.map(frontend_gpui::skin::hsla).unwrap_or(theme.foreground);
+            skin.dress(face, &css)
+                .text_color(ink)
+                .child(icon(path).text_color(ink).when(hidden, |i| i.opacity(0.)))
                 .child(label)
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
@@ -1573,6 +1597,8 @@ impl Shell {
                             "new",
                             "adwaita/document-new-symbolic.svg",
                             say("sidebar.new_session", &[]),
+                            true,
+                            false,
                         )
                         .flex_1()
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
@@ -1638,43 +1664,41 @@ impl Shell {
                             .child(icon("adwaita/mail-unread-symbolic.svg").text_color(hsla(foil.ink)))
                             .child(say("inbox.title", &[])),
                     ),
-                    None => nav_row("inbox", "adwaita/mail-unread-symbolic.svg", say("inbox.title", &[])),
+                    None => nav_row("inbox", "adwaita/mail-unread-symbolic.svg", say("inbox.title", &[]), false, self.view.inbox_open && aside.is_none()),
                 }
                 .mt(px(2.))
                 .when(inbox_count > 0, |el| {
                     let ink = skin.inbox_foil().map_or(dim, |foil| hsla(foil.ink));
                     el.child(div().flex_1()).child(div().text_color(ink).child(inbox_count.to_string()))
                 })
-                .when(self.view.inbox_open && aside.is_none(), |el| el.bg(lit))
+                .when(self.view.inbox_open && aside.is_none() && (skin.inbox_foil().is_some() || !nav_dressed(false, true)), |el| el.bg(lit))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
             )
             .child(
-                nav_row("meta", "baude/baude-meta-symbolic.svg", say("meta_settings.title", &[]))
+                nav_row("meta", "baude/baude-meta-symbolic.svg", say("meta_settings.title", &[]), false, aside == Some(super::Aside::Meta))
                     .mt(px(2.))
-                    .when(aside == Some(super::Aside::Meta), |el| el.bg(lit))
+                    .when(aside == Some(super::Aside::Meta) && !nav_dressed(false, true), |el| el.bg(lit))
                     .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta.row_tip", &[])).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| { this.show_aside(super::Aside::Meta, cx); this.meta.input.update(cx, |i,cx| i.focus(window,cx)); })),
             )
             .child(
-                nav_row("shared", "adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[]))
+                nav_row("shared", "adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[]), false, aside == Some(super::Aside::Shared))
                     .mt(px(2.))
-                    .when(aside == Some(super::Aside::Shared), |el| el.bg(lit))
+                    .when(aside == Some(super::Aside::Shared) && !nav_dressed(false, true), |el| el.bg(lit))
                     .tooltip(|window, cx| {
                         gpui_kit::tooltip::Tooltip::new(say("shared_docs.row_tip", &[])).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.show_aside(super::Aside::Shared, cx))),
             )
-            // (a search entry as libadwaita draws one in a sidebar: filled, no border, its glass at the start)
-            .child(
-                div()
-                    .mt(px(6.))
-                    .h(px(34.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(theme.foreground.opacity(0.1))
+            // (a search entry as libadwaita draws one in a sidebar: filled, no border, its glass at the start; a package's
+            // own CSS for entries, as its GTK look has it, instead (IceWM's sunken white field))
+            .child({
+                let entry_css = skin.css(&[FRAME, SIDEBAR, Node::new("entry", &[])]);
+                let field = div().mt(px(6.)).h(px(34.)).px(px(8.)).flex().items_center().rounded(px(8.)).bg(theme.foreground.opacity(0.1));
+                // (what it doesn't say left as libadwaita's)
+                if entry_css.is_empty() { field } else { skin.dress(field, &entry_css) }
+            }
                     .child(
                         Input::new(&self.search)
                             .appearance(false)

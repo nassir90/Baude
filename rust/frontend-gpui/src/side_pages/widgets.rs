@@ -25,6 +25,9 @@ pub fn inset_end(cx: &App) -> f32 {
 
 /// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).
 pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
+    // (a package's own CSS for it, as its GTK look has it (.boxed-list: IceWM's bevelled grey box), over the rest: what
+    // it doesn't say left as below)
+    let css = skin.css(&[baude_theme::stylesheet::Node::new("list", &["boxed-list"])]);
     let pane = skin
         .look
         .glass
@@ -34,7 +37,7 @@ pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
         Some(pane) => theme.list.opacity(pane),
         None => theme.list,
     };
-    column()
+    let card = column()
         .rounded(px(metrics.card + 4.))
         .border_1()
         .border_color(theme.border)
@@ -42,7 +45,8 @@ pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
         .when(
             skin.look.surface("toolCard") == Some("blob") || skin.look.blob.is_some(),
             |el| el.rounded(px(18.)),
-        )
+        );
+    if css.is_empty() { card } else { skin.dress(card, &css) }
 }
 
 /// A page's empty-state line, inside its boxed list (sidepanel._empty).

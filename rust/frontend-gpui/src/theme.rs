@@ -82,6 +82,13 @@ pub fn apply(
             theme.light_theme = config;
         }
     }
+    // (its skin's "scrollbars": "classic": gpui-kit's scrollbars always shown, square and bevelled from the face)
+    theme.scrollbar_classic = package
+        .artwork()
+        .and_then(|artwork| artwork.skin.as_ref())
+        .and_then(|skin| skin.properties.get("scrollbars"))
+        .and_then(|value| value.as_str())
+        == Some("classic");
     Theme::change(mode, window, cx);
     Ok(())
 }

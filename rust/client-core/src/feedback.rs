@@ -1113,6 +1113,60 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_notes_captures_go_on_the_pictures_branch_and_show_in_its_issue() {
+        // (P803: filed through a gh that only says what it was asked, the note's capture put on the issues repo's
+        // feedback-shots branch under the note's mark, and its picture shown in the issue's body from there)
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("gh.log");
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\n{{ echo \"ARGS $*\"; [ \"$1\" = issue ] || [ \"$2\" = -X ] && cat; echo; }} >> '{}'\n\
+                 case \"$1 $2\" in\n  'issue create') echo https://github.com/acme/notes/issues/9 ;;\n  *) echo '{{}}' ;;\nesac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: (only this test files through gh; nothing else here reads BAUDE_GH)
+        unsafe { std::env::set_var("BAUDE_GH", &gh) };
+        // (a 1×1 PNG)
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap();
+        let draft = Draft {
+            text: "The button's cut off".into(),
+            captures: vec![Capture { png, width: 1, height: 1, ..Default::default() }],
+            ..Default::default()
+        };
+        let folder = dir.path().join("20261217-120000");
+        std::fs::create_dir(&folder).unwrap();
+        for (name, data) in note_files(&draft, &[], [0.2, 0.4, 0.8]) {
+            std::fs::write(folder.join(name), data).unwrap();
+        }
+        let url = file_issue(&folder, "acme/notes", false).unwrap();
+        unsafe { std::env::remove_var("BAUDE_GH") };
+        assert_eq!(url, "https://github.com/acme/notes/issues/9");
+        let said = std::fs::read_to_string(&log).unwrap();
+        let mark = "baude-note-20261217-120000";
+        assert!(
+            said.contains(&format!("ARGS api -X PUT repos/acme/notes/contents/{mark}/capture-1.png")),
+            "the capture put up: {said}"
+        );
+        assert!(said.contains("\"branch\":\"feedback-shots\""), "on the pictures branch: {said}");
+        assert!(
+            said.contains(&format!(
+                "![capture 1](https://github.com/acme/notes/blob/feedback-shots/{mark}/capture-1.png?raw=true)"
+            )),
+            "shown in the issue: {said}"
+        );
+        assert!(!said.contains("not uploaded"), "{said}");
+    }
+
+    #[test]
     fn region_text() {
         let cap = Capture {
             items: vec![Item {

@@ -226,6 +226,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
             let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
+            let first_kept = first.clone();
             let mut launch = launch;
             if let Some(first) = first {
                 launch.wells = first.wells;
@@ -233,7 +234,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
-            let opening = open_shell(launch, package, runtime, network, bounds, cx);
+            // (a restart's first window where it was, maximized if it was: BaudeInternal#708)
+            let first_bounds = match &first_kept {
+                Some(kept) => restored_bounds(kept, bounds, cx),
+                None => WindowBounds::Windowed(bounds),
+            };
+            let opening = open_shell(launch, package, runtime, network, first_bounds, cx);
             // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel;
             // opened after the first, so it's still the one that answers Meta's tools)
             for (n, other) in others.into_iter().enumerate() {
@@ -250,6 +256,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     active: other.active,
                     ..Launch::default()
                 };
+                let bounds = restored_bounds(&other, bounds, cx);
                 open_shell(launch, package, more_runtime.clone(), more_network.clone(), bounds, cx).detach();
             }
             // (the magnifying glass over pictures that open large, as GTK's shows: gpui_kit::text::PICTURE_CURSOR)
@@ -362,18 +369,42 @@ fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
     gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
+/// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main
+/// screen (client_core::restart::placed), else where `fallback` (centred, or stepped from the first) puts it; at its
+/// kept size; maximized if it was.
+fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gpui::Pixels>, cx: &App) -> WindowBounds {
+    // (the main screen only: gpui 0.3 tells no display's place among the others (every origin 0, 0 on macOS), and
+    // opens a window on the main screen; one kept on another screen comes back centred on this one, never off screen)
+    let displays: Vec<(i32, i32, i32, i32)> = cx
+        .primary_display()
+        .map(|d| {
+            let b = d.bounds();
+            (0, 0, f32::from(b.size.width) as i32, f32::from(b.size.height) as i32)
+        })
+        .into_iter()
+        .collect();
+    let mut bounds = fallback;
+    if let Some((w, h)) = kept.size {
+        bounds.size = size(px(w as f32), px(h as f32));
+    }
+    if let Some((x, y)) = client_core::restart::placed(kept, &displays) {
+        bounds.origin = point(px(x as f32), px(y as f32));
+    }
+    if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
+}
+
 /// A Baude window: its shell over the network every window of the app shares.
 fn open_shell(
     launch: Launch,
     package: Theme,
     runtime: Arc<tokio::runtime::Runtime>,
     network: Network,
-    bounds: Bounds<gpui::Pixels>,
+    bounds: WindowBounds,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
             titlebar: Some(TitleBar::title_bar_options()),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("baude".into()),
@@ -3484,7 +3515,7 @@ impl Shell {
         let here = window.bounds();
         let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
         let launch = Launch { view_out: Some((kind.to_owned(), host)), ..Launch::default() };
-        let opening = open_shell(launch, package, self.runtime.clone(), self.network.clone(), bounds, cx);
+        let opening = open_shell(launch, package, self.runtime.clone(), self.network.clone(), WindowBounds::Windowed(bounds), cx);
         cx.spawn(async move |_, cx| {
             if let Ok(window) = opening.await {
                 let _ = cx.update(|cx| {
@@ -3508,7 +3539,7 @@ impl Shell {
         };
         let here = window.bounds();
         let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
-        let opening = open_shell(Launch::default(), package, self.runtime.clone(), self.network.clone(), bounds, cx);
+        let opening = open_shell(Launch::default(), package, self.runtime.clone(), self.network.clone(), WindowBounds::Windowed(bounds), cx);
         cx.spawn(async move |_, cx| {
             if let Ok(window) = opening.await {
                 eprintln!("baude: another window opened");

@@ -789,7 +789,7 @@ impl Shell {
 
     /// What this window keeps across a restart: its folder, chat, size and side panel, and its drafts (the box's
     /// first: the open chat's own isn't in drafts till it's left).
-    fn restart_part(&self, size: Option<(i32, i32)>, cx: &gpui::App) -> (restart::WindowState, Vec<(Option<client_core::state::HostItem>, String)>) {
+    fn restart_part(&self, kept: Kept, cx: &gpui::App) -> (restart::WindowState, Vec<(Option<client_core::state::HostItem>, String)>) {
         let typed = self.composer.read(cx).value().to_string();
         let mut drafts: Vec<_> = (!typed.trim().is_empty())
             .then(|| (self.view.selected_chat.clone(), typed))
@@ -815,7 +815,9 @@ impl Shell {
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.well_chat(super::wells::MAIN).map(|c| c.id),
-            size,
+            size: kept.map(|k| k.0),
+            position: kept.map(|k| k.1),
+            maximized: kept.is_some_and(|k| k.2),
             panel: self.view.side_panel_open,
             wells,
             active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
@@ -830,16 +832,15 @@ impl Shell {
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
         self.leave_draft(cx);
-        let size_of = |b: gpui::Bounds<gpui::Pixels>| Some((f32::from(b.size.width) as i32, f32::from(b.size.height) as i32));
-        let (first, mut drafts) = self.restart_part(size_of(window.bounds()), cx);
+        let (first, mut drafts) = self.restart_part(kept(window), cx);
         let mut windows = vec![first];
         let me = cx.entity_id();
         for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
             // (its box kept by its host now too, as this one's)
             other.update(cx, |s, cx| s.leave_draft(cx));
             let handle = other.read(cx).window;
-            let size = handle.update(cx, |_, w, _| size_of(w.bounds())).ok().flatten();
-            let (state, theirs) = other.read(cx).restart_part(size, cx);
+            let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
+            let (state, theirs) = other.read(cx).restart_part(place, cx);
             windows.push(state);
             // (a chat's draft once: the first window's, if two have it)
             for (k, v) in theirs {
@@ -1863,6 +1864,21 @@ pub(super) fn launch_record<T: 'static>(
             .detach();
         }
     }
+}
+
+/// A window's place as a restart keeps it: its size and top-left (the main screen's top-left, y down: gpui's window
+/// points), and whether it's maximized or full screen (BaudeInternal#708).
+type Kept = Option<((i32, i32), (i32, i32), bool)>;
+
+fn kept(window: &Window) -> Kept {
+    // (full screen: the bounds it comes out to; zoomed, as gpui 0.3's macOS window says only by is_maximized (its
+    // window_bounds is Windowed then): its zoomed bounds, the size it had before not told)
+    let (b, maximized) = match window.window_bounds() {
+        gpui::WindowBounds::Fullscreen(b) | gpui::WindowBounds::Maximized(b) => (b, true),
+        gpui::WindowBounds::Windowed(b) => (b, window.is_maximized()),
+    };
+    let n = |p: gpui::Pixels| f32::from(p) as i32;
+    Some(((n(b.size.width), n(b.size.height)), (n(b.origin.x), n(b.origin.y)), maximized))
 }
 
 thread_local! {

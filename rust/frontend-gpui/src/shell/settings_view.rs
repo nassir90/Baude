@@ -97,7 +97,7 @@ impl Shell {
         // CSS after the theme's)
         let picked = self.area.settings.theme_options.as_ref().and_then(|all| all.get(&self.package.name)).cloned().unwrap_or_default();
         if !self.package.options().is_empty() && picked != self.skin.options_picked {
-            self.skin = std::rc::Rc::new(frontend_gpui::skin::Skin::new(&self.package, &super::side_panel::icons(&self.skin_pages)));
+            self.skin = std::rc::Rc::new(frontend_gpui::skin::Skin::new_picked(&self.package, &super::side_panel::icons(&self.skin_pages), picked));
             cx.notify();
         }
         let theme = self.area.settings.theme().map(str::to_owned);

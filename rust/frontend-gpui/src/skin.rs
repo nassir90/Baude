@@ -59,6 +59,15 @@ const WIDEN_TO: u32 = 256;
 
 impl Skin {
     pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
+        Self::new_picked(theme, pages, options_picked(theme))
+    }
+
+    /// new, the theme's options' choices as given (settings.json's theme_options for it, as the window holds it).
+    pub fn new_picked(
+        theme: &baude_theme::Theme,
+        pages: &[&str],
+        options_picked: std::collections::BTreeMap<String, String>,
+    ) -> Self {
         let look = theme.look();
         let textures = look
             .papers
@@ -112,8 +121,6 @@ impl Skin {
             .welcome
             .as_ref()
             .and_then(|picture| decode(&picture.bytes));
-        // (its options' choices, as picked in Settings: their CSS after its theme.css)
-        let options_picked = options_picked(theme);
         Self {
             textures,
             trims,
@@ -496,8 +503,17 @@ impl Skin {
         if let Some(image) = self.widened.borrow().get(&key) {
             return image.clone();
         }
-        let made = decode_rgba(&picture.bytes).map(|rgba| {
+        let made = decode_rgba(&picture.bytes).and_then(|rgba| {
             let (w, h) = rgba.dimensions();
+            // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
+            // differs along it, is stretched as CSS says)
+            // (near enough the same: rendered art's few levels of noise don't count)
+            let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
+            let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
+            let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
+            if !wide && !tall {
+                return None;
+            }
             let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
             let (tw, th) = (times(w, wide), times(h, tall));
             let mut out = RgbaImage::new(w * tw, h * th);
@@ -506,7 +522,7 @@ impl Skin {
                     image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
                 }
             }
-            render_image(out)
+            Some(render_image(out))
         });
         self.widened.borrow_mut().insert(key, made.clone());
         made

@@ -67,8 +67,8 @@ struct Manifest {
     format: Option<i64>,
     #[serde(deserialize_with = "crate::given::lenient")]
     baude: Compat,
-    /// Its options, as given (checked as it's listed: options).
-    #[serde(default)]
+    /// Its options, as given (checked as it's listed: options; not a list, none: the rest still read).
+    #[serde(default, deserialize_with = "crate::given::lenient")]
     options: Vec<Value>,
 }
 
@@ -1235,4 +1235,3 @@ mod option_tests {
         assert_eq!(ids, ["pane", "plain"]);
     }
 }
-

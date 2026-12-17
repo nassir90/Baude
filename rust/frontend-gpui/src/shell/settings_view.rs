@@ -146,6 +146,26 @@ impl Shell {
             None => self.general_page(look, window, cx),
         };
         // (settings-end, a scene's: the page scrolled to its end, its last groups in the shot)
+        // (card-menu:NAME, a scene's: that subscription's ⋮ open once its card's listed)
+        if let Some(name) = self.scene_card_menu.clone().filter(|_| self.area.pages.page == Page::Subscriptions) {
+            let id = self
+                .area
+                .pages
+                .subs
+                .iter()
+                .flat_map(|s| s.cards())
+                .find(|c| c.name == name)
+                .map(|c| format!("card-{}-{}", c.host_key, c.key));
+            match id {
+                Some(id) => {
+                    self.area.drop = Some(id);
+                    self.scene_card_menu = None;
+                    // (this frame's card was drawn shut: drawn again, open)
+                    window.request_animation_frame();
+                }
+                None => window.request_animation_frame(),
+            }
+        }
         if self.scene_settings_end {
             let end = self.area.settings_scroll.max_offset().y;
             if end > gpui::px(0.) {

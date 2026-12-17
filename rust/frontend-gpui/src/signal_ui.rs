@@ -609,7 +609,7 @@ pub fn reply<H: SignalHost>(
     index: usize,
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
-    markdown: &dyn Fn(&'static str, &str, &mut Window, &mut App) -> AnyElement,
+    markdown: &dyn Fn(SharedString, &str, &mut Window, &mut App) -> AnyElement,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -663,6 +663,7 @@ pub fn reply<H: SignalHost>(
             out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
         }
     };
+    let mut raws = 0usize;
     for (event, range) in parser {
         if let Some((start, depth)) = raw_from {
             // (a code block, a table or a rule: by the markdown view, as written)
@@ -678,7 +679,11 @@ pub fn reply<H: SignalHost>(
                     // (spaced from what's before it as any block)
                     let gap = prev_depth.is_some();
                     prev_depth = Some(0);
-                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown("reply-raw", &text[start..range.end], window, cx)));
+                    // (each its own id: a table and a code block in one reply are two views, never one drawn over the
+                    // other)
+                    raws += 1;
+                    let id = SharedString::from(format!("reply-raw-{raws}"));
+                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown(id, &text[start..range.end], window, cx)));
                 }
                 _ => {}
             }

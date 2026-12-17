@@ -2980,7 +2980,7 @@ impl Record {
                         // none, or Signal off, Markdown as ever)
                         Said::Assistant { text, .. } => {
                             let path = c.chat.path.clone();
-                            let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
+                            let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
                                     .selectable(true)
                                     .into_any_element()

@@ -637,6 +637,11 @@ impl Record {
                 let _ = this.update_in(cx, |this, window, cx| match ask.as_str() {
                     "delete" => this.ask_delete(window, cx),
                     "new-page" => this.ask_new_page(None, window, cx),
+                    // (+ beside Notebooks: a notebook made and named at once (B-85))
+                    "new" => this.new_notebook(window, cx),
+                    // (a page's menu's New Page… under it (B-87), and Delete… (B-88))
+                    other if other.starts_with("new-page:") => this.ask_new_page(Some(other["new-page:".len()..].to_owned()), window, cx),
+                    other if other.starts_with("delete-page:") => this.ask_delete_page(other["delete-page:".len()..].to_owned(), window, cx),
                     _ => this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx),
                 });
             })
@@ -1515,7 +1520,8 @@ impl Record {
         };
         Self::ask_sure(
             format!("Delete {name}?"),
-            format!("Its notes ({n} pages) go with it."),
+            // (one page: "1 page", not "1 pages")
+            format!("Its notes ({n} page{}) go with it.", if n == 1 { "" } else { "s" }),
             say("common.delete", &[]),
             window,
             cx,
@@ -1747,7 +1753,7 @@ impl Record {
             say("common.delete", &[]),
             window,
             cx,
-            move |this, _, cx| {
+            move |this, window, cx| {
                 this.tabs
                     .retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
                 this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
@@ -1755,6 +1761,17 @@ impl Record {
                     n.delete_page(&page);
                 }
                 this.save_now();
+                // (Meta's edits waiting on it: gone with it, rejected, its host told (recordwindow.delete_page))
+                let open = this.current.clone();
+                let waiting: Vec<_> = this
+                    .edits
+                    .iter()
+                    .filter(|e| Some(&e.notebook) == open.as_ref() && e.page == page)
+                    .cloned()
+                    .collect();
+                for edit in &waiting {
+                    this.decide_edit(edit, false, window, cx);
+                }
                 this.keep_open(cx);
             },
         );

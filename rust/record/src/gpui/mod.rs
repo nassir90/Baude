@@ -343,8 +343,8 @@ pub struct Record {
     /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
     parked: Vec<hosted::Books>,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
-    wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, bool)>,
-    wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, bool)>,
+    wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
+    wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
     bot_rows: Vec<hosted::BotRow>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
@@ -361,6 +361,9 @@ pub struct Record {
     bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
+    /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
+    /// with each retry, until one goes through.
+    save_failed: std::collections::BTreeSet<String>,
     /// What the scenes ask (edit:LINE: the note in front written in at that line).
     scene: Vec<String>,
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
@@ -531,6 +534,7 @@ impl Record {
             want_first: false,
             bot_faces: Default::default(),
             hosted_error: None,
+            save_failed: Default::default(),
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
             right: Frame::opening_at(RIGHT_WIDTH),
@@ -627,6 +631,23 @@ impl Record {
                     let at = this.selected;
                     this.copy_link(at, window, cx)
                 });
+            })
+            .detach();
+        }
+        // (ref:NAME: an @name clicked in a page (open_ref), for a shot of where it goes or the toast saying it's not found;
+        // save-failed:HOST|WHY: a write HOST refused come back, for a shot of its toast)
+        if let Some(name) = launch.scene.iter().find_map(|s| s.strip_prefix("ref:")).map(str::to_owned) {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(3500)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.open_ref(&name, window, cx));
+            })
+            .detach();
+        }
+        if let Some((host, why)) = launch.scene.iter().find_map(|s| s.strip_prefix("save-failed:")?.split_once('|')) {
+            let (back, host, why) = (me.wrote_tx.clone(), host.to_owned(), why.to_owned());
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
+                let _ = back.send((host, String::new(), None, Err(why)));
             })
             .detach();
         }
@@ -882,7 +903,7 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 tick += 1;
                 let go = this.update(cx, |this, cx| {
-                    this.writes_back();
+                    this.writes_back(cx);
                     // (what failed sent again; a host out of reach tried again every 5 s, not each second)
                     if tick % 5 == 0 {
                         this.save_hosted();
@@ -1126,10 +1147,7 @@ impl Record {
                 let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
                 bots_runtime().spawn(async move {
                     let wrote = hosted::write(&client, o.change).await;
-                    if let Err(e) = &wrote {
-                        eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
-                    }
-                    let _ = back.send((key, o.id, o.now, wrote.is_ok()));
+                    let _ = back.send((key, o.id, o.now, wrote));
                 });
             }
         }
@@ -1137,10 +1155,32 @@ impl Record {
 
     /// The writes come back taken in (each host's copy moved on, or the change to send again); the hosts left with
     /// nothing more to send let go of.
-    fn writes_back(&mut self) {
-        while let Ok((key, id, now, ok)) = self.wrote_rx.try_recv() {
+    fn writes_back(&mut self, cx: &mut App) {
+        let mut said = Vec::new();
+        while let Ok((key, id, now, wrote)) = self.wrote_rx.try_recv() {
             if let Some(b) = self.books_of(&key) {
-                b.wrote(&id, now, ok);
+                b.wrote(&id, now, wrote.is_ok());
+            }
+            // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
+            match wrote {
+                Ok(()) => {
+                    self.save_failed.remove(&key);
+                }
+                Err(why) => {
+                    if self.save_failed.insert(key.clone()) {
+                        let host = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key, |(_, n, _)| n);
+                        said.push(say("hosts.not_saved", &[("host", host.as_str().into()), ("why", why.as_str().into())]));
+                    }
+                }
+            }
+        }
+        if !said.is_empty() {
+            if let Some(w) = cx.windows().first() {
+                let _ = w.update(cx, |_, window, cx| {
+                    for s in said {
+                        window.push_notification(toast_of(s), cx);
+                    }
+                });
             }
         }
         self.parked.retain(|b| b.unsent());
@@ -1816,9 +1856,25 @@ impl Record {
                 return self.open_chat(&path.to_string_lossy(), true, cx);
             }
             LinkTo::Uri(uri) => uri.trim_end_matches(".md").replace("%20", " "),
-            LinkTo::Ref(_) => return,
+            LinkTo::Ref(name) => return self.open_ref(&name, window, cx),
         };
         self.open_note(&page, true, window, cx);
+    }
+
+    /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
+    /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
+    fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use frontend_gpui::palette::PaletteHost;
+        let (items, _) = self.palette_space();
+        if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
+            return self.palette_open(&item, window, cx);
+        }
+        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty());
+        let said = match folder {
+            Some(f) => say("references.not_found_in", &[("name", name.into()), ("folders", short_dir(&f).as_str().into())]),
+            None => say("references.not_found_no_folder", &[("name", name.into())]),
+        };
+        self.toast(said, window, cx);
     }
 
     // ---- chats

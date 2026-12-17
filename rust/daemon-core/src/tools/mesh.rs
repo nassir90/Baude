@@ -369,6 +369,10 @@ struct Usage {
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Answered {
     session: String,
+    /// A wait taken up again as the host started whose chat has had a later turn since the one waited on: its
+    /// answer's long been there, and isn't sent (waits.rs).
+    #[serde(skip)]
+    superseded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -403,12 +407,14 @@ pub(crate) struct Followed {
     pub asking: bool,
     pub host: Option<String>,
     pub host_name: Option<String>,
+    /// Taken up again as the host started, its chat had a later turn since: not to be sent.
+    pub superseded: bool,
 }
 
 impl Mesh {
     /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
     /// chat's turn is over, or (asks) a permission or question it waits on its user for.
-    pub(crate) fn follow(&self, w: &crate::meta::WaitOn, asks: bool) -> Followed {
+    pub(crate) fn follow(&self, w: &crate::meta::WaitOn, asks: bool, resumed: bool) -> Followed {
         let place = match self.where_(w.host.as_deref()) {
             Ok(place) => place,
             Err(e) => {
@@ -418,6 +424,7 @@ impl Mesh {
                     asking: false,
                     host: w.host.clone(),
                     host_name: None,
+                    superseded: false,
                 };
             }
         };
@@ -431,6 +438,7 @@ impl Mesh {
                 asking: false,
                 host,
                 host_name,
+                superseded: false,
             };
         }
         let kind = match w.kind {
@@ -453,11 +461,19 @@ impl Mesh {
                     asks,
                     skip_first: w.skip.map(i64::from),
                     kept: w.notify,
+                    resumed,
                     ..Default::default()
                 },
             )
             .unwrap_or_else(|e| Answered { error: Some(Failed::Said(e.text)), ..Answered::of(&w.session) });
-        Followed { text: got.shown(), over: got.over(), asking: got.asking.is_some(), host, host_name }
+        Followed {
+            text: got.shown(),
+            over: got.over(),
+            asking: got.asking.is_some(),
+            host,
+            host_name,
+            superseded: got.superseded,
+        }
     }
 }
 
@@ -1114,6 +1130,7 @@ impl Mesh {
             asks,
             mut skip_first,
             kept,
+            resumed,
         } = a;
         let host = place.host().map(str::to_owned);
         let wait_on =
@@ -1198,6 +1215,12 @@ impl Mesh {
                                 ),
                                 ..Answered::so_far(session, cut(&[&chat.said]))
                             });
+                        }
+                        // (taken up again as the host started, and the chat's had a later turn since: what was waited
+                        // on was answered long ago, and the waiter's moved on: not sent again)
+                        if resumed && chat.next {
+                            c.close();
+                            return Ok(Answered { superseded: true, ..Answered::of(session) });
                         }
                         if chat.next || !working {
                             c.close();
@@ -2162,6 +2185,8 @@ struct Answer {
     asks: bool,
     skip_first: Option<i64>,
     kept: bool,
+    /// A wait taken up again as the host started (waits.rs): one whose chat's had a later turn since is superseded.
+    resumed: bool,
 }
 
 impl Default for Answer {
@@ -2178,6 +2203,7 @@ impl Default for Answer {
             asks: false,
             skip_first: None,
             kept: false,
+            resumed: false,
         }
     }
 }

@@ -1832,7 +1832,7 @@ impl Shell {
                         )
                     })
                     // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
-                    .when(client_core::held::has_held(&chat_row.chat), |el| {
+                    .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
                         el.child(
                             div()
                                 .flex_shrink_0()

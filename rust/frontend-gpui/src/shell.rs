@@ -549,6 +549,10 @@ struct Shell {
     shared_target: Option<client_core::docs::DocsTarget>,
     /// The queued:TEXT scene: messages drawn as queued (\n a new line).
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
+    /// The held:TEXT scene: answers drawn as held for the open chat, from a subagent (\n a new line).
+    scene_held: Vec<client_core::held::Held>,
+    /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
+    held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
     new_child: Option<client_core::chat::ChildOf>,
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
@@ -995,6 +999,22 @@ impl Shell {
                     m
                 })
                 .collect(),
+            scene_held: launch
+                .scene
+                .iter()
+                .filter_map(|s| s.strip_prefix("held:"))
+                .enumerate()
+                .map(|(n, t)| client_core::held::Held {
+                    id: format!("scene-held-{n}"),
+                    sender: client_core::sender::Sender {
+                        kind: "subagent".into(),
+                        name: Some("Release check".into()),
+                        ..Default::default()
+                    },
+                    said: t.replace("\\n", "\n"),
+                })
+                .collect(),
+            held_going: BTreeSet::new(),
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,
@@ -1366,7 +1386,15 @@ impl Shell {
                 .values()
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
-                    let link = match &remote.link {
+                    // (stopping or restarting, how far along (P253-1): said as it goes, in place of its link's state,
+                    // the health light lit for it; this machine's as the Daemon)
+                    let stopping = (!remote.deactivated)
+                        .then(|| remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() }))
+                        .flatten();
+                    if let Some(said) = &stopping {
+                        problems.push(said.clone());
+                    }
+                    let link = if stopping.is_some() { stopping } else { match &remote.link {
                         LinkState::Connecting => {
                             Some(say("hosts.looking", &[("host", label.as_str().into())]))
                         }
@@ -1387,7 +1415,7 @@ impl Shell {
                         LinkState::Deactivated => {
                             Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
                         }
-                    };
+                    } };
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
                         for item in &health.items {
@@ -3183,6 +3211,63 @@ impl Shell {
         let queued = client_core::queue::message(text);
         let then = now.then(|| QueueChange::SendNow(queued.id.clone()));
         self.queue_then(chat, QueueChange::Add(queued), then, cx);
+    }
+
+    /// The answers held for the open chat as they're drawn (its host's, those on their way left out; the held:TEXT
+    /// scene's).
+    pub(super) fn held_shown(&self) -> Vec<client_core::held::Held> {
+        let mut held = self
+            .view
+            .selected_chat
+            .as_ref()
+            .map(|chat| self.network.read(|app| client_core::held::held(app, chat)))
+            .unwrap_or_default();
+        held.retain(|h| !self.held_going.contains(&h.id));
+        held.extend(self.scene_held.iter().cloned());
+        held
+    }
+
+    /// A held answer's ↑ (windowproc.held_send): given its agent by its host, and no longer held, once nothing's in its
+    /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
+    /// if its host says no.
+    pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
+        let why = if self.chat_busy() {
+            Some("held_send.after_turn")
+        } else if self.context_exhausted() {
+            Some("held_send.while_exhausted")
+        } else if self.network.client(&chat.host).is_none() {
+            Some("held_send.while_down")
+        } else if self.chat_asleep(&chat, cx) {
+            Some("held_send.while_disabled")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return self.toast(say(why, &[]), cx);
+        }
+        self.held_change(chat, id, true, cx);
+    }
+
+    /// A held answer's ✕: dropped by its host, and here once it has; its host's no said, and it's kept.
+    pub(super) fn held_drop(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
+        self.held_change(chat, id, false, cx);
+    }
+
+    fn held_change(&mut self, chat: HostItem, id: String, send: bool, cx: &mut Context<Self>) {
+        if !self.held_going.insert(id.clone()) {
+            return;
+        }
+        cx.notify();
+        let msg = client_core::held::held_msg(&chat.id, &id, send);
+        self.call_host::<_, client_core::wire::types::HeldReply>(&chat.host, msg, cx, move |this, reply, cx| {
+            // (sent or dropped: kept out of sight, its host's list a moment behind; else back, and why said)
+            if let Err(why) = reply {
+                this.held_going.remove(&id);
+                let key = if send { "held_send.not_sent" } else { "held_send.not_deleted" };
+                this.toast(say(key, &[("why", why.into())]), cx);
+            }
+            cx.notify();
+        });
     }
 
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {

@@ -76,7 +76,37 @@ impl DerefMut for Remote {
     }
 }
 
+/// How long a host's last word as it stopped is said, while it isn't back (client.STOPPING_SAID_S).
+pub const STOPPING_SAID_S: f64 = 60.;
+
+/// A host stopping (or restarting), how far along, as the menu bar and the heads say it (client.stopping_line,
+/// P253-1): left of total processes still to stop, every one stopped, or just that it's stopping.
+pub fn stopping_line(name: &str, restart: bool, left: Option<i64>, total: Option<i64>) -> String {
+    use crate::copy::say;
+    let (verb, total) = (if restart { "restarting" } else { "stopping" }, total.unwrap_or(0));
+    match left {
+        Some(left) if left > 0 => say(
+            &format!("host_status.{verb}_left"),
+            &[("host", name.into()), ("left", left.into()), ("total", total.into())],
+        ),
+        Some(_) if total > 0 => say(&format!("host_status.{verb}_all_stopped"), &[("host", name.into())]),
+        _ => say(&format!("host_status.{verb}"), &[("host", name.into())]),
+    }
+}
+
 impl Remote {
+    /// What it said as it stopped (its stopping: how many processes it had still to stop), as a head says it under
+    /// name (Remote.said_stopping); None if it said nothing, or long enough ago (STOPPING_SAID_S) it isn't coming back
+    /// of itself. A host back has none (its connection's).
+    pub fn said_stopping(&self, name: &str) -> Option<String> {
+        let q = self.stopping.as_ref()?;
+        if crate::rt::now() - self.seen > STOPPING_SAID_S {
+            return None;
+        }
+        let n = |v: &Option<baude_wire::Integer>| v.as_ref().and_then(|v| v.as_number().as_i64());
+        Some(stopping_line(name, q.restart.unwrap_or(false), n(&q.left), n(&q.procs)))
+    }
+
     pub fn new(slot: u64, key: String, address: Where, found_by: FoundBy) -> Self {
         Self {
             key,
@@ -1026,5 +1056,18 @@ impl HostBook {
         let mut groups: Vec<_> = groups.into_iter().collect();
         groups.sort_by_key(|group| group.to_lowercase());
         groups
+    }
+}
+
+#[cfg(test)]
+mod stopping_tests {
+    use super::*;
+
+    #[test]
+    fn a_host_stopping_says_how_far_along_it_is() {
+        assert_eq!(stopping_line("Daemon", false, Some(2), Some(5)), "Daemon stopping — 2 of 5 processes to stop");
+        assert_eq!(stopping_line("lab", true, Some(1), Some(1)), "lab restarting — 1 of 1 process to stop");
+        assert_eq!(stopping_line("Daemon", false, Some(0), Some(5)), "Daemon stopping — every process stopped");
+        assert_eq!(stopping_line("Daemon", true, None, None), "Daemon restarting…");
     }
 }

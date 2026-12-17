@@ -357,6 +357,10 @@ impl Render for Shell {
         skin.set_dark(theme.mode.is_dark());
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
+        // (the chat's well kept 8 under the bar only where the bar's a colour of its own: owner, 2026-12-17)
+        // (a scene's: the bar is the scene itself and the chat a pane of glass floating over it, as the sidebar's is,
+        // both kept off the bar alike)
+        let top_gap = if skin.scened() || header_apart(&skin, theme.background) { 8. } else { 0. };
         // (a theme's ui font; its label font is only for the presents' tags)
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         if self.quad_scene.is_some() && self.frame.local.is_some(){
@@ -385,7 +389,7 @@ impl Render for Shell {
         }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
-        self.show_scene(metrics, window);
+        self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         let body = if let Some(aside) = self.aside {
@@ -432,9 +436,10 @@ impl Render for Shell {
         let chat = column()
             .flex_1()
             .min_w_0()
-            // (as far from the bar above as from the window's foot below: owner, 2026-12-17, IceWM's well butted on its
-            // title bar)
-            .pt(px(if self.quad.is_some() { 0. } else { 8. }))
+            // (as far from the bar above as from the window's foot below where the bar's a colour of its own (IceWM's
+            // well butted on its title bar); flush under a bar the window's own colour, as the default's: owner,
+            // 2026-12-17)
+            .pt(px(if self.quad.is_some() { 0. } else { top_gap }))
             .pb(px(if self.quad.is_some() { 0. } else { 8. }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
@@ -731,7 +736,7 @@ impl Shell {
     /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
-    fn show_scene(&mut self, metrics: Metrics, window: &Window) {
+    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
         let Some(backdrop) = self.backdrop.as_mut() else {
@@ -748,12 +753,12 @@ impl Shell {
         let left = left_edge;
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
-        // (where the chat's well is: 8 under the bar, 8 above the window's foot)
+        // (where the chat's well is: top_gap under the bar, 8 above the window's foot)
         let stage = rect(
             left,
-            metrics.bar + 8.,
+            metrics.bar + top_gap,
             (w - left - right).max(1.),
-            (h - metrics.bar - 16.).max(1.),
+            (h - metrics.bar - top_gap - 8.).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {
@@ -3748,4 +3753,21 @@ pub(super) fn host_chip(text: String, size: f32, theme: &gpui_kit::Theme) -> gpu
         .font_family(theme.mono_font_family.clone())
         .text_size(px(size))
         .child(text)
+}
+
+/// Whether the header bar is drawn apart from the window's ground (its own gradient or picture, or a colour plainly
+/// not the ground's: IceWM's grey, XP's blue): the chat's well then kept a gap below it, as from the window's foot.
+/// A bar the ground's own colour (the default's) runs on into it, and the well sits flush under it (owner,
+/// 2026-12-17).
+fn header_apart(skin: &Skin, ground: gpui::Hsla) -> bool {
+    let bar = skin.css(&[FRAME, Node::new("headerbar", &[])]);
+    if bar.background_image.as_ref().is_some_and(|layers| !layers.is_empty()) {
+        return true;
+    }
+    // (as it shows: the bar's colour laid over the ground, a faint wash no colour of its own)
+    bar.background_color.map(hsla).is_some_and(|c| {
+        let (a, b) = (c.to_rgb(), ground.to_rgb());
+        let shown = |x: f32, y: f32| x * a.a + y * (1. - a.a);
+        [(shown(a.r, b.r) - b.r), (shown(a.g, b.g) - b.g), (shown(a.b, b.b) - b.b)].iter().any(|d| d.abs() > 0.02)
+    })
 }

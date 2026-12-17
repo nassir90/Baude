@@ -40,6 +40,10 @@ pub trait SettingsHost: Sized + 'static {
     fn meta_offered(&self) -> Vec<client_core::meta_settings::MetaModel>;
     /// The model palette's search (typed into as it opens).
     fn model_search(&self) -> &gpui::Entity<gpui_kit::input::InputState>;
+    /// The theme package the window draws with: its options' rows under Theme (None: no rows).
+    fn theme_package(&self) -> Option<&baude_theme::Theme> {
+        None
+    }
     fn theme_next_start(&self) -> Option<String> {
         None
     }
@@ -90,13 +94,30 @@ pub fn drop_row<H: SettingsHost>(
     look: Look,
     cx: &mut Context<H>,
 ) -> AnyElement {
+    drop_row_by(host, SharedString::new_static(id), title, subtitle, options, std::rc::Rc::new(move |s: &mut Settings, v| key.set(s, v)), extra, enabled, look, cx)
+}
+
+/// drop_row, its pick written by save (a theme's option's, into theme_options), its id made as it's drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn drop_row_by<H: SettingsHost>(
+    host: &mut H,
+    id: SharedString,
+    title: String,
+    subtitle: Option<String>,
+    options: Vec<(String, Option<AnyElement>, bool, Option<String>)>,
+    save: std::rc::Rc<dyn Fn(&mut Settings, Option<String>)>,
+    extra: Vec<AnyElement>,
+    enabled: bool,
+    look: Look,
+    cx: &mut Context<H>,
+) -> AnyElement {
     let picked = options
         .iter()
         .find(|o| o.2)
         .map(|o| o.0.clone())
         .unwrap_or_default();
     // (the closed face shows the picked one's prefix too: an accent's dot)
-    let face_prefix = (id == "accent").then(|| {
+    let face_prefix = (id.as_ref() == "accent").then(|| {
         let i = options.iter().position(|o| o.2).unwrap_or(0);
         let name = if i == 0 {
             None
@@ -106,7 +127,7 @@ pub fn drop_row<H: SettingsHost>(
         dot(accent_hsla(name).unwrap_or(host.theme_primary().unwrap_or(look.accent)))
     });
     let choice = options.len() > 1 && enabled;
-    let open = host.settings_drop().as_deref() == Some(id) && choice;
+    let open = host.settings_drop().as_deref() == Some(id.as_ref()) && choice;
     let face = kit::drop_face_arrow(
         SharedString::from(format!("drop-{id}")),
         picked,
@@ -114,16 +135,19 @@ pub fn drop_row<H: SettingsHost>(
         choice,
         look,
     )
-    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-        let open = this.settings_drop().as_deref() == Some(id);
-        *this.settings_drop() = if open { None } else { Some(id.to_owned()) };
+    .cursor_pointer().on_click(cx.listener({
+        let id = id.clone();
+        move |this, _, _, cx| {
+        let open = this.settings_drop().as_deref() == Some(id.as_ref());
+        *this.settings_drop() = if open { None } else { Some(id.to_string()) };
         cx.notify();
-    }));
+    }}));
     let list = open.then(|| {
         let rows: Vec<AnyElement> = options
             .into_iter()
             .enumerate()
             .map(|(i, (label, prefix, on, value))| {
+                let save = save.clone();
                 kit::option_row(
                     SharedString::from(format!("opt-{id}-{i}")),
                     label,
@@ -134,7 +158,8 @@ pub fn drop_row<H: SettingsHost>(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     *this.settings_drop() = None;
                     let value = value.clone();
-                    this.save_settings(|s| key.set(s, value));
+                    let save = save.clone();
+                    this.save_settings(move |s| save(s, value));
                     cx.notify();
                 }))
                 .into_any_element()
@@ -454,6 +479,34 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
             cx,
         ),
     );
+    // (the theme's options (its manifest's: XP's Sidebar), each a drop-down of its choices right under Theme; what's
+    // picked kept per theme in settings.json's theme_options, drawn at once in every window)
+    let offered: Vec<(String, String, Vec<(String, String)>, String)> = host
+        .theme_package()
+        .map(|theme| {
+            theme
+                .options()
+                .into_iter()
+                .map(|o| {
+                    let choices = o.choices.iter().map(|c| (c.id.clone(), c.title.clone().unwrap_or_else(|| c.id.clone()))).collect();
+                    (o.id.clone(), o.title.clone().unwrap_or_else(|| o.id.clone()), choices, o.choice(None).id.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let theme_name = host.theme_package().map(|t| t.name.clone()).unwrap_or_default();
+    let picked = host.settings_now().theme_options.and_then(|mut all| all.remove(&theme_name)).unwrap_or_default();
+    for (option, title, choices, default) in offered {
+        let now = picked.get(&option).filter(|p| choices.iter().any(|(id, _)| id == *p)).cloned().unwrap_or(default);
+        let options = choices.into_iter().map(|(id, label)| (label, None, id == now, Some(id))).collect();
+        let (theme, key) = (theme_name.clone(), option.clone());
+        let save: std::rc::Rc<dyn Fn(&mut Settings, Option<String>)> = std::rc::Rc::new(move |s: &mut Settings, value| {
+            if let Some(value) = value {
+                s.theme_options.get_or_insert_with(Default::default).entry(theme.clone()).or_default().insert(key.clone(), value);
+            }
+        });
+        rows.push(drop_row_by(host, SharedString::from(format!("theme-option-{option}")), title, None, options, save, vec![], true, look, cx));
+    }
     // Show in Applications: on, whether every app in it opens (read as it's drawn), and Repair when one won't (C-773)
     let health = suite_health();
     let installed = health.is_some();

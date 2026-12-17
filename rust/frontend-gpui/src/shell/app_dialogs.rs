@@ -1514,10 +1514,17 @@ impl Shell {
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
             "waiting-for" => {
-                // (waiting-for:restart: this machine's host asked to restart first, as ☰ → Restart Daemon does, so
-                // the list is what it's waiting for)
-                if arg.as_deref() == Some("restart") {
-                    frontend_gpui::app_dialogs_ui::restart_daemon(self, cx);
+                // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
+                // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting
+                // for and the host stays up under the shot whatever runs)
+                if arg.as_deref() == Some("restart")
+                    && let Some(key) = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+                {
+                    let client = self.network.client(&key);
+                    self.runtime.spawn(async move {
+                        let _ = restart::send_restart(client.clone(), &restart::restart_msg(false)).await;
+                        let _ = restart::send_restart(client, &restart::pause_msg()).await;
+                    });
                 }
                 self.area.overlays.push(Overlay::WaitingFor {
                     host: Some(host),

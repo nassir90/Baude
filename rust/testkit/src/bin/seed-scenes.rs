@@ -229,7 +229,20 @@ fn asking(socket: &str, session: &str) {
     host.request(json!({"op": "tasks", "session": session,
                         "set": {"id": "nightly", "name": "Nightly build", "runtime": "python", "script": script}}));
     let started = host.request(json!({"op": "run_task", "session": session, "id": "nightly"}));
-    println!("fixture task: {}", started["op"].as_str().unwrap_or("run"));
+    let run = started["run"]["id"].as_str().unwrap_or_default().to_owned();
+    // (till its run's raised its ask and waits: asking)
+    for _ in 0..60 {
+        let got = host.request(json!({"op": "task_run", "session": session, "run": run}));
+        match got["run"]["status"].as_str() {
+            Some("asking") => {
+                println!("fixture task: asking");
+                return;
+            }
+            Some("running") | None => std::thread::sleep(Duration::from_millis(500)),
+            Some(other) => die(&format!("the fixture task's run {other}: {got}")),
+        }
+    }
+    die("the fixture task's run never asked");
 }
 
 fn main() {

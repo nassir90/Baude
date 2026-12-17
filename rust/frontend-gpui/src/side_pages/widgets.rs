@@ -25,6 +25,11 @@ pub fn inset_end(cx: &App) -> f32 {
 
 /// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).
 pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
+    // (a package's own CSS for it, as its GTK look has it (.boxed-list: IceWM's bevelled grey box), over the rest)
+    let css = skin.css(&[baude_theme::stylesheet::Node::new("list", &["boxed-list"])]);
+    if !css.is_empty() {
+        return skin.dress(column(), &css);
+    }
     let pane = skin
         .look
         .glass

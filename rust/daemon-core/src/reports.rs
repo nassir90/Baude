@@ -15,6 +15,10 @@ use crate::{
 };
 
 const AGAIN_S: f64 = 5.0;
+/// A report its chat's refused this long (each try failed since it was kept) is let go of, not tried for ever.
+const STUCK_S: f64 = 3600.0;
+/// How much of a chat's transcript's end is looked through for reports it's taken already, as the host starts.
+const TAKEN_TAIL: u64 = 4 << 20;
 
 /// A sender as it's kept: each of its texts tidied (120 characters at most), a blank one left out.
 fn tidied(s: wire::StoredSender) -> wire::StoredSender {
@@ -48,6 +52,7 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
         sender: Some(tidied(sender)),
         key,
         retry: None,
+        at: now(),
     });
     let _ = s.save(&dir);
     give(server, sid);
@@ -76,6 +81,16 @@ fn give(server: &mut Server, sid: &str) {
     let Some(r) = s.meta.reports.first().cloned() else {
         return;
     };
+    if stuck(&r, now()) {
+        // (refused for an hour on end: let go of, the next one tried)
+        let name = r.sender.as_ref().and_then(|s| s.name.clone()).unwrap_or_else(|| "someone".into());
+        eprintln!("baude-server: {sid}: a message from {name} let go of: refused for an hour");
+        if let Some(s) = server.sessions.get_mut(sid) {
+            s.meta.reports.retain(|x| x.id != r.id);
+            let _ = s.save(&dir);
+        }
+        return give(server, sid);
+    }
     if server.stopped
         || s.deleting.is_some()
         || s.meta.archived
@@ -112,4 +127,67 @@ fn give(server: &mut Server, sid: &str) {
         }
     }
     server.sessions.insert(sid.to_owned(), s);
+}
+
+/// Whether a report's been refused for STUCK_S on end (it's been tried, and kept that long ago).
+fn stuck(r: &Report, now: f64) -> bool {
+    r.retry.is_some() && r.at > 0.0 && now - r.at > STUCK_S
+}
+
+/// As the host starts: a chat's reports it's taken already (in its transcript by id: sent as the host last stopped,
+/// before that was kept) let go of, never sent again. Whether any were.
+pub(crate) fn drop_taken(s: &mut crate::state::Session, dir: &std::path::Path) -> bool {
+    if s.meta.reports.is_empty() {
+        return false;
+    }
+    let Some(tail) = s.transcript(dir).and_then(|p| transcript_tail(&p)) else {
+        return false;
+    };
+    let before = s.meta.reports.len();
+    s.meta.reports.retain(|r| !taken(&tail, &r.id));
+    s.meta.reports.len() != before
+}
+
+/// The last TAKEN_TAIL bytes of a transcript, as text.
+fn transcript_tail(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAKEN_TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether a transcript's text has a message of this id (its "uuid").
+fn taken(transcript: &str, id: &str) -> bool {
+    !id.is_empty() && (transcript.contains(&format!("\"uuid\":\"{id}\"")) || transcript.contains(&format!("\"uuid\": \"{id}\"")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(id: &str, retry: Option<f64>, at: f64) -> Report {
+        Report { id: id.into(), text: "t".into(), retry, at, ..Default::default() }
+    }
+
+    #[test]
+    fn a_report_refused_for_an_hour_is_let_go_of() {
+        let now = 10_000.0;
+        assert!(stuck(&report("a", Some(now + 5.0), now - STUCK_S - 1.0), now));
+        assert!(!stuck(&report("a", Some(now + 5.0), now - 60.0), now), "refused a minute: tried again");
+        assert!(!stuck(&report("a", None, now - STUCK_S - 1.0), now), "never refused (its chat busy): kept");
+        assert!(!stuck(&report("a", Some(now + 5.0), 0.0), now), "kept before at was: not judged by it");
+    }
+
+    #[test]
+    fn a_report_already_in_the_transcript_is_taken() {
+        let t = r#"{"type":"user","uuid":"r1","message":{}}
+{"type":"assistant","uuid":"x"}"#;
+        assert!(taken(t, "r1"));
+        assert!(!taken(t, "r2"));
+        assert!(!taken(t, ""));
+        assert!(taken(r#"{"uuid": "r3"}"#, "r3"));
+    }
 }

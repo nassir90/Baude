@@ -1307,12 +1307,15 @@ fn session_request(
                     skip: on["skip"].as_u64().filter(|s| notify && *s <= 1).map(|s| s as u8),
                     key,
                     asked,
+                    followed: notify,
                 };
-                // (one its chat didn't wait on: followed by the host, its answer sent the chat as its turn ends)
+                waits.push(wait.clone());
+                session.save(&server.dir)?;
+                // (one its chat didn't wait on: followed by the host, its answer sent the chat as its turn ends;
+                // kept and saved first, so its answer can't come before it's there to be taken out)
                 if notify {
-                    crate::waits::follow(&sid, wait.clone());
+                    crate::waits::follow(&sid, wait);
                 }
-                waits.push(wait);
             }
             session.save(&server.dir)?;
             Outgoing::from(wire::WaitsOnReply { req, session: sid, ..Default::default() })

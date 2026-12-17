@@ -326,6 +326,10 @@ pub(crate) struct WaitOn {
     pub key: Option<String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub asked: bool,
+    /// The host follows it itself (waits.rs): a notify wait a host before that kept but never followed hasn't this,
+    /// and isn't taken up as a host starts (it'd replay a day of old answers: BaudeInternal, 2026-12-17).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub followed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +338,10 @@ pub(crate) enum WaitKind {
     Chat,
     #[default]
     Subagent,
+}
+
+fn no_time(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// A report sent to a chat, kept till it's taken in.
@@ -349,6 +357,9 @@ pub(crate) struct Report {
     /// When it's tried again, after its chat couldn't take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<f64>,
+    /// When it was kept (seconds since 1970; 0: before this was kept).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "no_time")]
+    pub at: f64,
 }
 
 #[cfg(test)]

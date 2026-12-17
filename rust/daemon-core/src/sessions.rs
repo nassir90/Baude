@@ -3258,6 +3258,15 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
     session.ask_due.clear();
 }
 
+/// How long one who answers a chat's asks, their connection dropped, is waited for still (a head reconnecting as its
+/// host restarts): no ask of the chat is answered for them meanwhile (P612; serversessions' ANSWERER_BACK_S).
+const ANSWERER_BACK: Duration = Duration::from_secs(120);
+
+/// Whether someone's there to answer a chat's asks: attached to answer them, or gone less than ANSWERER_BACK ago.
+fn someone_answers(attached: bool, left: Option<Instant>, now: Instant) -> bool {
+    attached || left.is_some_and(|left| now.saturating_duration_since(left) < ANSWERER_BACK)
+}
+
 /// An ask nobody answered in time, answered as its chat's ask_default says: allowed as asked, or refused saying why.
 fn unanswered(ask: &Value, allow: bool, wait: Duration) -> Value {
     let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
@@ -3284,10 +3293,7 @@ pub(crate) fn resolve_asks(
         let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) else {
             continue;
         };
-        let answered = !session.answerers.is_empty()
-            || session
-                .answerer_left
-                .is_some_and(|left| now.saturating_duration_since(left) < Duration::from_secs(20));
+        let answered = someone_answers(!session.answerers.is_empty(), session.answerer_left, now);
         let allow = session.meta.ask_default.as_deref() == Some("allow");
         session.ask_due.retain(|rid, due| {
             if now < *due {
@@ -3440,6 +3446,28 @@ mod unanswered_asks {
         assert_eq!(ask_timeout(&session), Some(wait));
         session.meta.ask_timeout = Some(0.0);
         assert_eq!(ask_timeout(&session), None, "0: none");
+    }
+
+    #[test]
+    fn claude_aliases_and_ids_route_to_claude() {
+        // (P576: told apart by their names alone, no program's models listed for it)
+        for m in [None, Some("opus"), Some("sonnet"), Some("haiku"), Some("fable"), Some("claude-opus-5-5")] {
+            assert_eq!(program(m), "claude", "{m:?}");
+        }
+        assert_eq!(program(Some("codex/gpt-5.5")), "codex");
+        assert_eq!(program(Some("antigravity/gemini-4")), "antigravity");
+        assert_eq!(program(Some("agent/studio/apple")), "apple");
+        assert_eq!(program(Some("agent/studio/qwen3")), "pi");
+    }
+
+    #[test]
+    fn an_ask_waits_for_one_whose_connection_just_dropped() {
+        // (P612: their head reconnecting as the host restarted: not answered for them meanwhile)
+        let now = Instant::now();
+        assert!(someone_answers(true, None, now));
+        assert!(someone_answers(false, Some(now - Duration::from_secs(90)), now), "dropped 90 s ago: waited for");
+        assert!(!someone_answers(false, Some(now - Duration::from_secs(121)), now), "gone two minutes: answered as its default says");
+        assert!(!someone_answers(false, None, now));
     }
 }
 

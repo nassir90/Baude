@@ -681,3 +681,42 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
     .await
     .unwrap_or_else(|e| Err(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P519: a decider's id, its URL as given (its /v1/systemone taken off), whether it's on this machine, and the kept
+    /// list read with what isn't a decider left out.
+    #[test]
+    fn deciders_are_kept_as_given_what_isnt_one_left_out() {
+        assert_eq!(slug("Spam / Not spam?"), "spam-not-spam");
+        assert_eq!(slug("!!!"), "decider");
+        assert!(id_ok("spam-1") && !id_ok("Spam") && !id_ok("-x") && !id_ok(&"a".repeat(32)));
+        assert_eq!(clean_url(" http://studio:8000/v1/systemone/ ").as_deref(), Some("http://studio:8000"));
+        assert_eq!(clean_url("https://user@[::1]:9/v1").as_deref(), Some("https://user@[::1]:9"));
+        assert_eq!(clean_url("ftp://x"), None);
+        assert_eq!(clean_url("http://"), None);
+        assert!(local("http://localhost:8000") && local("http://[::1]:1") && local("http://a.localhost"));
+        assert!(!local("http://studio.lan:8000"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            serde_json::json!([
+                {"id": "spam", "name": "Spam", "url": "http://localhost:8000/v1/systemone"},
+                {"id": "Bad Id", "url": "http://localhost:1"},
+                {"id": "nourl", "url": "nope"},
+                {"id": "unnamed", "url": "http://h:2"},
+                7
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let d = Deciders::load(dir.path());
+        let kept: Vec<(String, String, String)> = d.inner.lock().unwrap().kept.iter().map(|e| (e.id.clone(), e.name.clone(), e.url.clone())).collect();
+        assert_eq!(
+            kept,
+            [("spam".into(), "Spam".into(), "http://localhost:8000".into()), ("unnamed".into(), "unnamed".into(), "http://h:2".into())]
+        );
+    }
+}

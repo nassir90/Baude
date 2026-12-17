@@ -615,18 +615,8 @@ impl Server {
     fn expire_drafts(&mut self) {
         let count = self.sessions.len();
         self.sessions.retain(|sid, s| {
-            let temporary =
-                s.meta.draft && s.meta.bot.is_none() || s.meta.ephemeral;
-            let wait = if s.attached && s.meta.ephemeral {
-                s.meta.grace.unwrap_or(constants::EPHEMERAL_S as f64)
-            } else {
-                30.0
-            };
-            let expired = self
-                .updated
-                .get(sid)
-                .is_some_and(|at| at.elapsed().as_secs_f64() >= wait);
-            let keep = !temporary || !s.viewers.is_empty() || !expired;
+            let idle = self.updated.get(sid).map(|at| at.elapsed().as_secs_f64());
+            let keep = draft_kept(&s.meta, s.attached, !s.viewers.is_empty(), idle);
             if !keep && let Some(proc) = &mut s.process {
                 proc.stop(false, false);
             }
@@ -660,6 +650,7 @@ impl Server {
             crate::inbox::question_closed(self, &sid, &rid, false);
         }
         sessions::rename_overdue(self);
+        sessions::interrupts_overdue(self);
         crate::bot::archive_children(self);
         sessions::send_ready(self, ready);
         if self.inbox.woken || crate::inbox::due(self) {
@@ -2039,3 +2030,32 @@ fn pass(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
         to.flush()?;
     }
 }
+
+/// How long a new chat never written in is kept with no one watching it (P124: a host draft).
+const DRAFT_KEPT_S: f64 = 30.0;
+
+/// Whether a chat is kept: one that's for good (written in, a Bot's), or watched, or not idle long enough to go (a
+/// draft DRAFT_KEPT_S; an ephemeral one its grace, or EPHEMERAL_S). idle: how long since it last changed, if known.
+fn draft_kept(meta: &crate::meta::SessionMeta, attached: bool, watched: bool, idle: Option<f64>) -> bool {
+    let temporary = meta.draft && meta.bot.is_none() || meta.ephemeral;
+    let wait = if attached && meta.ephemeral { meta.grace.unwrap_or(constants::EPHEMERAL_S as f64) } else { DRAFT_KEPT_S };
+    !temporary || watched || idle.is_none_or(|idle| idle < wait)
+}
+
+#[cfg(test)]
+mod drafts {
+    use super::*;
+
+    #[test]
+    fn a_draft_never_written_in_goes_30s_after_its_last_viewer() {
+        let draft = crate::meta::SessionMeta { draft: true, ..Default::default() };
+        assert!(draft_kept(&draft, false, true, Some(600.0)), "watched");
+        assert!(draft_kept(&draft, false, false, Some(29.0)), "not 30s yet");
+        assert!(!draft_kept(&draft, false, false, Some(30.0)), "30s unwatched: gone");
+        let written = crate::meta::SessionMeta::default();
+        assert!(draft_kept(&written, false, false, Some(1e6)), "written in: kept for good");
+        let bots = crate::meta::SessionMeta { draft: true, bot: Some(Default::default()), ..Default::default() };
+        assert!(draft_kept(&bots, false, false, Some(1e6)), "a Bot's");
+    }
+}
+

@@ -1979,6 +1979,10 @@ fn input(
                     crate::server::claude(&sid, &control(&rid,json!(session.meta.context_usage))),
                 );
             } else if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+                // (the turn has INTERRUPT_GRACE to end; pressed again meanwhile, it isn't put off)
+                if kind == "interrupt" && session.busy && session.interrupted.is_none() {
+                    session.interrupted = Some(Instant::now());
+                }
                 let key = format!("srv_{}", server.token());
                 session.routes.insert(key.clone(), (conn, rid));
                 value["request_id"] = json!(key);
@@ -2106,6 +2110,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         && msg["response"]["response"]["running"] == false
                     {
                         session.busy = false;
+                        session.interrupted = None;
                     }
                     msg["response"]["request_id"] = theirs;
                     server.send(conn, crate::server::claude(&sid, &msg));
@@ -2196,6 +2201,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     let result: crate::telemetry::TurnResult = crate::given::read_as(&msg).unwrap_or_default();
                     crate::hostsetup::turn_ended(server, &mut session, &said, &result);
                     session.busy = false;
+                    session.interrupted = None;
                     session.acting = false;
                     session.acting_by.clear();
                     crate::inbox::turn_over(server, &session, &said);
@@ -2320,6 +2326,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             crate::shellmcp::release(&sid);
             session.process = None;
             session.busy = false;
+            session.interrupted = None;
             session.acting = false;
             session.acting_by.clear();
             session.doing.clear();
@@ -3298,3 +3305,63 @@ mod tests {
         assert_eq!(back, m);
     }
 }
+
+/// How long an interrupt has to end the turn: a program at work answers one in well under a second; this covers one
+/// still loading a chat taken up again. One that hasn't ended its turn by then is stuck (P258: each press only added a
+/// line, and the chat stayed busy for good).
+const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether a chat's interrupt is overdue: its turn not ended INTERRUPT_GRACE after, its program not being stopped.
+fn interrupt_overdue(interrupted: Option<Instant>, busy: bool, stopping: bool, now: Instant) -> bool {
+    busy && !stopping && interrupted.is_some_and(|at| now.duration_since(at) >= INTERRUPT_GRACE)
+}
+
+/// The chats whose interrupt is overdue: their program stopped as Stop does (the next message starts another), the
+/// turn told over to those attached at once, and why, in a quiet line (the host's look, each second).
+pub(crate) fn interrupts_overdue(server: &mut crate::server::Server) {
+    let now = Instant::now();
+    let overdue: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| interrupt_overdue(s.interrupted, s.busy, s.process.as_ref().is_none_or(|p| p.stopping), now))
+        .map(|(sid, _)| sid.clone())
+        .collect();
+    for sid in overdue {
+        let Some(session) = server.sessions.get_mut(&sid) else { continue };
+        session.interrupted = None;
+        if let Some(proc) = &mut session.process {
+            proc.stop(false, false);
+        }
+        let name = match program(session.meta.model.as_deref()) {
+            "claude" => "claude".to_owned(),
+            other => crate::wording::say(&format!("programs.{other}"), &[]),
+        };
+        let note = crate::wording::say("chat_notes.interrupt_overdue", &[("program", name.into())]);
+        let session = &server.sessions[&sid];
+        server.session_event(session, crate::server::claude(&sid, &json!({"type": "_stderr", "text": note})), false, None);
+        server.session_event(
+            session,
+            crate::server::claude(&sid, &json!({"type": "result", "subtype": "interrupted", "is_error": false})),
+            false,
+            None,
+        );
+        server.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod interrupt_grace {
+    use super::*;
+
+    #[test]
+    fn an_interrupt_has_five_seconds_to_end_its_turn() {
+        let now = Instant::now();
+        let at = |s: u64| Some(now - Duration::from_secs(s));
+        assert!(!interrupt_overdue(at(4), true, false, now), "still in its grace");
+        assert!(interrupt_overdue(at(5), true, false, now), "5 s on, still at its turn: stopped");
+        assert!(!interrupt_overdue(at(9), false, false, now), "its turn ended");
+        assert!(!interrupt_overdue(at(9), true, true, now), "being stopped already");
+        assert!(!interrupt_overdue(None, true, false, now), "never interrupted");
+    }
+}
+

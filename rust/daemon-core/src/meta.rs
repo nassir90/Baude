@@ -513,3 +513,16 @@ mod clone_cost {
         eprintln!("{} metas, {:?} per tick's snapshot of all, shared ({n})", shared.len(), t.elapsed() / 100);
     }
 }
+
+#[cfg(test)]
+mod no_tags {
+    #[test]
+    fn a_chats_old_tags_are_dropped_as_its_kept_again() {
+        // (P102: network chats have no tags; one kept with them by an older host loses them as it's saved)
+        let kept = serde_json::json!({"id": "a", "cwd": "/w", "tags": ["x", "y"], "title": "T"});
+        let meta: super::SessionMeta = serde_json::from_value(kept).unwrap();
+        let saved = serde_json::to_value(&meta).unwrap();
+        assert!(saved.get("tags").is_none(), "{saved}");
+        assert_eq!(saved["id"], "a");
+    }
+}

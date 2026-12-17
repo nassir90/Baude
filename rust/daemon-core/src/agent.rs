@@ -176,7 +176,7 @@ impl Agent {
         }
         // (Claude in Chrome, as claude --chrome: browser use, in the browser you're signed in to; off with
         // BAUDE_CHROME=0, and for a claude too old to know it)
-        if env::var("BAUDE_CHROME").map_or(true, |v| v != "0") && has_flag(&exe, "--chrome") {
+        if chrome_wanted(env::var("BAUDE_CHROME").ok().as_deref(), || has_flag(&exe, "--chrome")) {
             command.arg("--chrome");
         }
         let options = &session.meta.options;
@@ -568,10 +568,16 @@ pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
 }
 
 pub(crate) fn claude() -> Option<PathBuf> {
+    claude_from(env::var_os("BAUDE_CLAUDE"))
+}
+
+/// The claude to run: the one BAUDE_CLAUDE names if it's there to run, else the one on PATH, else (macOS) the
+/// desktop app's newest build: a BAUDE_CLAUDE whose build was cleared away isn't a pin that stops every chat (P261).
+fn claude_from(named: Option<std::ffi::OsString>) -> Option<PathBuf> {
     static PASSED_OVER: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashSet<std::ffi::OsString>>,
     > = std::sync::LazyLock::new(Default::default);
-    let named = env::var_os("BAUDE_CLAUDE").filter(|p| !p.is_empty());
+    let named = named.filter(|p| !p.is_empty());
     if let Some(found) = named.as_ref().and_then(|p| executable(Path::new(p))) {
         return Some(found);
     }
@@ -615,3 +621,52 @@ pub(crate) fn claude() -> Option<PathBuf> {
             .map(|(_, _, path)| path)
     })
 }
+
+/// Whether a claude starts with --chrome: unless BAUDE_CHROME=0, if it knows the flag (one too old for it would refuse
+/// to start with it).
+fn chrome_wanted(setting: Option<&str>, knows: impl FnOnce() -> bool) -> bool {
+    setting != Some("0") && knows()
+}
+
+#[cfg(test)]
+mod finding_claude {
+    use super::*;
+
+    fn runnable(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn chrome_is_asked_for_only_of_a_claude_that_knows_it_unless_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = runnable(dir.path(), "new-claude", b"#!/bin/sh\n# options: --chrome --fast-mode\n");
+        let old = runnable(dir.path(), "old-claude", b"#!/bin/sh\n# options: --verbose\n");
+        assert!(has_flag(&new, "--chrome") && has_flag(&new, "--fast-mode"));
+        assert!(!has_flag(&old, "--chrome"));
+        assert!(chrome_wanted(None, || has_flag(&new, "--chrome")));
+        assert!(chrome_wanted(Some("1"), || has_flag(&new, "--chrome")));
+        assert!(!chrome_wanted(Some("0"), || has_flag(&new, "--chrome")), "BAUDE_CHROME=0");
+        assert!(!chrome_wanted(None, || has_flag(&old, "--chrome")), "too old for it");
+        // (known per build: one updated in place, its size changed, is looked at again)
+        fs::write(&old, b"#!/bin/sh\n# options: --verbose --chrome, now\n").unwrap();
+        assert!(has_flag(&old, "--chrome"));
+    }
+
+    #[test]
+    fn a_claude_named_but_gone_isnt_a_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = runnable(dir.path(), "claude-pinned", b"#!/bin/sh\n");
+        assert_eq!(claude_from(Some(named.clone().into())), Some(named));
+        let gone = dir.path().join("cleared-away/claude");
+        assert_ne!(claude_from(Some(gone.clone().into())), Some(gone.clone()), "not run from where it was");
+        assert_eq!(claude_from(Some(gone.into())), claude_from(None), "the one found without it");
+    }
+}
+

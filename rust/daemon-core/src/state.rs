@@ -398,6 +398,9 @@ pub(crate) struct Session {
     pub busy: bool,
     /// When its turn going on began (Python's turn_began: autofix's).
     pub turn_began: Option<f64>,
+    /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
+    /// (sessions::interrupts_overdue).
+    pub interrupted: Option<Instant>,
     pub asks: BTreeMap<String, Value>,
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,

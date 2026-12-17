@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_kit::ActiveTheme as _;
+use gpui_kit::{ActiveTheme as _, menu::{ContextMenuExt as _, PopupMenu}};
 
 /// A tab as the bar draws it.
 pub struct TabLook {
@@ -39,25 +39,26 @@ impl Render for TabDrag {
     }
 }
 
-/// What the bar asks of its window: a tab picked, closed, or moved (from, to).
+/// What the bar asks of its window: a tab picked, closed, or moved (from, to); a tab's right-click menu, if its
+/// window has one (Record's: Copy Link, Rename…), made for the tab at.
 pub struct TabActions<H: 'static> {
     pub pick: fn(&mut H, usize, &mut Context<H>),
     pub close: fn(&mut H, usize, &mut Context<H>),
     pub moved: fn(&mut H, usize, usize, &mut Context<H>),
+    pub menu: Option<std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu>>,
 }
 
 /// The bar: tabs in order, selected the one in front; me the window's entity its actions go to.
 pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, actions: TabActions<H>, cx: &gpui::App) -> AnyElement {
     let ink = cx.theme().foreground;
-    let TabActions { pick, close, moved } = actions;
+    let TabActions { pick, close, moved, menu } = actions;
     let mut strip = div().flex().flex_row().w_full().h(px(34.)).gap(px(2.)).pb(px(3.));
     for (i, tab) in tabs.into_iter().enumerate() {
         let TabLook { label, icon, tip, closable } = tab;
         let picked = i == selected;
         let (on_pick, on_close, on_middle, on_drop) = (me.clone(), me.clone(), me.clone(), me.clone());
         let drag = TabDrag { from: i, label: label.clone() };
-        strip = strip.child(
-            div()
+        let tab = div()
                 .id(("main-tab", i))
                 .flex_1()
                 .min_w_0()
@@ -104,8 +105,12 @@ pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, act
                     .on_drag(drag, |d: &TabDrag, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<TabDrag>(move |el, _, _, _| el.bg(ink.opacity(0.12)))
                     .on_drop(move |d: &TabDrag, _, cx| on_drop.update(cx, |this, cx| moved(this, d.from, i, cx)))
-                }),
-        );
+                });
+        // (its right-click menu, where its window has one)
+        strip = match menu.clone() {
+            Some(menu) => strip.child(tab.context_menu(move |m, _, _| menu(m, i))),
+            None => strip.child(tab),
+        };
     }
     strip.into_any_element()
 }

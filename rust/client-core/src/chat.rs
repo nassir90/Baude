@@ -1106,6 +1106,10 @@ mod child_tests {
         let b = of(bot_id);
         assert_eq!(b.spawned_by, bot_id);
         assert_eq!(b.bot_of.as_ref().map(|o| o.id.as_str()), Some(bot_id));
+        // (P695: the Bot's own host named, so its docs and tools are found from any host the chat's started on)
+        assert_eq!(b.bot_of.as_ref().and_then(|o| o.host.as_deref()), Some("h"));
+        assert_eq!(b.bot_of.as_ref().and_then(|o| o.name.as_deref()), Some("Baude"));
+        assert_eq!(b.host, "h", "started on the Bot's own host");
         assert_eq!(b.group.as_deref(), Some("Work"));
         let k = of("kid");
         assert_eq!(k.spawned_by, "kid");

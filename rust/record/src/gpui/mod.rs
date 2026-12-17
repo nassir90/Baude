@@ -637,6 +637,16 @@ impl Record {
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
+        // (docker: ☰ → Docker opened on this machine's host, once the network knows it: C-781)
+        if launch.scene.iter().any(|s| s == "docker") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    frontend_gpui::menu_ui::MenuHost::menu_open_view(this, client_core::main_menu::Action::Docker, None, window, cx)
+                });
+            })
+            .detach();
+        }
         // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
         if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
             me.open_terminal(None, window, cx);

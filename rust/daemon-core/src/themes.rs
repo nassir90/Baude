@@ -67,6 +67,9 @@ struct Manifest {
     format: Option<i64>,
     #[serde(deserialize_with = "crate::given::lenient")]
     baude: Compat,
+    /// Its options, as given (checked as it's listed: options).
+    #[serde(default)]
+    options: Vec<Value>,
 }
 
 /// Which of the wire's versions a package works with.
@@ -242,16 +245,20 @@ fn package(name: &str) -> Option<wire::ThemePackage> {
         version: None,
         baude: None,
         format: None,
+        options: None,
     };
-    if let Some(manifest) = fs::File::open(&path)
+    if let Some((manifest, files)) = fs::File::open(&path)
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
         .and_then(|mut z| {
             let mut s = String::new();
             z.by_name("manifest.json").ok()?.read_to_string(&mut s).ok()?;
-            serde_json::from_str::<Manifest>(&s).ok()
+            let files: std::collections::BTreeSet<String> = z.file_names().map(str::to_owned).collect();
+            Some((serde_json::from_str::<Manifest>(&s).ok()?, files))
         })
     {
+        let options = options(&manifest.options, &files);
+        out.options = (!options.is_empty()).then_some(options);
         out.version = manifest.version.filter(|v| !v.is_empty());
         let Compat { wire_min, wire_max } = manifest.baude;
         if wire_min.is_some() || wire_max.is_some() {
@@ -260,6 +267,29 @@ fn package(name: &str) -> Option<wire::ThemePackage> {
         out.format = manifest.format.map(Into::into);
     }
     Some(out)
+}
+
+/// A package's options as its host lists them (ThemeOption.json), checked: each with an id of the pattern, at least
+/// one choice (at most 8), each choice's id of the pattern and its css a file the package has; at most 8 options. One
+/// that isn't so left out, as a choice that isn't.
+fn options(given: &[Value], files: &std::collections::BTreeSet<String>) -> Vec<wire::ThemeOption> {
+    fn is_id(id: &str) -> bool {
+        let mut chars = id.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && id.len() <= 32
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    }
+    given
+        .iter()
+        .filter_map(|v| serde_json::from_value::<wire::ThemeOption>(v.clone()).ok())
+        .filter(|o| is_id(&o.id))
+        .filter_map(|mut o| {
+            o.choices.retain(|c| is_id(&c.id) && c.css.as_deref().is_none_or(|css| files.contains(css)));
+            o.choices.truncate(8);
+            (!o.choices.is_empty()).then_some(o)
+        })
+        .take(8)
+        .collect()
 }
 
 fn works(c: &Compat) -> bool {
@@ -1180,3 +1210,29 @@ mod tests {
         assert_eq!(hex_of([0.0, 0.0, 0.0, 0.5]), "#00000080");
     }
 }
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn options_listed_checked() {
+        let files: std::collections::BTreeSet<String> = ["options/sidebar-pane.css".to_owned()].into();
+        let given: Vec<Value> = serde_json::from_str(r#"[
+            {"id": "sidebar", "title": "Sidebar", "default": "pane", "choices": [
+                {"id": "pane", "title": "Task pane", "css": "options/sidebar-pane.css"},
+                {"id": "tree", "title": "Folder list", "css": "options/missing.css"},
+                {"id": "Bad Id", "css": "options/sidebar-pane.css"},
+                {"id": "plain"}]},
+            {"id": "BAD", "choices": [{"id": "a"}]},
+            {"id": "empty", "choices": [{"id": "x", "css": "nowhere.css"}]},
+            "not an option"
+        ]"#).unwrap();
+        let listed = options(&given, &files);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "sidebar");
+        let ids: Vec<&str> = listed[0].choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["pane", "plain"]);
+    }
+}
+

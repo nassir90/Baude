@@ -49,7 +49,13 @@ pub struct Skin {
     /// Whether the window's in its dark mode (set as it's drawn).
     dark: std::cell::Cell<bool>,
     gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
+    /// Narrow pictures stretched across a box, made wide (layers): by picture, and the axes made wide.
+    widened: std::cell::RefCell<std::collections::BTreeMap<(u32, usize, bool, bool), Option<Arc<RenderImage>>>>,
 }
+
+/// A picture this narrow (px) stretched across a box is drawn from a copy repeated to WIDEN_TO px (Skin::widened).
+const WIDEN_UNDER: i32 = 8;
+const WIDEN_TO: u32 = 256;
 
 impl Skin {
     pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
@@ -122,6 +128,7 @@ impl Skin {
             dark: Default::default(),
             pictures: Default::default(),
             gradients: Default::default(),
+            widened: Default::default(),
         }
     }
 
@@ -444,6 +451,11 @@ impl Skin {
                     };
                     let natural = image.size(0);
                     let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
+                    // (a narrow picture stretched across its box (a 3-slice's middle) drawn from a copy made wide by
+                    // repeating it: stretched many times over, the sampler blurred its ends into the box's)
+                    let stretched = |span: Span, n: i32| matches!(span, Span::Part { .. }) && n <= WIDEN_UNDER;
+                    let (wide, tall) = (stretched(size.0, natural.width.0), stretched(size.1, natural.height.0));
+                    let image = if wide || tall { self.widened(picture, wide, tall).unwrap_or(image) } else { image };
                     let place = places
                         .get(i % places.len().max(1))
                         .copied()
@@ -476,6 +488,28 @@ impl Skin {
             .entry((picture.key, picture.bytes.len()))
             .or_insert_with(|| decode(&picture.bytes))
             .clone()
+    }
+
+    /// A picture repeated along the axes it's stretched on till it's WIDEN_TO px there (layers), made once and kept.
+    fn widened(&self, picture: &baude_theme::stylesheet::Picture, wide: bool, tall: bool) -> Option<Arc<RenderImage>> {
+        let key = (picture.key, picture.bytes.len(), wide, tall);
+        if let Some(image) = self.widened.borrow().get(&key) {
+            return image.clone();
+        }
+        let made = decode_rgba(&picture.bytes).map(|rgba| {
+            let (w, h) = rgba.dimensions();
+            let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
+            let (tw, th) = (times(w, wide), times(h, tall));
+            let mut out = RgbaImage::new(w * tw, h * th);
+            for ty in 0..th {
+                for tx in 0..tw {
+                    image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
+                }
+            }
+            render_image(out)
+        });
+        self.widened.borrow_mut().insert(key, made.clone());
+        made
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.

@@ -1503,7 +1503,8 @@ impl Shell {
         // IceWM's raised buttons, New session, the first box's, its Start button with its picture), else libadwaita's
         // flat rows)
         let nav_path = |first: bool, current: bool| {
-            let classes: &'static [&'static str] = if current { &["sidebar-action", "current"] } else { &["sidebar-action"] };
+            // (GTK's: flat buttons, as pickers.sidebar_action made them, so a package's selectors match as they did there)
+            let classes: &'static [&'static str] = if current { &["flat", "sidebar-action", "current"] } else { &["flat", "sidebar-action"] };
             [
                 FRAME,
                 Node::new("box", &["baude-sidebar", "session-sidebar"]),
@@ -2020,16 +2021,22 @@ impl Shell {
                 }),
             )
             .on_drag(SidebarDrag, |_, _, _, cx: &mut App| gpui::AppContext::new(cx, |_| SidebarDragGhost));
-        column()
-            .relative()
-            .w(px(self.sidebar_width))
-            .flex_shrink_0()
+        // (its ground: the theme's sidebar colour; a package's own CSS for it, GTK's .baude-sidebar/.session-sidebar (XP's
+        // task pane: a blue gradient), over that, laid down before what's in it)
+        let ground = column().relative().w(px(self.sidebar_width)).flex_shrink_0();
+        let ground = if skin.scened() {
+            ground
+        } else {
+            let css = skin.css(&[FRAME, Node::new("box", &["baude-sidebar", "session-sidebar"])]);
+            let ground = ground.bg(theme.sidebar);
+            if css.has_background() { skin.dress(ground, &css) } else { ground }
+        };
+        ground
             .child(head)
             .child(rows)
             .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
             .children(self.update_bar(cx))
-            .when(!skin.scened(), |el| el.bg(theme.sidebar))
     }
 
     fn menu_view(&self, menu: Menu, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -433,21 +433,28 @@ impl Render for Shell {
                     cx.notify();
                 }))
         });
+        // (a skin without gutters (Claude's): the chat edge to edge, no margin round it)
+        let gutter = if skin.look.gutterless { 0. } else { 8. };
         let chat = column()
             .flex_1()
             .min_w_0()
             // (as far from the bar above as from the window's foot below where the bar's a colour of its own (IceWM's
             // well butted on its title bar); flush under a bar the window's own colour, as the default's: owner,
-            // 2026-12-17)
-            .pt(px(if self.quad.is_some() { 0. } else { top_gap }))
-            .pb(px(if self.quad.is_some() { 0. } else { 8. }))
+            // 2026-12-17; no gutters, none)
+            .pt(px(if self.quad.is_some() || skin.look.gutterless { 0. } else { top_gap }))
+            // (no gutters: no card round the chat, but its composer clear of the window's foot (and of its right
+            // edge with the panel shut), as claude.ai's floats)
+            .pb(px(if self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
-            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { 8. }))
-            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
+            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { gutter }))
+            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
             && self.aside != Some(super::Aside::Meta)).then(|| self.meta_drawer(window, cx));
+        // (a sidebar the window's whole height (the skin's): beside the bar and what's under it, not under the bar)
+        let full = self.sidebar_full(&skin);
+        let (sidebar, beside) = if full { (None, sidebar) } else { (sidebar, None) };
         let workspace=if self.quad.is_some(){
             self.quad_view(chat.into_any_element(),window,cx)
         }else{
@@ -503,13 +510,20 @@ impl Render for Shell {
                 None => skin.backdrop().map(|el| el.id("scene")),
             })
             .child(
-                column()
+                row()
                     .absolute()
                     .inset_0()
-                    .child(header)
-                    .child(workspace)
-                    .children(drawer)
-                    .children(capture),
+                    .children(beside)
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(header)
+                            .child(workspace)
+                            .children(drawer)
+                            .children(capture),
+                    ),
             )
             .children(dismiss)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
@@ -739,7 +753,8 @@ impl Shell {
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
-        let Some(backdrop) = self.backdrop.as_mut() else {
+let sidebar_full = self.sidebar_full(&self.skin.clone());
+                let Some(backdrop) = self.backdrop.as_mut() else {
             return;
         };
         let size = window.viewport_size();
@@ -752,13 +767,18 @@ impl Shell {
         };
         let left = left_edge;
         let panel = panel_w > 0.;
-        let right = if panel { panel_w } else { 8. };
+        // (the chat column's own padding (view's render): no gutters, flush at the top and 16 clear of the foot and,
+        // the panel shut, of the right edge)
+        let skin = self.skin.clone();
+        let gutterless = skin.look.gutterless;
+        let (top_gap, foot) = if gutterless { (0., 16.) } else { (top_gap, 8.) };
+        let right = if panel { panel_w } else if gutterless { 16. } else { 8. };
         // (where the chat's well is: top_gap under the bar, 8 above the window's foot)
         let stage = rect(
             left,
             metrics.bar + top_gap,
             (w - left - right).max(1.),
-            (h - metrics.bar - top_gap - 8.).max(1.),
+            (h - metrics.bar - top_gap - foot).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {
@@ -771,7 +791,11 @@ impl Shell {
         // frosted whole was a slab behind them)
         if self.sidebar && !self.skin.look.paper() {
             frost.push(baude_scene::Pane {
-                rect: rect(0., metrics.bar, self.sidebar_width, h - metrics.bar),
+                // (a full-height sidebar's from the window's top, beside the bar)
+                rect: {
+                    let top = if sidebar_full { 0. } else { metrics.bar };
+                    rect(0., top, self.sidebar_width, h - top)
+                },
                 radius: 0.,
             });
         }
@@ -884,6 +908,12 @@ impl Shell {
             .and_then(|chat| chat.model.clone().flatten())
             .or_else(|| self.draft_options.model.clone())
             .or_else(|| self.frame.models.default.clone())
+    }
+
+    /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
+    /// "sidebar": {"height": "full"}, while the sidebar's shown (not in the quad).
+    pub(super) fn sidebar_full(&self, skin: &Skin) -> bool {
+        skin.look.sidebar_full && self.sidebar && self.quad.is_none()
     }
 
     fn header(
@@ -1321,7 +1351,14 @@ impl Shell {
                                         .child(title),
                                 ),
                         )
-                        .child(measured(left, self.header_left.clone()))
+                        // (a sidebar the window's whole height (the skin's): the start drawn at its top, the bar's own
+                        // start empty)
+                        .child(if self.sidebar_full(skin) {
+                            *self.sidebar_start.borrow_mut() = Some(left.into_any_element());
+                            measured(row(), self.header_left.clone())
+                        } else {
+                            measured(left, self.header_left.clone())
+                        })
                         .child(measured(right, self.header_right.clone())),
                 ),
         )
@@ -1703,22 +1740,41 @@ impl Shell {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.show_aside(super::Aside::Shared, cx))),
             )
+            // (a skin with a Search row (Claude's): the search box and its filters only once it's clicked, a plain row
+            // till then)
+            .map(|head| {
+                // (the field kept while something's searched for, however it came: a scene's search:TEXT too)
+                if skin.look.search_row && !self.search_shown && self.view.sidebar_query.is_empty() {
+                    return head.child(
+                        nav_row("search-row", "adwaita/system-search-symbolic.svg", say("common.search", &[]), false, false)
+                            .mt(px(2.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.search_shown = true;
+                                // (focused once the field's drawn: it isn't in the window till the next frame)
+                                let search = this.search.clone();
+                                window.on_next_frame(move |window, cx| search.update(cx, |s, cx| s.focus(window, cx)));
+                                cx.notify();
+                            })),
+                    );
+                }
+                head
             // (a search entry as libadwaita draws one in a sidebar: filled, no border, its glass at the start; a package's
-            // own CSS for entries, as its GTK look has it, instead (IceWM's sunken white field))
-            .child({
-                let entry_css = skin.css(&[FRAME, SIDEBAR, Node::new("entry", &[])]);
-                let field = div().mt(px(6.)).h(px(34.)).px(px(8.)).flex().items_center().rounded(px(8.)).bg(theme.foreground.opacity(0.1));
-                // (what it doesn't say left as libadwaita's)
-                if entry_css.is_empty() { field } else { skin.dress(field, &entry_css) }
-            }
-                    .child(
-                        Input::new(&self.search)
-                            .appearance(false)
-                            .prefix(icon("adwaita/system-search-symbolic.svg").text_color(dim))
-                            .cleanable(true),
-                    ),
-            )
-            .child(filters);
+                // own CSS for entries, as its GTK look has it, instead (IceWM's sunken white field))
+                .child({
+                    let entry_css = skin.css(&[FRAME, SIDEBAR, Node::new("entry", &[])]);
+                    let field = div().mt(px(6.)).h(px(34.)).px(px(8.)).flex().items_center().rounded(px(8.)).bg(theme.foreground.opacity(0.1));
+                    // (what it doesn't say left as libadwaita's)
+                    if entry_css.is_empty() { field } else { skin.dress(field, &entry_css) }
+                }
+                        .child(
+                            Input::new(&self.search)
+                                .appearance(false)
+                                .prefix(icon("adwaita/system-search-symbolic.svg").text_color(dim))
+                                .cleanable(true),
+                        ),
+                )
+                    .child(filters)
+            });
         // (the package's own CSS for it first, Aero's white glass; else the skin's glass)
         let top_css = skin.css(&[FRAME, SIDEBAR, Node::new("box", &["sidebar-top"])]);
         let head = if !top_css.is_empty() {
@@ -2047,7 +2103,7 @@ impl Shell {
             .on_drag(SidebarDrag, |_, _, _, cx: &mut App| gpui::AppContext::new(cx, |_| SidebarDragGhost));
         // (its ground: the theme's sidebar colour; a package's own CSS for it, GTK's .baude-sidebar/.session-sidebar (XP's
         // task pane: a blue gradient), over that, laid down before what's in it)
-        let ground = column().relative().w(px(self.sidebar_width)).flex_shrink_0();
+        let ground = column().relative().w(px(self.sidebar_width)).flex_shrink_0().when(self.sidebar_full(skin), |el| el.h_full());
         let ground = if skin.scened() {
             ground
         } else {
@@ -2055,7 +2111,12 @@ impl Shell {
             let ground = ground.bg(theme.sidebar);
             if css.has_background() { skin.dress(ground, &css) } else { ground }
         };
+        // (the window's whole height (the skin's): the bar's start at its top, clear of the window's own buttons)
+        let start = self.sidebar_start.borrow_mut().take().map(|start| {
+            row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
+        });
         ground
+            .children(start)
             .child(head)
             .child(rows)
             .child(grip)
@@ -2493,9 +2554,10 @@ impl Shell {
         // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
+        // (a skin without gutters: the chat no inset card, no edge or corners)
         let mut inside = column()
             .flex_1()
-            .when(self.quad.is_none(),|el|el.rounded(px(4.)).border_1())
+            .when(self.quad.is_none() && !skin.look.gutterless, |el| el.rounded(px(4.)).border_1())
             .overflow_hidden();
         inside = match glass {
             _ if home => inside.border_color(gpui::transparent_black()),
@@ -2750,7 +2812,14 @@ impl Shell {
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
-            .text_color(theme.muted_foreground)
+            // (a skin's "status": "accent" (Claude's): its words in the theme's accent, not dimmed)
+            // (the accent as words are drawn in it: the theme's accent_color, not its primary buttons' fill, which a
+            // theme may make ink)
+            .text_color(if skin.look.status.as_deref() == Some("accent") {
+                frontend_gpui::theme::token("libadwaita.accent_color", cx).unwrap_or_else(|| frontend_gpui::theme::accent_text(cx))
+            } else {
+                theme.muted_foreground
+            })
             .child(dots)
             .child(chip(host))
             // (the folder: click to work in another, as ☰'s Open folder did: change_folder)
@@ -2942,7 +3011,8 @@ impl Shell {
                         .child(composer)
                         .children(at_list)
                     })
-                    .child(status),
+                    // (a skin's "status": "quiet", the line under the composer dimmed ("accent": its words' colour, above))
+                    .child(status.when(skin.look.status.as_deref() == Some("quiet"), |s| s.opacity(0.45))),
             );
         // (as narrow as the room it's given, whatever's in it (a status line, a bubble's buttons, a wide code line):
         // they clip at its edge, never hold it wider than its column, under the right panel (owner, 2026-12-14))
@@ -3272,9 +3342,11 @@ pub(super) fn transcript_item_beside(
             let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                 markdown_as((id, key).into(), md, window, cx).into_any_element()
             };
+            // (in the skin's reply font where it names one: Claude's replies in its serif, as claude.ai sets them)
+            let reply_font = skin.font("reply");
             match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
-                Some(linked) => column().child(linked),
-                None => column().child(markdown("reply", text, window, cx)),
+                Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
+                None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
             }
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)

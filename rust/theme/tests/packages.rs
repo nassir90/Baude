@@ -228,3 +228,31 @@ fn look_reads_plain_skin_keys_and_picks_cards_by_id() {
             .is_empty()
     );
 }
+
+#[test]
+fn look_reads_the_layout_skin_keys() {
+    // (generic hooks a theme opts into, Claude's first: no gutters, a full-height sidebar with a Search row, the
+    // status line in the accent; unknown values ignored, a plain theme none of them)
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let load = |skin: &str| {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut zip = ZipWriter::new(file.reopen().unwrap());
+        for (name, data) in [
+            ("manifest.json", r#"{"name":"Layout", "format":1, "skin":"skin.json", "baude":{"wire_min":55}}"#),
+            ("skin.json", skin),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        Theme::load(file.path(), 60).unwrap().look()
+    };
+    let look = load(r#"{"gutters":false,"sidebar":{"height":"full","search":"row"},"status":"accent"}"#);
+    assert!(look.gutterless && look.sidebar_full && look.search_row);
+    assert_eq!(look.status.as_deref(), Some("accent"));
+    assert_eq!(load(r#"{"status":"quiet"}"#).status.as_deref(), Some("quiet"));
+    let plain = load(r#"{"status":"hidden","gutters":true,"sidebar":{"height":"half"}}"#);
+    assert!(!plain.gutterless && !plain.sidebar_full && !plain.search_row && plain.status.is_none());
+}

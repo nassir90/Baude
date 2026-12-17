@@ -3048,97 +3048,44 @@ impl Record {
             .into_any_element()
     }
 
+    /// The tabs' bar: Baude's own (frontend_gpui::tab_strip), each tab's tip by kind as recordwindow's (a page's whole
+    /// name, a chat's title and folder, the feedback's, a file's path), its right-click menu Copy Link (Rename… on a
+    /// chat's).
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = cx.theme().clone();
-        let ink = theme.foreground;
+        use frontend_gpui::tab_strip::{TabActions, TabLook};
+        let looks: Vec<TabLook> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let (label, icon, tip): (String, &'static str, String) = match tab {
+                    Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
+                    Tab::Chat(c) => (
+                        c.chat.title.clone(),
+                        "baude/baude-claude-symbolic.svg",
+                        format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
+                    ),
+                    Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
+                    Tab::Code(c) => (
+                        std::path::Path::new(&c.path).file_name().map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned()),
+                        "adwaita/text-x-generic-symbolic.svg",
+                        c.path.clone(),
+                    ),
+                };
+                TabLook { label, icon, tip, closable: true }
+            })
+            .collect();
+        let chats: Vec<bool> = self.tabs.iter().map(|t| matches!(t, Tab::Chat(_))).collect();
         let me = cx.entity();
-        let mut strip = div()
-            .flex()
-            .flex_row()
-            .w_full()
-            .h(px(34.))
-            .gap(px(2.))
-            .pb(px(3.));
-        for (i, tab) in self.tabs.iter().enumerate() {
-            // (its tip by kind, as recordwindow's: a page's whole name, a chat's title and folder, the feedback's)
-            let (label, icon, tip): (String, &'static str, String) = match tab {
-                Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
-                Tab::Chat(c) => (
-                    c.chat.title.clone(),
-                    "baude/baude-claude-symbolic.svg",
-                    format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
-                ),
-                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
-                Tab::Code(c) => (
-                    std::path::Path::new(&c.path).file_name().map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned()),
-                    "adwaita/text-x-generic-symbolic.svg",
-                    c.path.clone(),
-                ),
-            };
-            let (middle, dropped) = (me.clone(), me.clone());
-            let drag = TabDrag { from: i, label: label.clone() };
-            let picked = i == self.selected;
-            let chat = matches!(tab, Tab::Chat(_));
-            let (pick, close, menu) = (me.clone(), me.clone(), me.clone());
-            strip = strip.child(
-                div()
-                    .id(("tab", i))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .relative()
-                    .rounded(px(6.))
-                    .px(px(28.))
-                    .text_color(ink)
-                    // (as embedded Emission's tabs: on the bar's colour, the one in front a shade darker)
-                    .when(picked, |el| el.bg(ink.opacity(0.1)))
-                    .hover(|el| el.bg(ink.opacity(0.07)))
-                    .child(gpui_kit::Icon::empty().path(icon).size(px(14.)))
-                    .child(div().truncate().child(label))
-                    .when(picked, |el| {
-                        el.child(
-                            div()
-                                .id(("close", i))
-                                .absolute()
-                                .right(px(6.))
-                                .size(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)))
-                                .cursor_pointer().on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    close.update(cx, |this, cx| this.close_tab(i, cx));
-                                }),
-                        )
-                    })
-                    .on_click(move |_, _, cx| {
-                        pick.update(cx, |this, cx| {
-                            // (the line being written in, in the tab left, taken in and let go of)
-                            this.selected = i;
-                            this.keep_open(cx);
-                        })
-                    })
-                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    // (the middle button closes it; dragged, it moves to where it's dropped: libadwaita's tab bar's, as
-                    // Emission's tabs: B-101)
-                    .on_mouse_down(gpui::MouseButton::Middle, move |_, _, cx| {
-                        cx.stop_propagation();
-                        middle.update(cx, |this, cx| this.close_tab(i, cx));
-                    })
-                    .on_drag(drag, |d: &TabDrag, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(ink.opacity(0.12)))
-                    .on_drop(move |d: &TabDrag, _, cx| dropped.update(cx, |this, cx| this.move_tab(d.from, i, cx)))
-                    .context_menu(move |m, _, _| tab_menu(m, menu.clone(), i, chat)),
-            );
-        }
-        strip.into_any_element()
+        let menu: std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu> =
+            std::rc::Rc::new(move |m, at| tab_menu(m, me.clone(), at, chats.get(at).copied().unwrap_or(false)));
+        let actions = TabActions { pick: Self::pick_tab, close: Self::close_tab, moved: Self::move_tab, menu: Some(menu) };
+        frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
+    }
+
+    /// A tab clicked: shown, the line being written in the one left taken in and let go of.
+    fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.selected = at;
+        self.keep_open(cx);
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -4159,26 +4106,8 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
     }))
 }
 
+
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
-/// A tab being dragged along the strip: where it was, and its title (what's drawn under the pointer).
-#[derive(Clone)]
-struct TabDrag {
-    from: usize,
-    label: String,
-}
-
-impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().foreground)
-            .child(self.label.clone())
-    }
-}
-
 fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
     let (a, b) = (me.clone(), me);
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {

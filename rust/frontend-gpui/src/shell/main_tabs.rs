@@ -348,7 +348,7 @@ impl Shell {
                 },
             })
             .collect();
-        let actions = TabActions { pick: Self::select_tab, close: Self::close_tab, moved: Self::move_tab };
+        let actions = TabActions { pick: Self::select_tab, close: Self::close_tab, moved: Self::move_tab, menu: None };
         Some(frontend_gpui::tab_strip::strip(looks, self.main_tabs.at, cx.entity(), actions, cx))
     }
 

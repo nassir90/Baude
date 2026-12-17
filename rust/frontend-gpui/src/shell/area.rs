@@ -303,10 +303,10 @@ impl Shell {
         }) else {
             return;
         };
-        let (on, pid) = self.network.read(|app| {
+        let (said, pid) = self.network.read(|app| {
             let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref());
             (
-                info.and_then(|i| i.telemetry.as_ref()).is_some_and(|t| t.on),
+                info.and_then(|i| i.telemetry.as_ref()).map(|t| t.on),
                 info.and_then(|i| i.pid.as_ref())
                     .and_then(client_core::wire::Integer::as_i64),
             )
@@ -322,6 +322,11 @@ impl Shell {
             Some((id, item.id))
         });
         let front = chat.clone().filter(|_| window_active);
+        // (counts kept only once the host's said telemetry's on, dropped as it says off; not before it's said)
+        if let Some(on) = said {
+            client_core::counters::set_on(on);
+        }
+        let on = said.unwrap_or(false);
         let hello = self.area.recorder.heard(on, pid);
         self.area
             .recorder

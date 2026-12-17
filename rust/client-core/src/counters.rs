@@ -124,7 +124,7 @@ mod tests {
         set_on(true);
         add(TelemetryCountKind::Op, "sessions", Some(0.25));
         add(TelemetryCountKind::Op, "sessions", Some(0.75));
-        add(TelemetryCountKind::Menu, "MainMenu.menu: Settings", None);
+        add(TelemetryCountKind::Menu, "MainMenu.menu/Settings", None);
         // (not a minute yet)
         assert!(take().is_none());
         set_flush(0.);
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(op.count.as_number().as_i64(), Some(2));
         assert_eq!(op.seconds.as_f64(), Some(1.0));
         assert_eq!(op.max.clone().flatten().and_then(|m| m.as_f64()), Some(0.75));
-        assert!(counts.iter().any(|c| c.name == "MainMenu.menu: Settings"));
+        assert!(counts.iter().any(|c| c.name == "MainMenu.menu/Settings"));
         assert!(!counts.iter().any(|c| c.name == "before"));
         // (taken: counting again from nothing)
         assert!(take().is_none());

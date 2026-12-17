@@ -40,16 +40,34 @@ pub struct Skin {
     /// The package's own theme.css (baude_theme::stylesheet), drawn where it styles Baude's widgets.
     css: Stylesheet,
     css_dark: Stylesheet,
+    /// The package's options' choices drawn (settings.json's theme_options for it, as it was when this was made):
+    /// another picked, the window makes its skin again.
+    pub options_picked: std::collections::BTreeMap<String, String>,
     /// The CSS's pictures, decoded once.
     pictures:
         std::cell::RefCell<std::collections::BTreeMap<(u32, usize), Option<Arc<RenderImage>>>>,
     /// Whether the window's in its dark mode (set as it's drawn).
     dark: std::cell::Cell<bool>,
     gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
+    /// Narrow pictures stretched across a box, made wide (layers): by picture, and the axes made wide.
+    widened: std::cell::RefCell<std::collections::BTreeMap<(u32, usize, bool, bool), Option<Arc<RenderImage>>>>,
 }
+
+/// A picture this narrow (px) stretched across a box is drawn from a copy repeated to WIDEN_TO px (Skin::widened).
+const WIDEN_UNDER: i32 = 8;
+const WIDEN_TO: u32 = 256;
 
 impl Skin {
     pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
+        Self::new_picked(theme, pages, options_picked(theme))
+    }
+
+    /// new, the theme's options' choices as given (settings.json's theme_options for it, as the window holds it).
+    pub fn new_picked(
+        theme: &baude_theme::Theme,
+        pages: &[&str],
+        options_picked: std::collections::BTreeMap<String, String>,
+    ) -> Self {
         let look = theme.look();
         let textures = look
             .papers
@@ -111,11 +129,13 @@ impl Skin {
             wood,
             welcome,
             look,
-            css: Stylesheet::of_theme(theme, baude_theme::Mode::Light),
-            css_dark: Stylesheet::of_theme(theme, baude_theme::Mode::Dark),
+            css: Stylesheet::of_theme_picked(theme, baude_theme::Mode::Light, &options_picked),
+            css_dark: Stylesheet::of_theme_picked(theme, baude_theme::Mode::Dark, &options_picked),
+            options_picked,
             dark: Default::default(),
             pictures: Default::default(),
             gradients: Default::default(),
+            widened: Default::default(),
         }
     }
 
@@ -438,6 +458,11 @@ impl Skin {
                     };
                     let natural = image.size(0);
                     let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
+                    // (a narrow picture stretched across its box (a 3-slice's middle) drawn from a copy made wide by
+                    // repeating it: stretched many times over, the sampler blurred its ends into the box's)
+                    let stretched = |span: Span, n: i32| matches!(span, Span::Part { .. }) && n <= WIDEN_UNDER;
+                    let (wide, tall) = (stretched(size.0, natural.width.0), stretched(size.1, natural.height.0));
+                    let image = if wide || tall { self.widened(picture, wide, tall).unwrap_or(image) } else { image };
                     let place = places
                         .get(i % places.len().max(1))
                         .copied()
@@ -470,6 +495,37 @@ impl Skin {
             .entry((picture.key, picture.bytes.len()))
             .or_insert_with(|| decode(&picture.bytes))
             .clone()
+    }
+
+    /// A picture repeated along the axes it's stretched on till it's WIDEN_TO px there (layers), made once and kept.
+    fn widened(&self, picture: &baude_theme::stylesheet::Picture, wide: bool, tall: bool) -> Option<Arc<RenderImage>> {
+        let key = (picture.key, picture.bytes.len(), wide, tall);
+        if let Some(image) = self.widened.borrow().get(&key) {
+            return image.clone();
+        }
+        let made = decode_rgba(&picture.bytes).and_then(|rgba| {
+            let (w, h) = rgba.dimensions();
+            // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
+            // differs along it, is stretched as CSS says)
+            // (near enough the same: rendered art's few levels of noise don't count)
+            let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
+            let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
+            let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
+            if !wide && !tall {
+                return None;
+            }
+            let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
+            let (tw, th) = (times(w, wide), times(h, tall));
+            let mut out = RgbaImage::new(w * tw, h * th);
+            for ty in 0..th {
+                for tx in 0..tw {
+                    image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
+                }
+            }
+            Some(render_image(out))
+        });
+        self.widened.borrow_mut().insert(key, made.clone());
+        made
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
@@ -1240,4 +1296,17 @@ fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
         pixel.0 = [c.red(), c.green(), c.blue(), c.alpha()];
     }
     out
+}
+
+/// The theme's options' choices picked (settings.json's theme_options for it: {option id: choice id}); none picked,
+/// empty (each option's default drawn).
+pub fn options_picked(theme: &baude_theme::Theme) -> std::collections::BTreeMap<String, String> {
+    if theme.options().is_empty() {
+        return Default::default();
+    }
+    client_core::state::Settings::load_default()
+        .ok()
+        .and_then(|settings| settings.theme_options)
+        .and_then(|mut all| all.remove(&theme.name))
+        .unwrap_or_default()
 }

@@ -1723,12 +1723,16 @@ pub trait HostPagesOps: HostPagesHost {
                     );
                 }
             }
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(rows, look, 250.)),
+            // (under ⋮, its right edge at ⋮'s: within the card, as the card's the page's rightmost thing)
+            div().absolute().top_full().right_0().child(
+                deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(kit::drop_list(rows, look, 250.)),
+                )
+                .with_priority(2),
             )
-            .with_priority(2)
         });
         let more = div().relative().child(more).children(menu);
         kit::row()

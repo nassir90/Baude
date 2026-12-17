@@ -1,5 +1,5 @@
 //! The desktop apps updated from the Baude site, as the daemon updates itself (daemon-core release.rs) and the
-//! Android app does: the site's baude-apps.json lists a package per app ("gtk", "gpui") and target, with its
+//! Android app does: the site's baude-apps.json lists a package per app ("gpui") and target, with its
 //! versionCode, versionName, file, size and sha256 (baude_sitefeed). One newer than the installed copy is downloaded,
 //! checked and unpacked into the apps folder (<data>/baude/apps/<app>/<version code>, the one running and the one
 //! before kept),
@@ -18,7 +18,6 @@ const FEED: &str = "https://mpts.ie/apps/baude/baude-apps.json";
 /// Which desktop app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
-    Gtk,
     Gpui,
 }
 
@@ -26,7 +25,6 @@ impl App {
     /// Its name in the feed and the apps folder.
     pub fn key(self) -> &'static str {
         match self {
-            App::Gtk => "gtk",
             App::Gpui => "gpui",
         }
     }
@@ -34,7 +32,6 @@ impl App {
     /// Its program's file name.
     fn exe(self) -> String {
         let name = match self {
-            App::Gtk => "frontend-gtk",
             App::Gpui => "frontend-gpui",
         };
         format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -43,7 +40,6 @@ impl App {
     /// Its macOS bundle's name (package.sh's product).
     fn bundle(self) -> &'static str {
         match self {
-            App::Gtk => "Baude GTK.app",
             App::Gpui => "Baude GPUI.app",
         }
     }
@@ -96,10 +92,10 @@ pub struct Installed {
 }
 
 /// The suite's apps a package's programs' folder holds, by name (Baude, Record, Emission, Multiplex).
-pub fn suite_apps(dir: &Path, app: App) -> Vec<String> {
+pub fn suite_apps(dir: &Path, _app: App) -> Vec<String> {
     [("Baude", "baude"), ("Record", "record"), ("Emission", "emission"), ("Multiplex", "multiplex")]
         .into_iter()
-        .filter(|(_, name)| crate::app_list::suite_bin(dir, name, app == App::Gpui).is_some())
+        .filter(|(_, name)| crate::app_list::suite_bin(dir, name).is_some())
         .map(|(shown, _)| shown.to_owned())
         .collect()
 }
@@ -233,13 +229,9 @@ pub fn build_info(app: App) -> BuildInfo {
     BuildInfo { source, commit, built_at, program: crate::restart::program_path() }
 }
 
-/// The app this process is, by its program's name (the GPUI app's has "gpui" in it; else GTK's).
+/// The app this process is: GPUI's, the one desktop app.
 pub fn this_app() -> App {
-    // (its file's name only: a folder's (a worktree "wt-gpui-…") says nothing of which app it is)
-    let name = crate::restart::program_path()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .unwrap_or_default();
-    if name.contains("gpui") { App::Gpui } else { App::Gtk }
+    App::Gpui
 }
 
 /// Whether Settings → Auto update may restart this app onto the site's packages by itself: only a site package's
@@ -792,12 +784,12 @@ mod tests {
         // SAFETY: (this test's own folder; no other test reads BAUDE_APPS_DIR)
         unsafe { std::env::set_var("BAUDE_APPS_DIR", &dir) };
         let to = Ready::preview(PathBuf::from("/x"), "0.1.56", 1056);
-        record_update_intent(App::Gtk, &packaged(1052, None), &to).unwrap();
-        assert!(verify_after_restart(App::Gtk).is_some());
-        assert_eq!(verify_after_restart(App::Gtk), None, "taken away as it's read");
+        record_update_intent(App::Gpui, &packaged(1052, None), &to).unwrap();
+        assert!(verify_after_restart(App::Gpui).is_some());
+        assert_eq!(verify_after_restart(App::Gpui), None, "taken away as it's read");
         let old = Receipt { from: "a".into(), to_code: 1, to_name: "b".into(), to_label: "b".into(), to_commit: None, commits: None, at: 0 };
-        std::fs::write(receipt_file(App::Gtk), serde_json::to_vec(&old).unwrap()).unwrap();
-        assert_eq!(verify_after_restart(App::Gtk), None);
+        std::fs::write(receipt_file(App::Gpui), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(verify_after_restart(App::Gpui), None);
         unsafe { std::env::remove_var("BAUDE_APPS_DIR") };
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -864,11 +856,11 @@ mod tests {
     #[test]
     fn a_bundle_program_is_found_inside_it() {
         let dir = std::env::temp_dir().join(format!("baude-app-update-{}", std::process::id()));
-        let macos = dir.join("Baude GTK.app/Contents/MacOS");
+        let macos = dir.join("Baude GPUI.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
-        std::fs::write(macos.join(App::Gtk.exe()), b"").unwrap();
-        assert_eq!(App::Gtk.program_in(&dir), Some(macos.join(App::Gtk.exe())));
         assert_eq!(App::Gpui.program_in(&dir), None);
+        std::fs::write(macos.join(App::Gpui.exe()), b"").unwrap();
+        assert_eq!(App::Gpui.program_in(&dir), Some(macos.join(App::Gpui.exe())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -878,10 +870,10 @@ mod tests {
     #[test]
     #[ignore]
     fn a_feeds_package_is_installed_and_offered() {
-        let found = look(App::Gtk);
+        let found = look(App::Gpui);
         assert!(matches!(found, Found::Ready(_)), "{found:?}");
-        assert!(installed(App::Gtk).is_some());
+        assert!(installed(App::Gpui).is_some());
         // (looked at again: nothing more downloaded, the installed one offered still)
-        assert!(matches!(look(App::Gtk), Found::Ready(_)));
+        assert!(matches!(look(App::Gpui), Found::Ready(_)));
     }
 }

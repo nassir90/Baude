@@ -1,4 +1,4 @@
-//! A page's own asks (emission_gtk's Window::waits, page_dialog, sign_in, choose_files): its alert, confirm or
+//! A page's own asks: its alert, confirm or
 //! prompt, a site's sign-in (HTTP authentication), files for a file input. Each is kept for the tools (prompts,
 //! answer_prompt); a person's window asks them too: a dialog over the page (a picture of it behind, the page itself
 //! out of sight: a native page is over all the window draws), the system's file chooser. A Bot's never shows them:

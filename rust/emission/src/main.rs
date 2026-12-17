@@ -1,6 +1,6 @@
 //! Emission, Baude's browser (emission.py): tabs of pages on a profile of their own (its cookies and logins), which a
 //! Bot's browser tools drive through the profile's socket. `emission [URL] [--profile NAME | --bot ID [--name NAME]
-//! [--agent]] [--no-theme] [--frontend gtk|gpui]`.
+//! [--agent]] [--no-theme]`.
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -11,15 +11,6 @@ use client_core::emission::{
     },
 };
 
-#[cfg(all(feature = "gtk", feature = "gpui", target_os = "linux"))]
-compile_error!(
-    "On Linux Emission's frontends are built one at a time (--features gtk, or --features gpui): wry's pages are \
-     WebKitGTK on GTK 3, and GTK 4 won't start in a process that has GTK 3 in it"
-);
-
-
-#[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
-mod gtk;
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
@@ -76,7 +67,7 @@ impl Launch {
                 "-h" | "--help" => {
                     println!(
                         "Emission, Baude's browser\n\nemission [URL] [--profile NAME] [--bot ID [--name NAME] [--agent]] \
-                         [--no-theme] [--theme PKG] [--dark] [--frontend gtk|gpui]"
+                         [--no-theme] [--theme PKG] [--dark]"
                     );
                     std::process::exit(0);
                 }
@@ -177,38 +168,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let frontend = launch.frontend.clone().or_else(named_frontend).unwrap_or_else(|| {
-        if cfg!(all(feature = "gtk", any(target_os = "linux", target_os = "macos"))) || !cfg!(feature = "gpui") {
-            "gtk".into()
-        } else {
-            "gpui".into()
-        }
-    });
+    // (GPUI is the one frontend; --frontend gpui still taken, as launchers that name it pass it)
+    let frontend = launch.frontend.clone().unwrap_or_else(|| "gpui".into());
     match frontend.as_str() {
-        #[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
-        "gtk" => {
-            // (its own logo on the Dock, pre-Sayonara's, not the generic one; GPUI's set once its application's made)
-            client_core::app_list::show_logo("emission");
-            gtk::run(launch)
-        }
         #[cfg(feature = "gpui")]
         "gpui" => frontend_gpui::emission::run(frontend_gpui::emission::Launch {
             profile:launch.profile, url:launch.url, size:launch.size, theme:launch.theme,
             dark:launch.dark, agent:launch.agent, snapshot:launch.snapshot,
         }),
         other => {
-            eprintln!(
-                "Emission wasn't built with the {other} frontend here (cargo build --features {other})"
-            );
+            eprintln!("Emission has no {other} frontend: GPUI is its one (cargo build --features gpui)");
             ExitCode::FAILURE
         }
     }
-}
-
-/// The frontend this program's named for (emission-gtk, emission-gpui): the one it opens unless told otherwise.
-fn named_frontend() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let stem = exe.file_stem()?.to_str()?.to_owned();
-    let (_, frontend) = stem.rsplit_once('-')?;
-    matches!(frontend, "gtk" | "gpui").then(|| frontend.to_owned())
 }

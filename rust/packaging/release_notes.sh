@@ -13,7 +13,7 @@ done
 : "${version:?--version}" "${status:?--status}" "${repo:?--repo}" "${title_file:?--title-file}"
 previous=${previous:-}
 
-app_name() { case $1 in daemon) echo Daemon ;; gtk) echo "Baude (gtk-rs)" ;; gpui) echo "Baude (GPUI)" ;; *) echo "$1" ;; esac; }
+app_name() { case $1 in daemon) echo Daemon ;; gpui) echo "Baude (GPUI)" ;; *) echo "$1" ;; esac; }
 target_name() {
   case $1 in
     aarch64-apple-darwin) echo "macOS arm64" ;; x86_64-apple-darwin) echo "macOS x86_64" ;;

@@ -11,7 +11,7 @@ held, a row's height guessed then measured) shows as a spike, and a stall as a l
   analyze.py probe.csv [-o out.png] [--json]     prints a summary, writes the graph, exits 1 if it fails.
 
 Pass: no frame's rows off by more than 2 px (beyond the top, where the scroll can't go on), p95 frame under 20 ms,
-no frame over 50 ms. Any head (GTK, GPUI, web) writes the same CSV and is judged by the same lines.
+no frame over 50 ms. Any head (GPUI, web) writes the same CSV and is judged by the same lines.
 """
 import argparse
 import json

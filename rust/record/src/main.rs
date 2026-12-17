@@ -1,8 +1,8 @@
 //! Record, Baude's notebooks (record.py): a notebook per subject, each of pages of notes in Markdown drawn as they
 //! read and saved as they're typed, [[linked]] to each other; the Claude Code chats on this machine read beside them,
-//! their passages cited in the notes. Drawn by gtk-rs or GPUI.
+//! their passages cited in the notes. Drawn by GPUI.
 //!
-//!     record [--notebook NAME] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark] [--frontend gtk|gpui]
+//!     record [--notebook NAME] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark]
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -10,8 +10,6 @@ mod version;
 
 #[cfg(feature = "gpui")]
 mod gpui;
-#[cfg(feature = "gtk")]
-mod gtk;
 
 pub use client_core::record::APP_ID;
 
@@ -69,7 +67,7 @@ impl Launch {
                 "-h" | "--help" => {
                     println!(
                         "Record, Baude's notebooks\n\nrecord [--notebook NAME] [--theme PKG | --no-theme] [--dark] \
-                         [--size WxH] [--frontend gtk|gpui]"
+                         [--size WxH]"
                     );
                     std::process::exit(0);
                 }
@@ -101,35 +99,14 @@ fn main() -> ExitCode {
     if client_core::record_launch::hand_over(open).is_some() {
         return ExitCode::SUCCESS;
     }
-    let frontend = launch.frontend.clone().or_else(named_frontend).unwrap_or_else(|| {
-        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
-            "gtk".into()
-        } else {
-            "gpui".into()
-        }
-    });
+    // (GPUI is the one frontend; --frontend gpui still taken, as launchers that name it pass it)
+    let frontend = launch.frontend.clone().unwrap_or_else(|| "gpui".into());
     match frontend.as_str() {
-        #[cfg(feature = "gtk")]
-        "gtk" => {
-            // (its own logo on the Dock, pre-Sayonara's, not the generic one; GPUI's set once its application's made)
-            client_core::app_list::show_logo("record");
-            gtk::run(launch)
-        }
         #[cfg(feature = "gpui")]
         "gpui" => gpui::run(launch),
         other => {
-            eprintln!(
-                "Record wasn't built with the {other} frontend here (cargo build --features {other})"
-            );
+            eprintln!("Record has no {other} frontend: GPUI is its one (cargo build --features gpui)");
             ExitCode::FAILURE
         }
     }
-}
-
-/// The frontend this program's named for (record-gtk, record-gpui): the one it opens unless told otherwise.
-fn named_frontend() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let stem = exe.file_stem()?.to_str()?.to_owned();
-    let (_, frontend) = stem.rsplit_once('-')?;
-    matches!(frontend, "gtk" | "gpui").then(|| frontend.to_owned())
 }

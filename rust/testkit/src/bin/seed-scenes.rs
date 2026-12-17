@@ -1,4 +1,4 @@
-//! Seeds a sandboxed host process with the scenes' chats (frontend-gtk/scenes/scenes.sh runs it in its throwaway
+//! Seeds a sandboxed host process with the scenes' chats (scenes/scenes.sh runs it in its throwaway
 //! HOME): each chat in fixture.json started through the host as a window would, its prompts sent one turn at a time
 //! to the fake claude (its answers fixture.json's), a Bash call allowed where a chat says so. Prints {key: chat id}.
 //!

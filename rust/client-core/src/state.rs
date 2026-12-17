@@ -801,6 +801,10 @@ settings! {
     sidebar_group: SidebarGrouping,
     /// The width the side panel was last dragged to.
     panel_width: f64,
+    /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them (inboxview.fold).
+    inbox_folded: Vec<String>,
+    /// The Inbox's Dismissed section opened, and kept so.
+    inbox_dismissed_open: bool,
     /// The Files page's gallery on.
     files_gallery: bool,
     /// Browsers kept read-only, by id.

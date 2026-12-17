@@ -53,7 +53,7 @@ impl Metrics {
                 .artwork()
                 .and_then(|artwork| artwork.skin.as_ref())
                 .and_then(|skin| skin.properties.get("header")?.get("height")?.as_f64())
-                .filter(|h| (20. ..=80.).contains(h))
+                .filter(|h| (28. ..=80.).contains(h))
                 .map_or_else(|| n("gap.bar", 46.), |h| h as f32),
             chat_max: n("gap.chat-max", 860.),
             chat_tighten: n("gap.chat-tighten", 600.),

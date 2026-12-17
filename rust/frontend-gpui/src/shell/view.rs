@@ -748,11 +748,12 @@ impl Shell {
         let left = left_edge;
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
+        // (where the chat's well is: 8 under the bar, 8 above the window's foot)
         let stage = rect(
             left,
-            metrics.bar,
+            metrics.bar + 8.,
             (w - left - right).max(1.),
-            (h - metrics.bar - 8.).max(1.),
+            (h - metrics.bar - 16.).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {

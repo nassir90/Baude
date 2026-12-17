@@ -24,9 +24,9 @@ seed=$target/seed-scenes
 sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
 pids=()
 cleanup() {
-    for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
+    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
     sleep 1
-    for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
+    for pid in ${pids[@]+"${pids[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
     rm -rf "$sandbox"
 }
 trap cleanup EXIT
@@ -80,6 +80,8 @@ shot() {  # scene theme mode [args for the app]
     # (90 s at most: no timeout(1) on macOS)
     for _ in $(seq 180); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
     if kill -0 "$app" 2>/dev/null; then
+        # (Linux: the app's under dbus-run-session, so its children too)
+        pkill -KILL -P "$app" 2>/dev/null || true
         kill -KILL "$app" 2>/dev/null || true
         echo "$scene $theme $mode: took longer than 90 s"
     fi
@@ -124,7 +126,7 @@ if [ "${SCENES:-}" = settings ]; then
                      waiting-for)
     # (ONLY: some of them; "{login}" there the seeded chat's id, as in "bot-settings:{login}")
     [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"${ONLY//\{login\}/$(id login)}"
-    for package in "" "${packages[@]}"; do
+    for package in "" ${packages[@]+"${packages[@]}"}; do
         name=default
         if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
         for mode in ${MODES:-light dark}; do
@@ -139,7 +141,7 @@ fi
 if [ "${SCENES:-}" = themes ]; then
     # (a theme's skin and scene: the main window with the sidebar and the side panel's shelf, the empty chat over the
     # scene, the Inbox, and a dialog over it all: BaudeInternal#608)
-    for package in "" "${packages[@]}"; do
+    for package in "" ${packages[@]+"${packages[@]}"}; do
         name=default
         if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
         for mode in ${MODES:-light dark}; do
@@ -157,7 +159,7 @@ for mode in light dark; do
     shot empty default "$mode"
     shot long default "$mode" --session "$(id long)"
 done
-for package in "${packages[@]}"; do
+for package in ${packages[@]+"${packages[@]}"}; do
     name=$(basename "$package" .baudetheme)
     name=${name%%-*}
     for mode in light dark; do

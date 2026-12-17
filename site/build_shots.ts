@@ -496,7 +496,7 @@ async function releaseCommit(tag: string, api: string): Promise<string | undefin
   }
 }
 
-/** The desktop apps of release tag (rust-v0.1.N): each baude-<gtk|gpui>-<version>-<target> package with its .sha256
+/** The desktop apps of release tag (rust-v0.1.N): each baude-gpui-<version>-<target> package with its .sha256
  * beside it, listed in APPS_DIR/baude-apps.json, its file the release's address. versionCode: the version as one
  * number (0.1.N: 1000 + N), rising with each release. */
 export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API): Promise<number> {
@@ -524,7 +524,7 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
   const notes = releaseNotes(release.body, tag);
   if (notes) said.notes = notes;
   const apps: AppEntry[] = [];
-  const pattern = new RegExp(`^baude-(gtk|gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
+  const pattern = new RegExp(`^baude-(gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
   for (const a of assets) {
     const found = pattern.exec(a.name);
     const sums = named.get(`${a.name}.sha256`);

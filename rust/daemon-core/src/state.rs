@@ -1387,7 +1387,7 @@ fn installed_companion(names: &[String]) -> Option<PathBuf> {
             .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/share"))
             .join("baude/apps")
     });
-    for app in ["gpui", "gtk"] {
+    for app in ["gpui"] {
         let folder = apps.join(app);
         let Ok(text) = fs::read_to_string(folder.join("installed.json")) else { continue };
         // (the apps' installed.json: client-core app_update's Installed, its version code read)
@@ -1422,9 +1422,9 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     {
         return Some(p);
     }
-    // (its builds' names: emission-gtk, emission-gpui; a plain name an older build's; .exe on Windows)
+    // (its build's name: emission-gpui; a plain name an older build's; .exe on Windows)
     let x = std::env::consts::EXE_SUFFIX;
-    let names = [format!("{name}-gtk{x}"), format!("{name}-gpui{x}"), format!("{name}{x}")];
+    let names = [format!("{name}-gpui{x}"), format!("{name}{x}")];
     if let Some(dir) = own_exe().parent()
         && let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
     {

@@ -14,12 +14,10 @@ individual sets of optional integration dependencies, use these checks.
 
 ```sh
 cargo check --locked -p baude-daemon --features integrations
-cargo check --locked -p frontend-gtk --features gtk
 cargo check --locked -p frontend-gpui --features gpui
 ```
 
-The GTK check requires GTK 4, libadwaita, and pkg-config. The GPUI check on
-macOS uses Xcode's Metal shader tools. For a developer build with the macOS
+The GPUI check on macOS uses Xcode's Metal shader tools. For a developer build with the macOS
 Command Line Tools, select `--features runtime-shaders` on `frontend-gpui` to
 compile shaders at runtime. See the [GPUI Linux build prerequisites] for
 native dependencies on Linux.
@@ -39,12 +37,11 @@ native dependencies on Linux.
 | MCP | `baude-mcp` | rmcp |
 | Desktop protocol and view state | `client-core` | Tokio, tokio-util, backon, system OpenSSH |
 | Shared theming | `baude-theme` | baude-tokens, zip, ttf-parser |
-| GTK desktop | `frontend-gtk` | gtk-rs and libadwaita |
 | GPUI desktop | `frontend-gpui` | Zed's GPUI and gpui-component |
 
 The daemon and desktop client share `baude-wire`, which uses Baude's existing
 newline-delimited JSON protocol over sockets, pipes and SSH. The frontends
-share `client-core` and `baude-theme`. Enable an adapter's dependencies only
+(the desktop and its companion apps) share `client-core` and `baude-theme`. Enable an adapter's dependencies only
 on the crate that uses it so switching between desktop and daemon work keeps
 the native dependency builds separate.
 
@@ -59,8 +56,9 @@ snapshots. Use `ViewState` for per-window navigation and transcript anchors.
 
 Use `baude_theme::Theme::load` for a package or `load_directory` for a host
 theme with loose CSS or token overrides. Pass the caller's wire version to
-choose whether to expose artwork. The raw stylesheet and asset bytes are
-available to GTK, and `gtk_stylesheet` prepends the resolved token overrides.
+choose whether to expose artwork. A package's theme.css is GTK CSS (its
+`@define-color`, `shade()` and `mix()`); `gtk_stylesheet` prepends the resolved token overrides and
+`stylesheet::Stylesheet` reads it for GPUI.
 The GPUI adapter installs the palette and fonts in gpui-component. Renderers
 can read scenes, skin properties, and both resolutions of 3-slice art from
 the same package model.
@@ -115,11 +113,10 @@ Run `cargo build --locked --workspace` against a fresh `CARGO_TARGET_DIR` with
 the registry cache already populated. Time three builds in that directory.
 
 1. Build the unchanged workspace.
-2. Change `under development` to `under active development` in the GTK stub.
-3. Replace `bytes.push(b'\n')` with `bytes.extend_from_slice(b"\n")` in
+2. Replace `bytes.push(b'\n')` with `bytes.extend_from_slice(b"\n")` in
    `baude-wire::encode_line`.
 
-Restore both edits and use a fresh target directory for each configuration.
+Restore the edit and use a fresh target directory for each configuration.
 To reproduce the Rust 1.99 baseline, use `--config 'profile.dev.debug="full"'`
 on both platforms and `--config 'profile.dev.split-debuginfo="unpacked"'`
 on macOS. Measure dependency-heavy feature sets separately as the adapters
@@ -131,22 +128,16 @@ gain code.
 
 ## Record, Emission and Multiplex
 
-Each app is its own binary, drawn by gtk-rs, GPUI or both (`--frontend gtk|gpui` picks one when both are built):
+Each app is its own binary, drawn by GPUI:
 
 ```sh
-cargo build -p record --features gtk,gpui     # record-gtk and record-gpui
-cargo build -p multiplex --features gtk,gpui  # multiplex-gtk and multiplex-gpui
-cargo build -p emission --features gtk     # emission-gtk (Linux: one frontend per build)
-cargo build -p emission --features gpui    # emission-gpui
+cargo build -p record --features gpui     # record-gpui
+cargo build -p multiplex --features gpui  # multiplex-gpui
+cargo build -p emission --features gpui   # emission-gpui
 ```
 
-On macOS Emission's gtk-rs frontend shows pages in WKWebView, laid over their place in the GTK window, so it builds
-without WebKitGTK: `cargo build -p emission --features gtk` is the Emission Baude (gtk-rs) starts there, and the
-one a Bot's browser runs as.
-
-On Linux Emission's GPUI frontend shows pages through wry, which is WebKitGTK on GTK 3, and GTK 4 won't start in a
-process that has GTK 3 in it, so its two frontends are built one at a time there. On macOS add `runtime-shaders` to
-the GPUI builds when Xcode's Metal compiler isn't installed.
+On Linux Emission shows pages through wry, which is WebKitGTK on GTK 3 (its system packages needed to build it). On
+macOS add `runtime-shaders` to the builds when Xcode's Metal compiler isn't installed.
 
 ## Installing the daemon on a host
 
@@ -165,7 +156,7 @@ The binary has to be in the checkout's own `rust/target` (not a `CARGO_TARGET_DI
 which checkout it follows; `--follow checkout` says so outright.
 
 From a release, so updates follow the Baude site as the Android app's do (its `baude-daemon.json`, published by
-`site/build_shots.ts --daemon <rust-next commit> --built DIR`: the daemon for this machine with a higher version code,
+`site/build_shots.ts --daemon <release tag> --built DIR`: the daemon for this machine with a higher version code,
 looked at as the daemon starts and every hour while auto-update is on, or when a head's Update asks; checked against
 the size and sha256 the feed gives, tried with `--version` and a sandboxed `serve`, then put in place and restarted
 onto, rolled back if it doesn't stay up):
@@ -189,4 +180,4 @@ Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for on
 
 ## Voice
 
-See [GTK and GPUI voice setup and tests](voice/README.md) for Codex and the optional local models.
+See [voice setup and tests](voice/README.md) for Codex and the optional local models.

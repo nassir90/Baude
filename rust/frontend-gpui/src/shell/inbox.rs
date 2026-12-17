@@ -1,4 +1,4 @@
-//! The Inbox page, as GTK's (frontend-gtk/src/inbox.rs), drawn from client-core's `inbox`: each ask a card (its
+//! The Inbox page, drawn from client-core's `inbox`: each ask a card (its
 //! title, who asked and when, its body, its form and buttons, Dismiss, a box to write under it), those answered and
 //! not yet taken, then Warnings, Pending and Running. The Ongoing rows are one place to hover and click each, a run's
 //! lines inside it (BaudeInternal#630), with a face slot, a dot slot and an actions slot of one width down the list

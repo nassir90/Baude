@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# The GTK frontend's scenes, drawn offscreen: a throwaway HOME and XDG folders, no ssh (BAUDE_SSH=false), the fake
-# claude (rust/testkit's fake-claude), the Rust daemon on a socket of its own, seeded with fixture.json's chats
-# (seed-scenes); each scene drawn by the app (--snapshot), in light and dark, under Default and each theme package
-# given. Writes OUT/<scene>-<theme>-<mode>-rust.png (and -gpui.png with BAUDE_GPUI_BIN). Only the processes it starts
-# are stopped. No Python.
+# Baude's scenes, drawn offscreen by the GPUI desktop: a throwaway HOME and XDG folders, no ssh (BAUDE_SSH=false), the
+# fake claude (rust/testkit's fake-claude), the Rust daemon on a socket of its own, seeded with fixture.json's chats
+# (seed-scenes); each scene drawn by the app (--snapshot: GPUI's own frame, BAUDE_SNAPSHOT_RENDER), in light and
+# dark, under Default and each theme package given. Writes OUT/<scene>-<theme>-<mode>-gpui.png. Only the processes it
+# starts are stopped. No Python.
 #
-#   rust/frontend-gtk/scenes/scenes.sh OUT [PACKAGE.baudetheme ...]
+#   rust/scenes/scenes.sh OUT [PACKAGE.baudetheme ...]
 #
-# Needs Xvfb, dbus-run-session, and the Rust suite built (cargo build -p frontend-gtk --features gtk -p baude-daemon
-# -p baude-testkit); for GPUI, xdotool and ImageMagick's import.
+# Needs the Rust suite built (cargo build -p frontend-gpui --features snapshot -p baude-daemon -p baude-testkit; on
+# macOS --features snapshot,runtime-shaders); on Linux, Xvfb and dbus-run-session.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../../.." && pwd)
-out=$(realpath -m "$1")
+root=$(cd "$here/../.." && pwd)
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
 shift
 packages=("$@")
 target=${CARGO_TARGET_DIR:-$root/rust/target}/debug
-bin=${BAUDE_GTK_BIN:-$target/frontend-gtk}
+bin=${BAUDE_GPUI_BIN:-$target/frontend-gpui}
 daemon=${BAUDE_DAEMON_BIN:-$target/baude-daemon}
 seed=$target/seed-scenes
-mkdir -p "$out"
 
 sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
 pids=()
 cleanup() {
-    for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+    for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
     sleep 1
-    for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
+    for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
     rm -rf "$sandbox"
 }
 trap cleanup EXIT
@@ -39,19 +39,24 @@ export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.s
 export BAUDE_SSH=false BAUDE_CLAUDE=$target/fake-claude FAKE_CLAUDE_LOG=$sandbox/fake.log
 export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
-export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
-# (textured themes drawn by GL in software: cairo spills a repeated texture past a card)
-export GSK_RENDERER=ngl LIBGL_ALWAYS_SOFTWARE=1
+# (GPUI's own frame read back, not the screen's copy of the window: offscreen, nothing brought to the front)
+export BAUDE_SNAPSHOT_RENDER=1
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")
 export FAKE_ANSWERS
 
-display=:$((90 + RANDOM % 400))
-setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
-pids+=($!)
-export DISPLAY=$display
-setsid "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
+# (Linux: a display of its own, never the desktop's; macOS draws offscreen by itself)
+run=()
+if [ "$(uname)" = Linux ]; then
+    display=:$((90 + RANDOM % 400))
+    setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
+    pids+=($!)
+    export DISPLAY=$display
+    unset WAYLAND_DISPLAY
+    run=(dbus-run-session --)
+fi
+"$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done
@@ -63,51 +68,22 @@ id() { sed -E 's/.*"'"$1"'":"([^"]+)".*/\1/' <<<"$ids"; }
 proj=$HOME/projects/sessions-proj
 size=1250x760
 
-shot() {  # scene theme mode [args for both apps]
+shot() {  # scene theme mode [args for the app]
     local scene=$1 theme=$2 mode=$3 base
     shift 3
     base="$out/$scene-$theme-$mode"
-    local both=(--size "$size" --cwd "$proj" "$@")
-    # (a menu's popover is a surface of its own, not in a window's snapshot: the screen grabbed for it)
-    case "$scene" in menu*) export BAUDE_GRAB_SCREEN=1 ;; *) unset BAUDE_GRAB_SCREEN ;; esac
-    [ "$mode" = dark ] && both+=(--dark)
-    local rust=()
-    [ "$theme" != default ] && rust+=(--theme "$package")
-    timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
-        >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
-    if [ -n "${BAUDE_GPUI_BIN:-}" ]; then  # (the GPUI app too: its own flags, a ready file, the screen grabbed)
-        local gpui=(--size "$size" --cwd "$proj")
-        [ "$mode" = dark ] && gpui+=(--dark) || gpui+=(--light)
-        [ "$theme" != default ] && gpui+=(--theme "$package")
-        local args=("$@") i
-        for ((i = 0; i < ${#args[@]}; i++)); do
-            case "${args[i]}" in
-                --session) gpui+=(--chat "${args[i+1]}"); i=$((i+1)) ;;
-                --dark) ;;
-                *) gpui+=("${args[i]}") ;;
-            esac
-        done
-        rm -f "$base-gpui.ready"
-        BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
-            setsid env -u WAYLAND_DISPLAY "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
-        local gp=$!
-        # (GPUI reads X events only as its socket wakes it: the display's pointer moved now and then)
-        (while :; do xdotool mousemove $((RANDOM % ${size%x*})) $((RANDOM % ${size#*x})); sleep 0.075; done) &
-        local nudger=$!
-        for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
-        sleep 1.5
-        # (GPUI_KEYS: keys pressed in the GPUI window before it's grabbed, as "Tab Tab")
-        # (the nudger stopped first: with no window manager the keys go where the pointer is, and it moves it off)
-        if [ -n "${GPUI_KEYS:-}" ]; then
-            kill "$nudger" 2>/dev/null || true
-            xdotool key --delay 150 $GPUI_KEYS
-            sleep 1.5
-        fi
-        import -window root -crop "${size}+0+0" "$base-gpui.png" || echo "gpui $scene $theme $mode: no grab"
-        kill "$nudger" 2>/dev/null || true
-        kill -TERM -- "-$gp" 2>/dev/null || kill "$gp" 2>/dev/null || true
-        sleep 0.5
+    local args=(--snapshot "$base-gpui.png" --size "$size" --cwd "$proj" "$@")
+    [ "$mode" = dark ] && args+=(--dark) || args+=(--light)
+    [ "$theme" != default ] && args+=(--theme "$package")
+    ${run[@]+"${run[@]}"} "$bin" "${args[@]}" >"$base-gpui.log" 2>&1 </dev/null &
+    local app=$!
+    # (90 s at most: no timeout(1) on macOS)
+    for _ in $(seq 180); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$app" 2>/dev/null; then
+        kill -KILL "$app" 2>/dev/null || true
+        echo "$scene $theme $mode: took longer than 90 s"
     fi
+    wait "$app" 2>/dev/null || { echo "$scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-gpui.log" || true; }
     echo "drew $scene $theme $mode"
 }
 

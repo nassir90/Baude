@@ -78,8 +78,9 @@ python3 rust/parity/coverage.py --web --summary
 
 ## Checks
 
-`checks.jsonl` says, for each feature or fix, how to tell it works, written for any head (GTK, GPUI, web, iOS):
+`checks.jsonl` says, for each feature or fix, how to tell it works, written for any head (GPUI, web, iOS):
 one JSON object per line with `id` (`C-<n>`, never reused), `rows` (the ledger rows it covers, may be empty for a fix
 no row names), `feature` (one line), `check` (given / when / then, in what a person sees and does, never in a head's
-widget names), and `gtk` (the scene, test or command that shows it in frontend-gtk, or `null`). Every PR that fixes
+widget names), and `gpui` (the scene, test or command that shows it in frontend-gpui, or `""`). Older lines also have a `gtk`
+field, from when Baude had a GTK desktop; it's kept as history. Every PR that fixes
 or adds something adds or updates its check in the same PR.

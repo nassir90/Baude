@@ -387,8 +387,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     *model.note.borrow_mut() = profiles::phone_note(&pid_here, &said.note.unwrap_or_default());
                     asked.answer_typed(&OkReply { ok: true });
                 }
-                // (asked to go (its Emission wanted elsewhere: moved into Baude, or let go of): as emission_gtk's
-                // Window::leave, a moment on so the answer's sent)
+                // (asked to go (its Emission wanted elsewhere: moved into Baude, or let go of): left a moment on, so
+                // the answer's sent)
                 "quit" => {
                     asked.answer_typed(&OkReply { ok: true });
                     let m = Rc::clone(&model);
@@ -635,7 +635,7 @@ impl Model {
     }
 
     /// Gone, for why ("idle", "moved", or its owner's quit): its tabs kept with why for the next browser on its profile,
-    /// then let go of if Baude hosts it, else its window closed and the app quit (emission_gtk's Window::leave).
+    /// then let go of if Baude hosts it, else its window closed and the app quit.
     fn leave(&self, why: Option<&str>) {
         if self.done.get() {
             return;

@@ -1,4 +1,4 @@
-//! Emission's profile menu, whole (emission_gtk's Window::profile_menu): the people's profiles, then the Bots', each
+//! Emission's profile menu, whole: the people's profiles, then the Bots', each
 //! opened from it (a window of its own: each profile's store is one process's); New Profile…, Copy Sign-ins to a
 //! Bot…, Rename Profile…, Remove Profile…; Prevent Cross-Site Tracking.
 

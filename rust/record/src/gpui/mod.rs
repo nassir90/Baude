@@ -190,6 +190,8 @@ struct Note {
     text: Entity<InputState>,
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
+    /// Its links to pages with nothing on them yet, drawn grey (P150-1).
+    empty: frontend_gpui::markdown_style::EmptyLinks,
 }
 
 
@@ -270,6 +272,8 @@ pub struct Record {
     app_dialog: Option<AppDialog>,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,
+    /// A page's title being typed: the page, and what's typed (its left bar row and tab show it till it's kept).
+    title_live: Option<(String, String)>,
     menu_drop: Option<String>,
     menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)>,
     /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
@@ -455,6 +459,7 @@ impl Record {
             menu_shut: None,
             app_dialog: None,
             maximised: None,
+            title_live: None,
             menu_drop: None,
             menu_usage: None,
             scene_at: None,
@@ -913,6 +918,14 @@ impl Record {
         others.sort_by_key(|(_, n, _)| n.to_lowercase());
         out.extend(others);
         out
+    }
+
+    /// A page's short name as its row and tab show it: what's typed in its title while it's being renamed (P247-1).
+    fn page_label(&self, page: &str) -> String {
+        match &self.title_live {
+            Some((p, typed)) if p == page => typed.clone(),
+            _ => short_page(page).to_string(),
+        }
     }
 
     /// The host shown, another machine's, as its menu works on it: its key and whether it's deactivated (None: this
@@ -1561,7 +1574,8 @@ impl Record {
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
         let marks = page_editor::Marks::default();
-        let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), window, cx);
+        let empty = frontend_gpui::markdown_style::EmptyLinks::default();
+        let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -1581,7 +1595,18 @@ impl Record {
             &title,
             window,
             move |this, input, event: &InputEvent, window, cx| {
+                // (the page's name in the left bar and its tab following the title as it's typed (P247-1))
+                if matches!(event, InputEvent::Change) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    let page = this.tabs.iter().find_map(|t| match t {
+                        Tab::Note(n) if n.title == *input => Some(n.page.clone()),
+                        _ => None,
+                    });
+                    this.title_live = page.filter(|p| *p != HOME && !typed.is_empty() && typed != short_page(p)).map(|p| (p, typed));
+                    cx.notify();
+                }
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.title_live = None;
                     let typed = input.read(cx).value().trim().to_string();
                     let page = this.tabs.iter().find_map(|t| {
                         if let Tab::Note(n) = t
@@ -1599,7 +1624,7 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks }));
+        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks, empty }));
         self.mark_edits();
         if select {
             self.selected = self.tabs.len() - 1;
@@ -2723,7 +2748,7 @@ impl Record {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::of_depths(&depths, i, anchor, |_| tree::HALF_TEXT);
             let (inner, segments) =
-                row(("page", i).into(), short_page(name).to_string(), depths[i], picked, grey.contains(name), geometry);
+                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.accent.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
@@ -2893,7 +2918,7 @@ impl Record {
         for (i, tab) in self.tabs.iter().enumerate() {
             // (its tip by kind, as recordwindow's: a page's whole name, a chat's title and folder, the feedback's)
             let (label, icon, tip): (String, &'static str, String) = match tab {
-                Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
+                Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
                 Tab::Chat(c) => (
                     c.chat.title.clone(),
                     "baude/baude-claude-symbolic.svg",
@@ -2993,6 +3018,24 @@ impl Record {
         match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => {
                 let (title, page, text) = (n.title.clone(), n.page.clone(), n.text.clone());
+                // (its links to pages with nothing on them yet: grey, not in the accent (P150-1))
+                let empty = n.empty.clone();
+                if let Some(book) = self.notebook() {
+                    let all = book.page_names();
+                    let value = text.read(cx).value().to_string();
+                    let mut set = std::collections::BTreeSet::new();
+                    for line in value.split('\n') {
+                        for (_, to) in client_core::markdown_page::links(line) {
+                            if let client_core::markdown_page::LinkTo::Page(name) = to {
+                                let target = page_target(&page, &name, &all);
+                                if target != HOME && book.pages.get(&target).is_none_or(|t| t.trim().is_empty()) {
+                                    set.insert(name);
+                                }
+                            }
+                        }
+                    }
+                    *empty.borrow_mut() = set;
+                }
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("edit:")) {
                     // (edit:LINE: the note written in, its caret at that line's end)
                     let ask = self.scene.remove(at);
@@ -3045,6 +3088,32 @@ impl Record {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
+                // (Up on the text's first line: into the title, at the letter nearest straight above the caret (P93-1,
+                // P94-1); not with Shift (a selection's), nor while @, + or #'s list is up)
+                let (up_text, up_title, up_page) = (text.clone(), title.clone(), page.clone());
+                let body = div().capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
+                    if up_page == HOME || this.at_list.as_ref().is_some_and(|l| !l.shown.is_empty()) {
+                        return;
+                    }
+                    let (on_first, caret_x) = {
+                        let t = up_text.read(cx);
+                        let value = t.value();
+                        let at = t.cursor().min(value.len());
+                        (!value[..at].contains('\n'), t.bounds_for_offset(at).map(|b| b.origin.x))
+                    };
+                    if !on_first {
+                        return;
+                    }
+                    let to = up_title.read(cx).bounds_for_offset(0).zip(caret_x).map(|(b, x)| {
+                        up_title.read(cx).index_for_mouse_position(gpui::point(x, b.origin.y + b.size.height / 2.))
+                    });
+                    up_title.update(cx, |t, cx| {
+                        let end = t.value().len();
+                        t.set_cursor(to.unwrap_or(end).min(end), window, cx);
+                        t.focus(window, cx);
+                    });
+                    cx.stop_propagation();
+                })).child(body);
                 let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
                     // (the pointer over an @name: its card (B-52))
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
@@ -3070,7 +3139,19 @@ impl Record {
                             .flex_col()
                             .text_color(theme.foreground)
                             .child(
-                                Input::new(&title)
+                                div()
+                                    // (Escape in the title: its name back as it was (P247-1); Down or Enter into the text)
+                                    .capture_action(cx.listener({
+                                        let (title, page) = (title.clone(), page.clone());
+                                        move |this, _: &gpui_kit::input::Escape, window, cx| {
+                                            this.title_live = None;
+                                            let own = short_page(&page).to_string();
+                                            title.update(cx, |t, cx| t.set_value(own, window, cx));
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(Input::new(&title)
                                     .appearance(false)
                                     .disabled(page == HOME)
                                     .text_size(px(title_size))
@@ -3078,7 +3159,7 @@ impl Record {
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .h_auto()
                                     .py(px(4.))
-                                    .px_0(),
+                                    .px_0()),
                             )
                             .child(body)
                             // (the rest of the page: a click there writes at the end)

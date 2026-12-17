@@ -10,6 +10,8 @@
     "pr_draft": "Draft",
     "pr_changes_requested": "Changes requested",
     "pr_merged": "Merged",
-    "pr_closed_unmerged": "Closed without being merged"
+    "pr_closed_unmerged": "Closed without being merged",
+    "not_found_in": "@{$name}: not found in {$folders}",
+    "not_found_no_folder": "@{$name}: open a chat to look it up in its folder"
   }
 }

@@ -26,6 +26,7 @@
     "looking_for_baude": "Looking for Baude on {$dest}",
     "no_commands": "{$host} has no Baude commands yet: run `baude-daemon install` there",
     "reconnecting": "Reconnecting…",
-    "waits_for": "Sent once {$host} is back"
+    "waits_for": "Sent once {$host} is back",
+    "not_saved": "{$host} didn't save the change: {$why}"
   }
 }

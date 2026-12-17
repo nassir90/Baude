@@ -14,6 +14,8 @@ fn main() {
     let mut generated = String::new();
     // (every request's op and type, for the one Request enum a host decodes what it's sent into)
     let mut requests: Vec<(String, proc_macro2::Ident)> = Vec::new();
+    // (the requests that take a trace (Trace): a head sends one with them to a host that says it takes them)
+    let mut traced: Vec<String> = Vec::new();
     // (each request's req and session fields, as Request's accessors read them)
     let mut req_reads = Vec::new();
     let mut session_reads = Vec::new();
@@ -47,6 +49,9 @@ fn main() {
                 if *kind == "request" {
                     requests.push((op.to_owned(), name.clone()));
                     let props = &schema["properties"];
+                    if props.get("trace").is_some() {
+                        traced.push(op.to_owned());
+                    }
                     let required = |f: &str| schema["required"].as_array().is_some_and(|r| r.iter().any(|x| x == f));
                     req_reads.push(if props.get("req").is_some() {
                         quote!(Request::#name(r) => r.req.as_ref().and_then(Option::as_ref))
@@ -120,6 +125,9 @@ fn main() {
         pub enum Request {
             #(#variants,)*
         }
+
+        /// The requests that take a trace (Trace), by op.
+        pub const TRACED: &[&str] = &[#(#traced),*];
 
         /// Why a line isn't a request this version knows.
         #[derive(Debug)]

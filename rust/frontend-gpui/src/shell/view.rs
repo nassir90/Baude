@@ -397,8 +397,16 @@ impl Render for Shell {
         } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().min_w_0().child(self.inbox_page(window, cx))
         } else {
-            // (the window's own chat well; the active one if it's that, else drawn as the others are: wells.rs)
-            div().flex().flex_1().min_h_0().min_w_0().child(self.draw_well(super::wells::MAIN, window, cx))
+            // (the main area's tabs (main_tabs.rs): their bar while there's more than the chat; the chat's own well
+            // (the active one if it's that, else drawn as the others are: wells.rs) while its tab's in front, else the
+            // tab's page in its place)
+            self.take_code_wanted(window, cx);
+            let bar = self.tab_bar(cx);
+            let page = match self.tab_page(window, cx) {
+                Some(page) => page,
+                None => self.draw_well(super::wells::MAIN, window, cx).into_any_element(),
+            };
+            div().flex().flex_col().flex_1().min_h_0().min_w_0().children(bar).child(div().flex().flex_1().min_h_0().min_w_0().child(page))
         };
         self.probe_frame(window, cx);
         // (Memory's and Shared's text at the chat's size and zoom (⌘ + − 0), not their own: owner, 2026-12-14)
@@ -541,6 +549,18 @@ impl Render for Shell {
             .children(self.pane_picker.map(|_| self.pane_picker_view(cx)))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
+            .on_action(cx.listener(|this, _: &super::main_menu::CloseTab, _, cx| {
+                this.close_current_tab(cx);
+            }))
+            .on_action(cx.listener(|this, _: &super::main_menu::TabBack, window, cx| {
+                this.tabs_go(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &super::main_menu::TabForward, window, cx| {
+                this.tabs_go(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &super::main_menu::TabUp, _, cx| {
+                this.go_up(cx);
+            }))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
@@ -1383,11 +1403,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         if aside == super::Aside::Meta {
             return div().flex().flex_1().min_h_0().min_w_0().child(self.meta_view(metrics, window, cx));
         }
-        if aside == super::Aside::Fixes {
-            return div().flex().flex_1().min_h_0().min_w_0().child(self.fixes_view(window, cx));
-        }
         let (icon_path, title) = match aside {
-            super::Aside::Meta | super::Aside::Fixes => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
+            super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
             super::Aside::Shared => ("adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[])),
         };
         div().flex().flex_1().min_h_0().child(

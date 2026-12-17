@@ -23,7 +23,10 @@ pub fn open_code(shell: &mut Shell, path: &str, line: Option<i64>, cx: &mut Cont
         });
         return;
     }
-    shell.side.files.update(cx, |files, _| files.open_file(path));
+    // (in a code tab, at its line (windowsignal.open_code: show_code); code_viewer off: the Files page's way)
+    if !shell.want_code(path, line.and_then(|l| usize::try_from(l).ok()), cx) {
+        shell.side.files.update(cx, |files, _| files.open_file(path));
+    }
 }
 
 /// The Kubernetes view on a context (and namespace, and an object in it: kind, name). False: it isn't in this app yet.

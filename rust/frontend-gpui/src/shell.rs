@@ -54,6 +54,7 @@ mod host_list;
 mod host_folder;
 mod inbox;
 mod lightbox;
+mod main_tabs;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
@@ -102,8 +103,6 @@ enum Menu {
 enum Aside {
     Meta,
     Shared,
-    /// ☰ → Ongoing Feedback (fixes_page).
-    Fixes,
 }
 
 #[derive(Default)]
@@ -593,6 +592,8 @@ struct Shell {
     peek_flying: std::collections::BTreeSet<HostItem>,
     /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
     peek_clock: Option<gpui::Task<()>>,
+    /// The main area's tabs: the chat, files' code, Ongoing Feedback (main_tabs.rs).
+    main_tabs: main_tabs::MainTabs,
     /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
     /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
     reset_watch: Option<(f64, gpui::Task<()>)>,
@@ -939,7 +940,7 @@ impl Shell {
             side: side_panel::Side::new(
                 launch.page.unwrap_or_default(),
                 launch.scene.clone(),
-                cx.new(|_| side_panel::files::FilesPage::new(true)),
+                cx.new(|_| side_panel::files::FilesPage::new(true).with_code()),
                 cx.new(|_| side_panel::git::GitPage::new(git_link, Some(git_jump))),
             ),
             skin_pages: client_core::side_panel::pages(None),
@@ -1087,6 +1088,7 @@ impl Shell {
             peek_asked: BTreeMap::new(),
             peek_flying: Default::default(),
             peek_clock: None,
+            main_tabs: Default::default(),
             reset_watch: None,
             chat_sel: None,
             wells: Vec::new(),
@@ -2763,6 +2765,8 @@ impl Shell {
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
             self.view.open_chat(chat);
+            // (a chat opened: its tab in front, a file's code left open beside it)
+            self.show_chat_tab(cx);
             self.failure = None;
             self.disclosed.clear();
             self.history = Rc::new(ChatHistory::default());

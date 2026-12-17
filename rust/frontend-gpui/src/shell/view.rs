@@ -3764,8 +3764,10 @@ fn header_apart(skin: &Skin, ground: gpui::Hsla) -> bool {
     if bar.background_image.as_ref().is_some_and(|layers| !layers.is_empty()) {
         return true;
     }
+    // (as it shows: the bar's colour laid over the ground, a faint wash no colour of its own)
     bar.background_color.map(hsla).is_some_and(|c| {
         let (a, b) = (c.to_rgb(), ground.to_rgb());
-        c.a > 0.05 && [(a.r - b.r), (a.g - b.g), (a.b - b.b)].iter().any(|d| d.abs() > 0.02)
+        let shown = |x: f32, y: f32| x * a.a + y * (1. - a.a);
+        [(shown(a.r, b.r) - b.r), (shown(a.g, b.g) - b.g), (shown(a.b, b.b) - b.b)].iter().any(|d| d.abs() > 0.02)
     })
 }

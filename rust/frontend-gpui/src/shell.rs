@@ -564,6 +564,9 @@ struct Shell {
     scene_held: Vec<client_core::held::Held>,
     /// The stopping:LEFT:TOTAL scene: this machine's host drawn as stopping, LEFT of TOTAL processes to stop.
     scene_stopping: Option<(i64, i64)>,
+    /// The subscription-exhausted:SECS scene: the chat shown runs on a subscription exhausted on its host, its limit
+    /// resetting SECS from now (P765's shots).
+    scene_sub_exhausted: Option<f64>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
     _counters_now: (),
@@ -588,6 +591,9 @@ struct Shell {
     peek_flying: std::collections::BTreeSet<HostItem>,
     /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
     peek_clock: Option<gpui::Task<()>>,
+    /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
+    /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
+    reset_watch: Option<(f64, gpui::Task<()>)>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
     /// The window's other chat wells (wells.rs: their state while another's active), the last one's number, which
@@ -1063,6 +1069,7 @@ impl Shell {
                 let (left, total) = s.strip_prefix("stopping:")?.split_once(':')?;
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
+            scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1077,6 +1084,7 @@ impl Shell {
             peek_asked: BTreeMap::new(),
             peek_flying: Default::default(),
             peek_clock: None,
+            reset_watch: None,
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
@@ -1280,6 +1288,10 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.disclosed.extend(disclosed_scene);
+        // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
+        shell.disclosed.extend(
+            launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
+        );
         // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
         cx.on_app_quit(|this, cx| {
             this.leave_draft(cx);
@@ -1422,6 +1434,15 @@ impl Shell {
                 .selected_chat
                 .clone()
                 .filter(|chat| !chat.host.is_empty());
+            // (the subscription-exhausted scene: the chat shown's subscription out, as its host would list it)
+            let scene_exhausted = self.scene_sub_exhausted.map(|secs| client_core::when::now() + secs);
+            let exhaust = |mut chat: Session| {
+                if let Some(at) = scene_exhausted {
+                    chat.account_exhausted = Some(true);
+                    chat.account_resets = serde_json::Number::from_f64(at).map(Some);
+                }
+                chat
+            };
             let current = selected.as_ref().and_then(|chat| {
                 let remote = state.hosts.remotes.get(&chat.host)?;
                 remote
@@ -1430,7 +1451,8 @@ impl Shell {
                     .find(|row| row.id == chat.id)
                     .cloned()
                     .or_else(|| remote.attached.get(&chat.id)?.session.clone())
-            });
+            })
+            .map(exhaust);
             let cwd = current
                 .as_ref()
                 .and_then(|chat| chat.cwd.clone().flatten())
@@ -1484,6 +1506,16 @@ impl Shell {
                             Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
                         }
                     } };
+                    // (a subscription out on it, once however many of its chats run on it (P765): the status light's)
+                    let outs: std::collections::BTreeSet<String> = remote
+                        .chats
+                        .iter()
+                        .filter_map(client_core::chat::subscription_out)
+                        .chain(current.as_ref().filter(|c| scene_exhausted.is_some() && remote.chats.iter().any(|r| r.id == c.id)).and_then(client_core::chat::subscription_out))
+                        .collect();
+                    for said in outs {
+                        problems.push(format!("{label}: {said}"));
+                    }
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
                         for item in &health.items {
@@ -1521,6 +1553,26 @@ impl Shell {
             frame
         });
         self.frame = frame;
+        // (a subscription's exhaustion resetting: looked at again then, at most an hour on)
+        let next = self.network.read(|state| {
+            client_core::chat::next_reset(state.hosts.remotes.values().flat_map(|r| r.chats.iter()))
+        });
+        match next {
+            None => self.reset_watch = None,
+            Some(at) if self.reset_watch.as_ref().is_some_and(|(was, _)| *was == at) => {}
+            Some(at) => {
+                let wait = (at - client_core::when::now()).clamp(1., 3600.) + 1.;
+                let task = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs_f64(wait)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.reset_watch = None;
+                        this.refresh(cx);
+                        cx.notify();
+                    });
+                });
+                self.reset_watch = Some((at, task));
+            }
+        }
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);

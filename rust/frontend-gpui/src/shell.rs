@@ -369,17 +369,19 @@ fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
     gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
-/// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's still on a
-/// display (client_core::restart::placed), else where `fallback` (centred, or stepped from the first) puts it; at its
-/// kept size; maximized if it was (its kept bounds then the ones it unmaximizes to).
+/// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main
+/// screen (client_core::restart::placed), else where `fallback` (centred, or stepped from the first) puts it; at its
+/// kept size; maximized if it was.
 fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gpui::Pixels>, cx: &App) -> WindowBounds {
+    // (the main screen only: gpui 0.3 tells no display's place among the others (every origin 0, 0 on macOS), and
+    // opens a window on the main screen; one kept on another screen comes back centred on this one, never off screen)
     let displays: Vec<(i32, i32, i32, i32)> = cx
-        .displays()
-        .iter()
+        .primary_display()
         .map(|d| {
             let b = d.bounds();
-            (f32::from(b.origin.x) as i32, f32::from(b.origin.y) as i32, f32::from(b.size.width) as i32, f32::from(b.size.height) as i32)
+            (0, 0, f32::from(b.size.width) as i32, f32::from(b.size.height) as i32)
         })
+        .into_iter()
         .collect();
     let mut bounds = fallback;
     if let Some((w, h)) = kept.size {

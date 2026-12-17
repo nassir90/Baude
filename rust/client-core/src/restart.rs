@@ -294,7 +294,10 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
 pub fn placed(window: &WindowState, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
     const MIN_SHOWN: i32 = 40;
     let (x, y) = window.position?;
-    let (w, _) = window.size.unwrap_or((MIN_SHOWN, MIN_SHOWN));
+    let (w, h) = window.size.unwrap_or((MIN_SHOWN, MIN_SHOWN));
+    if w <= 0 || h <= 0 {
+        return None;
+    }
     let shown = displays.iter().any(|&(dx, dy, dw, dh)| {
         let wide = (x + w).min(dx + dw) - x.max(dx);
         let top_in = y >= dy && y + MIN_SHOWN <= dy + dh;
@@ -497,6 +500,7 @@ fn placed_on_a_display_only() {
     assert_eq!(placed(&at(Some((1420, 100))), &[main]), None);
     // (mostly off to the left, its title bar's right end still showing)
     assert_eq!(placed(&at(Some((-700, 100))), &[main]), Some((-700, 100)));
-    // (not kept, as GTK on Wayland)
+    // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
+    assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
 }

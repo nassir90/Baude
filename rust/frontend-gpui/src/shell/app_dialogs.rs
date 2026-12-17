@@ -1866,14 +1866,16 @@ pub(super) fn launch_record<T: 'static>(
     }
 }
 
-/// A window's place as a restart keeps it: its size and top-left (the main screen's top-left, y down: gpui's global
-/// points) as it is unmaximized, and whether it's maximized (BaudeInternal#708).
+/// A window's place as a restart keeps it: its size and top-left (the main screen's top-left, y down: gpui's window
+/// points), and whether it's maximized or full screen (BaudeInternal#708).
 type Kept = Option<((i32, i32), (i32, i32), bool)>;
 
 fn kept(window: &Window) -> Kept {
+    // (full screen: the bounds it comes out to; zoomed, as gpui 0.3's macOS window says only by is_maximized (its
+    // window_bounds is Windowed then): its zoomed bounds, the size it had before not told)
     let (b, maximized) = match window.window_bounds() {
-        gpui::WindowBounds::Windowed(b) => (b, false),
-        gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
+        gpui::WindowBounds::Fullscreen(b) | gpui::WindowBounds::Maximized(b) => (b, true),
+        gpui::WindowBounds::Windowed(b) => (b, window.is_maximized()),
     };
     let n = |p: gpui::Pixels| f32::from(p) as i32;
     Some(((n(b.size.width), n(b.size.height)), (n(b.origin.x), n(b.origin.y)), maximized))

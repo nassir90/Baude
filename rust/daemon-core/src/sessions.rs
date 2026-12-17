@@ -1984,10 +1984,15 @@ fn input(
                 if kind == "interrupt" && session.busy && session.interrupted.is_none() {
                     session.interrupted = Some(Instant::now());
                 }
+                let changes = context_changes(kind, None);
                 let key = format!("srv_{}", server.token());
                 session.routes.insert(key.clone(), (conn, rid));
                 value["request_id"] = json!(key);
                 proc.send(value);
+                // (its window changed: asked after it, so every app's count is the new one's)
+                if changes {
+                    ask_context(server, session);
+                }
             } else {
                 let result = match kind {
                     "get_settings" => {
@@ -2263,6 +2268,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     true,
                     None,
                 );
+                if context_changes(&kind, msg["subtype"].as_str()) && kind != "result" {
+                    ask_context(server, &mut session);
+                }
                 if kind == "result" {
                     ask_context(server, &mut session);
                     // (its tasks' asks it took: answered; a task's run's chat: its Bot told)
@@ -2541,6 +2549,14 @@ pub(crate) fn rename_overdue(server: &mut Server) {
             server.sessions.insert(sid, session);
         }
     }
+}
+
+/// Whether what's sent to an agent (a control request's subtype) or come from it (a message's type and subtype)
+/// changes how much of its window it's used, asked again after: a turn's end, a compaction, a model picked, a revert
+/// (P475: the count is the host's listing's, for every app; as it starts, it's asked once it's ready).
+fn context_changes(kind: &str, subtype: Option<&str>) -> bool {
+    matches!(kind, "result" | "set_model" | "rewind_conversation")
+        || kind == "system" && subtype == Some("compact_boundary")
 }
 
 /// How much of its window the agent has used, asked of it; Codex says it itself.
@@ -3419,6 +3435,20 @@ mod unanswered_asks {
         assert_eq!(ask_timeout(&session), Some(wait));
         session.meta.ask_timeout = Some(0.0);
         assert_eq!(ask_timeout(&session), None, "0: none");
+    }
+}
+
+
+
+#[cfg(test)]
+mod context_asked {
+    #[test]
+    fn the_context_count_is_asked_again_as_it_changes() {
+        use super::context_changes as asked;
+        assert!(asked("result", Some("success")), "a turn's end");
+        assert!(asked("system", Some("compact_boundary")), "a compaction");
+        assert!(asked("set_model", None) && asked("rewind_conversation", None), "a model picked, a revert");
+        assert!(!asked("system", Some("init")) && !asked("assistant", None) && !asked("interrupt", None));
     }
 }
 

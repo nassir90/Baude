@@ -205,7 +205,9 @@ impl Shell {
                 );
             }
         }
-        self.peek_running(&inbox.running, cx);
+        // (Running folded: its rows not shown, nothing of them asked)
+        let peeked: &[ChatRef] = if self.folded("running") { &[] } else { &inbox.running };
+        self.peek_running(peeked, cx);
         for (title, rows, pending) in [
             (say("inbox.pending_requests", &[]), &inbox.pending, true),
             (say("signal.running", &[]), &inbox.running, false),

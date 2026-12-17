@@ -1690,10 +1690,18 @@ impl Shell {
                     .as_ref()?
                     .as_ref()?
                     .to_string();
-                let key = (r.host.clone(), r.chat.id.clone(), stamp);
-                (!self.bot_pictures.contains_key(&key) && !self.bot_fetching.contains(&key))
-                    .then_some(key)
+                Some((r.host.clone(), r.chat.id.clone(), stamp))
             })
+            // (and every Bot Forward… lists, on any host, the left bar showing it or not)
+            .chain(
+                self.network
+                    .read(client_core::inboxask::forward_bots)
+                    .into_iter()
+                    .filter_map(|b| Some((b.host, b.session, b.picture?))),
+            )
+            .filter(|key| !self.bot_pictures.contains_key(key) && !self.bot_fetching.contains(key))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect();
         for key in wanted {
             let Some(client) = self.network.client(&key.0) else {

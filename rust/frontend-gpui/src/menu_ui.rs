@@ -89,7 +89,7 @@ pub fn item_row<H: MenuHost>(
     on_click: impl Fn(&mut H, &mut Window, &mut Context<H>) + 'static,
 ) -> AnyElement {
     let label: SharedString = label.into();
-    let counted = format!("MainMenu.menu: {label}");
+    let counted = format!("MainMenu.menu/{label}");
     kit::row()
         .id(id.into())
         .w_full()
@@ -136,7 +136,7 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
         .on_click(cx.listener(move |this, _, window, cx| {
             client_core::counters::add(
                 client_core::wire::types::TelemetryCountKind::Menu,
-                &format!("MainMenu.menu: {}", action.label()),
+                &format!("MainMenu.menu/{}", action.label()),
                 None,
             );
             this.menu_close(cx);

@@ -1662,8 +1662,35 @@ fn where_said(screen: Option<&str>, part: Option<&str>) -> String {
     }
 }
 
+/// A screen (a schema/ui dialog) as the person knows it, by the title they see: "Settings → Telemetry"; None for one
+/// with no title here (said by its name).
+fn screen_title(name: &str) -> Option<String> {
+    let settings = || say("window.settings_title", &[]);
+    let under = |key: &str| format!("{} → {}", settings(), say(key, &[]));
+    Some(match name {
+        "Settings.dialog" => settings(),
+        "Telemetry.dialog" => under("telemetry.title"),
+        "Subscriptions.dialog" => under("subscriptions.title"),
+        "MetaSettings.dialog" => under("meta_settings.title"),
+        "Changelog.dialog" => say("changelog.title", &[]),
+        "MeshVersions.dialog" => say("mesh_versions.title", &[]),
+        _ => return None,
+    })
+}
+
 fn count_title(c: &TelemetryCount) -> String {
     let name = c.name.as_str();
+    if c.kind == TelemetryCountKind::Screen
+        && let Some(title) = screen_title(name)
+    {
+        return title;
+    }
+    // (☰'s items, as the menu says them: "☰ → Settings")
+    if c.kind == TelemetryCountKind::Menu
+        && let Some(item) = name.strip_prefix("MainMenu.menu/").or_else(|| name.strip_prefix("RecordMenu.menu/"))
+    {
+        return format!("☰ → {item}");
+    }
     if matches!(c.kind, TelemetryCountKind::Part | TelemetryCountKind::Menu) {
         if let Some((entity, key)) = name.split_once("|copy:") {
             let part = if has(key) {
@@ -1894,6 +1921,26 @@ fn link_row(r: &TelemetryLink) -> Row {
 mod tests {
     use super::*;
     use baude_wire::types::{TelemetryReadReplyOp, TelemetrySample};
+
+    #[test]
+    fn screens_and_menu_items_are_named_as_seen() {
+        let c = |kind, name: &str| TelemetryCount {
+            app: None,
+            kind,
+            name: name.into(),
+            count: 1.into(),
+            seconds: 0.into(),
+            max: None,
+            failures: None,
+            own: None,
+            within: None,
+        };
+        assert_eq!(count_title(&c(TelemetryCountKind::Screen, "Telemetry.dialog")), "Settings → Telemetry");
+        assert_eq!(count_title(&c(TelemetryCountKind::Screen, "Changelog.dialog")), "Changelog");
+        assert_eq!(count_title(&c(TelemetryCountKind::Menu, "MainMenu.menu/Mesh")), "☰ → Mesh");
+        assert_eq!(count_title(&c(TelemetryCountKind::Part, "Composer.region/send")), "Composer.region · send");
+        assert_eq!(count_title(&c(TelemetryCountKind::Op, "telemetry_read")), "telemetry_read");
+    }
 
     #[test]
     fn machine_rows_and_procs() {

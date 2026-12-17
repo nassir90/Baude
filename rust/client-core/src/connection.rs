@@ -303,6 +303,7 @@ impl Connection {
             outgoing,
             pending,
             sequence: Arc::new(AtomicI64::new(1)),
+            trace_from: trace_from(&server, identity),
         };
         Ok(Self {
             server,
@@ -454,6 +455,33 @@ fn encode_with_req<Q: Message>(id: i64, message: &Q) -> Result<String, Error> {
     .map_err(Error::Json)
 }
 
+/// A request's line with a trace of its own (Trace: a new trace's id and span, from this app) if its host takes them
+/// (Info's traces) and it's one that takes one (TRACED), so the errors it's answered with name who sent it (P720).
+fn encode_traced<Q: Message>(id: i64, message: &Q, from: Option<&serde_json::Value>) -> Result<String, Error> {
+    let Some(from) = from.filter(|_| baude_wire::TRACED.contains(&Q::OP)) else {
+        return encode_with_req(id, message);
+    };
+    let mut line = serde_json::to_value(WithReq { req: id, body: message }).map_err(Error::Json)?;
+    if let Some(fields) = line.as_object_mut()
+        && !fields.contains_key("trace")
+    {
+        let hex = || uuid::Uuid::new_v4().simple().to_string();
+        fields.insert(
+            "trace".into(),
+            serde_json::json!({"id": hex(), "span": hex()[..16], "parent": null, "from": from}),
+        );
+    }
+    serde_json::to_string(&line).map_err(Error::Json)
+}
+
+/// Who this app's requests are from, as a trace says (TraceFrom), for a host that takes traces; None for one that
+/// doesn't (it'd refuse a request with one).
+fn trace_from(server: &Info, identity: &Identity) -> Option<serde_json::Value> {
+    (server.traces == Some(true)).then(|| {
+        serde_json::json!({"app": identity.client, "pid": std::process::id(), "commit": identity.commit})
+    })
+}
+
 async fn exchange<Q: Message, R: Message>(
     channel: &mut Channel,
     message: &Q,
@@ -582,6 +610,8 @@ pub struct Client {
     outgoing: mpsc::Sender<String>,
     pending: Pending,
     sequence: Arc<AtomicI64>,
+    /// Who its requests are from, put in each one's trace (None: its host takes no traces).
+    trace_from: Option<serde_json::Value>,
 }
 
 impl Client {
@@ -603,7 +633,7 @@ impl Client {
             pending: Arc::clone(&self.pending),
             rx,
         };
-        self.send_line(encode_with_req(id, request)?).await?;
+        self.send_line(encode_traced(id, request, self.trace_from.as_ref())?).await?;
         Ok(replies)
     }
 
@@ -696,5 +726,35 @@ impl FrameReplies {
 impl Drop for FrameReplies {
     fn drop(&mut self) {
         self.pending.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[cfg(test)]
+mod traces {
+    use super::*;
+
+    /// P720: a request that takes a trace goes with one (a new trace's 32-digit id, a 16-digit span, from this app) to
+    /// a host that takes them; to one that doesn't, or with one that doesn't take one (hello), it goes as it was.
+    #[test]
+    fn requests_carry_a_trace_only_where_its_taken() {
+        let attach = baude_wire::types::Attach { session: "s1".into(), ..Default::default() };
+        let from = serde_json::json!({"app": "baude-gpui", "pid": 7, "commit": "abc"});
+        let line: serde_json::Value = serde_json::from_str(&encode_traced(4, &attach, Some(&from)).unwrap()).unwrap();
+        let trace = &line["trace"];
+        assert_eq!((line["req"].as_i64(), line["op"].as_str()), (Some(4), Some("attach")));
+        assert_eq!(trace["id"].as_str().map(str::len), Some(32));
+        assert_eq!(trace["span"].as_str().map(str::len), Some(16));
+        assert_eq!(trace["from"], from);
+        assert!(trace["parent"].is_null());
+        let again: serde_json::Value = serde_json::from_str(&encode_traced(5, &attach, Some(&from)).unwrap()).unwrap();
+        assert_ne!(again["trace"]["id"], trace["id"], "each its own trace");
+        let plain: serde_json::Value = serde_json::from_str(&encode_traced(4, &attach, None).unwrap()).unwrap();
+        assert!(plain.get("trace").is_none(), "a host that takes none");
+        let hello = baude_wire::types::Hello::default();
+        let hello: serde_json::Value = serde_json::from_str(&encode_traced(1, &hello, Some(&from)).unwrap()).unwrap();
+        assert!(hello.get("trace").is_none(), "hello takes none");
+        // (the host reads it as the request's own)
+        assert!(matches!(baude_wire::Request::decode(&line), Ok(baude_wire::Request::Attach(a)) if a.trace.is_some()));
+        assert!(baude_wire::TRACED.contains(&"attach") && !baude_wire::TRACED.contains(&"hello"));
     }
 }

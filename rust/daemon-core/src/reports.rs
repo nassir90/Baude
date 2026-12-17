@@ -117,6 +117,10 @@ fn give(server: &mut Server, sid: &str) {
                 eprintln!("baude-server: {sid}: a message from {name} not taken yet: {e}");
             }
             if let Some(first) = s.meta.reports.first_mut() {
+                if first.retry.is_none() {
+                    // From its first refusal on: one that waited its turn an hour isn't let go of on one refusal.
+                    first.at = now();
+                }
                 first.retry = Some(now() + AGAIN_S);
                 first.id = new_id();
             }
@@ -129,7 +133,7 @@ fn give(server: &mut Server, sid: &str) {
     server.sessions.insert(sid.to_owned(), s);
 }
 
-/// Whether a report's been refused for STUCK_S on end (it's been tried, and kept that long ago).
+/// Whether a report's been refused for STUCK_S on end (`at` is its first refusal once it has one).
 fn stuck(r: &Report, now: f64) -> bool {
     r.retry.is_some() && r.at > 0.0 && now - r.at > STUCK_S
 }

@@ -21,7 +21,7 @@ static FOLLOWING: Mutex<BTreeSet<(String, String, Option<String>)>> = Mutex::new
 const NOTIFY_S: f64 = 86400.0;
 /// A notify wait made longer ago than this isn't taken up as the host starts: what it waited on is long answered, or
 /// its waiter's long moved on (a day of them, replayed at once, woke a Bot fifteen times: 2026-12-17).
-const RESUME_MAX_S: f64 = 2.0 * 3600.0;
+const RESUME_MAX_S: f64 = 6.0 * 3600.0;
 /// A notify wait a host kept that didn't follow it (followed unset: one made before waits.rs) is taken up only if it
 /// was made this recently (one in flight as the host's updated onto this).
 const UNFOLLOWED_GRACE_S: f64 = 600.0;

@@ -2729,6 +2729,27 @@ mod gone_tests {
         dir
     }
 
+    /// P201: a member learned of through another (its record come over a link) is one to link to directly, over
+    /// ssh at the names it's known by; not one unlinked, refused, turned off, already linked or being dialled.
+    #[test]
+    fn a_member_learned_through_another_is_linked_to_directly() {
+        let dir = state();
+        let mut mesh = Mesh::load(dir.path(), false).unwrap();
+        let local = "local-host-id";
+        let far = "a-member-learned-of";
+        assert!(!mesh.wants(local, far, None), "never heard of");
+        let info = wire::MemberInfo { name: Some("studio".into()), host: Some("studio.lan".into()), ..Default::default() };
+        mesh.records.insert(far.into(), Record { id: far.into(), seq: 1.into(), info, links: vec![B.into()] });
+        assert!(mesh.wants(local, far, None));
+        assert!(!mesh.wants(local, local, None), "not itself");
+        let places: Vec<String> = mesh.places(far).iter().filter_map(|w| w.dest.clone()).collect();
+        assert!(places.iter().any(|d| d.contains("studio.lan")) && places.iter().any(|d| d.contains("studio.local")), "{places:?}");
+        for gone in [&mut mesh.unlinked, &mut mesh.refused, &mut mesh.inactive] {
+            gone.insert(far.into());
+        }
+        assert!(!mesh.wants(local, far, None), "unlinked, refused or turned off by hand: left");
+    }
+
     /// A host on a state folder of its own keeps its pins but dials none of the links saved there.
     #[test]
     fn an_isolated_host_dials_no_saved_link() {

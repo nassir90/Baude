@@ -388,6 +388,16 @@ mod tests {
     }
 
     #[test]
+    fn one_model_in_different_case_on_two_hosts_is_listed_once() {
+        // (P232: the hosts' lists joined, the first host's spelling kept)
+        let model = |value: &str| RawModel { value: value.into(), display_name: Some(value.into()), ..RawModel::default() };
+        let choices = ModelChoices::new(&[model("ollama/Qwen3:8B"), model("ollama/qwen3:8b"), model("ollama/llama3")]);
+        let values: Vec<_> = choices.models.iter().map(|m| m.value.as_str()).collect();
+        assert_eq!(values, ["ollama/Qwen3:8B", "ollama/llama3"]);
+        assert_eq!(choices.find(Some("OLLAMA/qwen3:8b")).unwrap().value, "ollama/Qwen3:8B");
+    }
+
+    #[test]
     fn families_by_name_then_value() {
         assert_eq!(family("opus", "Opus 5.5"), Some("claude"));
         assert_eq!(family("ollama/qwen3:8b", "qwen3:8b"), Some("qwen"));

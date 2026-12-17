@@ -760,6 +760,9 @@ fn session_request(
         return Ok(Some(Outgoing::from(denied(req_of(msg), capability))));
     }
     if crate::tasks::takes(request) {
+        if crate::tasks::needs_shell(request) && !server.allowed(conn, "shell", Some(session)) {
+            return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
+        }
         return Ok(Some(crate::tasks::session_op(server, conn, request, session)));
     }
     let bad = |detail: &str| Ok(Some(fail_out(req_of(msg), detail)));

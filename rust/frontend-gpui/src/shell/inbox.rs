@@ -162,6 +162,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view.dismissed_inbox_open = !this.view.dismissed_inbox_open;
+                        let open = this.view.dismissed_inbox_open;
+                        this.save_setting(|s| s.inbox_dismissed_open = Some(open));
                         cx.notify();
                     })),
             );
@@ -175,15 +177,25 @@ impl Shell {
             }
         }
         if !inbox.warnings.is_empty() {
-            col = col.child(heading(say("usage_alerts.warnings", &[]), &theme));
+            col = col.child(self.fold_heading("warnings", say("usage_alerts.warnings", &[]), cx));
+        }
+        if !inbox.warnings.is_empty() && !self.folded("warnings") {
             for (i, w) in inbox.warnings.iter().enumerate() {
+                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss: inboxview's
+                // alert_row)
                 let line = inbox::warning_line(&w.alert, now);
                 let (host, alert) = (w.host.clone(), w.alert.clone());
                 col = col.child(
-                    div().flex().items_center().gap(px(8.))
-                        .child(div().flex_1().truncate().child(format!("⚠ {line}")))
+                    div().flex().items_center().gap(px(8.)).pl(px(ROW_PAD))
+                        .child(super::prefs_kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(theme.warning))
+                        .child(
+                            div().id(("warn-line", i)).flex_1().min_w_0().truncate()
+                                .tooltip({ let tip = line.clone(); move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx) })
+                                .child(line),
+                        )
                         .child(
                             div().id(("warn-dismiss", i)).cursor_pointer().font_weight(FontWeight::BOLD)
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("usage_alerts.dismiss_tip", &[])).build(window, cx))
                                 .child(say("code_apart.dismiss", &[]))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let alert = alert.clone();
@@ -201,7 +213,11 @@ impl Shell {
             if rows.is_empty() {
                 continue;
             }
-            col = col.child(heading(title, &theme));
+            let name = if pending { "pending" } else { "running" };
+            col = col.child(self.fold_heading(name, title, cx));
+            if self.folded(name) {
+                continue;
+            }
             // (a chat under the one that started it hangs from it by a line, as the sidebar's tree: no gap between
             // the rows, so the lines meet)
             // (deep only under a row of this section: one whose parent's in the other is at its top)
@@ -1214,6 +1230,58 @@ impl Shell {
                     break;
                 }
             }));
+        }
+    }
+
+    /// Whether the Inbox's section name ("warnings", "pending", "running") is folded, as the person left it.
+    fn folded(&self, name: &str) -> bool {
+        self.area.settings.inbox_folded.as_ref().is_some_and(|f| f.iter().any(|n| n == name))
+    }
+
+    /// A section's heading with its arrow: clicked, the section folded or opened, and kept so (inboxview.fold).
+    fn fold_heading(&mut self, name: &'static str, title: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let folded = self.folded(name);
+        div()
+            .id(gpui::SharedString::from(format!("inbox-fold-{name}")))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .child(heading(title, &theme))
+            .child(
+                div().pt(px(8.)).child(
+                    super::prefs_kit::icon(if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" }, 12.)
+                        .text_color(theme.muted_foreground),
+                ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.save_setting(|s| {
+                    let mut folded = s.inbox_folded.take().unwrap_or_default();
+                    if let Some(at) = folded.iter().position(|n| n == name) {
+                        folded.remove(at);
+                    } else {
+                        folded.push(name.to_owned());
+                        folded.sort();
+                    }
+                    s.inbox_folded = Some(folded);
+                });
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Each usage alert a host has said once in a toast too, as it's first seen (inboxview's ALERTS_SAID, #543): its
+    /// words without how many chats are on it; the Inbox's Warnings keep it till it's dismissed.
+    pub(super) fn tell_usage_alerts(&mut self, cx: &mut Context<Self>) {
+        let now = client_core::rt::now();
+        let new: Vec<String> = self.network.read(inbox::warnings).into_iter().filter_map(|w| {
+            let a = &w.alert;
+            let said = (w.host.clone(), a.key.clone(), a.window.clone(), a.resets.as_ref().and_then(|r| r.as_f64()).map(|r| r.to_string()).unwrap_or_default());
+            self.alerts_said.insert(said).then(|| inbox::warning_toast(a, now))
+        }).collect();
+        for line in new {
+            self.toast(line, cx);
         }
     }
 

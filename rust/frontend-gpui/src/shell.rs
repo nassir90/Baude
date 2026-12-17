@@ -224,6 +224,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
+            let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
             let resize = launch.scene.iter().find_map(|s| {
@@ -276,7 +277,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, resize, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, browser_window, resize, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -302,6 +303,7 @@ fn snapshot_once_settled(
     path: PathBuf,
     wait: u64,
     frame_scene: bool,
+    browser_window: bool,
     resize: Option<gpui::Size<gpui::Pixels>>,
     cx: &mut App,
 ) {
@@ -348,6 +350,13 @@ fn snapshot_once_settled(
         }
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
+        // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
+        let any = if browser_window {
+            let main = any.window_id();
+            cx.update(|cx| cx.windows().into_iter().find(|w| w.window_id() != main)).unwrap_or(any)
+        } else {
+            any
+        };
         // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
         // screen recording permission (a shell, an agent))
         #[cfg(target_os="macos")]

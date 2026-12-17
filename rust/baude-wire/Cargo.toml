@@ -11,6 +11,10 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", default-features = false, features = ["io-util"] }
 
+[dev-dependencies]
+# (tests/roundtrip's #[tokio::test]: a runtime and the macro, which the library itself never needs)
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "rt"] }
+
 [build-dependencies]
 heck = "0.5"
 proc-macro2 = "1"

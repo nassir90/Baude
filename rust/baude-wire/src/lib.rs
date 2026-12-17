@@ -93,3 +93,34 @@ impl<'de> Deserialize<'de> for Integer {
         }
     }
 }
+
+/// Whether a user row's text is only Claude Code's own note on an image it scaled down to show
+/// ("[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]"),
+/// one per line: never something said. A message that only mentions one says more, and is kept.
+pub fn is_image_scale_note(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    lines.peek().is_some()
+        && lines.all(|l| l.starts_with("[Image: original ") && l.ends_with("to map to original image.]"))
+}
+
+#[cfg(test)]
+mod image_scale_note {
+    use super::is_image_scale_note as note;
+
+    const ONE: &str = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]";
+
+    #[test]
+    fn claude_codes_notes_are_known() {
+        assert!(note(ONE));
+        assert!(note(&format!("\n  {ONE}\n\n{ONE}  \n")), "several, one a line");
+    }
+
+    #[test]
+    fn a_message_that_mentions_one_is_not() {
+        assert!(!note(&format!("Can I stop getting stuff like this: {ONE}")));
+        assert!(!note(&format!("{ONE}\nwhy does this show?")));
+        assert!(!note(""));
+        assert!(!note("  \n "));
+        assert!(!note("[Image: original 10x10]"));
+    }
+}

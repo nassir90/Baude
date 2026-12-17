@@ -146,6 +146,9 @@ struct TranscriptRecord {
     is_sidechain: Option<bool>,
     #[serde(rename = "isMeta", default)]
     is_meta: Option<bool>,
+    /// Claude Code's own row beside a turn (an image's scaling note), not always marked isMeta.
+    #[serde(rename = "turnCompanion", default)]
+    turn_companion: Option<bool>,
     #[serde(rename = "isCompactSummary", default)]
     is_compact_summary: Option<bool>,
     #[serde(rename = "turnOrigin", default)]
@@ -197,7 +200,7 @@ fn text_of(content: Option<&MessageContent>) -> String {
             .filter(|b| b.kind == "text")
             .filter_map(|b| b.text.as_deref())
             .map(strip_reminders)
-            .filter(|t| !t.trim().is_empty())
+            .filter(|t| !t.trim().is_empty() && !baude_wire::is_image_scale_note(t))
             .collect::<Vec<_>>()
             .join("\n\n"),
         _ => String::new(),
@@ -207,6 +210,7 @@ fn text_of(content: Option<&MessageContent>) -> String {
 fn is_noise(text: &str) -> bool {
     let s = text.trim_start();
     s.is_empty()
+        || baude_wire::is_image_scale_note(s)
         || [
             "<command-",
             "<local-command",
@@ -428,6 +432,7 @@ impl Reader {
             if !matches!(kind, "user" | "assistant")
                 || d.is_sidechain == Some(true)
                 || d.is_meta == Some(true)
+                || d.turn_companion == Some(true)
             {
                 continue;
             }
@@ -554,7 +559,7 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
                             .or_else(|| nonempty(d.summary));
                     }
                 }
-                Some("user") if first.is_none() && d.is_meta != Some(true) => {
+                Some("user") if first.is_none() && d.is_meta != Some(true) && d.turn_companion != Some(true) => {
                     let t = text_of(d.message.as_ref().and_then(|m| m.content.as_ref()))
                         .trim()
                         .to_string();
@@ -601,6 +606,7 @@ fn typed_at(rec: &TranscriptRecord) -> Option<String> {
     }
     if rec.kind.as_deref() != Some("user")
         || rec.is_meta == Some(true)
+        || rec.turn_companion == Some(true)
         || rec.is_sidechain == Some(true)
         || rec.is_compact_summary == Some(true)
         || matches!(

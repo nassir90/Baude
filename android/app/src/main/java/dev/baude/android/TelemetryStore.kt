@@ -490,7 +490,7 @@ object TelemetryStore {
         f.forEachLine { line ->
             val d = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
             val type = d.optString("type")
-            if (type != "user" && type != "assistant" || d.optBoolean("isMeta")) return@forEachLine
+            if (type != "user" && type != "assistant" || d.optBoolean("isMeta") || d.optBoolean("turnCompanion")) return@forEachLine
             val m = d.optJSONObject("message") ?: JSONObject()
             val content = m.optJSONArray("content")
             images += imagesIn(content)

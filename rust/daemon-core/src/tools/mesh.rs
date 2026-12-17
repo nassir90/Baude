@@ -181,6 +181,12 @@ struct AgentMsg {
     /// A control_request's request.
     #[serde(deserialize_with = "args::lenient")]
     request: ControlAsk,
+    /// Claude Code's own rows kept as the user's (a caveat, a reminder) or beside a turn (an image's scaling note):
+    /// nobody said them.
+    #[serde(rename = "isMeta", deserialize_with = "args::truthy")]
+    is_meta: bool,
+    #[serde(rename = "turnCompanion", deserialize_with = "args::truthy")]
+    turn_companion: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -237,6 +243,7 @@ impl AgentMsg {
                 .iter()
                 .filter(|b| b.kind.as_deref() == Some("text"))
                 .filter_map(|b| b.text.clone())
+                .filter(|t| !baude_wire::is_image_scale_note(t))
                 .collect(),
             _ => Vec::new(),
         }
@@ -254,7 +261,11 @@ fn said_of(rec: &AgentMsg) -> Option<(String, String, bool)> {
         .kind
         .as_deref()
         .filter(|t| matches!(*t, "user" | "assistant"))?;
+    if rec.is_meta || rec.turn_companion {
+        return None;
+    }
     let (text, tool) = match &rec.message.content {
+        Said::Text(s) if baude_wire::is_image_scale_note(s) => (String::new(), false),
         Said::Text(s) => (s.clone(), false),
         Said::Blocks(blocks) => (
             rec.texts().join("\n"),
@@ -2773,6 +2784,23 @@ mod tests {
 
     fn record(line: &str) -> Option<(String, String, bool)> {
         said_of(&serde_json::from_str::<AgentMsg>(line).unwrap())
+    }
+
+    #[test]
+    fn claude_codes_own_rows_and_image_notes_are_never_read_as_said() {
+        let note = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]";
+        assert_eq!(record(&format!(r#"{{"type":"user","isMeta":true,"message":{{"content":"{note}"}}}}"#)), None);
+        assert_eq!(record(r#"{"type":"user","turnCompanion":true,"message":{"content":"x"}}"#), None);
+        assert_eq!(
+            record(&format!(r#"{{"type":"user","message":{{"content":"{note}\n{note}"}}}}"#)),
+            Some(("user".into(), String::new(), false))
+        );
+        assert_eq!(
+            record(&format!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"ok"}},{{"type":"text","text":"{note}"}}]}}}}"#)),
+            Some(("user".into(), String::new(), true))
+        );
+        let asked = format!("Can I stop getting stuff like this: {note}");
+        assert_eq!(record(&format!(r#"{{"type":"user","message":{{"content":"{asked}"}}}}"#)), Some(("user".into(), asked, false)));
     }
 
     #[test]

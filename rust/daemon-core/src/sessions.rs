@@ -2428,7 +2428,7 @@ fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
             continue;
         };
         let kind = d["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) {
+        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) || truthy(&d["turnCompanion"]) {
             continue;
         }
         let content = &d["message"]["content"];
@@ -2442,10 +2442,13 @@ fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
             if replies.insert(mid.to_string()) {
                 messages += 1;
             }
-        } else if content.is_string()
+        } else if content.as_str().is_some_and(|t| !baude_wire::is_image_scale_note(t))
             || content.as_array().is_some_and(|c| {
-                c.iter()
-                    .any(|b| matches!(b["type"].as_str(), Some("text" | "image")))
+                c.iter().any(|b| match b["type"].as_str() {
+                    Some("image") => true,
+                    Some("text") => !baude_wire::is_image_scale_note(b["text"].as_str().unwrap_or_default()),
+                    _ => false,
+                })
             })
         {
             messages += 1;

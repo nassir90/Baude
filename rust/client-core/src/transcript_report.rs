@@ -27,6 +27,9 @@ pub struct ReportEntry {
     pub is_sidechain: Option<bool>,
     #[serde(default, rename = "isMeta")]
     pub is_meta: Option<bool>,
+    /// Claude Code's own row beside a turn (an image's scaling note), not always marked isMeta.
+    #[serde(default, rename = "turnCompanion")]
+    pub turn_companion: Option<bool>,
     #[serde(default, rename = "isCompactSummary")]
     pub is_compact_summary: Option<bool>,
     #[serde(default, rename = "isApiErrorMessage")]
@@ -221,7 +224,7 @@ pub fn parts(entries: impl IntoIterator<Item = ReportEntry>, limit: usize) -> Ve
             continue;
         }
         let kind = e.kind.as_str();
-        if !matches!(kind, "user" | "assistant") || sidechain || e.is_meta == Some(true) {
+        if !matches!(kind, "user" | "assistant") || sidechain || e.is_meta == Some(true) || e.turn_companion == Some(true) {
             continue;
         }
         let msg = e.message.as_ref();
@@ -266,7 +269,7 @@ pub fn parts(entries: impl IntoIterator<Item = ReportEntry>, limit: usize) -> Ve
         let mut out = vec![];
         for c in &blocks {
             match c.kind.as_str() {
-                "text" if c.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => {
+                "text" if c.text.as_deref().is_some_and(|t| !t.trim().is_empty() && !(kind == "user" && baude_wire::is_image_scale_note(t))) => {
                     out.push(c.text.as_deref().unwrap_or_default().trim().to_owned());
                 }
                 "tool_use" => {

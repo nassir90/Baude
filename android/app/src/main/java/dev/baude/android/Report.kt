@@ -138,7 +138,7 @@ private fun report(head: List<Pair<String, String>>, read: String?, why: String 
             parts.add("## " + compactText(e.optJSONObject("compactMetadata")) + if (stamp.isNotEmpty()) " · $stamp" else "")
             continue
         }
-        if (type != "user" && type != "assistant" || e.optBoolean("isSidechain") || e.optBoolean("isMeta")) continue
+        if (type != "user" && type != "assistant" || e.optBoolean("isSidechain") || e.optBoolean("isMeta") || e.optBoolean("turnCompanion")) continue
         val msg = e.optJSONObject("message") ?: JSONObject()
         val content = msg.opt("content")
         if (e.optBoolean("isCompactSummary")) {
@@ -152,7 +152,7 @@ private fun report(head: List<Pair<String, String>>, read: String?, why: String 
         }
         val out = ArrayList<String>()
         for (b in blocks(content)) when (b.optString("type")) {
-            "text" -> b.optString("text").trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            "text" -> b.optString("text").trim().takeIf { it.isNotEmpty() && !(type == "user" && isImageScaleNote(it)) }?.let { out.add(it) }
             "tool_use" -> {
                 val (name, inpObj) = McpNames.normalizeCall(b.optString("name"), b.optJSONObject("input"))
                 calls[b.optString("id")] = name

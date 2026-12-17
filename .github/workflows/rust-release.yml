@@ -57,13 +57,6 @@ jobs:
           - { app: daemon, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { app: daemon, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { app: daemon, os: windows-2025, target: x86_64-pc-windows-msvc }
-          # gtk-rs. It needs GTK 4.16 and libadwaita 1.6: Ubuntu 26.04 has them, 24.04 doesn't.
-          - { app: gtk, os: macos-15, target: aarch64-apple-darwin }
-          # (no gtk-rs build for Intel Macs: Homebrew builds GTK there from source, over 90 minutes, holding every
-          # release back; GPUI's build below serves them)
-          - { app: gtk, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, container: "ubuntu:26.04" }
-          - { app: gtk, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: "ubuntu:26.04" }
-          - { app: gtk, os: windows-2025, target: x86_64-pc-windows-msvc }
           # GPUI.
           - { app: gpui, os: macos-15, target: aarch64-apple-darwin }
           - { app: gpui, os: macos-15-intel, target: x86_64-apple-darwin }
@@ -86,7 +79,6 @@ jobs:
         run: |
           sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
           case "${{ matrix.app }}" in
-            gtk) extra="libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev libasound2-dev libopus-dev" ;;
             gpui) extra="clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
                          libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
                          libgtk-3-dev libwebkit2gtk-4.1-dev" ;;
@@ -106,10 +98,6 @@ jobs:
           key: ${{ matrix.app }}-${{ matrix.target }}
           save-if: ${{ github.event_name == 'push' }}
 
-      - name: macOS GTK
-        if: runner.os == 'macOS' && matrix.app == 'gtk'
-        run: brew install gtk4 libadwaita adwaita-icon-theme vte3 dylibbundler pkgconf
-
       - name: macOS Metal shader compiler
         if: runner.os == 'macOS' && matrix.app == 'gpui'
         run: |
@@ -119,23 +107,6 @@ jobs:
           else
             echo "::warning title=GPUI shaders::No Metal compiler on this runner: shaders compile when the app starts"
             echo "FEATURES=runtime-shaders" >> "$GITHUB_ENV"
-          fi
-
-      - name: Windows GTK runtime (gvsbuild)
-        if: runner.os == 'Windows' && matrix.app == 'gtk'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download --repo wingtk/gvsbuild --pattern 'GTK4_Gvsbuild_*_x64.zip' --dir "$RUNNER_TEMP"
-          gtk='C:\gtk'
-          7z x -y -o"$gtk" "$RUNNER_TEMP"/GTK4_Gvsbuild_*_x64.zip >/dev/null
-          echo "$gtk\\bin" >> "$GITHUB_PATH"
-          echo "GTK_DIR=$gtk" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$gtk\\lib\\pkgconfig" >> "$GITHUB_ENV"
-          if [ -f /c/gtk/bin/pkgconf.exe ]; then
-            echo "PKG_CONFIG=$gtk\\bin\\pkgconf.exe" >> "$GITHUB_ENV"
-          else
-            choco install -y --no-progress pkgconfiglite
           fi
 
       - name: Version
@@ -152,20 +123,16 @@ jobs:
         run: |
           # (sherpa-onnx-sys fetches its static library in its build script, unpacked under target/sherpa-onnx-prebuilt
           # and reused whenever its lib folder is there: the build cache gives that folder back without the library,
-          # so every GPUI and Linux GTK build failed with "could not find native static library sherpa-onnx-c-api".
+          # so every GPUI build failed with "could not find native static library sherpa-onnx-c-api".
           # The unpacked copy is dropped and the build script run again, so it fetches the library afresh)
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --release -p sherpa-onnx-sys || true
           case "${{ matrix.app }}" in
             daemon) cargo build --release -p baude-daemon --features integrations ;;
-            gtk) cargo build --release -p frontend-gtk --features gtk ;;
             gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
           esac
-          # (the companion apps beside the desktop, drawn by the same frontend: Emission, Multiplex and Record on
-          # Linux and macOS (its VTE from brew; Emission's pages WKWebView there); not yet on Windows, which has no VTE)
+          # (the companion apps beside the desktop, drawn by GPUI too: Emission, Multiplex and Record on Linux and macOS)
           case "${{ matrix.app }}-${{ runner.os }}" in
-            gtk-Linux) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
-            gtk-macOS) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
             gpui-Linux|gpui-macOS) cargo build --release -p emission -p multiplex -p record --features "emission/${FEATURES:-gpui},multiplex/${FEATURES:-gpui},record/${FEATURES:-gpui}" ;;
           esac
 

@@ -575,6 +575,9 @@ struct Shell {
     new_child: Option<client_core::chat::ChildOf>,
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
+    /// The usage alerts toasted already, (host, subscription, window, when it resets): each said once in a toast too
+    /// (inboxview's ALERTS_SAID, BaudeInternal#543).
+    alerts_said: std::collections::BTreeSet<(String, String, String, String)>,
     /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
     /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
     inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
@@ -1061,6 +1064,7 @@ impl Shell {
             },
             new_child: None,
             inbox_fetching: BTreeMap::new(),
+            alerts_said: Default::default(),
             inbox_peeks: BTreeMap::new(),
             peek_asked: BTreeMap::new(),
             peek_flying: Default::default(),
@@ -1311,7 +1315,8 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
-        // (inbox-dismissed:open: the Inbox's Dismissed section opened)
+        // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
+        shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         if launch.scene.iter().any(|s| s == "inbox-dismissed:open") {
             shell.view.dismissed_inbox_open = true;
         }
@@ -1567,6 +1572,7 @@ impl Shell {
         self.keep_attached(cx);
         self.keep_draft(cx);
         self.tell_desktop(cx);
+        self.tell_usage_alerts(cx);
         self.fetch_bot_pictures(cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()

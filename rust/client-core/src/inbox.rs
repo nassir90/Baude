@@ -330,6 +330,29 @@ pub struct Warning {
 
 /// A Warning's line: the window's use of the subscription, when it resets, how many chats run on it
 /// (usage_alerts.*, as inboxview's warning row says it).
+/// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host
+/// (inboxview.usage_alerts): the Inbox's Warnings, and the toast each one has once.
+pub fn warnings(app: &AppState) -> Vec<Warning> {
+    let mut out = Vec::new();
+    for (key, remote) in &app.hosts.remotes {
+        // (a host's warnings are only known while it's reached)
+        if !remote.alive() {
+            continue;
+        }
+        for alert in remote.info.as_ref().and_then(|i| i.usage_alerts.clone()).unwrap_or_default() {
+            out.push(Warning { host: key.clone(), alert });
+        }
+    }
+    out
+}
+
+/// A warning's line without how many chats are on it: what its toast says (inboxview's usage_alert_line(chats=False)).
+pub fn warning_toast(alert: &UsageAlert, now: f64) -> String {
+    let full = warning_line(alert, now);
+    let chats = say("usage_alerts.chats", &[("n", crate::copy::Arg::Number(alert.chats.as_i64().unwrap_or(0) as f64))]);
+    full.strip_suffix(&format!(" · {chats}")).unwrap_or(&full).to_owned()
+}
+
 pub fn warning_line(alert: &UsageAlert, now: f64) -> String {
     use crate::copy::Arg;
     let window = if alert.window == "five_hour" {
@@ -480,24 +503,12 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
             }),
         }
     }
+    out.warnings = warnings(app);
     for (key, remote) in &app.hosts.remotes {
         // (a host out of reach keeps its rows, marked so, as the desktop keeps them; its warnings and unseen turns
         // are only known while it's reached)
         let alive = remote.alive();
         let label = remote.label().unwrap_or(key).to_owned();
-        for alert in remote
-            .info
-            .as_ref()
-            .and_then(|i| i.usage_alerts.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|_| alive)
-        {
-            out.warnings.push(Warning {
-                host: key.clone(),
-                alert,
-            });
-        }
         let host = if remote.mine() { "local" } else { key.as_str() };
         for chat in remote.chats.iter().filter(|chat| listed(chat)) {
             let name = desktop::chat_title(chat);

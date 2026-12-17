@@ -950,7 +950,7 @@ pub(crate) struct ToScan {
 
 /// What a scan off the lock found (Session::scanned).
 pub(crate) struct Scanned {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     info: TranscriptInfo,
 }
 

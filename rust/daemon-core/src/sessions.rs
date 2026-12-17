@@ -2569,8 +2569,10 @@ fn context_changes(kind: &str, subtype: Option<&str>) -> bool {
 }
 
 /// A chat's transcript scanned for what its agent's last message wrote (its path, its title, its counts), off the
-/// host's lock: what's to be scanned taken under it, read on a blocking thread, kept under it again. One scan at a
-/// time for each chat; one wanted meanwhile done once it's over, so what's kept is never an older read's.
+/// host's lock: what's to be scanned taken under it, read on a blocking thread, kept under it again. One such scan at
+/// a time for each chat, one wanted meanwhile done once it's over. (The look's own scan each second may land between:
+/// each read carries where it's read to, so the next goes on from there; a path it found isn't kept over one the chat
+/// has since that's still there.)
 pub(crate) fn scan_soon(server: &Server, session: &mut Session) {
     if session.scanning {
         session.scan_again = true;
@@ -2584,11 +2586,18 @@ pub(crate) fn scan_soon(server: &Server, session: &mut Session) {
     session.scanning = true;
     let (sid, dir, to) = (session.session_id().to_owned(), server.dir.clone(), session.to_scan(&server.dir));
     drop(rt.spawn_blocking(move || {
-        let scanned = to.scan();
+        // (a read that panics still lets the chat be scanned again)
+        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| to.scan())).ok();
         let mut server = host.lock().unwrap();
         let again = match server.sessions.get_mut(&sid) {
             Some(session) => {
-                let _ = session.scanned(&dir, scanned);
+                if let Some(mut scanned) = scanned {
+                    // (a path found before the chat's moved on to another, still there: not put back over it)
+                    if session.meta.path.as_deref().is_some_and(|p| Path::new(p).is_file() && scanned.path.as_deref() != Some(Path::new(p))) {
+                        scanned.path = None;
+                    }
+                    let _ = session.scanned(&dir, scanned);
+                }
                 session.scanning = false;
                 std::mem::take(&mut session.scan_again)
             }

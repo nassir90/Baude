@@ -3203,8 +3203,8 @@ pub(super) fn transcript_item_beside(
             .child(markdown("user", text, window, cx)),
         ),
         ChatBlock::Reply(text) => {
-            let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
-                markdown(id, md, window, cx).into_any_element()
+            let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
+                markdown_as((id, key).into(), md, window, cx).into_any_element()
             };
             match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
                 Some(linked) => column().child(linked),

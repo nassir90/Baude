@@ -978,13 +978,19 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     for s in &shells {
         // (its first well's chat the window's own; its other wells after, each with its chat, and which was active)
         let (wells, active) = s.well_states();
+        // (maximized: its size the one it has unmaximized, GTK's default size; its place where the platform tells it:
+        // BaudeInternal#708)
+        let maximized = s.window.is_maximized();
+        let size = if maximized { s.window.default_size() } else { (s.window.width(), s.window.height()) };
         windows.push(restart::WindowState {
             cwd: s.cwd.borrow().display().to_string(),
             session: s.well_chat(0).map(|item| item.id),
-            size: Some((s.window.width(), s.window.height())),
+            size: Some(size).filter(|(w, h)| *w > 0 && *h > 0),
             panel: s.panel.root.is_visible(),
             wells,
             active,
+            position: crate::window_place::position(s.window.upcast_ref()),
+            maximized,
         });
     }
     restart::RestartState { windows, drafts: drafts.into_iter().collect() }
@@ -1022,6 +1028,7 @@ fn restored(shell: &Rc<Shell>) {
     put_back_drafts(shell, &drafts);
     if let Some(first) = state.windows.first() {
         restore_wells(shell, first);
+        restore_place(shell, first);
     }
     // (once the first window's made: not inside its own making)
     let others = restart::others(&state).to_vec();
@@ -1035,9 +1042,19 @@ fn restored(shell: &Rc<Shell>) {
             if let Some(s) = crate::app::reopen_window(&app, window) {
                 put_back_drafts(&s, &drafts);
                 restore_wells(&s, window);
+                restore_place(&s, window);
             }
         }
     });
+}
+
+/// A window put where a restart found it (where the platform lets it be: window_place), maximized if it was.
+fn restore_place(shell: &Rc<Shell>, window: &restart::WindowState) {
+    match window.position {
+        Some(at) => crate::window_place::place(shell.window.upcast_ref(), at, window.maximized),
+        None if window.maximized => shell.window.maximize(),
+        None => {}
+    }
 }
 
 /// A window's chat wells as a restart kept them, split in again (once their chats are listed: looked for a while)

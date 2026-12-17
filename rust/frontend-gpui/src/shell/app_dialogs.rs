@@ -819,6 +819,7 @@ impl Shell {
             panel: self.view.side_panel_open,
             wells,
             active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
+            ..Default::default()
         };
         (window, drafts)
     }

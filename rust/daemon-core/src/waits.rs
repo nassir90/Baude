@@ -17,12 +17,61 @@ static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None)
 /// The waits followed now: (the waiting chat, the chat it waits on, its key).
 static FOLLOWING: Mutex<BTreeSet<(String, String, Option<String>)>> = Mutex::new(BTreeSet::new());
 
+/// How long a notify wait is kept for (meshtools' NOTIFY_S): when it was made is its until less this.
+const NOTIFY_S: f64 = 86400.0;
+/// A notify wait made longer ago than this isn't taken up as the host starts: what it waited on is long answered, or
+/// its waiter's long moved on (a day of them, replayed at once, woke a Bot fifteen times: 2026-12-17).
+const RESUME_MAX_S: f64 = 6.0 * 3600.0;
+/// A notify wait a host kept that didn't follow it (followed unset: one made before waits.rs) is taken up only if it
+/// was made this recently (one in flight as the host's updated onto this).
+const UNFOLLOWED_GRACE_S: f64 = 600.0;
+
 fn followed(sid: &str, w: &WaitOn) -> (String, String, Option<String>) {
     (sid.to_owned(), w.session.clone(), w.key.clone())
 }
 
+/// The same wait (sessions.rs's too): on the same chat of the same host, by the same key.
 fn same(a: &WaitOn, b: &WaitOn) -> bool {
-    a.session == b.session && a.key == b.key
+    a.session == b.session && a.host == b.host && a.key == b.key
+}
+
+/// When a notify wait was made (its until less NOTIFY_S), if it says.
+fn made_at(w: &WaitOn) -> Option<f64> {
+    (w.notify && w.until > 0.0).then(|| w.until - NOTIFY_S)
+}
+
+/// A waiter's waits as the host starts, kept to be taken up: those keep_at_start keeps (should_follow_at_start's,
+/// target_live saying whether each one's chat's there), but of its notify waits none a host before waits.rs kept
+/// and never followed, none made more than RESUME_MAX_S ago, and only the latest on each chat (its highest offset).
+fn kept_at_start(
+    waits: Vec<WaitOn>,
+    waiter_archived: bool,
+    waiter_deleting: bool,
+    target_live: impl Fn(&WaitOn) -> bool,
+    now: f64,
+) -> Vec<WaitOn> {
+    let mut kept: Vec<WaitOn> = waits
+        .into_iter()
+        .filter(|w| should_follow_at_start(waiter_archived, waiter_deleting, target_live(w), w.until, now))
+        .filter(|w| {
+            !w.notify
+                || made_at(w).is_none_or(|made| {
+                    now - made <= RESUME_MAX_S && (w.followed || now - made <= UNFOLLOWED_GRACE_S)
+                })
+        })
+        .collect();
+    // (of a waiter's notify waits on one chat, only its latest: never a stack of old turns, each one's answer sent)
+    let latest = |w: &WaitOn, all: &[WaitOn]| {
+        !all.iter().any(|o| {
+            o.notify
+                && o.session == w.session
+                && o.host == w.host
+                && (o.offset, o.until) > (w.offset, w.until)
+        })
+    };
+    let all = kept.clone();
+    kept.retain(|w| !w.notify || latest(w, &all));
+    kept
 }
 
 /// Whether a kept wait should still be followed when the host starts: archived/deleting waiters, already-expired
@@ -61,12 +110,15 @@ pub(crate) fn start(host: &crate::server::Host) {
             let waiter_archived = s.meta.archived;
             let waiter_deleting = s.deleting.is_some();
             let before = s.meta.waits_on.len();
-            s.meta.waits_on.retain(|w| {
+            let target_live = |w: &WaitOn| {
                 let is_remote = w.host.as_deref().is_some_and(|h| !h.is_empty() && h != host_id);
-                let target_live = is_remote || live_local.contains(&w.session);
-                should_follow_at_start(waiter_archived, waiter_deleting, target_live, w.until, now)
-            });
-            if s.meta.waits_on.len() != before {
+                is_remote || live_local.contains(&w.session)
+            };
+            let kept = kept_at_start(std::mem::take(&mut s.meta.waits_on), waiter_archived, waiter_deleting, target_live, now);
+            s.meta.waits_on = kept;
+            // (its reports sent as the host last stopped, before that was kept: never sent again)
+            let reports_taken = crate::reports::drop_taken(s, &dir);
+            if s.meta.waits_on.len() != before || reports_taken {
                 let _ = s.save(&dir);
             }
             for w in &s.meta.waits_on {
@@ -80,27 +132,32 @@ pub(crate) fn start(host: &crate::server::Host) {
         rt.spawn(async move {
             tokio::task::yield_now().await;
             for (sid, w) in to_follow {
-                follow(&sid, w);
+                follow_as(&sid, w, true);
             }
         });
     } else {
         for (sid, w) in to_follow {
-            follow(&sid, w);
+            follow_as(&sid, w, true);
         }
     }
 }
 
 /// A wait of sid's agent followed on a thread of its own, unless it is already.
 pub(crate) fn follow(sid: &str, w: WaitOn) {
+    follow_as(sid, w, false);
+}
+
+/// follow's; resumed: taken up again as the host started (one whose chat's had a later turn since is dropped).
+fn follow_as(sid: &str, w: WaitOn, resumed: bool) {
     if !FOLLOWING.lock().unwrap().insert(followed(sid, &w)) {
         return;
     }
     eprintln!("baude-server: {sid}: following its wait on {}", w.session);
     let sid = sid.to_owned();
-    let _ = std::thread::Builder::new().name("wait".into()).spawn(move || answer_wait(&sid, w));
+    let _ = std::thread::Builder::new().name("wait".into()).spawn(move || answer_wait(&sid, w, resumed));
 }
 
-fn answer_wait(sid: &str, mut w: WaitOn) {
+fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
     let key = followed(sid, &w);
     let done = || {
         FOLLOWING.lock().unwrap().remove(&key);
@@ -109,7 +166,7 @@ fn answer_wait(sid: &str, mut w: WaitOn) {
     loop {
         // (as from the waiting chat: what's asked again is from it)
         let mesh = crate::tools::mesh::Mesh::new(Some(sid.to_owned()), Some(socket.clone()), false, None);
-        let got = mesh.follow(&w, w.notify && !w.asked);
+        let got = mesh.follow(&w, w.notify && !w.asked, resumed);
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
         // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone, archived, or going)
@@ -152,6 +209,13 @@ fn answer_wait(sid: &str, mut w: WaitOn) {
         let dir = server.dir.clone();
         let Some(s) = server.sessions.get_mut(sid) else { return done() };
         s.meta.waits_on.retain(|x| !same(x, &w));
+        if got.superseded {
+            // (taken up again as the host started, its chat's had a later turn since: let go of, nothing sent)
+            let _ = s.save(&dir);
+            eprintln!("baude-server: {sid}: its wait on {} let go of: that chat has moved on since", w.session);
+            drop(server);
+            return done();
+        }
         if w.notify {
             let _ = s.save(&dir);
             crate::reports::add(&mut server, sid, &got.text, sender, None);
@@ -196,7 +260,76 @@ pub(crate) fn drop_waits(sid: &str, waits: &mut Vec<WaitOn>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::should_follow_at_start;
+    use super::*;
+
+    fn notify(session: &str, offset: i64, made: f64, followed: bool) -> WaitOn {
+        WaitOn {
+            session: session.into(),
+            kind: crate::meta::WaitKind::Chat,
+            offset,
+            until: made + NOTIFY_S,
+            notify: true,
+            key: Some(format!("{session}-{offset}")),
+            followed,
+            ..Default::default()
+        }
+    }
+
+    fn kept(waits: Vec<WaitOn>, now: f64) -> Vec<(String, i64)> {
+        kept_at_start(waits, false, false, |_| true, now).into_iter().map(|w| (w.session, w.offset)).collect()
+    }
+
+    /// The replay storm (2026-12-17): a day of notify waits a host before waits.rs kept and never followed, each on
+    /// the same chat at an older offset, all taken up as the host was updated, each old answer sent at once.
+    #[test]
+    fn a_host_updated_never_replays_a_day_of_old_waits() {
+        let now = 1_000_000.0;
+        let legacy: Vec<WaitOn> = (0..15).map(|i| notify("58bcb1b3", i * 1000, now - 20_000.0 + f64::from(i as i32) * 600.0, false)).collect();
+        assert_eq!(kept(legacy, now), vec![], "none of them taken up");
+    }
+
+    #[test]
+    fn an_unfollowed_wait_made_moments_ago_is_still_taken_up() {
+        let now = 1_000_000.0;
+        assert_eq!(kept(vec![notify("a", 5, now - 120.0, false)], now), vec![("a".into(), 5)]);
+        assert_eq!(kept(vec![notify("a", 5, now - UNFOLLOWED_GRACE_S - 1.0, false)], now), vec![]);
+    }
+
+    #[test]
+    fn a_followed_wait_is_taken_up_unless_it_was_made_long_ago() {
+        let now = 1_000_000.0;
+        assert_eq!(kept(vec![notify("a", 5, now - 3600.0, true)], now), vec![("a".into(), 5)]);
+        assert_eq!(kept(vec![notify("a", 5, now - RESUME_MAX_S - 1.0, true)], now), vec![]);
+    }
+
+    #[test]
+    fn of_a_waiters_waits_on_one_chat_only_the_latest_is_taken_up() {
+        let now = 1_000_000.0;
+        let mut on_b = notify("b", 7, now - 60.0, true);
+        on_b.host = Some("other-host".into());
+        let got = kept(
+            vec![notify("a", 5, now - 300.0, true), notify("a", 900, now - 60.0, true), notify("a", 300, now - 120.0, true), on_b],
+            now,
+        );
+        assert_eq!(got, vec![("a".into(), 900), ("b".into(), 7)]);
+    }
+
+    #[test]
+    fn its_own_calls_waits_are_kept_as_they_were() {
+        let now = 1_000_000.0;
+        let own = WaitOn { session: "a".into(), offset: 3, until: now + 60.0, notify: false, ..Default::default() };
+        let old_own = WaitOn { session: "a".into(), offset: 2, until: 0.0, notify: false, ..Default::default() };
+        assert_eq!(kept(vec![own, old_own], now), vec![("a".into(), 3), ("a".into(), 2)]);
+    }
+
+    #[test]
+    fn the_same_wait_is_on_the_same_host() {
+        let a = notify("a", 1, 0.0, true);
+        let mut elsewhere = a.clone();
+        elsewhere.host = Some("h2".into());
+        assert!(same(&a, &a.clone()));
+        assert!(!same(&a, &elsewhere));
+    }
 
     #[test]
     fn start_prunes_archived_expired_and_dead_local_waits() {

@@ -111,6 +111,7 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
         skip: None,
         key: Some(uuid::Uuid::new_v4().to_string()),
         asked: false,
+        followed: true,
     };
     let dir = server.dir.clone();
     let mut closed = false;

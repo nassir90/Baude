@@ -30,7 +30,11 @@ actions!(
         OpenPanePicker,
         NewWindow,
         NewSession,
-        SelectChat
+        SelectChat,
+        CloseTab,
+        TabBack,
+        TabForward,
+        TabUp
     ]
 );
 
@@ -54,6 +58,13 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("shift-f"), OpenTranscriptSearch, None),
         // (a new pane beside the active one: frames.rs pane_picker)
         KeyBinding::new(gpui_kit::secondary!("p"), OpenPanePicker, None),
+        // (the main area's tabs (main_tabs.rs): ⌘W the one in front closed (the chat stays); ⌥⌘ ← → ↑ a browser's back,
+        // forward and up)
+        // (not in a terminal: its own ⌘W closes its tab, Ctrl+W is readline's)
+        KeyBinding::new(gpui_kit::secondary!("w"), CloseTab, Some("BaudeShell && !Terminal")),
+        KeyBinding::new(gpui_kit::secondary!("alt-left"), TabBack, Some("BaudeShell && !Terminal")),
+        KeyBinding::new(gpui_kit::secondary!("alt-right"), TabForward, Some("BaudeShell && !Terminal")),
+        KeyBinding::new(gpui_kit::secondary!("alt-up"), TabUp, Some("BaudeShell && !Terminal")),
         // (another window: ⌘N on a Mac, Ctrl+Shift+N elsewhere, as GTK's; Ctrl+N stays New session there, as Python's)
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-n", NewWindow, None),

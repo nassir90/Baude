@@ -48,6 +48,8 @@ pub mod markdown_style;
 #[cfg(feature = "gpui")]
 pub mod markdown_file;
 #[cfg(feature = "gpui")]
+pub mod tab_strip;
+#[cfg(feature = "gpui")]
 pub mod code_view;
 #[cfg(feature = "gpui")]
 pub mod page_editor;

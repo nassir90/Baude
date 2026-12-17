@@ -450,7 +450,7 @@ impl Render for CodeView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            // (no ground of its own: the place it's in (the chat's well, a tab's page) shows through)
             .children(bar)
             .child(
                 div()

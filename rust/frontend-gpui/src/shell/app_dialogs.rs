@@ -1292,31 +1292,26 @@ impl Shell {
             })
             .unwrap_or_default();
         match what {
-            // (code:PATH|LINE|FIND|wrap: a file in a code view (frontend_gpui::code_view), at a line, finding words; for
-            // its shots till it has a place of its own beside the chat)
+            // (code:PATH|LINE|FIND,PATH2|LINE…: files' code in tabs beside the chat (main_tabs.rs), as a link in a reply
+            // opens them, the last in front, finding FIND in it)
             "code" => {
                 let arg = arg.unwrap_or_default();
-                let mut parts = arg.split('|');
-                let path = parts.next().unwrap_or_default().to_owned();
-                let line = parts.next().and_then(|l| l.parse::<usize>().ok());
-                let find = parts.next().map(str::to_owned).filter(|f| !f.is_empty());
-                let wrapped = parts.next() == Some("wrap");
-                let text = match client_core::code_view::read(std::path::Path::new(&path)) {
-                    Ok(text) => text,
-                    Err(why) => return self.toast(format!("{path}: {why:?}"), cx),
-                };
-                let (wrap, zoom) = (wrapped || self.area.settings.code_wrap.unwrap_or(false), self.area.settings.code_zoom.unwrap_or(1.));
-                let view = cx.new(|cx| {
-                    let mut v = frontend_gpui::code_view::CodeView::new(wrap, zoom, window, cx);
-                    v.load(&path, &text, line, None, cx);
-                    v
-                });
-                if let Some(q) = find {
-                    view.update(cx, |v, cx| v.find_text(&q, window, cx));
+                for one in arg.split(',') {
+                    let mut parts = one.split('|');
+                    let path = parts.next().unwrap_or_default().to_owned();
+                    let line = parts.next().and_then(|l| l.parse::<usize>().ok());
+                    let find = parts.next().map(str::to_owned).filter(|f| !f.is_empty());
+                    if !self.show_code(&path, line, window, cx) {
+                        self.toast(format!("{path}: not one to read here"), cx);
+                        continue;
+                    }
+                    if let Some(q) = find
+                        && let Some(super::main_tabs::MainTab::Code(c)) = self.main_tabs.tabs.last()
+                    {
+                        let view = c.view.clone();
+                        view.update(cx, |v, cx| v.find_text(&q, window, cx));
+                    }
                 }
-                gpui_kit::WindowExt::open_dialog(window, cx, move |d, _, _| {
-                    d.w(gpui::px(1000.)).child(gpui::div().h(gpui::px(600.)).child(view.clone()))
-                });
             }
             // (settings:PAGE:end: scrolled to its end once it's drawn, a shot's of its last rows)
             "settings" => {

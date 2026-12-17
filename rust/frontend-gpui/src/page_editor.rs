@@ -32,16 +32,18 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
 /// through in red), set by its page as its edits come and go.
 pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
-/// A page's box (new_input's) that marks marks' passages, each where it's first found.
+/// A page's box (new_input's) that marks marks' passages, each where it's first found, and draws empty's links (to
+/// pages with nothing on them) grey.
 pub fn new_input_marked<T>(
     text: &str,
     scroll: &gpui::ScrollHandle,
     marks: Marks,
+    empty: crate::markdown_style::EmptyLinks,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
-    let base = crate::markdown_style::page_styler();
+    let base = crate::markdown_style::page_styler_with(Some(empty));
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
         let danger = gpui_kit::ActiveTheme::theme(cx).danger;

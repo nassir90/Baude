@@ -1512,17 +1512,19 @@ impl Shell {
                 Node::new("button", classes),
             ]
         };
-        let navs_dressed = !skin.css(&nav_path(false, false)).is_empty();
+        // (a row the package dresses shows it's the one open its own way (its .current), not with the lit fill)
+        let nav_dressed = |first: bool, current: bool| !skin.css(&nav_path(first, current)).is_empty();
         let nav_row = |id: &'static str, path: &'static str, label: String, first: bool, current: bool| {
             let css = skin.css(&nav_path(first, current));
-            let face = row().id(id).h(px(28.)).px(px(10.)).gap(px(10.)).cursor_pointer();
+            let face = row().id(id).h(px(28.)).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
             if css.is_empty() {
                 return face
-                    .rounded(px(6.))
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
                     .child(icon(path).text_color(theme.foreground))
                     .child(label);
             }
+            // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
+            // raised button's is)
             // (its icon hidden where the package hides it: its picture drawn in its place)
             let mut at = nav_path(first, current).to_vec();
             at.push(Node::new("image", &[]));
@@ -1669,21 +1671,21 @@ impl Shell {
                     let ink = skin.inbox_foil().map_or(dim, |foil| hsla(foil.ink));
                     el.child(div().flex_1()).child(div().text_color(ink).child(inbox_count.to_string()))
                 })
-                .when(self.view.inbox_open && aside.is_none() && !navs_dressed, |el| el.bg(lit))
+                .when(self.view.inbox_open && aside.is_none() && (skin.inbox_foil().is_some() || !nav_dressed(false, true)), |el| el.bg(lit))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
             )
             .child(
                 nav_row("meta", "baude/baude-meta-symbolic.svg", say("meta_settings.title", &[]), false, aside == Some(super::Aside::Meta))
                     .mt(px(2.))
-                    .when(aside == Some(super::Aside::Meta) && !navs_dressed, |el| el.bg(lit))
+                    .when(aside == Some(super::Aside::Meta) && !nav_dressed(false, true), |el| el.bg(lit))
                     .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta.row_tip", &[])).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| { this.show_aside(super::Aside::Meta, cx); this.meta.input.update(cx, |i,cx| i.focus(window,cx)); })),
             )
             .child(
                 nav_row("shared", "adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[]), false, aside == Some(super::Aside::Shared))
                     .mt(px(2.))
-                    .when(aside == Some(super::Aside::Shared) && !navs_dressed, |el| el.bg(lit))
+                    .when(aside == Some(super::Aside::Shared) && !nav_dressed(false, true), |el| el.bg(lit))
                     .tooltip(|window, cx| {
                         gpui_kit::tooltip::Tooltip::new(say("shared_docs.row_tip", &[])).build(window, cx)
                     })
@@ -1693,8 +1695,9 @@ impl Shell {
             // own CSS for entries, as its GTK look has it, instead (IceWM's sunken white field))
             .child({
                 let entry_css = skin.css(&[FRAME, SIDEBAR, Node::new("entry", &[])]);
-                let field = div().mt(px(6.)).h(px(34.)).px(px(8.)).flex().items_center();
-                if entry_css.is_empty() { field.rounded(px(8.)).bg(theme.foreground.opacity(0.1)) } else { skin.dress(field, &entry_css) }
+                let field = div().mt(px(6.)).h(px(34.)).px(px(8.)).flex().items_center().rounded(px(8.)).bg(theme.foreground.opacity(0.1));
+                // (what it doesn't say left as libadwaita's)
+                if entry_css.is_empty() { field } else { skin.dress(field, &entry_css) }
             }
                     .child(
                         Input::new(&self.search)

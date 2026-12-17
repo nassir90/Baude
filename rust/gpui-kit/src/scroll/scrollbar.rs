@@ -672,7 +672,8 @@ impl Element for Scrollbar {
                     idle_state
                 };
 
-            // (Baude) classic: the thumb the bar's whole width, square, on the trough (painted with its bevel below)
+            // (Baude) classic: the thumb the bar's whole width, square, on the trough (painted with its bevel below); the
+            // same hovered or dragged, as a classic raised thumb is
             let (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius) = match classic {
                 Some(c) => (c.face, c.face.blend(c.light.opacity(0.5)), gpui::transparent_black(), WIDTH, px(0.), px(0.)),
                 None => (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius),

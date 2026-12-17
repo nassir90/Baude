@@ -42,14 +42,24 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
     let Some(s) = server.sessions.get_mut(sid) else {
         return;
     };
+    // (a chat put away is told nothing: what's kept for it would wait there for good)
+    if s.meta.archived {
+        return;
+    }
     let reports = &mut s.meta.reports;
     if let Some(key) = &key {
         reports.retain(|r| r.key.as_ref() != Some(key));
     }
+    let sender = tidied(sender);
+    // (the same words from the same chat kept already: not kept twice)
+    if reports.iter().any(|r| r.text == text && same_sender(r.sender.as_ref(), Some(&sender))) {
+        let _ = s.save(&dir);
+        return give(server, sid);
+    }
     reports.push(Report {
         id: new_id(),
         text: text.to_owned(),
-        sender: Some(tidied(sender)),
+        sender: Some(sender),
         key,
         retry: None,
         at: now(),
@@ -133,6 +143,39 @@ fn give(server: &mut Server, sid: &str) {
     server.sessions.insert(sid.to_owned(), s);
 }
 
+/// Whether two senders are the same chat (its session; one with none, the same sender as kept).
+fn same_sender(a: Option<&wire::StoredSender>, b: Option<&wire::StoredSender>) -> bool {
+    match (a.and_then(|s| s.session.as_deref()), b.and_then(|s| s.session.as_deref())) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Whether a report only says a wait ran out or its chat said nothing: one a host before kept for a notify wait
+/// (waits::answer_wait keeps none now).
+fn quiet(r: &Report) -> bool {
+    [crate::wording::say("held_answer.expired", &[]), crate::wording::say("held_answer.nothing", &[])].contains(&r.text)
+}
+
+/// As the host starts: a chat's reports that only say a wait ran out or nothing was said let go of, and each copy of
+/// one (its words, from the same chat) after the first; whether any were.
+pub(crate) fn tidy(sid: &str, reports: &mut Vec<Report>) -> bool {
+    let before = reports.len();
+    let mut kept: Vec<Report> = Vec::with_capacity(before);
+    for r in reports.drain(..) {
+        if quiet(&r) || kept.iter().any(|k| k.text == r.text && same_sender(k.sender.as_ref(), r.sender.as_ref())) {
+            continue;
+        }
+        kept.push(r);
+    }
+    *reports = kept;
+    let gone = before - reports.len();
+    if gone > 0 {
+        eprintln!("baude-server: {sid}: {gone} kept message(s) let go of: a wait's running out, or copies");
+    }
+    gone > 0
+}
+
 /// Whether a report's been refused for STUCK_S on end (`at` is its first refusal once it has one).
 fn stuck(r: &Report, now: f64) -> bool {
     r.retry.is_some() && r.at > 0.0 && now - r.at > STUCK_S
@@ -183,6 +226,31 @@ mod tests {
         assert!(!stuck(&report("a", Some(now + 5.0), now - 60.0), now), "refused a minute: tried again");
         assert!(!stuck(&report("a", None, now - STUCK_S - 1.0), now), "never refused (its chat busy): kept");
         assert!(!stuck(&report("a", Some(now + 5.0), 0.0), now), "kept before at was: not judged by it");
+    }
+
+    #[test]
+    fn reports_saying_only_a_wait_ran_out_and_copies_are_let_go_of() {
+        let from = |session: &str| Some(wire::StoredSender { name: Some("Baude".into()), session: Some(session.into()), ..Default::default() });
+        let r = |id: &str, text: &str, sender: &str| Report { id: id.into(), text: text.into(), sender: from(sender), at: 0.0, ..Default::default() };
+        let expired = crate::wording::say("held_answer.expired", &[]);
+        let nothing = crate::wording::say("held_answer.nothing", &[]);
+        let mut reports = vec![
+            r("ran-out", &expired, "bot"),
+            r("answer", "Merged #1724.", "bot"),
+            r("copy", "Merged #1724.", "bot"),
+            r("other-chat", "Merged #1724.", "worker"),
+            r("said-nothing", &nothing, "worker"),
+            r("old-but-real", "A real answer kept before reports had a time.", "bot"),
+        ];
+        assert!(tidy("s", &mut reports));
+        let ids: Vec<_> = reports.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["answer", "other-chat", "old-but-real"], "a real answer kept however old; another chat's the same words kept");
+        assert!(!tidy("s", &mut reports), "nothing more");
+        // (the orchestrator's 108: 93 of them running out)
+        let mut many: Vec<Report> = (0..93).map(|i| r(&format!("x{i}"), &expired, "bot")).collect();
+        many.extend((0..8).map(|i| r(&format!("y{i}"), "stale wait replay, ignored", "bot")));
+        tidy("s", &mut many);
+        assert_eq!(many.len(), 1);
     }
 
     #[test]

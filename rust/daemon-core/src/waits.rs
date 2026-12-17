@@ -117,7 +117,14 @@ pub(crate) fn start(host: &crate::server::Host) {
             let kept = kept_at_start(std::mem::take(&mut s.meta.waits_on), waiter_archived, waiter_deleting, target_live, now);
             s.meta.waits_on = kept;
             // (its reports sent as the host last stopped, before that was kept: never sent again)
-            let reports_taken = crate::reports::drop_taken(s, &dir);
+            let mut reports_taken = crate::reports::drop_taken(s, &dir);
+            // (and those that only say a wait ran out or nothing was said, and copies; an archived chat's none:
+            // BaudeInternal, 2026-12-17)
+            if s.meta.archived && !s.meta.reports.is_empty() {
+                s.meta.reports.clear();
+                reports_taken = true;
+            }
+            reports_taken |= crate::reports::tidy(sid, &mut s.meta.reports);
             if s.meta.waits_on.len() != before || reports_taken {
                 let _ = s.save(&dir);
             }
@@ -216,7 +223,13 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
             drop(server);
             return done();
         }
-        if w.notify {
+        if w.notify && got.quiet {
+            // (ran out, or ended saying nothing: nothing told a chat that didn't wait on it)
+            let _ = s.save(&dir);
+            eprintln!("baude-server: {sid}: its wait on {} over: {}", w.session, got.text);
+            drop(server);
+            return done();
+        } else if w.notify {
             let _ = s.save(&dir);
             crate::reports::add(&mut server, sid, &got.text, sender, None);
         } else {

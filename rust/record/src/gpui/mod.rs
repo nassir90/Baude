@@ -190,6 +190,8 @@ struct Note {
     text: Entity<InputState>,
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
+    /// Its links to pages with nothing on them yet, drawn grey (P150-1).
+    empty: frontend_gpui::markdown_style::EmptyLinks,
 }
 
 
@@ -270,6 +272,8 @@ pub struct Record {
     app_dialog: Option<AppDialog>,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,
+    /// A page's title being typed: the page, and what's typed (its left bar row and tab show it till it's kept).
+    title_live: Option<(String, String)>,
     menu_drop: Option<String>,
     menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)>,
     /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
@@ -455,6 +459,7 @@ impl Record {
             menu_shut: None,
             app_dialog: None,
             maximised: None,
+            title_live: None,
             menu_drop: None,
             menu_usage: None,
             scene_at: None,
@@ -913,6 +918,51 @@ impl Record {
         others.sort_by_key(|(_, n, _)| n.to_lowercase());
         out.extend(others);
         out
+    }
+
+    /// A page's short name as its row and tab show it: what's typed in its title while it's being renamed (P247-1).
+    fn page_label(&self, page: &str) -> String {
+        // (only while that page's tab is the one shown: its title the one being typed in)
+        let shown = matches!(self.tabs.get(self.selected), Some(Tab::Note(n)) if n.page == page);
+        match &self.title_live {
+            Some((p, typed)) if p == page && shown => typed.clone(),
+            _ => short_page(page).to_string(),
+        }
+    }
+
+    /// The host shown, another machine's, as its menu works on it: its key and whether it's deactivated (None: this
+    /// machine's, or one the network doesn't know).
+    fn host_menu_target(&self) -> Option<(String, bool)> {
+        let key = self.store.host.clone();
+        if key == HERE_HOST {
+            return None;
+        }
+        self.network.read(|app| app.hosts.remotes.get(&key).map(|r| (key.clone(), r.deactivated)))
+    }
+
+    /// The host right-clicked → Deactivate (off), or Activate: as Baude's (Network.deactivate, kept in servers.json
+    /// and by this machine's host process), said in a toast; the note over the notebooks says so while it is
+    /// (recordhosts.deactivate_host: P211-3).
+    fn deactivate_host(&mut self, key: &str, off: bool, cx: &mut Context<Self>) {
+        let name = self.network.read(|app| app.hosts.remotes.get(key).map(|r| r.label().unwrap_or(key).to_owned()));
+        let Some(name) = name else { return };
+        // (on the runtime the network's calls run on: it tells this machine's host process)
+        let _inside = bots_runtime().enter();
+        self.network.deactivate(key, off);
+        let said = say(if off { "hosts.now_deactivated" } else { "hosts.now_activated" }, &[("host", name.into())]);
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, 4, cx);
+        cx.notify();
+    }
+
+    /// What's said over the notebooks while the host picked can't be read (client_core::record::hosted::host_said);
+    /// None for this machine's, or one that's there.
+    fn host_note(&self) -> Option<String> {
+        let key = self.store.host.clone();
+        if key == HERE_HOST {
+            return None;
+        }
+        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key.clone(), |(_, n, _)| n);
+        self.network.read(|app| hosted::host_said(app.hosts.remotes.get(&key), &name))
     }
 
     /// Another host picked in the dropdown (recordhosts.pick_host): what's typed saved where it goes, its notebooks
@@ -1528,7 +1578,8 @@ impl Record {
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
         let marks = page_editor::Marks::default();
-        let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), window, cx);
+        let empty = frontend_gpui::markdown_style::EmptyLinks::default();
+        let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -1548,7 +1599,18 @@ impl Record {
             &title,
             window,
             move |this, input, event: &InputEvent, window, cx| {
+                // (the page's name in the left bar and its tab following the title as it's typed (P247-1))
+                if matches!(event, InputEvent::Change) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    let page = this.tabs.iter().find_map(|t| match t {
+                        Tab::Note(n) if n.title == *input => Some(n.page.clone()),
+                        _ => None,
+                    });
+                    this.title_live = page.filter(|p| *p != HOME && !typed.is_empty() && typed != short_page(p)).map(|p| (p, typed));
+                    cx.notify();
+                }
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.title_live = None;
                     let typed = input.read(cx).value().trim().to_string();
                     let page = this.tabs.iter().find_map(|t| {
                         if let Tab::Note(n) = t
@@ -1566,7 +1628,7 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks }));
+        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks, empty }));
         self.mark_edits();
         if select {
             self.selected = self.tabs.len() - 1;
@@ -1989,7 +2051,29 @@ impl Record {
         cx.notify();
     }
 
+    /// A tab dragged from at `from` to `to`, the one shown kept shown; their order kept for next time.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let shown = self.selected;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.selected = if shown == from {
+            to
+        } else if from < shown && to >= shown {
+            shown - 1
+        } else if from > shown && to <= shown {
+            shown + 1
+        } else {
+            shown
+        };
+        self.keep_open(cx);
+        cx.notify();
+    }
+
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.title_live = None;
         if at < self.tabs.len() {
             self.tabs.remove(at);
         }
@@ -2669,7 +2753,7 @@ impl Record {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::of_depths(&depths, i, anchor, |_| tree::HALF_TEXT);
             let (inner, segments) =
-                row(("page", i).into(), short_page(name).to_string(), depths[i], picked, grey.contains(name), geometry);
+                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.accent.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
@@ -2799,11 +2883,25 @@ impl Record {
                 list.push(wrap(inner, segments));
             }
         }
+        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
+        // (recordhosts.show_host_state: P211-3))
+        let note = self.host_note().map(|said| {
+            div()
+                .mx(px(tree::MARGIN))
+                .mt(px(tree::SPACE))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(theme.warning.opacity(0.15))
+                .text_size(px(body * 0.85))
+                .child(said)
+        });
         div()
             .w(px(SIDE_WIDTH))
             .h_full()
             .flex()
             .flex_col()
+            .children(note)
             .child(pages_head)
             .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
             .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
@@ -2823,11 +2921,18 @@ impl Record {
             .gap(px(2.))
             .pb(px(3.));
         for (i, tab) in self.tabs.iter().enumerate() {
-            let (label, icon): (String, &'static str) = match tab {
-                Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg"),
-                Tab::Chat(c) => (c.chat.title.clone(), "baude/baude-claude-symbolic.svg"),
-                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg"),
+            // (its tip by kind, as recordwindow's: a page's whole name, a chat's title and folder, the feedback's)
+            let (label, icon, tip): (String, &'static str, String) = match tab {
+                Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
+                Tab::Chat(c) => (
+                    c.chat.title.clone(),
+                    "baude/baude-claude-symbolic.svg",
+                    format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
+                ),
+                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
             };
+            let (middle, dropped) = (me.clone(), me.clone());
+            let drag = TabDrag { from: i, label: label.clone() };
             let picked = i == self.selected;
             let chat = matches!(tab, Tab::Chat(_));
             let (pick, close, menu) = (me.clone(), me.clone(), me.clone());
@@ -2876,6 +2981,16 @@ impl Record {
                             this.keep_open(cx);
                         })
                     })
+                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    // (the middle button closes it; dragged, it moves to where it's dropped: libadwaita's tab bar's, as
+                    // Emission's tabs: B-101)
+                    .on_mouse_down(gpui::MouseButton::Middle, move |_, _, cx| {
+                        cx.stop_propagation();
+                        middle.update(cx, |this, cx| this.close_tab(i, cx));
+                    })
+                    .on_drag(drag, |d: &TabDrag, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(ink.opacity(0.12)))
+                    .on_drop(move |d: &TabDrag, _, cx| dropped.update(cx, |this, cx| this.move_tab(d.from, i, cx)))
                     .context_menu(move |m, _, _| tab_menu(m, menu.clone(), i, chat)),
             );
         }
@@ -2908,6 +3023,24 @@ impl Record {
         match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => {
                 let (title, page, text) = (n.title.clone(), n.page.clone(), n.text.clone());
+                // (its links to pages with nothing on them yet: grey, not in the accent (P150-1))
+                let empty = n.empty.clone();
+                if let Some(book) = self.notebook() {
+                    let all = book.page_names();
+                    let value = text.read(cx).value().to_string();
+                    let mut set = std::collections::BTreeSet::new();
+                    for line in value.split('\n') {
+                        for (_, to) in client_core::markdown_page::links(line) {
+                            if let client_core::markdown_page::LinkTo::Page(name) = to {
+                                let target = page_target(&page, &name, &all);
+                                if target != HOME && book.pages.get(&target).is_none_or(|t| t.trim().is_empty()) {
+                                    set.insert(name);
+                                }
+                            }
+                        }
+                    }
+                    *empty.borrow_mut() = set;
+                }
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("edit:")) {
                     // (edit:LINE: the note written in, its caret at that line's end)
                     let ask = self.scene.remove(at);
@@ -2918,6 +3051,19 @@ impl Record {
                         t.set_cursor(end.min(value.len()), window, cx);
                         t.focus(window, cx);
                     });
+                }
+                // (title:TEXT: TEXT typed over the page's title, as a hand would (its row and tab follow it: P247-1))
+                if let Some(at) = self.scene.iter().position(|s| s.starts_with("title:")) {
+                    let typed = self.scene.remove(at)["title:".len()..].to_owned();
+                    let title = title.clone();
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                        let _ = title.update_in(cx, |t, window, cx| {
+                            let end = t.value().len();
+                            t.replace_range(0..end, typed, window, cx);
+                        });
+                    })
+                    .detach();
                 }
                 // (at:QUERY, after edit:LINE: an @ typed at the caret, then QUERY after it, as typing would: @'s list up;
                 // at:+QUERY and at:#QUERY, + and #'s)
@@ -2960,6 +3106,38 @@ impl Record {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
+                // (Up on the text's first line: into the title, at the letter nearest straight above the caret (P93-1,
+                // P94-1); not with Shift (a selection's), nor while @, + or #'s list is up)
+                let (up_text, up_title, up_page) = (text.clone(), title.clone(), page.clone());
+                let body = div().capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
+                    if up_page == HOME || this.at_list.as_ref().is_some_and(|l| !l.shown.is_empty()) {
+                        return;
+                    }
+                    // (the first line as it's drawn: a long first paragraph wraps, and Up on its lower rows stays in it)
+                    let (on_first, caret_x) = {
+                        let t = up_text.read(cx);
+                        let value = t.value();
+                        let at = t.cursor().min(value.len());
+                        let (caret, top) = (t.bounds_for_offset(at), t.bounds_for_offset(0));
+                        let first_row = match (caret, top) {
+                            (Some(c), Some(t)) => (c.origin.y - t.origin.y).abs() < c.size.height / 2.,
+                            _ => !value[..at].contains('\n'),
+                        };
+                        (first_row, caret.map(|b| b.origin.x))
+                    };
+                    if !on_first {
+                        return;
+                    }
+                    let to = up_title.read(cx).bounds_for_offset(0).zip(caret_x).map(|(b, x)| {
+                        up_title.read(cx).index_for_mouse_position(gpui::point(x, b.origin.y + b.size.height / 2.))
+                    });
+                    up_title.update(cx, |t, cx| {
+                        let end = t.value().len();
+                        t.set_cursor(to.unwrap_or(end).min(end), window, cx);
+                        t.focus(window, cx);
+                    });
+                    cx.stop_propagation();
+                })).child(body);
                 let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
                     // (the pointer over an @name: its card (B-52))
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
@@ -2985,7 +3163,19 @@ impl Record {
                             .flex_col()
                             .text_color(theme.foreground)
                             .child(
-                                Input::new(&title)
+                                div()
+                                    // (Escape in the title: its name back as it was (P247-1); Down or Enter into the text)
+                                    .capture_action(cx.listener({
+                                        let (title, page) = (title.clone(), page.clone());
+                                        move |this, _: &gpui_kit::input::Escape, window, cx| {
+                                            this.title_live = None;
+                                            let own = short_page(&page).to_string();
+                                            title.update(cx, |t, cx| t.set_value(own, window, cx));
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(Input::new(&title)
                                     .appearance(false)
                                     .disabled(page == HOME)
                                     .text_size(px(title_size))
@@ -2993,7 +3183,7 @@ impl Record {
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .h_auto()
                                     .py(px(4.))
-                                    .px_0(),
+                                    .px_0()),
                             )
                             .child(body)
                             // (the rest of the page: a click there writes at the end)
@@ -3255,9 +3445,15 @@ impl Render for Record {
         // (host:NAME, a scene's: that host picked once the network knows it)
         if let Some(at) = self.scene.iter().position(|s| s.starts_with("host:")) {
             let name = self.scene[at]["host:".len()..].to_owned();
-            if let Some((key, ..)) = self.note_hosts().into_iter().find(|(_, n, alive)| *n == name && *alive) {
+            // (once the network lists it, there or not: a host out of reach shows what's said of it)
+            if let Some((key, ..)) = self.note_hosts().into_iter().find(|(_, n, _)| *n == name) {
                 self.scene.remove(at);
-                self.pick_host(key, window, cx);
+                self.pick_host(key.clone(), window, cx);
+                // (deactivate-host: then its menu's Deactivate, as a right-click would (P211-3))
+                if let Some(at) = self.scene.iter().position(|s| s == "deactivate-host") {
+                    self.scene.remove(at);
+                    self.deactivate_host(&key, true, cx);
+                }
             }
         }
         if std::mem::take(&mut self.want_first) && self.current.is_none() {
@@ -3429,6 +3625,15 @@ impl Render for Record {
                     right_panel::set_open(this, show, cx);
                 })
             });
+        // (right-click: the host's own menu, another machine's (Deactivate, or Activate for one that is: P211-2), as
+        // Baude's New session's hosts have it (recordhosts.host_menu))
+        let host_menu_me = me.clone();
+        let host = div().id("host-wrap").child(host).context_menu(move |menu, _, cx| {
+            let me = host_menu_me.clone();
+            let Some((key, off)) = me.read(cx).host_menu_target() else { return menu };
+            let label = if off { say("hosts.activate", &[]) } else { say("hosts.deactivate", &[]) };
+            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| me.update(cx, |this, cx| this.deactivate_host(&key, !off, cx))))
+        });
         let bar = frontend_gpui::header::Header::new()
             .start(toggle)
             .start(host)
@@ -3797,6 +4002,25 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
 }
 
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
+/// A tab being dragged along the strip: where it was, and its title (what's drawn under the pointer).
+#[derive(Clone)]
+struct TabDrag {
+    from: usize,
+    label: String,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .child(self.label.clone())
+    }
+}
+
 fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
     let (a, b) = (me.clone(), me);
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {

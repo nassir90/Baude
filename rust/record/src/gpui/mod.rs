@@ -262,6 +262,12 @@ pub struct Record {
     settings_open: bool,
     /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
     scene_menu: Option<Entity<PopupMenu>>,
+    /// ☰ open (Baude's ☰'s rows: frontend_gpui::menu_ui), when it was shut last (a press on ☰ that shut it doesn't
+    /// open it again), its open drop-down (a split row's host list) and its usage row's read.
+    menu_open: bool,
+    menu_shut: Option<std::time::Instant>,
+    menu_drop: Option<String>,
+    menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)>,
     /// Where a context:… scene's menu is drawn (left, top; a negative top: from the foot).
     scene_at: Option<(f32, f32)>,
     /// The window's toasts set to come over its bottom (once its Root's there).
@@ -441,6 +447,10 @@ impl Record {
             settings: client_core::state::SettingsFile::open_default().ok(),
             settings_open: false,
             scene_menu: None,
+            menu_open: false,
+            menu_shut: None,
+            menu_drop: None,
+            menu_usage: None,
             scene_at: None,
             toasts_placed: false,
             at_list: None,
@@ -629,7 +639,7 @@ impl Record {
         }
         // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
         if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
-            me.open_terminal(window, cx);
+            me.open_terminal(None, window, cx);
             if let Some(term) = me.terminal.as_ref().and_then(|v| v.read(cx).pane.read(cx).current())
                 && !text.is_empty()
             {
@@ -3112,9 +3122,9 @@ impl Render for Record {
             })
             .flatten();
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
-        let (kube, databases) = {
-            use frontend_gpui::resources::{databases::DatabasesOps, kube::KubeOps};
-            (self.kube_view(window, cx), self.databases_view(window, cx))
+        let (kube, databases, docker) = {
+            use frontend_gpui::resources::{databases::DatabasesOps, docker::DockerOps, kube::KubeOps};
+            (self.kube_view(window, cx), self.databases_view(window, cx), self.docker_view(window, cx))
         };
         // (Send Feedback's dialog or Mark Regions over the window, and the Capture bar at its foot, Baude's own)
         let fb_look = frontend_gpui::prefs_kit::Look::of(cx);
@@ -3125,11 +3135,30 @@ impl Render for Record {
         };
         let capture_bar = self.feedback.capturing.then(|| frontend_gpui::feedback_ui::capture_bar(self, fb_look, cx));
         // (the menu scene: ☰'s menu, open under its button, the same items its button opens)
-        if self.scene_menu.is_none() && self.scene.iter().any(|s| s == "menu") {
-            let me = cx.entity();
-            let full = self.store.full_width;
-            self.scene_menu = Some(PopupMenu::build(window, cx, move |m, _, _| fill_menu(m, me, full)));
+        // (menu-family:VIEW: with that view's split row's host list open)
+        if let Some(at) = self.scene.iter().position(|s| s == "menu" || s.starts_with("menu-family:")) {
+            let ask = self.scene.remove(at);
+            self.menu_open = true;
+            if let Some(view) = ask.strip_prefix("menu-family:") {
+                self.menu_drop = Some(format!("family-{view}"));
+            }
         }
+        let main_menu = self.menu_open.then(|| {
+            let rows = self.menu_rows(cx);
+            div().absolute().top(px(46.)).right(px(8.)).child(
+                frontend_gpui::menu_ui::panel("record-menu", frontend_gpui::menu_ui::width(), cx)
+                    .children(rows)
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        use frontend_gpui::resources::ResourcesHost;
+                        this.menu_open = false;
+                        this.menu_shut = Some(std::time::Instant::now());
+                        if this.menu_drop.take().is_some() {
+                            this.res_list_closed(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
         // (context:page:NAME, context:book, context:tab:N: a right-click menu drawn open where it'd be, for a shot of it)
         if self.scene_menu.is_none()
             && let Some(ask) = self.scene.iter().find_map(|s| s.strip_prefix("context:")).map(str::to_owned)
@@ -3309,9 +3338,14 @@ impl Render for Record {
         let menu = Button::new("menu")
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
-            .dropdown_menu(move |menu, _, cx| {
-                let full = menu_me.read(cx).store.full_width;
-                fill_menu(menu, menu_me.clone(), full)
+            .selected(self.menu_open)
+            .on_click(move |_, _, cx| {
+                menu_me.update(cx, |this, cx| {
+                    // (a press that shut it, as it went down outside: not opened again)
+                    let just_shut = this.menu_shut.is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                    this.menu_open = !this.menu_open && !just_shut;
+                    cx.notify();
+                })
             });
         let title = match &self.dress.title_font {
             Some(font) => div()
@@ -3488,6 +3522,7 @@ impl Render for Record {
             // (☰ → Terminal over the window, while it's shown there)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(kube)
+            .children(docker)
             .children(databases)
             .children(signal_pops)
             .children(name_card)
@@ -3498,6 +3533,7 @@ impl Render for Record {
             .children(capture_bar)
             .children(feedback)
             .children(scene_menu)
+            .children(main_menu)
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
     }
@@ -3590,14 +3626,20 @@ impl Record {
 
     /// ☰ → Terminal (Baude's view, Record's run by this machine's host process: the host Record reaches): its
     /// terminals shown again, or a first one on it; Bots' terminal tools list them as Record's.
-    fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_terminal(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         const HERE: &str = "here";
+        // (another host's, picked from ☰'s caret: P416-2; this machine's own is HERE)
+        let host = host.filter(|h| Some(h) != frontend_gpui::resources::ResourcesHost::res_local(self).as_ref());
         let view = match self.terminal.clone() {
             Some(view) => view,
             None => {
                 frontend_gpui::term_bots::bots(cx).update(cx, |b, _| b.set_app("record", None));
                 let runtime = bots_runtime().handle().clone();
+                let network = self.network.clone();
                 let runs: frontend_gpui::term_view::Runs = std::rc::Rc::new(move |key, _| {
+                    if key != HERE {
+                        return frontend_gpui::term::hosted_run(&network, &runtime, key, None);
+                    }
                     (key == HERE).then(|| {
                         frontend_gpui::term::Run::Hosted(frontend_gpui::term::Hosted {
                             key: HERE.to_owned(),
@@ -3619,7 +3661,11 @@ impl Record {
         };
         let empty = view.read(cx).pane.read(cx).terms.is_empty();
         let me = window.window_handle();
-        view.update(cx, |v, cx| v.open(empty.then(|| HERE.to_owned()), me, cx));
+        let open = match host {
+            Some(key) => Some(key),
+            None => empty.then(|| HERE.to_owned()),
+        };
+        view.update(cx, |v, cx| v.open(open, me, cx));
         cx.notify();
     }
 }
@@ -3704,78 +3750,168 @@ fn toast_of(said: impl Into<SharedString>) -> Notification {
     Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
 }
 
-/// ☰'s items; full: Full-width text is on (its item checked, as a toggle in the view section: B-66).
-fn fill_menu(menu: PopupMenu, menu_me: Entity<Record>, full: bool) -> PopupMenu {
-    let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 10] = [
-        ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
-        ("Copy Link to This Page", |r, w, cx| {
-            let at = r.selected;
-            r.copy_link(at, w, cx)
-        }),
-        ("Copy Transcript for an Issue", |r, w, cx| {
-            r.copy_transcript(w, cx)
-        }),
-        ("Full-width text", |r, _, cx| {
-            r.store.full_width = !r.store.full_width;
-            r.save_now();
-            cx.notify();
-        }),
-        // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
-        ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
-        // (Kubernetes and Databases, Baude's own views, on this machine's host: B-67, as Record GTK's)
-        ("Kubernetes", |r, w, cx| r.open_resources(client_core::main_menu::Action::Kubernetes, w, cx)),
-        ("Databases", |r, w, cx| r.open_resources(client_core::main_menu::Action::Databases, w, cx)),
-        ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
-        ("Export All Notebooks…", |r, w, cx| {
-            r.ask_export(true, w, cx)
-        }),
-        ("Settings…", |r, w, cx| r.settings(w, cx)),
-    ];
-    let mut menu = menu;
-    for (i, (label, f)) in items.into_iter().enumerate() {
-        if matches!(i, 3 | 4 | 7 | 9) {
-            menu = menu.separator();
+impl Record {
+    /// ☰'s rows, Baude's ☰'s own (frontend_gpui::menu_ui), in Record's sections: the chat and the page, the view, the
+    /// views over the window (each a split: its name on this machine's host, its caret another: P506-2), the chat's
+    /// subscription's usage (P501-2), the notebooks' exports, Settings, the feedback, Restart.
+    fn menu_rows(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use client_core::main_menu::Action;
+        use frontend_gpui::menu_ui::{self, accel_said};
+        let look = frontend_gpui::prefs_kit::Look::of(cx);
+        let mut sections: Vec<Vec<gpui::AnyElement>> = vec![
+            vec![
+                menu_ui::item_row("rmenu-open", "Open a Chat…", None, None, true, look, cx, |r: &mut Record, w, cx| r.choose_chat(w, cx)),
+                menu_ui::item_row("rmenu-link", "Copy Link to This Page", None, None, true, look, cx, |r: &mut Record, w, cx| {
+                    let at = r.selected;
+                    r.copy_link(at, w, cx)
+                }),
+                menu_ui::item_row("rmenu-report", say("window.copy_transcript", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| {
+                    r.copy_transcript(w, cx)
+                }),
+            ],
+            vec![menu_ui::item_row(
+                "rmenu-full",
+                say("meta_settings.full_width", &[]),
+                Some(self.store.full_width),
+                None,
+                true,
+                look,
+                cx,
+                |r: &mut Record, _, _| {
+                    r.store.full_width = !r.store.full_width;
+                    r.save_now();
+                },
+            )],
+        ];
+        // (no terminals on Windows)
+        let views = [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser];
+        sections.push(
+            views
+                .into_iter()
+                .filter(|a| cfg!(not(windows)) || *a != Action::Terminal)
+                .map(|a| menu_ui::family_row(self, a, look, cx))
+                .collect(),
+        );
+        if let Some(usage) = menu_ui::usage_row(self, look, cx) {
+            sections.push(vec![usage]);
         }
-        let me = menu_me.clone();
-        let label = if label == "Copy Transcript for an Issue" {
-            say("window.copy_transcript", &[])
-        } else if label == "Full-width text" {
-            say("meta_settings.full_width", &[])
-        } else if label == "Terminal" {
-            say("multiplex.terminal_menu", &[])
-        } else if label == "Kubernetes" {
-            client_core::main_menu::Action::Kubernetes.label()
-        } else if label == "Databases" {
-            client_core::main_menu::Action::Databases.label()
-        } else if label == "Settings…" {
-            say("window.settings_title", &[])
-        } else {
-            label.to_string()
-        };
-        let item = PopupMenuItem::new(label).checked(i == 3 && full);
-        menu = menu.item(item.on_click(move |_, window, cx| me.update(cx, |this, cx| f(this, window, cx))));
+        sections.push(vec![
+            menu_ui::item_row("rmenu-export", format!("Export {}…", "Notebook"), None, None, true, look, cx, |r: &mut Record, w, cx| {
+                r.ask_export(false, w, cx)
+            }),
+            menu_ui::item_row("rmenu-export-all", "Export All Notebooks…", None, None, true, look, cx, |r: &mut Record, w, cx| {
+                r.ask_export(true, w, cx)
+            }),
+        ]);
+        sections.push(vec![menu_ui::item_row(
+            "rmenu-settings",
+            say("window.settings_title", &[]),
+            None,
+            Action::Settings.accel().map(accel_said),
+            true,
+            look,
+            cx,
+            |r: &mut Record, w, cx| r.settings(w, cx),
+        )]);
+        // (Send Feedback… (⌘.), its own dialog over whatever's open (B-69); Ongoing Feedback, its page in a tab (B-70))
+        sections.push(vec![
+            menu_ui::item_row("rmenu-feedback", say("fixes.send_feedback", &[]), None, Action::Feedback.accel().map(accel_said), true, look, cx, |r: &mut Record, w, cx| {
+                frontend_gpui::feedback_ui::open(r, w, cx)
+            }),
+            menu_ui::item_row("rmenu-fixes", say("window.ongoing_feedback", &[]), None, None, true, look, cx, |r: &mut Record, _, cx| r.open_fixes(cx)),
+        ]);
+        // (Restart Record, last, in a section of its own: saved, and started again as it was on the code built now: B-71)
+        sections.push(vec![menu_ui::item_row(
+            "rmenu-restart",
+            say("code_apart.restart_app", &[("app", "Record".into())]),
+            None,
+            None,
+            true,
+            look,
+            cx,
+            |r: &mut Record, w, cx| r.restart(w, cx),
+        )]);
+        let mut rows = vec![];
+        for part in sections.into_iter().filter(|p| !p.is_empty()) {
+            if !rows.is_empty() {
+                rows.push(menu_ui::separator(look));
+            }
+            rows.extend(part);
+        }
+        rows
     }
-    // (Send Feedback… (⌘.), as Baude's: its own dialog over whatever's open, B-69)
-    let fb = menu_me.clone();
-    let menu = menu.item(
-        PopupMenuItem::new(say("fixes.send_feedback", &[])).on_click(move |_, window, cx| {
-            fb.update(cx, |this, cx| frontend_gpui::feedback_ui::open(this, window, cx))
-        }),
-    );
-    // (Ongoing Feedback, as Baude's: its page in a tab of Record's, B-70)
-    let fixes = menu_me.clone();
-    let menu = menu.item(
-        PopupMenuItem::new(say("window.ongoing_feedback", &[]))
-            .on_click(move |_, _, cx| fixes.update(cx, |this, cx| this.open_fixes(cx))),
-    );
-    // (Restart Record, the menu's last, in a section of its own: saved, and started again as it was on the code built
-    // now: B-71, C-766, as Record GTK's)
-    let me = menu_me.clone();
-    let menu = menu.separator().item(
-        PopupMenuItem::new(say("code_apart.restart_app", &[("app", "Record".into())]))
-            .on_click(move |_, window, cx| me.update(cx, |this, cx| this.restart(window, cx))),
-    );
-    menu
+}
+
+/// Record's window as ☰'s rows' host (frontend_gpui::menu_ui, Baude's ☰'s): its views open on the host picked, its
+/// usage row the chat read's subscription, Settings → Subscriptions on a click.
+impl frontend_gpui::menu_ui::MenuHost for Record {
+    fn menu_drop(&mut self) -> &mut Option<String> {
+        &mut self.menu_drop
+    }
+    fn menu_drop_open(&self) -> Option<&str> {
+        self.menu_drop.as_deref()
+    }
+    fn menu_usage(&mut self) -> &mut Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)> {
+        &mut self.menu_usage
+    }
+    fn menu_usage_now(&self) -> Option<&(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, std::time::Instant)> {
+        self.menu_usage.as_ref()
+    }
+    fn usage_target(&self) -> Option<client_core::main_menu::UsageTarget> {
+        use frontend_gpui::signal_ui::SignalHost;
+        frontend_gpui::menu_ui::chat_usage_target(&self.network, self.signal_chat().as_ref())
+    }
+    fn menu_close(&mut self, _cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.menu_drop = None;
+    }
+    fn menu_open_view(&mut self, action: client_core::main_menu::Action, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::main_menu::Action;
+        use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, docker::DockerOps, kube::KubeOps};
+        let here = self.res_local();
+        let on = host.clone().or_else(|| here.clone());
+        match action {
+            Action::Kubernetes => self.open_kube(on, None, window, cx),
+            Action::Docker => self.open_docker(on, None, window, cx),
+            Action::Databases => self.open_databases(on, window, cx),
+            Action::Terminal => self.open_terminal(host, window, cx),
+            // (this machine's: its host brings Emission's window up, else starts it; another's: its browser in a
+            // window of its own, Baude's (frontend_gpui::browser_pane))
+            Action::Browser if client_core::main_menu::browser_here(action, host.as_deref(), here.as_deref()) => {
+                if let Some(here) = here {
+                    self.res_call_host::<_, client_core::wire::types::BrowserOpened>(
+                        &here,
+                        client_core::host_ask::browser_open_msg(),
+                        cx,
+                        |this, reply, cx| {
+                            if let Err(e) = reply {
+                                this.res_toast(e, cx);
+                            }
+                        },
+                    );
+                }
+            }
+            Action::Browser => {
+                if let Some(host) = host {
+                    frontend_gpui::browser_pane::open_profile_window(
+                        self.network.clone(),
+                        bots_runtime().handle().clone(),
+                        Some(self.skin.clone()),
+                        self.metrics,
+                        host,
+                        cx,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    fn menu_open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use frontend_gpui::host_pages::{HostPagesOps as _, Page};
+        self.settings(window, cx);
+        self.host_pages.page = Page::Subscriptions;
+        self.page_shown(window, cx);
+    }
 }
 
 /// Send Feedback in Record's window (Baude's own dialog, captures and Mark Regions): its state here, shown over the

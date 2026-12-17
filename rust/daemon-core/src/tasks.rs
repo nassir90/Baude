@@ -4117,6 +4117,36 @@ mod kept_tests {
 }
 
 #[cfg(test)]
+mod task_request {
+    use super::*;
+
+    #[test]
+    fn a_tasks_script_is_sent_only_when_asked_for() {
+        // (P505: the task request's script: true, so a Bot can read a task's script)
+        let folder = tempfile::tempdir().unwrap();
+        let task = KeptTask { id: "t1".into(), name: "Echo".into(), runtime: wire::TaskRuntime::Shell, ..Default::default() };
+        let st = Store::open(folder.path().to_owned());
+        let path = st.script_path(&task);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "echo hi\n").unwrap();
+        let tasks = Tasks::default();
+        assert_eq!(shown(&tasks, &st, &task, true).script, Some(Some("echo hi\n".into())));
+        assert_eq!(shown(&tasks, &st, &task, false).script, None, "a listing doesn't carry scripts");
+    }
+
+    #[test]
+    fn a_run_kept_with_a_dry_mark_loses_it() {
+        // (P499: no runs with dummy answers; one an older host kept as dry reads as a run, its mark gone)
+        let mut kept = serde_json::to_value(KeptRun { id: "r1".into(), task: "t1".into(), ..Default::default() }).unwrap();
+        kept["dry"] = json!(true);
+        let run: KeptRun = serde_json::from_value(kept).unwrap();
+        let again = serde_json::to_value(&run).unwrap();
+        assert!(again.get("dry").is_none(), "{again}");
+        assert!(serde_json::to_value(wire::TaskRun::default()).unwrap().get("dry").is_none(), "the wire has no dry mark");
+    }
+}
+
+#[cfg(test)]
 mod description_tests {
     #[test]
     fn a_description_is_kept_as_one_short_line() {

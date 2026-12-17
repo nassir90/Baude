@@ -495,3 +495,74 @@ fn paired(rules: &mut Rules, name: &str, base: Option<&Rules>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: &str = "11111111-1111-4111-8111-111111111111";
+    const THEM: &str = "22222222-2222-4222-8222-222222222222";
+    const OTHER: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn member(id: &str, verified: bool) -> Origin {
+        Origin { member: id.into(), verified, sender: None }
+    }
+
+    fn kept(rules: serde_json::Value) -> Access {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("access.json"), rules.to_string()).unwrap();
+        Access::load(dir.path())
+    }
+
+    /// P460: each capability's everybody / nobody / chosen members (or a group of them), held by the host; a head
+    /// on this machine or over ssh (no mesh origin) is never refused.
+    #[test]
+    fn a_capability_is_let_to_everybody_nobody_or_those_chosen() {
+        let access = kept(json!({
+            "rules": {"shell": {"who": "nobody"}, "spawn": {"who": "chosen", "members": [THEM, "group:team", "not an id"]}},
+            "groups": {"team": [OTHER]},
+        }));
+        let (them, other, stranger) = (member(THEM, true), member(OTHER, true), member(ME, true));
+        assert!(access.allows(None, "shell", None), "own machine and ssh heads: never refused");
+        assert!(!access.allows(Some(&them), "shell", None));
+        assert!(access.allows(Some(&them), "spawn", None) && access.allows(Some(&other), "spawn", None), "chosen, or in a chosen group");
+        assert!(!access.allows(Some(&stranger), "spawn", None));
+        assert!(!access.allows(Some(&member(THEM, false)), "spawn", None), "a member not verified isn't the one chosen");
+        assert!(access.allows(Some(&stranger), "browser_read", None), "unset: everybody");
+        assert!(!access.allows(Some(&stranger), "access_write", None), "changing the rules: nobody unless set");
+    }
+
+    /// P476: a capability with both sides has a read and a write rule; an older host's one rule is both, write is
+    /// never wider than read, and who may write may read.
+    #[test]
+    fn read_and_write_are_ruled_apart() {
+        let old = kept(json!({"rules": {"docker": {"who": "nobody"}}}));
+        let them = member(THEM, true);
+        assert!(!old.allows(Some(&them), "docker_read", None) && !old.allows(Some(&them), "docker_write", None), "one rule kept for both");
+        let split = kept(json!({"rules": {"kube_read": {"who": "everybody"}, "kube_write": {"who": "chosen", "members": [OTHER]}}}));
+        assert!(split.allows(Some(&them), "kube_read", None));
+        assert!(!split.allows(Some(&them), "kube_write", None));
+        assert!(split.allows(Some(&member(OTHER, true)), "kube_write", None));
+        let wide_write = kept(json!({"rules": {"browser_read": {"who": "nobody"}, "browser_write": {"who": "chosen", "members": [THEM]}}}));
+        assert!(wide_write.allows(Some(&them), "browser_read", None), "who may write may read");
+        let mut rules: Rules = [("manage_read".to_owned(), Rule::Chosen { members: vec![THEM.into()] }), ("manage_write".to_owned(), Rule::Everybody)].into();
+        paired(&mut rules, "manage_read", None);
+        assert_eq!(rules["manage_write"], Rule::Chosen { members: vec![THEM.into()] }, "write narrowed to read");
+    }
+
+    /// P460: a chat's own manage rules, past the host's; its write never wider than its read.
+    #[test]
+    fn a_chat_has_rules_of_its_own() {
+        let access = kept(json!({}));
+        let mut session = Session::default();
+        session.meta.access = Some(KeptChatRules::Sides(ChatRules {
+            manage_read: Some(Rule::Chosen { members: vec![THEM.into()] }),
+            manage_write: Some(Rule::Everybody),
+        }));
+        let (them, other) = (member(THEM, true), member(OTHER, true));
+        assert!(access.allows(Some(&them), "manage_read", Some(&session)));
+        assert!(!access.allows(Some(&other), "manage_read", Some(&session)));
+        assert!(!access.allows(Some(&other), "manage_write", Some(&session)), "write no wider than read");
+        assert!(access.allows(Some(&other), "manage_read", None), "another chat: the host's rule");
+    }
+}

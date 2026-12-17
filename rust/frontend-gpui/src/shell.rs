@@ -565,6 +565,8 @@ struct Shell {
     /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
     inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
     peek_asked: BTreeMap<HostItem, std::time::Instant>,
+    /// The chats whose peek is still unanswered: not asked again till it is (a slow host isn't asked over and over).
+    peek_flying: std::collections::BTreeSet<HostItem>,
     /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
     peek_clock: Option<gpui::Task<()>>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
@@ -1037,6 +1039,7 @@ impl Shell {
             inbox_fetching: BTreeMap::new(),
             inbox_peeks: BTreeMap::new(),
             peek_asked: BTreeMap::new(),
+            peek_flying: Default::default(),
             peek_clock: None,
             chat_sel: None,
             wells: Vec::new(),

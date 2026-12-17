@@ -1162,20 +1162,28 @@ impl Shell {
         }
         self.inbox_peeks.retain(|k, _| wanted.contains(k));
         self.peek_asked.retain(|k, _| wanted.contains(k));
+        self.peek_flying.retain(|k| wanted.contains(k));
         if wanted.is_empty() {
             self.peek_clock = None;
             return;
         }
         for item in wanted {
-            if self.peek_asked.get(&item).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(PEEK_S)) {
+            if self.peek_flying.contains(&item)
+                || self.peek_asked.get(&item).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(PEEK_S))
+            {
                 continue;
             }
             let Some(client) = self.network.client(&item.host) else { continue };
             self.peek_asked.insert(item.clone(), std::time::Instant::now());
+            self.peek_flying.insert(item.clone());
             let session = item.id.clone();
             let task = self.runtime.spawn(async move { client.peek(&session).await });
             cx.spawn(async move |weak, cx| {
-                let Ok(Ok(reply)) = task.await else { return };
+                let got = task.await;
+                let Ok(Ok(reply)) = got else {
+                    let _ = weak.update(cx, |this, _| this.peek_flying.remove(&item));
+                    return;
+                };
                 let browser = reply.browser.as_deref().and_then(|bytes| {
                     let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
                     let (w, h) = (rgba.width() as f32, rgba.height() as f32);
@@ -1183,6 +1191,7 @@ impl Shell {
                 });
                 let terminal = reply.terminal;
                 let _ = weak.update(cx, |this, cx| {
+                    this.peek_flying.remove(&item);
                     this.inbox_peeks.insert(item, Peeked { browser, terminal });
                     cx.notify();
                 });

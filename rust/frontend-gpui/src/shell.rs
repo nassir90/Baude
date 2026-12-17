@@ -1288,6 +1288,10 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.disclosed.extend(disclosed_scene);
+        // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
+        shell.disclosed.extend(
+            launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
+        );
         // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
         cx.on_app_quit(|this, cx| {
             this.leave_draft(cx);

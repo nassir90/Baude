@@ -1402,6 +1402,11 @@ impl Shell {
                 }
                 cx.notify();
             }
+            // (the health menu: what's wrong, each host's line)
+            "health" => {
+                self.menu = Some(super::Menu::Health);
+                cx.notify();
+            }
             // (the header's subscription picker opened, when there's one: account_menu.rs)
             "account-menu" => {
                 self.menu = Some(super::Menu::Account);

@@ -395,7 +395,7 @@ impl Shell {
         }
         let end: Vec<AnyElement> = update_all
             .then(|| {
-                kit::suggested("update-all", say("mesh_versions.update_all", &[]))
+                kit::dialog_suggested("update-all", say("mesh_versions.update_all", &[]))
                     .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                         if let Some((_, machines)) = this.network.read(mesh_versions::machines) {
                             for m in machines.iter().filter(|m| m.can_update()) {
@@ -1237,7 +1237,7 @@ impl Shell {
             )
             .into_any_element(),
         };
-        let choose = kit::text_button("bot-choose", say("bot_settings.choose_picture", &[]))
+        let choose = kit::dialog_button("bot-choose", say("bot_settings.choose_picture", &[]))
             .tab_index(4)
             .on_click(cx.listener(move |_, _, _, cx| {
                 let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -1268,7 +1268,7 @@ impl Shell {
             }));
         let had = picture.is_some();
         let remove = shown.is_some().then(|| {
-            kit::text_button("bot-remove", say("bot_settings.remove_picture", &[]))
+            kit::dialog_button("bot-remove", say("bot_settings.remove_picture", &[]))
                 .tab_index(5)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Overlay::BotSettings { picked, .. }) = this.area.overlays.get_mut(i)

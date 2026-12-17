@@ -239,14 +239,14 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
         .when(!draft.captures.is_empty(), |c| c.child(strip))
         .child(card)
         .when(this.feedback_offers_transcript(), |c| c.child(attach));
-    let cancel = kit::text_button("feedback-cancel", say("common.cancel", &[])).on_click(cx.listener(
+    let cancel = kit::dialog_button("feedback-cancel", say("common.cancel", &[])).on_click(cx.listener(
         |this: &mut H, _, _, cx| {
             DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
             this.feedback_show(None, cx);
             cx.notify();
         },
     ));
-    let save_button = kit::suggested("feedback-save", say("common.save", &[]))
+    let save_button = kit::dialog_suggested("feedback-save", say("common.save", &[]))
         .disabled(!draft.can_save())
         .on_click(cx.listener(|this: &mut H, _, _, cx| save(this, cx)));
     let header = kit::header(
@@ -327,13 +327,13 @@ pub fn start_capture<H: FeedbackHost>(this: &mut H, cx: &mut Context<H>) {
 
 /// The Capture bar, at the window's foot under its content (the host puts it there), while a capture's pending.
 pub fn capture_bar<H: FeedbackHost>(_this: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
-    let cancel = kit::text_button("capture-cancel", say("common.cancel", &[])).on_click(cx.listener(
+    let cancel = kit::dialog_button("capture-cancel", say("common.cancel", &[])).on_click(cx.listener(
         |this: &mut H, _, window, cx| {
             this.feedback().capturing = false;
             open(this, window, cx);
         },
     ));
-    let capture = kit::suggested("capture-go", say("feedback.capture", &[]))
+    let capture = kit::dialog_suggested("capture-go", say("feedback.capture", &[]))
         .on_click(cx.listener(|this: &mut H, _, window, cx| take_capture(this, window, cx)));
     div()
         .w_full()
@@ -488,7 +488,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
                 cx.notify();
             }),
         );
-    let clear = kit::text_button("regions-clear", say("common.clear", &[])).on_click(cx.listener(move |_, _, _, cx| {
+    let clear = kit::dialog_button("regions-clear", say("common.clear", &[])).on_click(cx.listener(move |_, _, _, cx| {
         DRAFT.with(|d| {
             if let Some(c) = d.borrow_mut().captures.get_mut(at) {
                 c.regions.clear();
@@ -496,7 +496,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
         });
         cx.notify();
     }));
-    let done = kit::suggested("regions-done", say("common.done", &[])).on_click(cx.listener(
+    let done = kit::dialog_suggested("regions-done", say("common.done", &[])).on_click(cx.listener(
         move |this: &mut H, _, window, cx| {
             this.feedback().marking = None;
             this.feedback_show(None, cx);

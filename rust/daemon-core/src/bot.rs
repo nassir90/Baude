@@ -63,6 +63,18 @@ pub(crate) fn set(server: &Server, session: &mut Session, asked: &wire::Bot) -> 
     Ok(wire::BotSetReply { req: asked.req.clone(), session: Some(listing(server, session)), ..Default::default() })
 }
 
+/// The name a Bot's folder is given after it: what a file name can't have made '-', at most 64 characters, "Bot" if
+/// nothing's left (P536).
+fn folder_base(name: &str) -> String {
+    let base: String = name
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|()[]{}".contains(c) { '-' } else { c })
+        .collect();
+    let base = shorten(base.trim_matches([' ', '.']), 64);
+    let base = base.trim_matches([' ', '.']);
+    if base.is_empty() { "Bot".to_owned() } else { base.to_owned() }
+}
+
 /// A Bot's folder (bot_dir) named after it (bots/<Name>, a number after it if another Bot's has it), as it's named:
 /// the one it has moved there, or made (serverrun.name_bot_folder); if_renamed: only if its name's changed. Left where
 /// it is while its agent's at a turn.
@@ -77,22 +89,8 @@ fn name_folder(
     let mut folder = before.clone();
     let previous_name = session.meta.bot_name();
     if (!if_renamed || previous_name != Some(name)) && !session.busy {
-        let base: String = name
-            .chars()
-            .map(|c| {
-                if c.is_control() || "/\\:*?\"<>|()[]{}".contains(c) {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let base = shorten(base.trim_matches([' ', '.']), 64);
-        let base = if base.is_empty() {
-            "Bot"
-        } else {
-            base.trim_matches([' ', '.'])
-        };
+        let base = folder_base(name);
+        let base = base.as_str();
         let taken = |name: &str| {
             server.sessions.values().any(|session| {
                 session.meta.bot_folder
@@ -848,3 +846,16 @@ mod memory_cut_tests {
         assert_eq!(super::memory_cut("ééé", 3), ("é".to_owned(), true));
     }
 }
+
+#[cfg(test)]
+mod folder_names {
+    #[test]
+    fn a_bots_folder_is_named_after_it() {
+        use super::folder_base as base;
+        assert_eq!(base("Baude"), "Baude");
+        assert_eq!(base("Call / Bot: v2?"), "Call - Bot- v2-");
+        assert_eq!(base("  ..  "), "Bot");
+        assert_eq!(base(&"x".repeat(100)).chars().count(), 64);
+    }
+}
+

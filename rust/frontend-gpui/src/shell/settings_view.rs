@@ -32,6 +32,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // (a screen opened, counted: Settings → Telemetry's Most Used, P557-1)
+        let screen = match page {
+            Some("telemetry") => "Telemetry.dialog",
+            Some("subscriptions") => "Subscriptions.dialog",
+            Some("meta") => "MetaSettings.dialog",
+            _ => "Settings.dialog",
+        };
+        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         if matches!(self.area.overlays.first(), Some(Overlay::Settings)) {
             self.area.overlays.clear();
             cx.notify();

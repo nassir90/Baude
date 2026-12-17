@@ -89,6 +89,7 @@ pub fn item_row<H: MenuHost>(
     on_click: impl Fn(&mut H, &mut Window, &mut Context<H>) + 'static,
 ) -> AnyElement {
     let label: SharedString = label.into();
+    let counted = format!("MainMenu.menu: {label}");
     kit::row()
         .id(id.into())
         .w_full()
@@ -106,6 +107,8 @@ pub fn item_row<H: MenuHost>(
         .children(accel.map(|a| kit::dim(a, look)))
         .when(enabled, |r| {
             r.on_click(cx.listener(move |this, _, window, cx| {
+                // (☰'s items used counted: Settings → Telemetry's Most Used, P557-1)
+                client_core::counters::add(client_core::wire::types::TelemetryCountKind::Menu, &counted, None);
                 this.menu_close(cx);
                 on_click(this, window, cx);
                 cx.notify();
@@ -131,6 +134,11 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
         .hover(|s| s.bg(look.fg.opacity(0.08)))
         .child(action.label())
         .on_click(cx.listener(move |this, _, window, cx| {
+            client_core::counters::add(
+                client_core::wire::types::TelemetryCountKind::Menu,
+                &format!("MainMenu.menu: {}", action.label()),
+                None,
+            );
             this.menu_close(cx);
             this.menu_open_view(action, None, window, cx);
             cx.notify();

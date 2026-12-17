@@ -35,11 +35,15 @@ pub async fn call<Q: Message + Sync, R: Message>(
     let Some(client) = client else {
         return Err(say("host_status.no_answer", &[]));
     };
-    match time::timeout(ASK_TIMEOUT, client.call::<Q, R>(request)).await {
+    // (each op asked counted, its answer's wait its time: Settings → Telemetry's Slowest, P557-1)
+    let asked = crate::rt::now();
+    let answer = match time::timeout(ASK_TIMEOUT, client.call::<Q, R>(request)).await {
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(error)) => Err(conn_error(error)),
         Err(_) => Err(say("host_status.no_answer", &[])),
-    }
+    };
+    crate::counters::add(baude_wire::types::TelemetryCountKind::Op, Q::OP, Some(crate::rt::now() - asked));
+    answer
 }
 
 /// Send a typed wire request and return either its reply or its typed `WireError` (or transport error text).

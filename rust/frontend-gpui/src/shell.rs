@@ -633,6 +633,11 @@ struct Shell {
     known_agents: BTreeSet<String>,
     /// The header's two ends' widths as last laid out (the title kept clear of the wider).
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The header's start (the sidebar's toggle, the status light) handed to the sidebar's top, under a skin whose
+    /// sidebar is the window's whole height (sidebar_full): made with the header, drawn by the sidebar.
+    sidebar_start: std::cell::RefCell<Option<gpui::AnyElement>>,
+    /// The sidebar's search box and filters shown, under a skin that has a Search row for them (search_row).
+    search_shown: bool,
     header_right: std::rc::Rc<std::cell::Cell<f32>>,
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The title's insets as last drawn (left, right), the bar's width then and when: it glides to where it's centred
@@ -882,6 +887,11 @@ impl Shell {
                 this.view.sidebar_query = input.read(cx).value().to_string();
                 this.refresh(cx);
             }
+            // (a skin's Search row (search_row): the field left empty, the row back in its place)
+            if matches!(event, InputEvent::Blur) && this.view.sidebar_query.is_empty() && this.search_shown {
+                this.search_shown = false;
+                cx.notify();
+            }
         })
         .detach();
         cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {
@@ -1101,6 +1111,8 @@ impl Shell {
             account_moved: std::cell::RefCell::default(),
             known_agents: BTreeSet::new(),
             header_left: std::rc::Rc::default(),
+            sidebar_start: Default::default(),
+            search_shown: false,
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
             title_glide: std::cell::Cell::new(None),

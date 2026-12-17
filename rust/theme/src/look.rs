@@ -130,6 +130,19 @@ pub struct Look {
     pub cards: BTreeMap<String, String>,
     pub leaf: Vec<String>,
     pub classic_scrollbars: bool,
+    /// The skin's "gutters": false (Claude's apps): the sidebar, the chat and the side panel flush, edge to edge, the
+    /// chat no inset card (no margin round it, no edge, no corners).
+    pub gutterless: bool,
+    /// The skin's "sidebar": {"height": "full"} (Claude's apps): the sidebar the window's whole height, from its top,
+    /// the header bar over the chat and the side panel only, its start (the sidebar's toggle, the status light) at the
+    /// sidebar's top.
+    pub sidebar_full: bool,
+    /// The skin's "sidebar": {"search": "row"}: a plain Search row in the sidebar for its search box and filters
+    /// (shown as it's clicked).
+    pub search_row: bool,
+    /// The skin's "status": the line under the composer (its host, folder, cost, context) "quiet" (dimmed) or
+    /// "accent" (in the theme's accent colour).
+    pub status: Option<String>,
     pub avatars: Option<(Vec<Color>, Color)>,
     pub welcome: Option<Picture>,
     /// welcome without a picture still greets.
@@ -398,6 +411,11 @@ impl Theme {
             .filter_map(|kind| kind.as_str().map(str::to_owned))
             .collect();
         look.classic_scrollbars = sk.get("scrollbars").and_then(Value::as_str) == Some("classic");
+        look.gutterless = sk.get("gutters").and_then(Value::as_bool) == Some(false);
+        let sidebar = sk.get("sidebar");
+        look.sidebar_full = sidebar.and_then(|s| s.get("height")).and_then(Value::as_str) == Some("full");
+        look.search_row = sidebar.and_then(|s| s.get("search")).and_then(Value::as_str) == Some("row");
+        look.status = sk.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "quiet" | "accent")).map(str::to_owned);
         if let Some(avatars) = sk.get("avatars") {
             let colors = list(&avatars["colors"]);
             if !colors.is_empty() {

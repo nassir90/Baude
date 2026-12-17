@@ -2108,8 +2108,11 @@ impl Record {
         use frontend_gpui::resources::ResourcesHost as _;
         let real = std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
         if let Some(at) = self.tabs.iter().position(|t| matches!(t, Tab::Code(c) if c.path == real)) {
-            if let (Some(Tab::Code(c)), Some(_)) = (self.tabs.get(at), line) {
-                c.view.update(cx, |v, cx| v.mark(line, None, cx));
+            if let Some(Tab::Code(c)) = self.tabs.get(at) {
+                if line.is_some() {
+                    c.view.update(cx, |v, cx| v.mark(line, None, cx));
+                }
+                window.focus(&gpui::Focusable::focus_handle(c.view.read(cx), cx), cx);
             }
             self.selected = at;
             cx.notify();
@@ -2139,6 +2142,8 @@ impl Record {
             }
         })
         .detach();
+        // (its keys its own from the start: ⌘F finds in it)
+        window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
         self.tabs.push(Tab::Code(CodeTab { path: real, view }));
         self.selected = self.tabs.len() - 1;
         cx.notify();
@@ -3469,8 +3474,8 @@ impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)
-        if let Some(path) = self.files.update(cx, |files, _| files.take_code()) {
-            self.code_wanted = Some((path, None));
+        if let Some(wanted) = self.files.update(cx, |files, _| files.take_code()) {
+            self.code_wanted = Some(wanted);
         }
         if let Some((path, line)) = self.code_wanted.take()
             && !self.show_code(&path, line, window, cx)

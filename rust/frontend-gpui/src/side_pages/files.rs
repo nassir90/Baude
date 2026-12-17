@@ -53,7 +53,7 @@ struct State {
     lightbox: Option<(Vec<String>, usize)>,
     /// A file clicked to read in the window's code view (its window has one: FilesPage::with_code), taken by it next
     /// drawn (take_code).
-    code: Option<String>,
+    code: Option<(String, Option<usize>)>,
     scened: BTreeSet<String>,
 }
 
@@ -96,8 +96,9 @@ impl FilesPage {
         self
     }
 
-    /// A file clicked, for the window's code view (it opens it in its app if it isn't one to read there).
-    pub fn take_code(&mut self) -> Option<String> {
+    /// A file clicked, for the window's code view, and the line it's wanted at (it opens it in its app if it isn't
+    /// one to read there).
+    pub fn take_code(&mut self) -> Option<(String, Option<usize>)> {
         self.state.code.take()
     }
 
@@ -133,6 +134,14 @@ impl FilesPage {
     /// A file clicked (here, or a path in a chat): a picture large with its folder's others; anything else in its app.
     pub fn open_file(&mut self, path: &str) {
         open_file(self, path);
+    }
+
+    /// The same, at a line (1-based) where the window shows code (Signal's places).
+    pub fn open_file_at(&mut self, path: &str, line: Option<usize>) {
+        open_file(self, path);
+        if let Some((_, at)) = self.state.code.as_mut() {
+            *at = line;
+        }
     }
 }
 
@@ -343,8 +352,8 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
     }
     if page.large_view && core::is_picture(path) {
         page.state.lightbox = Some(core::pictures_beside(path));
-    } else if page.code_view && !core::is_picture(path) {
-        page.state.code = Some(path.to_owned());
+    } else if page.code_view && !core::is_picture(path) && !client_core::side_panel::files::is_markdown(path) {
+        page.state.code = Some((path.to_owned(), None));
     } else {
         core::launch(path, false);
     }

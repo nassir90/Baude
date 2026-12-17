@@ -5,6 +5,7 @@
 //! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile;
 //! - "QUESTION" asks AskUserQuestion;
+//! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
@@ -328,6 +329,22 @@ impl Fake {
             "total_cost_usd": 0.0125, "num_turns": 2, "duration_ms": 1500, "usage": {"input_tokens": 1000, "output_tokens": 50}}));
     }
 
+    /// "search the web": a WebSearch call, its query, and a prose result with links, then a line on it.
+    fn web_search(&mut self, n: u64) {
+        let tid = format!("search{n}");
+        let s = self.session.clone();
+        self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("msg{n}"),
+            "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "WebSearch",
+            "input": {"query": "tea \"history\" China"}}]}}));
+        let found = "Tea was first drunk in **southwest China**, as a medicine, then as a drink by the Tang dynasty \
+            ([Wikipedia](https://en.wikipedia.org/wiki/History_of_tea)). It reached Europe through Portuguese and Dutch \
+            traders in the 16th and 17th centuries ([Britannica](https://www.britannica.com/topic/tea-beverage)).";
+        self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": found}]}}));
+        self.say("Tea began in southwest China and reached Europe in the 1500s.", &format!("msg{n}b"));
+        self.result("searched");
+    }
+
     /// "QUESTION": AskUserQuestion, asked as a permission; its answers said back.
     fn ask_question(&mut self, n: u64) {
         let (tid, rid) = (format!("ask{n}"), format!("perm{n}"));
@@ -627,6 +644,8 @@ fn main() {
             || msg["message"]["content"].to_string().contains("QUESTION")
         {
             fake.ask_question(turns);
+        } else if text.to_lowercase().contains("search the web") {
+            fake.web_search(turns);
         } else if text.contains("BACKGROUND") {
             // (a task left running in the background, as run_in_background or Monitor leaves one, the turn over)
             let s = fake.session.clone();

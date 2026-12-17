@@ -93,6 +93,13 @@ impl Shell {
             client_core::dock::set_icon(&svg);
             std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
         }
+        // (another of the theme's options' choices picked, here or in another app: its skin made again, the choice's
+        // CSS after the theme's)
+        let picked = self.area.settings.theme_options.as_ref().and_then(|all| all.get(&self.package.name)).cloned().unwrap_or_default();
+        if !self.package.options().is_empty() && picked != self.skin.options_picked {
+            self.skin = std::rc::Rc::new(frontend_gpui::skin::Skin::new(&self.package, &super::side_panel::icons(&self.skin_pages)));
+            cx.notify();
+        }
         let theme = self.area.settings.theme().map(str::to_owned);
         if theme != self.applied_theme {
             self.applied_theme = theme;
@@ -261,6 +268,10 @@ fn desktop_made(settings: &client_core::state::Settings) -> (Vec<String>, Vec<St
 
 /// Baude's window as its Settings rows' host (frontend_gpui::settings_ui, Record's too).
 impl settings_ui::SettingsHost for Shell {
+    fn theme_package(&self) -> Option<&baude_theme::Theme> {
+        Some(&self.package)
+    }
+
     fn settings_now(&self) -> client_core::state::Settings {
         self.area.settings.clone()
     }

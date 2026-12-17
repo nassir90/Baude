@@ -220,6 +220,12 @@ impl Stylesheet {
     /// The theme's stylesheet in `mode`: its palette's colours named as GTK names them (`window_bg_color`,
     /// `baude_raised`…), then its `gtk_stylesheet` (the palette's overrides and the package's theme.css).
     pub fn of_theme(theme: &Theme, mode: Mode) -> Self {
+        Self::of_theme_picked(theme, mode, &std::collections::BTreeMap::new())
+    }
+
+    /// The theme's stylesheet with its options' picked choices' CSS after its theme.css (picked: settings.json's
+    /// theme_options for this theme, {option id: choice id}; an option not in it, its default).
+    pub fn of_theme_picked(theme: &Theme, mode: Mode, picked: &std::collections::BTreeMap<String, String>) -> Self {
         let mut names = Names::new();
         for (path, color) in &theme.palette(mode).colors {
             match path.split_once('.') {
@@ -228,7 +234,9 @@ impl Stylesheet {
                 None => names.insert(path.clone(), *color),
             };
         }
-        Self::parse_with(&theme.gtk_stylesheet(mode), names)
+        let mut css = theme.gtk_stylesheet(mode);
+        css.push_str(&theme.option_css(picked));
+        Self::parse_with(&css, names)
     }
 
     /// `css` with no colours named but its own.

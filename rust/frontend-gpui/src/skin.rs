@@ -40,6 +40,9 @@ pub struct Skin {
     /// The package's own theme.css (baude_theme::stylesheet), drawn where it styles Baude's widgets.
     css: Stylesheet,
     css_dark: Stylesheet,
+    /// The package's options' choices drawn (settings.json's theme_options for it, as it was when this was made):
+    /// another picked, the window makes its skin again.
+    pub options_picked: std::collections::BTreeMap<String, String>,
     /// The CSS's pictures, decoded once.
     pictures:
         std::cell::RefCell<std::collections::BTreeMap<(u32, usize), Option<Arc<RenderImage>>>>,
@@ -103,6 +106,8 @@ impl Skin {
             .welcome
             .as_ref()
             .and_then(|picture| decode(&picture.bytes));
+        // (its options' choices, as picked in Settings: their CSS after its theme.css)
+        let options_picked = options_picked(theme);
         Self {
             textures,
             trims,
@@ -111,8 +116,9 @@ impl Skin {
             wood,
             welcome,
             look,
-            css: Stylesheet::of_theme(theme, baude_theme::Mode::Light),
-            css_dark: Stylesheet::of_theme(theme, baude_theme::Mode::Dark),
+            css: Stylesheet::of_theme_picked(theme, baude_theme::Mode::Light, &options_picked),
+            css_dark: Stylesheet::of_theme_picked(theme, baude_theme::Mode::Dark, &options_picked),
+            options_picked,
             dark: Default::default(),
             pictures: Default::default(),
             gradients: Default::default(),
@@ -1240,4 +1246,17 @@ fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
         pixel.0 = [c.red(), c.green(), c.blue(), c.alpha()];
     }
     out
+}
+
+/// The theme's options' choices picked (settings.json's theme_options for it: {option id: choice id}); none picked,
+/// empty (each option's default drawn).
+pub fn options_picked(theme: &baude_theme::Theme) -> std::collections::BTreeMap<String, String> {
+    if theme.options().is_empty() {
+        return Default::default();
+    }
+    client_core::state::Settings::load_default()
+        .ok()
+        .and_then(|settings| settings.theme_options)
+        .and_then(|mut all| all.remove(&theme.name))
+        .unwrap_or_default()
 }

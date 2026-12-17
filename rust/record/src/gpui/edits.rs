@@ -137,7 +137,7 @@ impl Record {
 
     /// An edit accepted (what it puts in made in the page where its passage is now, saved, sent first) or rejected
     /// (the page left as it is); either way it goes from the page and its host is told.
-    fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if self.current.as_deref() != Some(edit.notebook.as_str()) {
             return;
         }

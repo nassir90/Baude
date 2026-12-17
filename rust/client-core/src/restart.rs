@@ -220,6 +220,13 @@ pub struct WindowState {
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
+    /// Where its top-left corner was: screen points from the main screen's top-left, y down (None: the head can't
+    /// tell, as GTK on Wayland and X11 can't; the window manager places it then). BaudeInternal#708.
+    #[serde(default)]
+    pub position: Option<(i32, i32)>,
+    /// Whether it was maximized (its size then the one it has unmaximized).
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 fn state_path() -> Option<PathBuf> {

@@ -3905,9 +3905,11 @@ dependencies = [
  "dioxus-devtools",
  "emission-gtk",
  "etcetera",
+ "gdk4-macos",
  "gtk4",
  "image",
  "libadwaita",
+ "objc2 0.6.5",
  "pango 0.22.9",
  "pangocairo",
  "pulldown-cmark",
@@ -4161,6 +4163,31 @@ dependencies = [
  "glib 0.22.11",
  "libc",
  "pango 0.22.9",
+]
+
+[[package]]
+name = "gdk4-macos"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d520135d2bb61bea8006c2cb8217fe569e6eae53ac70c32a67793797eef049b9"
+dependencies = [
+ "gdk4",
+ "gdk4-macos-sys",
+ "gio 0.22.11",
+ "glib 0.22.11",
+ "libc",
+]
+
+[[package]]
+name = "gdk4-macos-sys"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78a445610e093810a7910c0e4f707acfb177018b652894cac7edad8a573a799d"
+dependencies = [
+ "gdk4-sys",
+ "glib-sys 0.22.11",
+ "libc",
+ "system-deps 9.0.1",
 ]
 
 [[package]]

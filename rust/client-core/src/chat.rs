@@ -1106,6 +1106,10 @@ mod child_tests {
         let b = of(bot_id);
         assert_eq!(b.spawned_by, bot_id);
         assert_eq!(b.bot_of.as_ref().map(|o| o.id.as_str()), Some(bot_id));
+        // (P695: the Bot's own host named, so its docs and tools are found from any host the chat's started on)
+        assert_eq!(b.bot_of.as_ref().and_then(|o| o.host.as_deref()), Some("h"));
+        assert_eq!(b.bot_of.as_ref().and_then(|o| o.name.as_deref()), Some("Baude"));
+        assert_eq!(b.host, "h", "started on the Bot's own host");
         assert_eq!(b.group.as_deref(), Some("Work"));
         let k = of("kid");
         assert_eq!(k.spawned_by, "kid");
@@ -1114,6 +1118,23 @@ mod child_tests {
         assert_eq!(p.spawned_by, "plain");
         assert!(p.bot_of.is_none());
         assert_eq!(p.account.as_deref(), Some(""), "the CLI's own sign-in, said");
+    }
+
+    #[test]
+    fn a_bot_on_another_host_is_named_by_that_hosts_own_id() {
+        // (P695: the host's id from its info, not the key it's connected by, so the Bot's found from any host)
+        let bot_id = "22222222-2222-2222-2222-222222222222";
+        let mut app = AppState::default();
+        let bot: Session = serde_json::from_value(serde_json::json!({"id": bot_id, "bot": {"name": "Far"}})).unwrap();
+        let mut remote = crate::hosts::Remote::new(0, "far-key".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![bot];
+        let info = serde_json::from_value(serde_json::json!({"id": "far-host-id"}));
+        let Ok(info) = info else { return eprintln!("(Info needs more fields: {info:?})") };
+        remote.info = Some(info);
+        app.hosts.remotes.insert("far-key".into(), remote);
+        let of = ChildOf::of(&app, &HostItem { host: "far-key".into(), id: bot_id.into() }).unwrap();
+        assert_eq!(of.host, "far-key", "started there, by its connection");
+        assert_eq!(of.bot_of.as_ref().and_then(|o| o.host.as_deref()), Some("far-host-id"));
     }
 }
 

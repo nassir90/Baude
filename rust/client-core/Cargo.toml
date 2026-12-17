@@ -64,6 +64,10 @@ shell-words = "1"
 lsp-types = "0.97"
 ureq = "3"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+# (a Python file's code page: the classes and functions around a line, a class's members (codeview.python_context):
+# Python's own grammar, as gpui-kit reads JSON's)
+tree-sitter = "0.25.4"
+tree-sitter-python = "0.23"
 similar = "3"
 fancy-regex = "0.21.0"
 

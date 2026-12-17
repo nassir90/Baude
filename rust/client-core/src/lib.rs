@@ -23,6 +23,7 @@ pub mod botmemory;
 pub mod boxdraft;
 pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod code_context;
 pub mod code_view;
 pub mod codex_relay;
 pub mod composer;

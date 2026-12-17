@@ -11,7 +11,7 @@ use std::rc::Rc;
 use client_core::code_view::{Doc, Find, ZOOM_STEP, zoom_clamped};
 use client_core::copy::say;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, StatefulInteractiveElement as _, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListState, ParentElement, Render, ScrollStrategy,
     ScrollEvent, SharedString, Styled, UniformListScrollHandle, Window, div, list,
     prelude::FluentBuilder as _, px, uniform_list,
@@ -55,6 +55,10 @@ pub struct CodeView {
     top: Rc<std::cell::Cell<Option<usize>>>,
     wrapped: ListState,
     focus: FocusHandle,
+    /// A Python file's: the classes and functions around the marked line, and its class (code_context; Python's
+    /// CodePage crumbs and class expander), and whether that's open.
+    context: (Vec<client_core::code_context::Crumb>, Option<client_core::code_context::Class>),
+    class_open: bool,
 }
 
 impl EventEmitter<CodeEvent> for CodeView {}
@@ -99,6 +103,8 @@ impl CodeView {
             top: Rc::default(),
             wrapped: ListState::new(0, ListAlignment::Top, px(800.)),
             focus: cx.focus_handle(),
+            context: (Vec::new(), None),
+            class_open: true,
         }
     }
 
@@ -133,8 +139,15 @@ impl CodeView {
         self.marked.map(|l| l + 1)
     }
 
-    /// Mark line (1-based) and shade the lines of shade (1-based, inclusive), the line scrolled into view.
+    /// Mark line (1-based) and shade the lines of shade (1-based, inclusive), the line scrolled into view. A Python
+    /// file's: where the line is (its crumbs, its class), the class's lines shaded unless shade's given.
     pub fn mark(&mut self, line: Option<usize>, shade: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        use client_core::code_context::{is_python, python_context};
+        self.context = match (&self.doc, line) {
+            (Some(doc), Some(l)) if is_python(&doc.path) => python_context(&doc.text, l),
+            _ => (Vec::new(), None),
+        };
+        let shade = shade.or_else(|| self.context.1.as_ref().filter(|c| !c.related).map(|c| (c.start, c.end)));
         self.marked = line.filter(|l| *l > 0).map(|l| l - 1);
         self.shade = shade.map(|(a, z)| a.saturating_sub(1)..z);
         if let Some(l) = self.marked {
@@ -282,6 +295,93 @@ impl CodeView {
         cx.stop_propagation();
     }
 
+    /// A Python file's crumbs (module › class A › def f, each a link to its line) and its class (Class: @deco Name(bases)
+    /// lines a–b, its doc, its members to go to), as CodePage.show draws them; nothing for another file.
+    fn context_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (crumbs, class) = self.context.clone();
+        if crumbs.is_empty() && class.is_none() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let link = crate::theme::accent_text(cx);
+        let marked = self.marked.map(|l| l + 1);
+        let stem = self.doc.as_ref().and_then(|d| std::path::Path::new(&d.path).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+        let mut trail = div().flex().flex_wrap().items_center().gap(px(4.)).text_size(px(12.)).child(div().child(stem));
+        for (n, c) in crumbs.iter().enumerate() {
+            let line = c.line;
+            trail = trail.child(div().text_color(theme.muted_foreground).child("›")).child(
+                div()
+                    .id(("code-crumb", n))
+                    .text_color(link)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(format!("{} {}", c.kind, c.name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.mark(Some(line), None, cx))),
+            );
+        }
+        let mut col = div().flex().flex_col().gap(px(4.)).px(px(10.)).pt(px(6.)).pb(px(4.)).when(!crumbs.is_empty(), |el| el.child(trail));
+        if let Some(cls) = class {
+            let open = self.class_open;
+            let what = say(if cls.related { "code_view.related_class" } else { "code_view.class_label" }, &[]);
+            let deco: String = cls.decorators.iter().map(|d| format!("@{d}  ")).collect();
+            let bases = if cls.bases.is_empty() { String::new() } else { format!("({})", cls.bases.join(", ")) };
+            let lines = say("code_view.lines", &[("start", cls.start.into()), ("end", cls.end.into())]);
+            let mono = theme.mono_font_family.clone();
+            let head = div()
+                .id("code-class")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .child(gpui_kit::Icon::empty().path(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).size(px(12.)))
+                .child(format!("{what}:"))
+                .child(
+                    div()
+                        .flex()
+                        .font_family(mono)
+                        .child(deco)
+                        .child(div().font_weight(gpui::FontWeight::BOLD).child(cls.name.clone()))
+                        .child(bases),
+                )
+                .child(div().text_color(theme.muted_foreground).child(lines))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.class_open = !this.class_open;
+                    cx.notify();
+                }));
+            col = col.child(head);
+            if open {
+                if !cls.doc.is_empty() {
+                    col = col.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(cls.doc.clone()));
+                }
+                let mut chips = div().flex().flex_wrap().gap(px(2.));
+                let all = std::iter::once(client_core::code_context::Crumb { kind: "class", name: cls.name.clone(), line: cls.start.max(1) })
+                    .chain(cls.members.iter().cloned());
+                for (n, m) in all.enumerate() {
+                    let current = Some(m.line) == marked || (m.kind == "def" && crumbs.iter().any(|c| c.line == m.line));
+                    let line = m.line;
+                    let tip = say("code_view.member_tip", &[("kind", m.kind.into()), ("name", m.name.as_str().into()), ("line", line.into())]);
+                    chips = chips.child(
+                        div()
+                            .id(("code-member", n))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .when(current, |el| el.bg(theme.foreground.opacity(0.12)))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .child(m.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.mark(Some(line), None, cx))),
+                    );
+                }
+                col = col.child(chips);
+            }
+        }
+        Some(col.into_any_element())
+    }
+
     /// The colours, worked out off the thread that draws for this load in light or dark.
     fn colour(&mut self, dark: bool, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.clone() else { return };
@@ -402,6 +502,7 @@ impl Render for CodeView {
             .size_full()
             .into_any_element()
         };
+        let context = self.context_view(cx);
         let bar = self.finding.then(|| {
             let label = self.find.label();
             let flat = |id: &'static str, icon: &'static str, tip: String| {
@@ -451,6 +552,7 @@ impl Render for CodeView {
             .flex()
             .flex_col()
             // (no ground of its own: the place it's in (the chat's well, a tab's page) shows through)
+            .children(context)
             .children(bar)
             .child(
                 div()

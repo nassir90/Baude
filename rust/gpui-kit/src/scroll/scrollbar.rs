@@ -606,7 +606,8 @@ impl Element for Scrollbar {
                 },
             };
 
-            let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
+            let classic = cx.theme().scrollbar_classic.then(|| crate::ClassicScrollbar::of(cx.theme().background));
+            let scrollbar_show = if classic.is_some() { ScrollbarShow::Always } else { self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show) };
             let is_always_to_show = scrollbar_show.is_always();
             let is_hover_to_show = scrollbar_show.is_hover();
             let is_hovered_on_bar = state.get().hovered_axis == Some(axis);
@@ -671,6 +672,12 @@ impl Element for Scrollbar {
                     idle_state
                 };
 
+            // (Baude) classic: the thumb the bar's whole width, square, on the trough (painted with its bevel below); the
+            // same hovered or dragged, as a classic raised thumb is
+            let (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius) = match classic {
+                Some(c) => (c.face, c.face.blend(c.light.opacity(0.5)), gpui::transparent_black(), WIDTH, px(0.), px(0.)),
+                None => (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius),
+            };
             // (Baude) shown only as it's scrolled, an overlay: never a track behind its thumb, hovered or dragged
             // either (GTK's overlay scrollbar)
             let bar_bg = if matches!(scrollbar_show, ScrollbarShow::Scrolling) { gpui::transparent_black() } else { bar_bg };
@@ -746,7 +753,7 @@ impl Element for Scrollbar {
         cx: &mut App,
     ) {
         let scrollbar_state = &prepaint.scrollbar_state;
-        let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
+        let scrollbar_show = if cx.theme().scrollbar_classic { ScrollbarShow::Always } else { self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show) };
         let view_id = window.current_view();
         let hitbox_bounds = prepaint.hitbox.bounds;
         let is_visible = scrollbar_state.get().is_scrollbar_visible() || scrollbar_show.is_always();
@@ -782,6 +789,7 @@ impl Element for Scrollbar {
                     let is_vertical = axis.is_vertical();
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
+                    let classic = cx.theme().scrollbar_classic.then(|| crate::ClassicScrollbar::of(cx.theme().background));
 
                     window.paint_layer(|cx| {
                         cx.paint_quad(fill(state.bounds, state.bg));
@@ -812,6 +820,24 @@ impl Element for Scrollbar {
                         cx.paint_quad(
                             fill(state.thumb_fill_bounds, state.thumb_bg).corner_radii(radius),
                         );
+                        // (Baude) classic: the thumb raised, 1px light top and left, dark bottom and right, a shadow
+                        // line inside those
+                        if let Some(c) = classic {
+                            let b = state.thumb_fill_bounds;
+                            let one = px(1.);
+                            let edge = |x: Pixels, y: Pixels, w: Pixels, h: Pixels| Bounds::new(point(x, y), size(w, h));
+                            let (x, y, w, h) = (b.origin.x, b.origin.y, b.size.width, b.size.height);
+                            for (r, colour) in [
+                                (edge(x, y, w, one), c.light),
+                                (edge(x, y, one, h), c.light),
+                                (edge(x + w - one * 2., y + one, one, h - one * 2.), c.shadow),
+                                (edge(x + one, y + h - one * 2., w - one * 2., one), c.shadow),
+                                (edge(x + w - one, y, one, h), c.dark),
+                                (edge(x, y + h - one, w, one), c.dark),
+                            ] {
+                                cx.paint_quad(fill(r, colour));
+                            }
+                        }
                     });
 
                     window.on_mouse_event({

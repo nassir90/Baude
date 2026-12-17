@@ -2,6 +2,7 @@
   "description": "The quiet notes a chat shows of what happened to it (SystemNote): its folder, its process, a turn's end, what couldn't be attached or pasted. Each starts with a capital letter, in sentence case.",
   "messages": {
     "interrupted": "Interrupted",
+    "interrupt_overdue": "{$program} hadn't stopped 5 seconds after the interrupt: stopped it",
     "turn_error": "Turn ended with error: {$why}",
     "control_error": "Control error: {$why}",
     "signing_out": "Signing out…",

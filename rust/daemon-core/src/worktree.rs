@@ -290,3 +290,48 @@ pub(crate) fn refused(req: crate::server::Req, gone: &Gone) -> baude_wire::types
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod made_again {
+    use super::*;
+
+    fn run(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn a_removed_worktree_is_made_again_from_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = real(dir.path()).join("repo");
+        fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q"]);
+        run(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let top = repo.join(".claude/worktrees/feat");
+        run(&repo, &["worktree", "add", "-q", "-b", "claude/feat", top.to_str().unwrap()]);
+        fs::create_dir(top.join("src")).unwrap();
+        fs::write(top.join("src/keep"), "").unwrap();
+        run(&top, &["add", "src/keep"]);
+        run(&top, &["commit", "-q", "-m", "work"]);
+        let inner = top.join("src");
+        // (its folder removed by hand: git still lists it, stale)
+        fs::remove_dir_all(&top).unwrap();
+        assert_eq!(restore(inner.to_str().unwrap(), None).unwrap(), Some("claude/feat".to_owned()));
+        assert!(inner.join("keep").is_file(), "its branch's work back");
+        assert_eq!(restore(inner.to_str().unwrap(), None).unwrap(), None, "there already");
+        // (removed as git does: made again too)
+        run(&repo, &["worktree", "remove", top.to_str().unwrap()]);
+        assert_eq!(restore(top.to_str().unwrap(), None).unwrap(), Some("claude/feat".to_owned()));
+        // (a branch nobody has: said so)
+        let other = repo.join(".claude/worktrees/none");
+        assert!(restore(other.to_str().unwrap(), None).is_err());
+    }
+}

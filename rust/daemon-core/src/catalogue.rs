@@ -1705,6 +1705,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hosts_at_list_is_only_of_its_chats_folders() {
+        // (P188: the @ list for a chat on this host is built here, for a folder one of its chats is in)
+        let dir = tempfile::tempdir().unwrap();
+        let folder = crate::state::real(dir.path());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let refused = |cwd: Option<&str>| answer(cwd, false, std::slice::from_ref(&folder), true, true);
+        let relative = refused(Some("relative/path"));
+        assert!(relative.error.is_some() && relative.items == Some(Vec::new()));
+        let outside = refused(elsewhere.path().to_str());
+        assert!(outside.error.is_some() && outside.items == Some(Vec::new()), "not a chat's folder");
+        assert!(refused(None).error.is_some());
+    }
+
+    #[test]
     fn a_glossary_row_reads_as_a_ref() {
         let loc = |pairs: serde_json::Value| pairs.as_object().unwrap().clone();
         let r = Ref::from_row(baude_glossary::Row {

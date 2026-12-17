@@ -65,6 +65,8 @@ pub(super) struct InboxInputs {
     open_drawn: Option<AskRef>,
     /// Its page's Show thread history unfolded.
     pub(super) history: bool,
+    /// Its thread's earlier versions shown whole, not as what each changed (Changes | Whole).
+    pub(super) thread_whole: bool,
     /// The inbox-ask scene: the first ask opened once the asks are read.
     pub(super) open_first: bool,
     /// An ask's page just opened: its box given the cursor as it's next drawn.
@@ -291,9 +293,12 @@ impl Shell {
                 .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(self.reply_box(&write, ask.item(), cx)))
         });
         col = col.child(self.ask_card(&ask, true, false, window, cx));
-        // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
-        let earlier = &ask.ask.versions[..ask.ask.versions.len().saturating_sub(1)];
-        if !earlier.is_empty() {
+        // (its thread, folded at its foot: each earlier version, what it changed from the one before (as Record draws a
+        // change) or the whole of it, and what was written back between them, oldest first (inboxview.draw_thread);
+        // none with no earlier version or reply)
+        let versions = &ask.ask.versions;
+        let comments: Vec<_> = ask.ask.comments.iter().flatten().collect();
+        if versions.len() > 1 || !comments.is_empty() {
             let open = self.inbox_inputs.history;
             col = col.child(
                 div().id("ask-history").flex().items_center().gap(px(6.)).cursor_pointer()
@@ -305,24 +310,7 @@ impl Shell {
                     })),
             );
             if open {
-                let now = client_core::rt::now();
-                let mut thread = div().flex().flex_col().gap(px(10.));
-                for (k, v) in earlier.iter().enumerate() {
-                    let n = v.n.as_ref().and_then(|n| n.as_i64()).unwrap_or(0);
-                    thread = thread.child(
-                        div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(10.)).bg(theme.foreground.opacity(0.03))
-                            .child(div().flex().gap(px(8.)).items_baseline()
-                                .child(div().font_weight(FontWeight::BOLD).child(say("inbox.version_n", &[("n", n.into())])))
-                                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(inbox::clock_when(v.at.as_f64().unwrap_or(0.0), now))))
-                            .child(gpui_kit::text::TextView::markdown(
-                                gpui::SharedString::from(format!("ask-v-{}-{k}", ask.ask.id)),
-                                v.body.clone(),
-                                window,
-                                cx,
-                            )),
-                    );
-                }
-                col = col.child(thread);
+                col = col.child(self.ask_thread(&ask, window, cx));
             }
         }
         Some(
@@ -342,6 +330,7 @@ impl Shell {
         self.inbox_inputs.focus_write = false;
         self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
         cx.notify();
     }
 
@@ -362,6 +351,7 @@ impl Shell {
                 self.inbox_inputs.focus_write = true;
                 self.inbox_inputs.open_drawn = None;
                 self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
                 cx.notify();
             }
             None => self.ask_back(cx),
@@ -538,7 +528,8 @@ impl Shell {
         // over its words: inboxview.comment_item)
         // (Queued and Send now for the latest version's own, as the web's comments_now)
         let now_ids: Vec<String> = inboxask::comments_now(ask).into_iter().map(|c| c.id).collect();
-        for (k, comment) in ask.ask.comments.iter().flatten().enumerate() {
+        // (what you wrote to this version: the rest's in its thread (inboxview.draw_comments))
+        for (k, comment) in ask.ask.comments.iter().flatten().enumerate().filter(|(_, c)| now_ids.contains(&c.id)) {
             let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
             // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once (inboxview._pending_row))
             let queued = (comment.by.is_none() && comment.pending && now_ids.contains(&comment.id)).then(|| {
@@ -581,7 +572,8 @@ impl Shell {
                 card = card.child(div().text_color(theme.muted_foreground).child(say(key, &[])));
             } else if let Some(answer) = answer.filter(|_| ask.ask.status == InboxAskStatus::Answered) {
                 let words = answer.text.clone().flatten().filter(|t| !t.is_empty()).unwrap_or_else(|| answer.label.clone());
-                let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none());
+                // (yours on the card (to its latest version): the answer's there already)
+                let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none() && now_ids.contains(&c.id));
                 if !words.is_empty() && !in_thread {
                     card = card.child(div().flex().justify_end().w_full().child(
                         div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
@@ -1013,6 +1005,7 @@ impl Shell {
         self.inbox_inputs.focus_write = true;
         self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
         cx.notify();
     }
 
@@ -1287,6 +1280,84 @@ impl Shell {
         }
     }
 
+    /// An ask's thread on its page: its earlier versions and the comments, oldest first, under Changes | Whole once
+    /// there's more than one earlier version (inboxview.draw_thread, version_item, comment_item).
+    fn ask_thread(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let now = client_core::rt::now();
+        let versions = &ask.ask.versions;
+        let whole = self.inbox_inputs.thread_whole;
+        let mut thread = div().flex().flex_col().gap(px(10.));
+        if versions.len() > 2 {
+            let toggle = |label: String, on: bool, id: &'static str, to: bool, cx: &mut Context<Self>| {
+                div().id(id).px(px(10.)).py(px(4.)).cursor_pointer().when(on, |d| d.bg(theme.foreground.opacity(0.12)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.inbox_inputs.thread_whole = to;
+                        cx.notify();
+                    }))
+            };
+            thread = thread.child(
+                div().flex().rounded(px(6.)).border_1().border_color(theme.border).overflow_hidden().w_auto().self_start()
+                    .child(toggle(say("meta.tool_changes", &[]), !whole, "thread-changes", false, cx))
+                    .child(toggle(say("inbox.whole", &[]), whole, "thread-whole", true, cx)),
+            );
+        }
+        let aid = ask.ask.id.clone();
+        for (k, item) in inboxask::thread(ask).into_iter().enumerate() {
+            match item {
+                inboxask::ThreadItem::Version(n) => {
+                    let i = n - 1;
+                    let v = &versions[i];
+                    let at = v.at.as_f64().unwrap_or(0.0);
+                    let head = div().flex().gap(px(8.)).items_baseline()
+                        .child(div().font_weight(FontWeight::BOLD).child(say("inbox.version_n", &[("n", (n as i64).into())])))
+                        .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(inbox::clock_when(at, now)));
+                    let body = if !whole && n > 1 {
+                        // (what it changed from the one before, as Record draws a change: the old struck through, the
+                        // new after it (botmemory.review))
+                        let mut col = div().flex().flex_col();
+                        for piece in client_core::botmemory::review(&versions[i - 1].body, &v.body) {
+                            match piece {
+                                client_core::botmemory::Piece::Same(text) => {
+                                    col = col.children(lines_of(&text));
+                                }
+                                client_core::botmemory::Piece::Changed { old, new } => {
+                                    if !old.is_empty() {
+                                        col = col.child(div().line_through().text_color(theme.danger).bg(theme.danger.opacity(0.08)).children(lines_of(&old)));
+                                    }
+                                    if !new.is_empty() {
+                                        col = col.child(div().text_color(theme.success).bg(theme.success.opacity(0.08)).children(lines_of(&new)));
+                                    }
+                                }
+                            }
+                        }
+                        col.into_any_element()
+                    } else {
+                        gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-v-{aid}-{i}")), v.body.clone(), window, cx).into_any_element()
+                    };
+                    thread = thread.child(div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(10.)).bg(theme.foreground.opacity(0.03)).child(head).child(body));
+                }
+                inboxask::ThreadItem::Comment(c) => {
+                    let at = c.at.as_f64().unwrap_or(0.0);
+                    let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-t-{aid}-{k}")), c.text.clone(), window, cx);
+                    let when = div().text_size(px(11.)).text_color(theme.muted_foreground).child(inbox::clock_when(at, now));
+                    thread = thread.child(match c.by.as_ref() {
+                        // (yours: a bubble on your side, its time under it; the asking chat's reply: its name over its words)
+                        None => div().flex().flex_col().items_end().gap(px(2.)).w_full()
+                            .child(div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words))
+                            .child(when),
+                        Some(by) => div().flex().flex_col().gap(px(2.))
+                            .child(div().font_weight(FontWeight::BOLD).child(by.clone()))
+                            .child(words)
+                            .child(when),
+                    });
+                }
+            }
+        }
+        thread.into_any_element()
+    }
+
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
     fn fetch_ask_picture(&mut self, host: &str, ask: &str, number: usize, name: String, cx: &mut Context<Self>) {
@@ -1347,6 +1418,11 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// A text's lines, each a line high, an empty one too (a change's lines as they are, its blank ones kept).
+fn lines_of(text: &str) -> Vec<gpui::Div> {
+    text.trim_end_matches('\n').split('\n').map(|l| div().min_h(px(18.)).child(l.to_owned())).collect()
 }
 
 /// The inbox-peek scene's: a page with a heading, lines and a button, as a browser's would be, and a build's last lines.

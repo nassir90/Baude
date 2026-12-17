@@ -21,6 +21,8 @@ pub struct Item {
     pub key: String,
     pub name: String,
     pub icon: Option<SharedString>,
+    /// Out of reach: greyed, and why under the pointer (a host gone: P314-1).
+    pub faint: Option<String>,
 }
 
 pub type Pick<T> = Rc<dyn Fn(&mut T, String, bool, &mut Window, &mut Context<T>)>;
@@ -86,6 +88,10 @@ pub fn list_with_menu<T: 'static>(
                         .text_color(theme.foreground)
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(item.name))
+                // (out of reach: greyed, still picked as any, why under the pointer: P314-1)
+                .when_some(item.faint, |el, why| {
+                    el.opacity(0.5).tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     let m = ev.modifiers();
                     let additive = several && (m.shift || m.control || m.platform);

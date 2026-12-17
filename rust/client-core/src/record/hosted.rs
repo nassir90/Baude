@@ -388,6 +388,10 @@ pub fn host_said(remote: Option<&crate::hosts::Remote>, name: &str) -> Option<St
     if r.deactivated || r.link == LinkState::Deactivated {
         return Some(say("hosts.deactivated", &host));
     }
+    // (stopping or restarting: said as it goes (P253-1))
+    if let Some(said) = r.said_stopping(name) {
+        return Some(said);
+    }
     match &r.link {
         LinkState::Connected => None,
         LinkState::Connecting => Some(say("hosts.looking", &host)),

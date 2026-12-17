@@ -99,6 +99,7 @@ pub mod network;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod prefs;
 pub mod queue;
+pub mod held;
 pub mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;

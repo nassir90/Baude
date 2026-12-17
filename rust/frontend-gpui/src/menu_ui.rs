@@ -158,7 +158,7 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
             .res_network()
             .read(client_core::host_filter::hosts_here)
             .into_iter()
-            .map(|h| crate::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
+            .map(|h| crate::host_list::Item { faint: None, key: h.remote.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
             .collect();
         let on_pick: crate::resources::OnPick<H> = std::rc::Rc::new(move |this: &mut H, key: String, _, window: &mut Window, cx: &mut Context<H>| {
             this.menu_close(cx);

@@ -259,7 +259,7 @@ fn steps(socket: &str, cwd: &str) {
             && m["msg"]["message"]["content"][0]["type"] == "tool_use"
     });
     host.request(json!({"op": "queue", "session": sid, "add": [
-        {"id": "scene-send-now", "text": "Also update the changelog", "content": "Also update the changelog"}]}));
+        {"id": "6f1c2a4e-5b7d-4e8a-9c3f-2d1b0a9e8f7c", "text": "Also update the changelog", "content": "Also update the changelog"}]}));
     println!("{sid}");
 }
 

@@ -510,10 +510,11 @@ impl Shell {
                             cx.notify();
                         }
                         // (send-now, a scene's: Send now pressed on the open chat's first queued message, once
-                        // its history's read, as its ↑ does)
+                        // its history's read and has the command running, as its ↑ does)
                         if this.scene_send_now
                             && let Some(chat) = this.view.selected_chat.clone()
                             && this.history_key.as_ref() == Some(&chat)
+                            && !this.history.backgroundable(&this.chat_asks().list).is_empty()
                             && let Some(first) = this.network.read(|app| client_core::queue::queued(app, &chat)).first().cloned()
                         {
                             this.scene_send_now = false;

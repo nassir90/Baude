@@ -644,6 +644,8 @@ impl Render for BrowserPane {
                         .ghost()
                         .small()
                         .size(px(28.))
+                        // (a browser on a phone: nothing asked of it from here)
+                        .disabled(self.pane.phoned)
                         .child(Icon::empty().path("adwaita/open-menu-symbolic.svg").size(px(16.)))
                         .tooltip(say("chat_header.menu", &[]))
                         .dropdown_menu(move |menu, _, _| {

@@ -561,6 +561,12 @@ struct Shell {
     new_child: Option<client_core::chat::ChildOf>,
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
+    /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
+    /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
+    inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
+    peek_asked: BTreeMap<HostItem, std::time::Instant>,
+    /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
+    peek_clock: Option<gpui::Task<()>>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
     /// The window's other chat wells (wells.rs: their state while another's active), the last one's number, which
@@ -674,6 +680,9 @@ struct Shell {
     scene_ask_tints: bool,
     /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
     scene_inbox_dismissed: bool,
+    /// inbox-peek: Running's working chats shown with a sample of what their tools look at (a browser page, a
+    /// terminal's last lines), as peek would say them, for a shot without a browser at work.
+    scene_inbox_peek: bool,
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
@@ -1026,6 +1035,9 @@ impl Shell {
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             new_child: None,
             inbox_fetching: BTreeMap::new(),
+            inbox_peeks: BTreeMap::new(),
+            peek_asked: BTreeMap::new(),
+            peek_clock: None,
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
@@ -1101,6 +1113,7 @@ impl Shell {
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
+            scene_inbox_peek: launch.scene.iter().any(|s| s == "inbox-peek"),
             group_menu: None,
             link_menu: None,
             sel_menu: None,

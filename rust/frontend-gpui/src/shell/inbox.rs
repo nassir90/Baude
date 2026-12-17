@@ -34,6 +34,20 @@ const ACTIONS: f32 = 128.;
 const ROW_PAD: f32 = 8.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
+/// Running's pictures of what a working chat's tools look at (BaudeInternal#492, inboxview's PEEK_*): fetched again
+/// this often while shown; its browser's page this wide, its terminal this tall, its lines this many characters.
+const PEEK_S: u64 = 3;
+const PEEK_W: f32 = 96.;
+const PEEK_H: f32 = 60.;
+const PEEK_COLS: usize = 28;
+
+/// What a working chat's tools look at, as peek last said: its browser's page (and its size), its terminal's last
+/// lines; kept till the next answer, so a row is never blank between.
+#[derive(Default)]
+pub(super) struct Peeked {
+    browser: Option<(std::sync::Arc<gpui::RenderImage>, f32, f32)>,
+    terminal: Vec<String>,
+}
 /// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
 const CUT: f32 = 160.;
 const FADE: f32 = 48.;
@@ -179,6 +193,7 @@ impl Shell {
                 );
             }
         }
+        self.peek_running(&inbox.running, cx);
         for (title, rows, pending) in [
             (say("inbox.pending_requests", &[]), &inbox.pending, true),
             (say("signal.running", &[]), &inbox.running, false),
@@ -1046,6 +1061,46 @@ impl Shell {
                 .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.host_label.clone())))
                 .child(dot(row.dot)),
         );
+        // (Running: what it's doing, its turn's latest tool calls in plain words, the newest last and the older
+        // dimmed, a line each (inboxview's doing_row))
+        let doing: Vec<String> = if pending { Vec::new() } else { row.chat.doing.iter().flatten().map(|d| d.text.clone()).collect() };
+        let peeked = (!pending).then(|| self.inbox_peeks.get(&item)).flatten();
+        if !doing.is_empty() || peeked.is_some_and(|p| p.browser.is_some() || !p.terminal.is_empty()) {
+            let n = doing.len();
+            let said = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0().children(doing.into_iter().enumerate().map(|(j, text)| {
+                div().id(gpui::SharedString::from(format!("doing-{}-{j}", row.chat.id))).truncate().text_size(px(12.))
+                    .text_color(if j + 1 < n { theme.muted_foreground.opacity(0.7) } else { theme.muted_foreground })
+                    .tooltip({ let tip = text.clone(); move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx) })
+                    .child(text)
+            }));
+            let mut pics = div().flex().items_start().gap(px(6.)).flex_shrink_0();
+            if let Some(p) = peeked {
+                if let Some((image, w, h)) = &p.browser {
+                    let height = if *w > 0. { PEEK_W * h / w } else { PEEK_H };
+                    let open = item.clone();
+                    pics = pics.child(
+                        div().id(gpui::SharedString::from(format!("peek-browser-{}", row.chat.id))).cursor_pointer().rounded(px(4.)).overflow_hidden()
+                            .border_1().border_color(theme.border)
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.peek_browser", &[])).build(window, cx))
+                            .child(gpui::img(gpui::ImageSource::Render(image.clone())).w(px(PEEK_W)).h(px(height)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // (its picture: the chat, its Browser page beside it)
+                                this.open_chat(open.clone(), window, cx);
+                                this.show_page(client_core::side_panel::Page::Browser, cx);
+                            })),
+                    );
+                }
+                if !p.terminal.is_empty() {
+                    let last: Vec<String> = p.terminal.iter().rev().take(3).rev().map(|l| l.chars().take(PEEK_COLS).collect()).collect();
+                    pics = pics.child(
+                        div().h(px(PEEK_H)).px(px(4.)).rounded(px(4.)).border_1().border_color(theme.border).overflow_hidden()
+                            .font_family(theme.mono_font_family.clone()).text_size(px(10.)).text_color(theme.muted_foreground)
+                            .children(last.into_iter().map(|l| div().whitespace_nowrap().child(l))),
+                    );
+                }
+            }
+            lines = lines.child(div().flex().items_start().gap(px(8.)).child(div().w(px(FACE)).flex_shrink_0()).child(said).child(pics));
+        }
         for (name, asking) in &row.runs {
             lines = lines.child(div().flex().items_center().gap(px(8.))
                 .child(div().w(px(FACE)))
@@ -1088,6 +1143,69 @@ impl Shell {
         .segments_filling(4. + FACE / 2., line_ink);
         // (the lines over the row's hover shade; the row's first line at its top, where the lines meet it)
         div().relative().flex().items_start().gap(px(4.)).child(open).child(actions).children(lines).into_any_element()
+    }
+
+    /// Running's working chats that have pictures (their listing's peeks) asked again what their tools look at, each
+    /// every PEEK_S at most, and the Inbox drawn again that often while it's shown (inboxview's peek_all); those no
+    /// longer running let go of.
+    fn peek_running(&mut self, rows: &[ChatRef], cx: &mut Context<Self>) {
+        let wanted: Vec<HostItem> = rows
+            .iter()
+            .filter(|r| self.scene_inbox_peek || r.chat.peeks.iter().flatten().next().is_some())
+            .map(|r| HostItem { host: r.host.clone(), id: r.chat.id.clone() })
+            .collect();
+        if self.scene_inbox_peek {
+            for item in &wanted {
+                self.inbox_peeks.entry(item.clone()).or_insert_with(sample_peek);
+            }
+            return;
+        }
+        self.inbox_peeks.retain(|k, _| wanted.contains(k));
+        self.peek_asked.retain(|k, _| wanted.contains(k));
+        if wanted.is_empty() {
+            self.peek_clock = None;
+            return;
+        }
+        for item in wanted {
+            if self.peek_asked.get(&item).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(PEEK_S)) {
+                continue;
+            }
+            let Some(client) = self.network.client(&item.host) else { continue };
+            self.peek_asked.insert(item.clone(), std::time::Instant::now());
+            let session = item.id.clone();
+            let task = self.runtime.spawn(async move { client.peek(&session).await });
+            cx.spawn(async move |weak, cx| {
+                let Ok(Ok(reply)) = task.await else { return };
+                let browser = reply.browser.as_deref().and_then(|bytes| {
+                    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+                    let (w, h) = (rgba.width() as f32, rgba.height() as f32);
+                    Some((frontend_gpui::skin::render_image(rgba), w, h))
+                });
+                let terminal = reply.terminal;
+                let _ = weak.update(cx, |this, cx| {
+                    this.inbox_peeks.insert(item, Peeked { browser, terminal });
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if self.peek_clock.is_none() {
+            self.peek_clock = Some(cx.spawn(async move |weak, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(PEEK_S)).await;
+                let shown = weak.update(cx, |this, cx| {
+                    let shown = this.view.inbox_open;
+                    if shown {
+                        cx.notify();
+                    } else {
+                        this.peek_clock = None;
+                    }
+                    shown
+                });
+                if !matches!(shown, Ok(true)) {
+                    break;
+                }
+            }));
+        }
     }
 
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
@@ -1149,6 +1267,29 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+/// The inbox-peek scene's: a page with a heading, lines and a button, as a browser's would be, and a build's last lines.
+fn sample_peek() -> Peeked {
+    let (w, h) = (192u32, 120u32);
+    let page = image::RgbaImage::from_fn(w, h, |x, y| {
+        let rgb = if y < 14 {
+            [52, 120, 246]
+        } else if (24..32).contains(&y) && x > 12 && x < 120 {
+            [40, 40, 48]
+        } else if y > 40 && y < 96 && (y - 40) % 10 < 5 && x > 12 && x < 180 - (y % 30) {
+            [190, 192, 200]
+        } else if (100..112).contains(&y) && (12..72).contains(&x) {
+            [52, 120, 246]
+        } else {
+            [250, 250, 252]
+        };
+        image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+    });
+    Peeked {
+        browser: Some((frontend_gpui::skin::render_image(page), w as f32, h as f32)),
+        terminal: vec!["Compiling client-core".into(), "Compiling frontend-gpui".into(), "Finished dev in 41.2s".into()],
     }
 }
 

@@ -412,12 +412,16 @@ impl Shell {
                 .child(gpui_kit::Icon::empty().path(icon).size(px(16.)))
         };
         let (find_v, editor_path, files_path) = (view.clone(), path.clone(), path.clone());
+        // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
         let bar = div()
             .flex()
             .items_center()
             .gap(px(2.))
             .px(px(10.))
             .py(px(4.))
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
             .child(button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), false).on_click(move |_, window, cx| {
                 find_v.update(cx, |v, cx| v.open_find(window, cx));

@@ -722,6 +722,7 @@ pub(crate) fn archive_children(server: &mut Server) {
         } else if due.is_some_and(|due| due <= now) {
             s.meta.archived = true;
             s.meta.bot_child_archive_at = Default::default();
+            s.meta.reports.clear();
             if let Some(proc) = &mut s.process {
                 proc.stop(false, false);
             }

@@ -551,6 +551,10 @@ struct Shell {
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
     /// The held:TEXT scene: answers drawn as held for the open chat, from a subagent (\n a new line).
     scene_held: Vec<client_core::held::Held>,
+    /// The stopping:LEFT:TOTAL scene: this machine's host drawn as stopping, LEFT of TOTAL processes to stop.
+    scene_stopping: Option<(i64, i64)>,
+    /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
+    scene_digest_models: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
@@ -1015,6 +1019,11 @@ impl Shell {
                 })
                 .collect(),
             held_going: BTreeSet::new(),
+            scene_stopping: launch.scene.iter().find_map(|s| {
+                let (left, total) = s.strip_prefix("stopping:")?.split_once(':')?;
+                Some((left.parse().ok()?, total.parse().ok()?))
+            }),
+            scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,
@@ -1390,7 +1399,11 @@ impl Shell {
                     // the health light lit for it; this machine's as the Daemon)
                     let stopping = (!remote.deactivated)
                         .then(|| remote.said_stopping(if remote.mine() { "Daemon" } else { label.as_str() }))
-                        .flatten();
+                        .flatten()
+                        .or_else(|| {
+                            let (left, total) = self.scene_stopping.filter(|_| remote.mine())?;
+                            Some(client_core::hosts::stopping_line("Daemon", false, Some(left), Some(total)))
+                        });
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }
@@ -1441,7 +1454,11 @@ impl Shell {
                 host_lines,
                 // (and the groups made in settings, empty or not, as GTK's: desktop::filter_groups)
                 all_groups: desktop::filter_groups(state, &self.area.settings),
-                models: ModelChoices::offered(state, preferred),
+                models: if self.scene_digest_models {
+                    ModelChoices::offered_with(state, preferred, &client_core::models::digest_scene())
+                } else {
+                    ModelChoices::offered(state, preferred)
+                },
                 local,
                 current,
                 problems,

@@ -6,6 +6,7 @@ pub mod access_rules;
 pub mod account_picker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_list;
+pub mod counters;
 pub mod crash;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;

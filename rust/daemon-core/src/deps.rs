@@ -523,8 +523,9 @@ mod docker_found {
             assert!(globs.contains(&place), "{place} not in {globs:?}");
         }
         assert!(table()["docker"].detect["macos"].iter().any(|w| w.env.as_deref() == Some("BAUDE_DOCKER")));
+        // (Homebrew's folder, where there is one)
         #[cfg(target_os = "macos")]
-        {
+        if Path::new("/opt/homebrew/bin").is_dir() {
             // (None: PATH has every folder already)
             let path = crate::state::widened_path().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
             assert!(std::env::split_paths(&path).any(|p| p == Path::new("/opt/homebrew/bin")), "Homebrew's folder");

@@ -591,6 +591,9 @@ struct Shell {
     peek_flying: std::collections::BTreeSet<HostItem>,
     /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
     peek_clock: Option<gpui::Task<()>>,
+    /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
+    /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
+    reset_watch: Option<(f64, gpui::Task<()>)>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
     /// The window's other chat wells (wells.rs: their state while another's active), the last one's number, which
@@ -1081,6 +1084,7 @@ impl Shell {
             peek_asked: BTreeMap::new(),
             peek_flying: Default::default(),
             peek_clock: None,
+            reset_watch: None,
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
@@ -1545,6 +1549,26 @@ impl Shell {
             frame
         });
         self.frame = frame;
+        // (a subscription's exhaustion resetting: looked at again then, at most an hour on)
+        let next = self.network.read(|state| {
+            client_core::chat::next_reset(state.hosts.remotes.values().flat_map(|r| r.chats.iter()))
+        });
+        match next {
+            None => self.reset_watch = None,
+            Some(at) if self.reset_watch.as_ref().is_some_and(|(was, _)| *was == at) => {}
+            Some(at) => {
+                let wait = (at - client_core::when::now()).clamp(1., 3600.) + 1.;
+                let task = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs_f64(wait)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.reset_watch = None;
+                        this.refresh(cx);
+                        cx.notify();
+                    });
+                });
+                self.reset_watch = Some((at, task));
+            }
+        }
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);

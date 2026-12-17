@@ -806,6 +806,7 @@ pub fn end_lines(chat: &crate::wire::types::Session) -> Vec<EndLine> {
 /// What's said of the subscription a chat runs on while it's out on its host (P765, P805): disabled, or exhausted
 /// (with when its limit resets, while that's ahead); None while it's usable. What's sent meanwhile waits in the
 /// chat's queue on its host and goes once it's back (hostqueue.py). As windowremote.banner_text's "disabled".
+/// (Said till its reset: next_reset says when to look again.)
 pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
     let name = chat
         .account
@@ -814,12 +815,9 @@ pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
         .map(|a| a.name)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| say("subscriptions.cli_default", &[]));
-    if chat.account_exhausted == Some(true) {
-        let resets = chat.account_resets.clone().flatten().and_then(|n| n.as_f64());
-        // (its reset passed: no longer said, as the phone's subscriptionExhausted)
-        if resets.is_some_and(|at| at <= crate::when::now()) {
-            return None;
-        }
+    let resets = chat.account_resets.clone().flatten().and_then(|n| n.as_f64());
+    // (exhausted till its reset; that passed, not (the phone's subscriptionExhausted), and only disabled if it is)
+    if chat.account_exhausted == Some(true) && !resets.is_some_and(|at| at <= crate::when::now()) {
         return Some(match crate::when::resets_in(resets) {
             Some(resets) => say("subscriptions.exhausted_chat", &[("name", name.into()), ("resets", resets.into())]),
             None => say("subscriptions.exhausted_chat_open", &[("name", name.into())]),
@@ -1188,6 +1186,18 @@ mod mode_tests {
     }
 }
 
+/// The soonest a subscription's exhaustion among chats resets, ahead of now (seconds since 1970): when what
+/// subscription_out says of them changes by itself (windowremote's exhausted_timer).
+pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Session>) -> Option<f64> {
+    let now = crate::when::now();
+    chats
+        .into_iter()
+        .filter(|c| c.account_exhausted == Some(true))
+        .filter_map(|c| c.account_resets.clone().flatten().and_then(|n| n.as_f64()))
+        .filter(|&at| at > now)
+        .reduce(f64::min)
+}
+
 #[cfg(test)]
 mod subscription_out_tests {
     use super::subscription_out;
@@ -1217,5 +1227,11 @@ mod subscription_out_tests {
             Some("Subscription Work is disabled")
         );
         assert!(subscription_out(&chat(serde_json::json!({"id": "a"}))).is_none());
+        // (disabled, its exhaustion's reset passed: disabled said, as windowremote's banner)
+        assert_eq!(
+            subscription_out(&chat(serde_json::json!({"id": "a", "account_disabled": true, "account_exhausted": true,
+                "account_resets": past}))).as_deref(),
+            Some("Subscription CLI default is disabled")
+        );
     }
 }

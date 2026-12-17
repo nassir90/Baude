@@ -1380,11 +1380,19 @@ impl Pane {
 
     /// Where the frame's drawn in the picture: (x, y, width, height) and its CSS pixels' scale (sx, sy).
     pub fn frame_rect(&self) -> Option<(f64, f64, f64, f64, f64, f64)> {
+        self.frame_place()?.rect(self.picture)
+    }
+
+    /// Whether the page shown is a scene's picture (browser-frame), not a live page's.
+    pub fn still(&self) -> bool {
+        self.still
+    }
+
+    /// The frame's size and the page's (what frame_rect places it by), for placing it at a picture size set_picture
+    /// hasn't heard of yet: where it sits this frame, mid resize (the glow and the Bot's pointer fit to it, P543).
+    pub fn frame_place(&self) -> Option<FramePlace> {
         let frame = self.frame.as_ref()?;
-        let (fw, fh) = (frame.w as f64, frame.h as f64);
-        let (ox, oy, s) = input::fit((fw, fh), self.picture)?;
-        let (vw, vh) = self.view_size.unwrap_or((fw, fh));
-        Some((ox, oy, fw * s, fh * s, fw * s / vw, fh * s / vh))
+        Some(FramePlace { frame: (frame.w as f64, frame.h as f64), view: self.view_size })
     }
 
     fn to_page(&self, at: (f64, f64)) -> Option<(f64, f64)> {
@@ -1635,6 +1643,24 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// A frame's size and its page's (Pane::frame_place).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FramePlace {
+    frame: (f64, f64),
+    view: Option<(f64, f64)>,
+}
+
+impl FramePlace {
+    /// The frame in a picture laid out picture big (CSS pixels): its x, y, width and height there, and the page's
+    /// pixels to the picture's, across and down (Pane::frame_rect).
+    pub fn rect(self, picture: (f64, f64)) -> Option<(f64, f64, f64, f64, f64, f64)> {
+        let (fw, fh) = self.frame;
+        let (ox, oy, s) = input::fit((fw, fh), picture)?;
+        let (vw, vh) = self.view.unwrap_or((fw, fh));
+        Some((ox, oy, fw * s, fh * s, fw * s / vw, fh * s / vh))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1670,6 +1696,25 @@ mod tests {
             generation, op: "exit_node", then: Then::Nothing, got: Ok(reply)
         }));
         assert!(pane.exit_nodes.is_empty());
+    }
+
+    #[test]
+    fn the_frame_fits_the_picture_as_it_is_laid_out_now() {
+        // (P543: a resize under way, the glow and pointer placed at the picture's new size, not its last)
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        pane.frame = Some(Frame { seq: 0, w: 1280, h: 800, jpeg: std::sync::Arc::new(Vec::new()), view: None });
+        pane.set_picture(640., 400., 1.);
+        assert_eq!(pane.frame_rect(), Some((0., 0., 640., 400., 0.5, 0.5)));
+        // (wider than the page: the frame as tall as the picture, centred)
+        assert_eq!(pane.frame_place().unwrap().rect((1600., 400.)), Some((480., 0., 640., 400., 0.5, 0.5)));
+        assert_eq!(pane.frame_place().unwrap().rect((1280., 800.)), Some((0., 0., 1280., 800., 1., 1.)));
+        assert_eq!(pane.frame_place().unwrap().rect((0., 800.)), None);
     }
 
     #[test]

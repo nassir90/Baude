@@ -266,6 +266,8 @@ pub enum Event {
 /// What's done once an ask is answered.
 pub enum Then {
     Nothing,
+    /// Save as PDF…: the PDF written to this file of this machine's, said on the page's line.
+    SavePdf(std::path::PathBuf),
     /// Copy or cut: what's selected put on this machine's clipboard, or (Ctrl+C with nothing) the key sent.
     Copied(char),
 }
@@ -1113,7 +1115,8 @@ impl Pane {
     }
 
     fn ask_then(&mut self, call: PaneCall, then: Then) {
-        if self.read_only || self.phoned {
+        // (read-only: the page not driven, but a PDF of it still made; on a phone, nothing from here)
+        if (self.read_only && !matches!(call, PaneCall::SavePdf { .. })) || self.phoned {
             return;
         }
         let (Some(whose), Some(remote)) = (self.whose.clone(), self.remote.clone()) else {
@@ -1141,6 +1144,19 @@ impl Pane {
                 got,
             });
         });
+    }
+
+    /// Save as PDF… (a Bot browser window's menu: browserpane.ask_pdf): the page in front made a PDF where the Bot's
+    /// browser is, written to path here.
+    pub fn save_pdf(&mut self, path: std::path::PathBuf) {
+        let tab = self.tab();
+        self.ask_then(PaneCall::SavePdf { tab, data: true }, Then::SavePdf(path));
+    }
+
+    /// The name Save as PDF… suggests for the page in front (Emission's: its title, else its address).
+    pub fn pdf_name(&self) -> Option<String> {
+        let now = self.tabs().into_iter().find(|t| t.selected)?;
+        Some(crate::emission::address::pdf_name(&now.title, &now.url))
     }
 
     pub fn choose_exit(&mut self, node: String) {
@@ -1184,6 +1200,25 @@ impl Pane {
             }
             Ok(_) if !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
             _ => {}
+        }
+        if let (Then::SavePdf(path), Ok(r)) = (&then, &got) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            use base64::Engine as _;
+            let written = r
+                .data
+                .as_deref()
+                .ok_or_else(|| "no PDF came back".to_owned())
+                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
+                .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+            self.said = Some(SaidLine {
+                text: match &written {
+                    Ok(()) => say("file_view.saved", &[("name", name.as_str().into())]),
+                    Err(why) => say("browser.couldnt_save_pdf", &[("name", name.as_str().into()), ("why", why.as_str().into())]),
+                },
+                tip: None,
+                stopped: false,
+            });
+            return;
         }
         if let (Then::Copied(key), Ok(r)) = (then, got) {
             if let Some(text) = r.text.filter(|t| !t.is_empty()) {
@@ -1715,6 +1750,28 @@ mod tests {
         assert_eq!(pane.frame_place().unwrap().rect((1600., 400.)), Some((480., 0., 640., 400., 0.5, 0.5)));
         assert_eq!(pane.frame_place().unwrap().rect((1280., 800.)), Some((0., 0., 1280., 800., 1., 1.)));
         assert_eq!(pane.frame_place().unwrap().rect((0., 800.)), None);
+    }
+
+    #[test]
+    fn a_saved_pdf_is_written_and_said() {
+        use base64::Engine as _;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        let path = home.path().join("Page.pdf");
+        let reply = CallResult { data: Some(base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7 x")), ..Default::default() };
+        pane.answered("save_pdf", Then::SavePdf(path.clone()), Ok(reply));
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 x");
+        assert_eq!(pane.said.as_ref().map(|s| s.text.as_str()), Some("Saved Page.pdf"));
+        // (none came back: said, nothing written)
+        let gone = home.path().join("None.pdf");
+        pane.answered("save_pdf", Then::SavePdf(gone.clone()), Ok(CallResult::default()));
+        assert!(!gone.exists());
+        assert!(pane.said.as_ref().is_some_and(|s| s.text.contains("None.pdf")), "{:?}", pane.said.as_ref().map(|s| &s.text));
     }
 
     #[test]

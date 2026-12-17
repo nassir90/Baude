@@ -15,8 +15,12 @@ use super::{
 impl Shell {
     /// ☰ → Ongoing Feedback: the page shown, read at once and again while it's shown.
     pub(super) fn open_fixes(&mut self, cx: &mut Context<Self>) {
-        self.show_aside(super::Aside::Fixes, cx);
-        fixes_ui::open(self, cx);
+        // (its tab in front, read at once: select_tab)
+        let shown = self.fixes_tab_shown();
+        self.open_fixes_tab(cx);
+        if shown {
+            fixes_ui::open(self, cx);
+        }
     }
 
     /// Merge or Discard confirmed (AlertAction::Fixes).
@@ -48,7 +52,7 @@ impl FixesHost for Shell {
     }
 
     fn fixes_shown(&self) -> bool {
-        self.aside == Some(super::Aside::Fixes)
+        self.fixes_tab_shown()
     }
 
     fn fixes_toast(&mut self, said: String, cx: &mut Context<Self>) {

@@ -54,6 +54,7 @@ mod host_list;
 mod host_folder;
 mod inbox;
 mod lightbox;
+mod main_tabs;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
@@ -102,8 +103,6 @@ enum Menu {
 enum Aside {
     Meta,
     Shared,
-    /// ☰ → Ongoing Feedback (fixes_page).
-    Fixes,
 }
 
 #[derive(Default)]
@@ -225,6 +224,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
+            let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
             let resize = launch.scene.iter().find_map(|s| {
@@ -277,7 +277,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, resize, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, browser_window, resize, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -303,6 +303,7 @@ fn snapshot_once_settled(
     path: PathBuf,
     wait: u64,
     frame_scene: bool,
+    browser_window: bool,
     resize: Option<gpui::Size<gpui::Pixels>>,
     cx: &mut App,
 ) {
@@ -349,6 +350,13 @@ fn snapshot_once_settled(
         }
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
+        // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
+        let any = if browser_window {
+            let main = any.window_id();
+            cx.update(|cx| cx.windows().into_iter().find(|w| w.window_id() != main)).unwrap_or(any)
+        } else {
+            any
+        };
         // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
         // screen recording permission (a shell, an agent))
         #[cfg(target_os="macos")]
@@ -574,6 +582,8 @@ struct Shell {
     scene_settings_end: bool,
     /// The card-menu:NAME scene: Subscriptions' card NAME with its ⋮ open, once it's listed (taken then).
     scene_card_menu: Option<String>,
+    /// The send-now scene: the open chat's first queued message sent now once its host lists it (taken then).
+    pub(super) scene_send_now: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
@@ -591,6 +601,8 @@ struct Shell {
     peek_flying: std::collections::BTreeSet<HostItem>,
     /// The Inbox's own clock while Running has pictures, drawing it again every PEEK_S.
     peek_clock: Option<gpui::Task<()>>,
+    /// The main area's tabs: the chat, files' code, Ongoing Feedback (main_tabs.rs).
+    main_tabs: main_tabs::MainTabs,
     /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
     /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
     reset_watch: Option<(f64, gpui::Task<()>)>,
@@ -937,7 +949,7 @@ impl Shell {
             side: side_panel::Side::new(
                 launch.page.unwrap_or_default(),
                 launch.scene.clone(),
-                cx.new(|_| side_panel::files::FilesPage::new(true)),
+                cx.new(|_| side_panel::files::FilesPage::new(true).with_code()),
                 cx.new(|_| side_panel::git::GitPage::new(git_link, Some(git_jump))),
             ),
             skin_pages: client_core::side_panel::pages(None),
@@ -1073,6 +1085,7 @@ impl Shell {
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
+            scene_send_now: launch.scene.iter().any(|s| s == "send-now"),
             scene_card_menu: launch.scene.iter().find_map(|s| s.strip_prefix("card-menu:")).map(str::to_owned),
             _counters_now: if launch.scene.iter().any(|s| s == "counters-now") {
                 client_core::counters::set_flush(2.);
@@ -1084,6 +1097,7 @@ impl Shell {
             peek_asked: BTreeMap::new(),
             peek_flying: Default::default(),
             peek_clock: None,
+            main_tabs: Default::default(),
             reset_watch: None,
             chat_sel: None,
             wells: Vec::new(),
@@ -1882,9 +1896,16 @@ impl Shell {
         let id = chat.id.clone();
         // (none of it held yet, opened before (an earlier run): what was kept of it shown at once, only what's newer
         // read from its host (client.py's mirror, P644))
-        client_core::mirror::restore(&self.network, &chat);
-        // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's)
-        let from = self.network.read(|app| client_core::chat::first_read(app, &chat));
+        let restored = client_core::mirror::restore(&self.network, &chat);
+        // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's; restored from
+        // what was kept, from a little before its end, so its host's bytes confirm it or replace it (mirror::VERIFY))
+        let from = self.network.read(|app| {
+            let held = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)).and_then(|t| t.held());
+            match held.filter(|_| restored) {
+                Some(held) => client_core::mirror::verified_from(held),
+                None => client_core::chat::first_read(app, &chat),
+            }
+        });
         let task = self
             .runtime
             .spawn(async move { client.attach_chat_from(&id, false, from).await });
@@ -2753,6 +2774,8 @@ impl Shell {
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
             self.view.open_chat(chat);
+            // (a chat opened: its tab in front, a file's code left open beside it)
+            self.show_chat_tab(cx);
             self.failure = None;
             self.disclosed.clear();
             self.history = Rc::new(ChatHistory::default());

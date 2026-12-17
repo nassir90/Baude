@@ -79,6 +79,11 @@ fn from_tokens(mode: &str) -> Theme {
     }
 }
 
+/// Whether there's a grammar for lang (a file's extension or name, a code block's language).
+pub fn knows(lang: &str) -> bool {
+    sets().0.find_syntax_by_token(lang).is_some()
+}
+
 /// text's spans in lang's colours (bash by default): (byte start, byte end, rgb), the plain text's left out.
 pub fn spans(text: &str, lang: &str, dark: bool) -> Vec<(usize, usize, [u8; 3])> {
     let (syntaxes, _) = sets();

@@ -3,7 +3,8 @@
 //! requests, and plays one scripted turn per user message:
 //! - FAKE_ANSWERS ({words in the message: the answer}) answers as a scene wants;
 //! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
-//! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile;
+//! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile; a step's command
+//!   asked to the background (background_tasks) goes there, a background task till the turn ends;
 //! - "QUESTION" asks AskUserQuestion;
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
@@ -430,6 +431,7 @@ impl Fake {
             self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("steps{n}_{i}t"),
                 "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash",
                 "input": {"command": format!("./build.sh --part {i}"), "description": format!("Build part {i}")}}]}}));
+            let mut backgrounded = false;
             let end = Instant::now() + Duration::from_secs_f64(step_s);
             while let Some(left) = end
                 .checked_duration_since(Instant::now())
@@ -450,6 +452,22 @@ impl Fake {
                     took.push(text_of(&msg["message"]["content"], false));
                     fresh = true;
                 } else if msg["type"] == "control_request"
+                    && msg["request"]["subtype"] == "background_tasks"
+                    && msg["request"]["tool_use_id"] == tid.as_str()
+                {
+                    // (this step's command moved to the background: a task of its own, its result said so)
+                    let rid = msg["request_id"].clone();
+                    self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                        "response": {"backgrounded": true}}}));
+                    let task = format!("bg_{tid}");
+                    self.out(json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tid, "task_type": "local_bash",
+                        "description": format!("Build part {i}"), "session_id": s}));
+                    self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": tid, "is_error": false,
+                         "content": format!("Command was manually backgrounded by user with ID: {task}")}]}}));
+                    backgrounded = true;
+                    break;
+                } else if msg["type"] == "control_request"
                     && msg["request"]["subtype"] == "interrupt"
                 {
                     self.control(&msg);
@@ -460,8 +478,10 @@ impl Fake {
                     self.control(&msg);
                 }
             }
-            self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": format!("part {i} built")}]}}));
+            if !backgrounded {
+                self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": format!("part {i} built")}]}}));
+            }
         }
         let done = if took.is_empty() {
             format!("All {count} steps done.")

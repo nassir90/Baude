@@ -1292,6 +1292,27 @@ impl Shell {
             })
             .unwrap_or_default();
         match what {
+            // (code:PATH|LINE|FIND,PATH2|LINE…: files' code in tabs beside the chat (main_tabs.rs), as a link in a reply
+            // opens them, the last in front, finding FIND in it)
+            "code" => {
+                let arg = arg.unwrap_or_default();
+                for one in arg.split(',') {
+                    let mut parts = one.split('|');
+                    let path = parts.next().unwrap_or_default().to_owned();
+                    let line = parts.next().and_then(|l| l.parse::<usize>().ok());
+                    let find = parts.next().map(str::to_owned).filter(|f| !f.is_empty());
+                    if !self.show_code(&path, line, window, cx) {
+                        self.toast(format!("{path}: not one to read here"), cx);
+                        continue;
+                    }
+                    if let Some(q) = find
+                        && let Some(super::main_tabs::MainTab::Code(c)) = self.main_tabs.tabs.last()
+                    {
+                        let view = c.view.clone();
+                        view.update(cx, |v, cx| v.find_text(&q, window, cx));
+                    }
+                }
+            }
             // (settings:PAGE:end: scrolled to its end once it's drawn, a shot's of its last rows)
             "settings" => {
                 // (settings:PAGE:at=PX: scrolled that far down, for a shot of a part in its middle)

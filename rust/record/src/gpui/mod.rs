@@ -223,6 +223,14 @@ enum Tab {
     Chat(Chat),
     /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
     Fixes,
+    /// A file's code (recordwindow.show_code: viewers.CodePage), from the Files page or Signal's names (P224-2).
+    Code(CodeTab),
+}
+
+/// A file read in a tab: its path (its real one: the same file one tab) and its code view.
+struct CodeTab {
+    path: String,
+    view: Entity<frontend_gpui::code_view::CodeView>,
 }
 
 pub struct Record {
@@ -280,6 +288,9 @@ pub struct Record {
     scene_at: Option<(f32, f32)>,
     /// The window's toasts set to come over its bottom (once its Root's there).
     toasts_placed: bool,
+    /// A file to show in a code tab (and its line) as the window's next drawn: the Files page's or Signal's, which ask
+    /// without the window it needs.
+    code_wanted: Option<(String, Option<usize>)>,
     /// @'s list over the page being written (frontend_gpui::ref_list), the page it's on, and the box as it was last
     /// seen (its text, its caret), to tell what's just been typed.
     at_list: Option<frontend_gpui::ref_list::AtList>,
@@ -464,6 +475,7 @@ impl Record {
             menu_usage: None,
             scene_at: None,
             toasts_placed: false,
+            code_wanted: None,
             at_list: None,
             at_page: None,
             at_last: None,
@@ -536,7 +548,7 @@ impl Record {
                     RIGHT_PAGES.iter().position(|p| p.key() == key).map(|i| i + 1)
                 })
                 .unwrap_or(0),
-            files: cx.new(|_| FilesPage::new(false)),
+            files: cx.new(|_| FilesPage::new(false).with_code()),
             git: cx.new(|_| GitPage::new(git_link(), None)),
             skin: std::rc::Rc::new(Skin::new(package, &icons)),
             metrics: Metrics::of(package),
@@ -576,6 +588,23 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 let _ = this.update_in(cx, |this, window, cx| frontend_gpui::feedback_ui::open(this, window, cx));
+            })
+            .detach();
+        }
+        // (code:PATH|LINE (|LINE again for a second file: code:A|10,B|20): files' code in tabs, as the Files page opens
+        // them, for a shot of them)
+        if let Some(files) = launch.scene.iter().find_map(|s| s.strip_prefix("code:")).map(str::to_owned) {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                for one in files.split(',') {
+                    let (path, line) = one.split_once('|').map_or((one, None), |(p, l)| (p, l.parse().ok()));
+                    let (path, line) = (path.to_owned(), line);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if !this.show_code(&path, line, window, cx) {
+                            eprintln!("record: code:{path}: not one to read here");
+                        }
+                    });
+                }
             })
             .detach();
         }
@@ -1259,7 +1288,7 @@ impl Record {
             self.store.open = id.map(String::from);
         }
         if changed {
-            self.tabs.retain(|t| matches!(t, Tab::Chat(_) | Tab::Fixes));
+            self.tabs.retain(|t| matches!(t, Tab::Chat(_) | Tab::Fixes | Tab::Code(_)));
             self.selected = 0;
             if let Some(n) = self.notebook() {
                 let shown = n
@@ -2072,6 +2101,118 @@ impl Record {
         cx.notify();
     }
 
+    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), as Baude shows code
+    /// (recordwindow.show_code). False if it isn't something to read here (a folder, a binary or very big file).
+    fn show_code(&mut self, path: &str, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use frontend_gpui::code_view::{CodeEvent, CodeView};
+        use frontend_gpui::resources::ResourcesHost as _;
+        let real = std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
+        if let Some(at) = self.tabs.iter().position(|t| matches!(t, Tab::Code(c) if c.path == real)) {
+            if let Some(Tab::Code(c)) = self.tabs.get(at) {
+                if line.is_some() {
+                    c.view.update(cx, |v, cx| v.mark(line, None, cx));
+                }
+                window.focus(&gpui::Focusable::focus_handle(c.view.read(cx), cx), cx);
+            }
+            self.selected = at;
+            cx.notify();
+            return true;
+        }
+        let Ok(text) = client_core::code_view::read(std::path::Path::new(&real)) else { return false };
+        let settings = self.res_settings();
+        let (wrap, zoom) = (settings.code_wrap.unwrap_or(false), settings.code_zoom.unwrap_or(1.));
+        let view = cx.new(|cx| {
+            let mut v = CodeView::new(wrap, zoom, window, cx);
+            v.load(&real, &text, line, None, cx);
+            v
+        });
+        // (wrap and the code's size: kept, every code tab alike)
+        cx.subscribe(&view, |this, _, event, cx| {
+            match *event {
+                CodeEvent::Wrap(on) => this.res_save_setting(|s| s.code_wrap = Some(on)),
+                CodeEvent::Zoom(z) => this.res_save_setting(|s| s.code_zoom = Some(z)),
+            }
+            for tab in &this.tabs {
+                if let Tab::Code(c) = tab {
+                    c.view.update(cx, |v, cx| match *event {
+                        CodeEvent::Wrap(on) => v.set_wrap(on, cx),
+                        CodeEvent::Zoom(z) => v.set_zoom(z, cx),
+                    });
+                }
+            }
+        })
+        .detach();
+        // (its keys its own from the start: ⌘F finds in it)
+        window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+        self.tabs.push(Tab::Code(CodeTab { path: real, view }));
+        self.selected = self.tabs.len() - 1;
+        cx.notify();
+        true
+    }
+
+    /// A code tab's page (viewers.CodePage): its bar (the folder it's in; Find, Wrap, Show in Files, Open in your
+    /// editor) over its code.
+    fn code_page(&mut self, path: String, view: Entity<frontend_gpui::code_view::CodeView>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use frontend_gpui::resources::ResourcesHost as _;
+        use frontend_gpui::signal_ui::SignalHost as _;
+        let theme = cx.theme().clone();
+        let folder = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = std::env::var("HOME").ok().filter(|h| !h.is_empty() && folder.starts_with(h.as_str())).map_or(folder.clone(), |h| format!("~{}", &folder[h.len()..]));
+        let wrap = self.res_settings().code_wrap.unwrap_or(false);
+        let button = |id: &'static str, icon: &'static str, tip: String, on: bool| {
+            div()
+                .id(id)
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
+                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .child(gpui_kit::Icon::empty().path(icon).size(px(16.)))
+        };
+        let (find_v, wrap_v, editor_path, files_path) = (view.clone(), view.clone(), path.clone(), path.clone());
+        // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px(px(10.))
+            .py(px(4.))
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
+            .child(button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), false).on_click(move |_, window, cx| {
+                find_v.update(cx, |v, cx| v.open_find(window, cx));
+            }))
+            .child(button("code-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), wrap).on_click(cx.listener(move |this, _, _, cx| {
+                this.res_save_setting(|s| s.code_wrap = Some(!wrap));
+                for tab in &this.tabs {
+                    if let Tab::Code(c) = tab {
+                        c.view.update(cx, |v, cx| v.set_wrap(!wrap, cx));
+                    }
+                }
+                let _ = &wrap_v;
+                cx.notify();
+            })))
+            .child(button("code-files", "adwaita/folder-symbolic.svg", say("code_view.show_in_files", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
+                this.files.update(cx, |files, _| files.reveal(&files_path));
+                this.signal_show_page(client_core::side_panel::Page::Files, cx);
+            })))
+            .child(button("code-editor", "adwaita/document-edit-symbolic.svg", say("code_view.open_in_editor", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
+                let line = this.tabs.iter().find_map(|t| match t {
+                    Tab::Code(c) if c.path == editor_path => c.view.read(cx).marked_line(),
+                    _ => None,
+                });
+                let editor = this.res_settings().editor.clone();
+                frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &editor_path, line.and_then(|l| u32::try_from(l).ok()), cx);
+            })));
+        div().id("code-page").size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
+    }
+
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.title_live = None;
         if at < self.tabs.len() {
@@ -2095,6 +2236,8 @@ impl Record {
             }
             Tab::Chat(c) => Some(c.chat.path.clone()),
             Tab::Fixes => None,
+            // (its file, at the line marked (MainTabs.copy_link: CodePage.tab_link))
+            Tab::Code(c) => Some(c.path.clone()),
         }
     }
 
@@ -2909,92 +3052,44 @@ impl Record {
             .into_any_element()
     }
 
+    /// The tabs' bar: Baude's own (frontend_gpui::tab_strip), each tab's tip by kind as recordwindow's (a page's whole
+    /// name, a chat's title and folder, the feedback's, a file's path), its right-click menu Copy Link (Rename… on a
+    /// chat's).
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = cx.theme().clone();
-        let ink = theme.foreground;
+        use frontend_gpui::tab_strip::{TabActions, TabLook};
+        let looks: Vec<TabLook> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let (label, icon, tip): (String, &'static str, String) = match tab {
+                    Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
+                    Tab::Chat(c) => (
+                        c.chat.title.clone(),
+                        "baude/baude-claude-symbolic.svg",
+                        format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
+                    ),
+                    Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
+                    Tab::Code(c) => (
+                        std::path::Path::new(&c.path).file_name().map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned()),
+                        "adwaita/text-x-generic-symbolic.svg",
+                        c.path.clone(),
+                    ),
+                };
+                TabLook { label, icon, tip, closable: true }
+            })
+            .collect();
+        let chats: Vec<bool> = self.tabs.iter().map(|t| matches!(t, Tab::Chat(_))).collect();
         let me = cx.entity();
-        let mut strip = div()
-            .flex()
-            .flex_row()
-            .w_full()
-            .h(px(34.))
-            .gap(px(2.))
-            .pb(px(3.));
-        for (i, tab) in self.tabs.iter().enumerate() {
-            // (its tip by kind, as recordwindow's: a page's whole name, a chat's title and folder, the feedback's)
-            let (label, icon, tip): (String, &'static str, String) = match tab {
-                Tab::Note(n) => (self.page_label(&n.page), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
-                Tab::Chat(c) => (
-                    c.chat.title.clone(),
-                    "baude/baude-claude-symbolic.svg",
-                    format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
-                ),
-                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
-            };
-            let (middle, dropped) = (me.clone(), me.clone());
-            let drag = TabDrag { from: i, label: label.clone() };
-            let picked = i == self.selected;
-            let chat = matches!(tab, Tab::Chat(_));
-            let (pick, close, menu) = (me.clone(), me.clone(), me.clone());
-            strip = strip.child(
-                div()
-                    .id(("tab", i))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .relative()
-                    .rounded(px(6.))
-                    .px(px(28.))
-                    .text_color(ink)
-                    // (as embedded Emission's tabs: on the bar's colour, the one in front a shade darker)
-                    .when(picked, |el| el.bg(ink.opacity(0.1)))
-                    .hover(|el| el.bg(ink.opacity(0.07)))
-                    .child(gpui_kit::Icon::empty().path(icon).size(px(14.)))
-                    .child(div().truncate().child(label))
-                    .when(picked, |el| {
-                        el.child(
-                            div()
-                                .id(("close", i))
-                                .absolute()
-                                .right(px(6.))
-                                .size(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)))
-                                .cursor_pointer().on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    close.update(cx, |this, cx| this.close_tab(i, cx));
-                                }),
-                        )
-                    })
-                    .on_click(move |_, _, cx| {
-                        pick.update(cx, |this, cx| {
-                            // (the line being written in, in the tab left, taken in and let go of)
-                            this.selected = i;
-                            this.keep_open(cx);
-                        })
-                    })
-                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    // (the middle button closes it; dragged, it moves to where it's dropped: libadwaita's tab bar's, as
-                    // Emission's tabs: B-101)
-                    .on_mouse_down(gpui::MouseButton::Middle, move |_, _, cx| {
-                        cx.stop_propagation();
-                        middle.update(cx, |this, cx| this.close_tab(i, cx));
-                    })
-                    .on_drag(drag, |d: &TabDrag, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(ink.opacity(0.12)))
-                    .on_drop(move |d: &TabDrag, _, cx| dropped.update(cx, |this, cx| this.move_tab(d.from, i, cx)))
-                    .context_menu(move |m, _, _| tab_menu(m, menu.clone(), i, chat)),
-            );
-        }
-        strip.into_any_element()
+        let menu: std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu> =
+            std::rc::Rc::new(move |m, at| tab_menu(m, me.clone(), at, chats.get(at).copied().unwrap_or(false)));
+        let actions = TabActions { pick: Self::pick_tab, close: Self::close_tab, moved: Self::move_tab, menu: Some(menu) };
+        frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
+    }
+
+    /// A tab clicked: shown, the line being written in the one left taken in and let go of.
+    fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.selected = at;
+        self.keep_open(cx);
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3202,6 +3297,10 @@ impl Record {
                     )
                     .into_any_element()
             }
+            Some(Tab::Code(c)) => {
+                let (path, view) = (c.path.clone(), c.view.clone());
+                self.code_page(path, view, cx)
+            }
             Some(Tab::Fixes) => div()
                 .id("fixes")
                 .size_full()
@@ -3324,6 +3423,16 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
+        // (a binary, a very big file) in its app)
+        if let Some(wanted) = self.files.update(cx, |files, _| files.take_code()) {
+            self.code_wanted = Some(wanted);
+        }
+        if let Some((path, line)) = self.code_wanted.take()
+            && !self.show_code(&path, line, window, cx)
+        {
+            client_core::side_panel::files::launch(&path, false);
+        }
         // (toasts over the bottom of the window, centred, as recordwindow's Adw.ToastOverlay: B-58; the Root that
         // draws them is there once the window's drawn)
         if !self.toasts_placed
@@ -4001,26 +4110,8 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
     }))
 }
 
+
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
-/// A tab being dragged along the strip: where it was, and its title (what's drawn under the pointer).
-#[derive(Clone)]
-struct TabDrag {
-    from: usize,
-    label: String,
-}
-
-impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().foreground)
-            .child(self.label.clone())
-    }
-}
-
 fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
     let (a, b) = (me.clone(), me);
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {
@@ -4719,9 +4810,10 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         }
     }
 
-    fn signal_open_code(&mut self, path: &str, _line: Option<i64>, cx: &mut Context<Self>) {
-        self.files.update(cx, |files, _| files.open_file(path));
-        self.signal_show_page(client_core::side_panel::Page::Files, cx);
+    fn signal_open_code(&mut self, path: &str, line: Option<i64>, cx: &mut Context<Self>) {
+        // (a name's file, at its line, in a code tab (recordwindow.show_code), as the window's next drawn)
+        self.code_wanted = Some((path.to_owned(), line.and_then(|l| usize::try_from(l).ok())));
+        cx.notify();
     }
 
     fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {

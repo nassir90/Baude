@@ -51,6 +51,9 @@ struct State {
     /// A picture clicked: its folder's pictures and the one clicked, opened in the large view as the window's next
     /// drawn (Shell::lightbox_view: the chat's own, GTK's Lightbox.open_files).
     lightbox: Option<(Vec<String>, usize)>,
+    /// A file clicked to read in the window's code view (its window has one: FilesPage::with_code), taken by it next
+    /// drawn (take_code).
+    code: Option<(String, Option<usize>)>,
     scened: BTreeSet<String>,
 }
 
@@ -68,6 +71,9 @@ pub struct FilesPage {
     /// The window has a large view for pictures (Baude's lightbox): a picture clicked waits for it (take_lightbox);
     /// without one it opens in its app, as any other file.
     large_view: bool,
+    /// The window shows a file's code (a tab of its own: Record's, Baude's): a file clicked that isn't a picture or
+    /// Markdown waits for it (take_code), read there; without one it opens in its app.
+    code_view: bool,
 }
 
 impl FilesPage {
@@ -80,7 +86,25 @@ impl FilesPage {
             metrics: None,
             scene: Vec::new(),
             large_view,
+            code_view: false,
         }
+    }
+
+    /// One whose window shows a file's code: a file clicked is read there (take_code).
+    pub fn with_code(mut self) -> Self {
+        self.code_view = true;
+        self
+    }
+
+    /// A file clicked, for the window's code view, and the line it's wanted at (it opens it in its app if it isn't
+    /// one to read there).
+    pub fn take_code(&mut self) -> Option<(String, Option<usize>)> {
+        self.state.code.take()
+    }
+
+    /// path shown in its folder, selected, the folders down to it open (a code tab's Show in Files).
+    pub fn reveal(&mut self, path: &str) {
+        reveal(&mut self.state, path);
     }
 
     /// What it's drawn for next: the chat (its window's key for it) and its folder, the panel's width, the sizes, the
@@ -110,6 +134,14 @@ impl FilesPage {
     /// A file clicked (here, or a path in a chat): a picture large with its folder's others; anything else in its app.
     pub fn open_file(&mut self, path: &str) {
         open_file(self, path);
+    }
+
+    /// The same, at a line (1-based) where the window shows code (Signal's places).
+    pub fn open_file_at(&mut self, path: &str, line: Option<usize>) {
+        open_file(self, path);
+        if let Some((_, at)) = self.state.code.as_mut() {
+            *at = line;
+        }
     }
 }
 
@@ -300,7 +332,8 @@ fn reveal(state: &mut State, path: &str) {
     keep(state);
 }
 
-/// A file clicked: a picture large with its folder's others; anything else in its app (no Code page here yet).
+/// A file clicked: a picture large with its folder's others; one to read in the window's code view, if it has one;
+/// anything else in its app.
 fn open_file(page: &mut FilesPage, path: &str) {
     open_file_in(page, path, None);
 }
@@ -319,6 +352,8 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
     }
     if page.large_view && core::is_picture(path) {
         page.state.lightbox = Some(core::pictures_beside(path));
+    } else if page.code_view && !core::is_picture(path) && !client_core::side_panel::files::is_markdown(path) {
+        page.state.code = Some((path.to_owned(), None));
     } else {
         core::launch(path, false);
     }

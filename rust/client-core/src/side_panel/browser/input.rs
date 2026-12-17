@@ -10,6 +10,8 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PaneCall {
+    /// The page in front as a PDF, its bytes sent back (data: Control.save_pdf, as Emission's own Save as PDF…).
+    SavePdf { tab: Option<String>, data: bool },
     ExitNodes,
     ExitNode { node: String },
     Hover {
@@ -91,6 +93,7 @@ pub enum PaneCall {
 impl PaneCall {
     pub fn op(&self) -> &'static str {
         match self {
+            PaneCall::SavePdf { .. } => "save_pdf",
             PaneCall::ExitNodes => "exit_nodes",
             PaneCall::ExitNode { .. } => "exit_node",
             PaneCall::Hover { .. } => "hover",

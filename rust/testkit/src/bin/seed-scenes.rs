@@ -245,6 +245,24 @@ fn asking(socket: &str, session: &str) {
     die("the fixture task's run never asked");
 }
 
+/// A chat at work on a long command (fake-claude's STEPS, FAKE_STEP_S long), a message queued for it meanwhile:
+/// Send now's scene (P546-1). Its id said.
+fn steps(socket: &str, cwd: &str) {
+    let mut host = Host::open(socket);
+    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Build the release", "prompt": "Build it in STEPS",
+                                      "attach": true, "answers": true, "mode": "default"}));
+    let sid = started["session"]["id"].as_str().unwrap_or_else(|| die("a start answered with no chat")).to_owned();
+    // (its first command running)
+    let s = sid.clone();
+    host.pump(Duration::from_secs(30), |m, _| {
+        m["op"] == "claude" && m["session"] == s.as_str() && m["msg"]["type"] == "assistant"
+            && m["msg"]["message"]["content"][0]["type"] == "tool_use"
+    });
+    host.request(json!({"op": "queue", "session": sid, "add": [
+        {"id": "6f1c2a4e-5b7d-4e8a-9c3f-2d1b0a9e8f7c", "text": "Also update the changelog", "content": "Also update the changelog"}]}));
+    println!("{sid}");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -257,7 +275,8 @@ fn main() {
         ["--account", socket] => account(socket),
         ["--seen", socket, state] => seen(socket, state),
         ["--asking", socket, session] => asking(socket, session),
+        ["--steps", socket, cwd] => steps(socket, cwd),
         [socket, path] => seed(socket, path),
-        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION"),
+        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION | --steps SOCKET CWD"),
     }
 }

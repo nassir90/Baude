@@ -915,6 +915,39 @@ impl Record {
         out
     }
 
+    /// The host shown, another machine's, as its menu works on it: its key and whether it's deactivated (None: this
+    /// machine's, or one the network doesn't know).
+    fn host_menu_target(&self) -> Option<(String, bool)> {
+        let key = self.store.host.clone();
+        if key == HERE_HOST {
+            return None;
+        }
+        self.network.read(|app| app.hosts.remotes.get(&key).map(|r| (key.clone(), r.deactivated)))
+    }
+
+    /// The host right-clicked → Deactivate (off), or Activate: as Baude's (Network.deactivate, kept in servers.json
+    /// and by this machine's host process), said in a toast; the note over the notebooks says so while it is
+    /// (recordhosts.deactivate_host: P211-3).
+    fn deactivate_host(&mut self, key: &str, off: bool, cx: &mut Context<Self>) {
+        let name = self.network.read(|app| app.hosts.remotes.get(key).map(|r| r.label().unwrap_or(key).to_owned()));
+        let Some(name) = name else { return };
+        self.network.deactivate(key, off);
+        let said = say(if off { "hosts.now_deactivated" } else { "hosts.now_activated" }, &[("host", name.into())]);
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, 4, cx);
+        cx.notify();
+    }
+
+    /// What's said over the notebooks while the host picked can't be read (client_core::record::hosted::host_said);
+    /// None for this machine's, or one that's there.
+    fn host_note(&self) -> Option<String> {
+        let key = self.store.host.clone();
+        if key == HERE_HOST {
+            return None;
+        }
+        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key.clone(), |(_, n, _)| n);
+        self.network.read(|app| hosted::host_said(app.hosts.remotes.get(&key), &name))
+    }
+
     /// Another host picked in the dropdown (recordhosts.pick_host): what's typed saved where it goes, its notebooks
     /// and Bots' docs listed, its first notebook opened once they're in.
     fn pick_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1989,6 +2022,27 @@ impl Record {
         cx.notify();
     }
 
+    /// A tab dragged from at `from` to `to`, the one shown kept shown; their order kept for next time.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let shown = self.selected;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.selected = if shown == from {
+            to
+        } else if from < shown && to >= shown {
+            shown - 1
+        } else if from > shown && to <= shown {
+            shown + 1
+        } else {
+            shown
+        };
+        self.keep_open(cx);
+        cx.notify();
+    }
+
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         if at < self.tabs.len() {
             self.tabs.remove(at);
@@ -2799,11 +2853,25 @@ impl Record {
                 list.push(wrap(inner, segments));
             }
         }
+        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
+        // (recordhosts.show_host_state: P211-3))
+        let note = self.host_note().map(|said| {
+            div()
+                .mx(px(tree::MARGIN))
+                .mt(px(tree::SPACE))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(theme.warning.opacity(0.15))
+                .text_size(px(body * 0.85))
+                .child(said)
+        });
         div()
             .w(px(SIDE_WIDTH))
             .h_full()
             .flex()
             .flex_col()
+            .children(note)
             .child(pages_head)
             .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
             .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
@@ -2823,11 +2891,18 @@ impl Record {
             .gap(px(2.))
             .pb(px(3.));
         for (i, tab) in self.tabs.iter().enumerate() {
-            let (label, icon): (String, &'static str) = match tab {
-                Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg"),
-                Tab::Chat(c) => (c.chat.title.clone(), "baude/baude-claude-symbolic.svg"),
-                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg"),
+            // (its tip by kind, as recordwindow's: a page's whole name, a chat's title and folder, the feedback's)
+            let (label, icon, tip): (String, &'static str, String) = match tab {
+                Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg", n.page.clone()),
+                Tab::Chat(c) => (
+                    c.chat.title.clone(),
+                    "baude/baude-claude-symbolic.svg",
+                    format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
+                ),
+                Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
             };
+            let (middle, dropped) = (me.clone(), me.clone());
+            let drag = TabDrag { from: i, label: label.clone() };
             let picked = i == self.selected;
             let chat = matches!(tab, Tab::Chat(_));
             let (pick, close, menu) = (me.clone(), me.clone(), me.clone());
@@ -2876,6 +2951,16 @@ impl Record {
                             this.keep_open(cx);
                         })
                     })
+                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    // (the middle button closes it; dragged, it moves to where it's dropped: libadwaita's tab bar's, as
+                    // Emission's tabs: B-101)
+                    .on_mouse_down(gpui::MouseButton::Middle, move |_, _, cx| {
+                        cx.stop_propagation();
+                        middle.update(cx, |this, cx| this.close_tab(i, cx));
+                    })
+                    .on_drag(drag, |d: &TabDrag, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(ink.opacity(0.12)))
+                    .on_drop(move |d: &TabDrag, _, cx| dropped.update(cx, |this, cx| this.move_tab(d.from, i, cx)))
                     .context_menu(move |m, _, _| tab_menu(m, menu.clone(), i, chat)),
             );
         }
@@ -3429,6 +3514,15 @@ impl Render for Record {
                     right_panel::set_open(this, show, cx);
                 })
             });
+        // (right-click: the host's own menu, another machine's (Deactivate, or Activate for one that is: P211-2), as
+        // Baude's New session's hosts have it (recordhosts.host_menu))
+        let host_menu_me = me.clone();
+        let host = div().id("host-wrap").child(host).context_menu(move |menu, _, cx| {
+            let me = host_menu_me.clone();
+            let Some((key, off)) = me.read(cx).host_menu_target() else { return menu };
+            let label = if off { say("hosts.activate", &[]) } else { say("hosts.deactivate", &[]) };
+            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| me.update(cx, |this, cx| this.deactivate_host(&key, !off, cx))))
+        });
         let bar = frontend_gpui::header::Header::new()
             .start(toggle)
             .start(host)
@@ -3797,6 +3891,25 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
 }
 
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
+/// A tab being dragged along the strip: where it was, and its title (what's drawn under the pointer).
+#[derive(Clone)]
+struct TabDrag {
+    from: usize,
+    label: String,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .child(self.label.clone())
+    }
+}
+
 fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
     let (a, b) = (me.clone(), me);
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {

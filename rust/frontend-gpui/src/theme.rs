@@ -61,10 +61,11 @@ pub fn apply(
             .map(Cow::Owned)
             .collect();
         fonts.extend(weights);
-        if !fonts.is_empty() {
-            cx.text_system()
-                .add_fonts(fonts)
-                .map_err(|error| error.into_boxed_dyn_error())?;
+        // (each on its own: one the text system can't read (a variable font's weight made static, as Core Text can't
+        // read some) left out and said, not the whole theme lost to it: Claude's Figtree and Source Serif 4 were)
+        let text = cx.text_system().clone();
+        for (n, error) in add_each(fonts, |font| text.add_fonts(vec![font]).map_err(|e| e.to_string())) {
+            eprintln!("baude: the theme {}'s font {n}: {error}", package.name);
         }
     }
     // (its design tokens' colours, light and dark, for what's drawn from them: token)
@@ -258,4 +259,29 @@ pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
     let mut c = theme.primary;
     c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
     c
+}
+
+/// Each font added on its own (add), so one that can't be read doesn't keep the others out: those that couldn't be
+/// added, by their place in fonts, with why.
+fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> Vec<(usize, String)> {
+    fonts.into_iter().enumerate().filter_map(|(n, font)| add(font).err().map(|e| (n, e))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_each;
+
+    #[test]
+    fn a_font_that_cant_be_read_leaves_the_others_in() {
+        let mut added = Vec::new();
+        let failed = add_each(vec!["regular", "bad weight", "bold"], |font| {
+            if font == "bad weight" {
+                return Err("parse error".into());
+            }
+            added.push(font);
+            Ok(())
+        });
+        assert_eq!(added, ["regular", "bold"]);
+        assert_eq!(failed, [(1, "parse error".to_owned())]);
+    }
 }

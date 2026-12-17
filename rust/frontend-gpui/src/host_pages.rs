@@ -1392,7 +1392,7 @@ pub trait HostPagesOps: HostPagesHost {
             let (order, _) = host_filter::menu_order(&hosts, &picked);
             let items: Vec<crate::host_list::Item> = order
                 .iter()
-                .map(|h| crate::host_list::Item { key: h.key.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
+                .map(|h| crate::host_list::Item { faint: None, key: h.key.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
                 .collect();
             let lit: Vec<String> = match &picked {
                 Picked::Keys(keys) => keys.clone(),

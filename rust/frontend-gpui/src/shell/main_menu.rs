@@ -9,15 +9,9 @@ use client_core::{
     main_menu::{self, Action, Section, UsageRow, UsageTarget},
     prefs::{Flag, GeneralSettings},
 };
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, KeyBinding, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
-};
+use gpui::{AnyElement, Context, KeyBinding, Window, actions};
 
-use super::{
-    Shell,
-    prefs_kit::{self as kit, Look},
-};
+use super::{Shell, prefs_kit::Look};
 
 actions!(
     baude,
@@ -148,7 +142,7 @@ impl Shell {
     /// ☰'s rows.
     pub(super) fn main_menu_entries(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let look = Look::of(cx);

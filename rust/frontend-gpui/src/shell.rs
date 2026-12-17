@@ -1882,9 +1882,16 @@ impl Shell {
         let id = chat.id.clone();
         // (none of it held yet, opened before (an earlier run): what was kept of it shown at once, only what's newer
         // read from its host (client.py's mirror, P644))
-        client_core::mirror::restore(&self.network, &chat);
-        // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's)
-        let from = self.network.read(|app| client_core::chat::first_read(app, &chat));
+        let restored = client_core::mirror::restore(&self.network, &chat);
+        // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's; restored from
+        // what was kept, from a little before its end, so its host's bytes confirm it or replace it (mirror::VERIFY))
+        let from = self.network.read(|app| {
+            let held = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)).and_then(|t| t.held());
+            match held.filter(|_| restored) {
+                Some(held) => client_core::mirror::verified_from(held),
+                None => client_core::chat::first_read(app, &chat),
+            }
+        });
         let task = self
             .runtime
             .spawn(async move { client.attach_chat_from(&id, false, from).await });

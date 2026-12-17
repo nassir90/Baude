@@ -17,6 +17,17 @@ use crate::state::Transcript;
 /// How much of a transcript's end is kept.
 pub const KEEP: u64 = 256 * 1024;
 
+/// How much of what's kept is read again from its host as it's opened: what the host sends there and what's kept
+/// compared (Transcript's insert throws what's held away where they differ), so a copy of a conversation since rewound
+/// or reverted, and grown past where it was, isn't trusted on its length alone.
+pub const VERIFY: u64 = 16 * 1024;
+
+/// Where a chat restored from what's kept is read from as it's attached: VERIFY before the end of what's held (not
+/// before its start), so its host's bytes overlap it and confirm it, or replace it.
+pub fn verified_from(held: (u64, u64)) -> u64 {
+    held.1.saturating_sub(VERIFY).max(held.0)
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Kept {
     /// Where in the transcript what's kept starts.
@@ -208,6 +219,30 @@ mod tests {
         save("../x", "chat-3", None, &transcript(file, 0)).unwrap();
         assert!(load("../x", "chat-3", None, 100).is_none());
         assert!(!root.join("x").exists());
+    }
+
+    #[test]
+    fn a_kept_copy_of_a_chat_since_reverted_and_grown_is_replaced_by_its_hosts_bytes() {
+        // (kept: the conversation as it was; on its host since: rewound part way and grown past where it was)
+        let line = |tag: &str, n: usize| format!("{{\"{tag}\":{n:06}}}\n").into_bytes();
+        let old: Vec<u8> = (0..3000).flat_map(|n| line("old", n)).collect();
+        let mut new: Vec<u8> = old[..old.len() / 2].to_vec();
+        new.extend((0..3000).flat_map(|n| line("new", n)));
+        assert!(new.len() > old.len(), "grown past the kept copy's length");
+        let (mut t, kept_end) = (transcript(&old, 0), old.len() as u64);
+        // (opened: read from VERIFY before the kept copy's end, the host's bytes from there on)
+        let from = verified_from(t.held().unwrap());
+        assert_eq!(from, kept_end - VERIFY);
+        t.seed_bytes(from, new.len() as u64, new[from as usize..].to_vec());
+        let held: Vec<u8> = t.chunks.values().flat_map(|c| c.bytes.iter().copied()).collect();
+        assert!(new.ends_with(&held), "only the host's bytes held");
+        assert!(t.held().unwrap().0 > 0, "the stale copy let go");
+        // (unchanged on its host, only grown: the overlap agrees, the kept copy stays)
+        let mut grown = old.clone();
+        grown.extend(line("more", 1));
+        let mut t = transcript(&old, 0);
+        t.seed_bytes(verified_from(t.held().unwrap()), grown.len() as u64, grown[(kept_end - VERIFY) as usize..].to_vec());
+        assert_eq!(t.held(), Some((0, grown.len() as u64)));
     }
 
     #[test]

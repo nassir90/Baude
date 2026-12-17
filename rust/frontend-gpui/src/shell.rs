@@ -574,6 +574,8 @@ struct Shell {
     scene_settings_end: bool,
     /// The card-menu:NAME scene: Subscriptions' card NAME with its ⋮ open, once it's listed (taken then).
     scene_card_menu: Option<String>,
+    /// The send-now scene: the open chat's first queued message sent now once its host lists it (taken then).
+    pub(super) scene_send_now: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
@@ -1073,6 +1075,7 @@ impl Shell {
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
+            scene_send_now: launch.scene.iter().any(|s| s == "send-now"),
             scene_card_menu: launch.scene.iter().find_map(|s| s.strip_prefix("card-menu:")).map(str::to_owned),
             _counters_now: if launch.scene.iter().any(|s| s == "counters-now") {
                 client_core::counters::set_flush(2.);

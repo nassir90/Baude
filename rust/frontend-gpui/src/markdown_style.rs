@@ -69,6 +69,15 @@ pub fn styler() -> Styler {
 /// A page's styler (page_editor): a message box's, and its [[links]] to other pages in the accent's words, underlined,
 /// as a page draws its links (their brackets faint).
 pub fn page_styler() -> Styler {
+    page_styler_with(None)
+}
+
+/// The links of a page (as written between [[ ]]) whose pages have nothing on them yet: drawn grey, not in the accent
+/// (recordnotes' empty-page links: P150-1).
+pub type EmptyLinks = Rc<std::cell::RefCell<std::collections::BTreeSet<String>>>;
+
+/// page_styler, empty's links grey.
+pub fn page_styler_with(empty: Option<EmptyLinks>) -> Styler {
     let base = styler();
     Rc::new(move |text, cx| {
         let mut out = base(text, cx);
@@ -84,10 +93,23 @@ pub fn page_styler() -> Styler {
         let mut at = 0;
         for line in text.split('\n') {
             for (range, to) in client_core::markdown_page::links(line) {
-                if matches!(to, client_core::markdown_page::LinkTo::Page(_)) && line[range.clone()].starts_with("[[") {
+                if let client_core::markdown_page::LinkTo::Page(name) = &to
+                    && line[range.clone()].starts_with("[[")
+                {
                     let (s, e) = (at + range.start, at + range.end);
+                    let grey = empty.as_ref().is_some_and(|e| e.borrow().contains(name));
+                    let style = if grey {
+                        let dim = bg.blend(fg.opacity(0.5));
+                        HighlightStyle {
+                            color: Some(dim),
+                            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(dim), wavy: false }),
+                            ..Default::default()
+                        }
+                    } else {
+                        link
+                    };
                     out.push((s..s + 2, faint));
-                    out.push((s + 2..e.saturating_sub(2).max(s + 2), link));
+                    out.push((s + 2..e.saturating_sub(2).max(s + 2), style));
                     out.push((e.saturating_sub(2)..e, faint));
                 }
             }

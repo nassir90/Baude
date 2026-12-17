@@ -378,6 +378,26 @@ impl Books {
     }
 }
 
+/// What's said over the notebooks while the host whose they are can't be read (recordhosts.host_state): deactivated,
+/// looked for still, or out of reach (and why it was, as the last try said); None while it's there. name: what the
+/// window calls it.
+pub fn host_said(remote: Option<&crate::hosts::Remote>, name: &str) -> Option<String> {
+    use crate::{copy::say, state::LinkState};
+    let host = [("host", name.into())];
+    let Some(r) = remote else { return Some(say("hosts.looking", &host)) };
+    if r.deactivated || r.link == LinkState::Deactivated {
+        return Some(say("hosts.deactivated", &host));
+    }
+    match &r.link {
+        LinkState::Connected => None,
+        LinkState::Connecting => Some(say("hosts.looking", &host)),
+        LinkState::Disconnected(why) if !why.trim().is_empty() => {
+            Some(say("hosts.down_because", &[("host", name.into()), ("why", why.as_str().into())]))
+        }
+        _ => Some(say("hosts.down", &host)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +506,19 @@ mod tests {
         c.took(vec![nb("x", &[])], s, None);
         assert!(!c.has("x"));
     }
-}
 
+    #[test]
+    fn a_host_out_of_reach_or_deactivated_is_said_over_the_notebooks() {
+        use crate::{hosts::{FoundBy, Remote}, state::LinkState};
+        let mut r = Remote::new(0, "k".into(), crate::wire::types::Where::default(), FoundBy::Local);
+        r.link = LinkState::Connected;
+        assert_eq!(host_said(Some(&r), "lab"), None);
+        r.link = LinkState::Connecting;
+        assert_eq!(host_said(Some(&r), "lab").as_deref(), Some("Looking for lab on the network…"));
+        r.link = LinkState::Disconnected("refused".into());
+        assert_eq!(host_said(Some(&r), "lab").as_deref(), Some("Can't connect to lab at the moment: refused"));
+        r.deactivated = true;
+        assert_eq!(host_said(Some(&r), "lab").as_deref(), Some("lab is deactivated"));
+        assert_eq!(host_said(None, "lab").as_deref(), Some("Looking for lab on the network…"));
+    }
+}

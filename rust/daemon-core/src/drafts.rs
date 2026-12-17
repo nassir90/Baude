@@ -69,3 +69,45 @@ pub(crate) fn save(was: Option<&wire::ChatDraft>, d: &wire::DraftSave) -> SaveOu
         draft,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft_save(text: &str, epoch: i64, sent: Option<&str>) -> wire::DraftSave {
+        serde_json::from_value(serde_json::json!({"op": "draft_save", "text": text, "epoch": epoch, "sent": sent})).unwrap()
+    }
+
+    fn saved(out: SaveOutcome) -> wire::ChatDraft {
+        match out {
+            SaveOutcome::Saved { draft, .. } => draft,
+            SaveOutcome::Invalid => panic!("invalid"),
+            SaveOutcome::Stale { .. } => panic!("stale"),
+        }
+    }
+
+    /// P512: the last write wins, each one a revision on.
+    #[test]
+    fn a_drafts_last_write_wins() {
+        let one = saved(save(None, &draft_save("hel", 0, None)));
+        let two = saved(save(Some(&one), &draft_save("hello", 0, None)));
+        assert_eq!((two.text.as_str(), two.rev.as_i64()), ("hello", Some(2)));
+    }
+
+    /// P566: an Enter's send empties the box and starts the next epoch, once however often it's told; a write made
+    /// before that send (an older epoch) never brings what was sent back (splashback).
+    #[test]
+    fn sent_text_never_comes_back_into_a_box() {
+        let typed = saved(save(None, &draft_save("ship it", 0, None)));
+        let sent = saved(save(Some(&typed), &draft_save("ship it", 0, Some("send-1"))));
+        assert_eq!(sent.text, "");
+        assert_eq!(sent.epoch.as_ref().and_then(|e| e.as_i64()), Some(1));
+        let again = saved(save(Some(&sent), &draft_save("ship it", 0, Some("send-1"))));
+        assert_eq!(again, sent, "the same send told again: as it was");
+        assert!(matches!(save(Some(&sent), &draft_save("ship it", 0, None)), SaveOutcome::Stale { .. }), "a late write from before the send");
+        let next = saved(save(Some(&sent), &draft_save("next", 1, None)));
+        assert_eq!(next.text, "next");
+        let too_long = "x".repeat(constants::DRAFT_CHARS_MAX as usize + 1);
+        assert!(matches!(save(None, &draft_save(&too_long, 0, None)), SaveOutcome::Invalid));
+    }
+}

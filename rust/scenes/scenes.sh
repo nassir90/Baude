@@ -56,6 +56,8 @@ if [ "$(uname)" = Linux ]; then
     unset WAYLAND_DISPLAY
     run=(dbus-run-session --)
 fi
+# (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
+[ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S=40
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
@@ -67,6 +69,8 @@ if [ -n "${WEB:-}" ]; then
     printf '%s' '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$sandbox/web.json"
     web=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/web.json" | sed -E 's/.*"tea":"([^"]+)".*/\1/')
 fi
+# (SENDNOW=1: a chat at work on a command, a message queued for it: $steps its id)
+[ -n "${SENDNOW:-}" ] && steps=$("$seed" --steps "$BAUDE_RUNTIME_DIR/host.sock" "$HOME/projects/sessions-proj")
 # (ASKING=1: the Bot Juniper's task "Nightly build" run, waiting on a press in the Inbox: a run waiting for input)
 if [ -n "${ASKING:-}" ]; then "$seed" --asking "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture task"; fi
 # (SCENE_SETUP: a script sourced here, the host up and seeded, to add what a scene needs: more hosts, their

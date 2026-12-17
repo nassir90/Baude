@@ -43,7 +43,7 @@ pub struct CodeView {
     /// The marked line (0-based) and the shaded lines.
     marked: Option<usize>,
     shade: Option<Range<usize>>,
-    find: Find,
+    find: Rc<Find>,
     finding: bool,
     find_input: Entity<InputState>,
     wrap: bool,
@@ -89,7 +89,7 @@ impl CodeView {
             load: 0,
             marked: None,
             shade: None,
-            find: Find::default(),
+            find: Rc::default(),
             finding: false,
             find_input,
             wrap,
@@ -115,6 +115,10 @@ impl CodeView {
         if self.finding {
             let q = self.find.query.clone();
             self.search(&q, false);
+        }
+        if line.is_none() {
+            self.rows.scroll_to_item(0, ScrollStrategy::Top);
+            self.wrapped.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
         }
         self.mark(line, shade, cx);
     }
@@ -151,6 +155,7 @@ impl CodeView {
     pub fn set_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.wrap != on {
             self.wrap = on;
+            self.top.set(None);
             if let Some(doc) = &self.doc {
                 self.wrapped.reset(doc.line_count());
             }
@@ -200,7 +205,7 @@ impl CodeView {
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finding = false;
-        self.find = Find::default();
+        self.find = Rc::default();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -218,7 +223,7 @@ impl CodeView {
             Some(_) if self.wrap => self.wrapped.logical_scroll_top().item_ix,
             Some(top) => top,
         };
-        self.find.search(&doc, q, top);
+        Rc::make_mut(&mut self.find).search(&doc, q, top);
         if scroll && let Some(l) = self.find.current_line() {
             self.show_line(l);
         }
@@ -230,7 +235,7 @@ impl CodeView {
             self.search(&q, true);
             return;
         }
-        self.find.step(by);
+        Rc::make_mut(&mut self.find).step(by);
         if let Some(l) = self.find.current_line() {
             self.show_line(l);
         }
@@ -288,7 +293,7 @@ impl CodeView {
         cx.spawn(async move |this, cx| {
             let colours = cx.background_executor().spawn(async move { doc.colours(dark) }).await;
             let _ = this.update(cx, |this, cx| {
-                if this.load == load {
+                if this.colours_for == Some((load, dark)) {
                     this.colours = Rc::new(colours);
                     cx.notify();
                 }
@@ -321,7 +326,7 @@ impl Render for CodeView {
         let found_now = crate::theme::token_or("found.current", gpui::hsla(0.1, 1., 0.5, 0.7), cx);
         let count = self.doc.as_ref().map_or(0, |d| d.line_count());
         let gutter_w = (count.max(1).to_string().len().max(2) as f32) * size * 0.62 + 18.;
-        let (doc, colours, find) = (self.doc.clone(), self.colours.clone(), Rc::new(self.find.clone()));
+        let (doc, colours, find) = (self.doc.clone(), self.colours.clone(), self.find.clone());
         let (marked, shade, wrap) = (self.marked, self.shade.clone(), self.wrap);
         let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let id_base = SharedString::from(format!("code:{}", self.path().unwrap_or_default()));
@@ -435,6 +440,12 @@ impl Render for CodeView {
             .track_focus(&self.focus)
             .key_context("CodeView")
             .on_key_down(cx.listener(Self::on_key))
+            // (clicked: its keys its own, ⌘F finding in it and ⌘+ sizing it)
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
             .on_scroll(cx.listener(Self::on_wheel))
             .size_full()
             .flex()

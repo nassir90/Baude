@@ -330,6 +330,7 @@ impl Shell {
         self.inbox_inputs.focus_write = false;
         self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
         cx.notify();
     }
 
@@ -350,6 +351,7 @@ impl Shell {
                 self.inbox_inputs.focus_write = true;
                 self.inbox_inputs.open_drawn = None;
                 self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
                 cx.notify();
             }
             None => self.ask_back(cx),
@@ -570,7 +572,8 @@ impl Shell {
                 card = card.child(div().text_color(theme.muted_foreground).child(say(key, &[])));
             } else if let Some(answer) = answer.filter(|_| ask.ask.status == InboxAskStatus::Answered) {
                 let words = answer.text.clone().flatten().filter(|t| !t.is_empty()).unwrap_or_else(|| answer.label.clone());
-                let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none());
+                // (yours on the card (to its latest version): the answer's there already)
+                let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none() && now_ids.contains(&c.id));
                 if !words.is_empty() && !in_thread {
                     card = card.child(div().flex().justify_end().w_full().child(
                         div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
@@ -1002,6 +1005,7 @@ impl Shell {
         self.inbox_inputs.focus_write = true;
         self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
+        self.inbox_inputs.thread_whole = false;
         cx.notify();
     }
 
@@ -1316,14 +1320,14 @@ impl Shell {
                         for piece in client_core::botmemory::review(&versions[i - 1].body, &v.body) {
                             match piece {
                                 client_core::botmemory::Piece::Same(text) => {
-                                    col = col.child(div().whitespace_normal().child(text.trim_end_matches('\n').to_owned()));
+                                    col = col.children(lines_of(&text));
                                 }
                                 client_core::botmemory::Piece::Changed { old, new } => {
                                     if !old.is_empty() {
-                                        col = col.child(div().line_through().text_color(theme.danger).bg(theme.danger.opacity(0.08)).child(old.trim_end_matches('\n').to_owned()));
+                                        col = col.child(div().line_through().text_color(theme.danger).bg(theme.danger.opacity(0.08)).children(lines_of(&old)));
                                     }
                                     if !new.is_empty() {
-                                        col = col.child(div().text_color(theme.success).bg(theme.success.opacity(0.08)).child(new.trim_end_matches('\n').to_owned()));
+                                        col = col.child(div().text_color(theme.success).bg(theme.success.opacity(0.08)).children(lines_of(&new)));
                                     }
                                 }
                             }
@@ -1414,6 +1418,11 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// A text's lines, each a line high, an empty one too (a change's lines as they are, its blank ones kept).
+fn lines_of(text: &str) -> Vec<gpui::Div> {
+    text.trim_end_matches('\n').split('\n').map(|l| div().min_h(px(18.)).child(l.to_owned())).collect()
 }
 
 /// The inbox-peek scene's: a page with a heading, lines and a button, as a browser's would be, and a build's last lines.

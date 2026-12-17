@@ -59,6 +59,8 @@ pub struct CodeView {
     /// CodePage crumbs and class expander), and whether that's open.
     context: (Vec<client_core::code_context::Crumb>, Option<client_core::code_context::Class>),
     class_open: bool,
+    /// A Python file's tree, read once as it's loaded (each line marked after asks it: no reading it again).
+    python: Option<Rc<client_core::code_context::PythonFile>>,
 }
 
 impl EventEmitter<CodeEvent> for CodeView {}
@@ -105,6 +107,7 @@ impl CodeView {
             focus: cx.focus_handle(),
             context: (Vec::new(), None),
             class_open: true,
+            python: None,
         }
     }
 
@@ -117,6 +120,9 @@ impl CodeView {
         self.colours_for = None;
         self.wrapped.reset(doc.line_count());
         self.top.set(None);
+        self.python = client_core::code_context::is_python(path)
+            .then(|| client_core::code_context::PythonFile::parse(&doc.text).map(Rc::new))
+            .flatten();
         self.doc = Some(doc);
         if self.finding {
             let q = self.find.query.clone();
@@ -142,9 +148,8 @@ impl CodeView {
     /// Mark line (1-based) and shade the lines of shade (1-based, inclusive), the line scrolled into view. A Python
     /// file's: where the line is (its crumbs, its class), the class's lines shaded unless shade's given.
     pub fn mark(&mut self, line: Option<usize>, shade: Option<(usize, usize)>, cx: &mut Context<Self>) {
-        use client_core::code_context::{is_python, python_context};
-        self.context = match (&self.doc, line) {
-            (Some(doc), Some(l)) if is_python(&doc.path) => python_context(&doc.text, l),
+        self.context = match (&self.doc, &self.python, line) {
+            (Some(doc), Some(file), Some(l)) => file.context(&doc.text, l),
             _ => (Vec::new(), None),
         };
         let shade = shade.or_else(|| self.context.1.as_ref().filter(|c| !c.related).map(|c| (c.start, c.end)));

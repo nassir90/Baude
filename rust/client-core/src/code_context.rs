@@ -35,13 +35,31 @@ pub fn is_python(path: &str) -> bool {
     path.ends_with(".py") || path.ends_with(".pyi")
 }
 
+/// A Python file read once (its tree), for each line asked of it after (a code page's member clicked: no reading
+/// a big file again).
+pub struct PythonFile {
+    tree: tree_sitter::Tree,
+}
+
+impl PythonFile {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_python::LANGUAGE.into()).ok()?;
+        Some(Self { tree: parser.parse(text, None)? })
+    }
+
+    /// line's (1-based) context in text (the text it was read from).
+    pub fn context(&self, text: &str, line: usize) -> (Vec<Crumb>, Option<Class>) {
+        context_in(&self.tree, text, line)
+    }
+}
+
 /// line's (1-based) context in text: its crumbs, and its class. Nothing for text that isn't Python.
 pub fn python_context(text: &str, line: usize) -> (Vec<Crumb>, Option<Class>) {
-    let mut parser = Parser::new();
-    if parser.set_language(&tree_sitter_python::LANGUAGE.into()).is_err() {
-        return (Vec::new(), None);
-    }
-    let Some(tree) = parser.parse(text, None) else { return (Vec::new(), None) };
+    PythonFile::parse(text).map(|f| f.context(text, line)).unwrap_or_default()
+}
+
+fn context_in(tree: &tree_sitter::Tree, text: &str, line: usize) -> (Vec<Crumb>, Option<Class>) {
     let root = tree.root_node();
     // (a file that doesn't parse: none, as ast.parse's SyntaxError)
     if root.has_error() && !root.children(&mut root.walk()).any(|n| definition(n).is_some()) {
@@ -77,7 +95,8 @@ pub fn python_context(text: &str, line: usize) -> (Vec<Crumb>, Option<Class>) {
             .filter(|(d, _)| d.kind() == "class_definition")
             .collect();
         let named = signature_names(func, src);
-        cls = named.iter().find_map(|n| top.iter().find(|(d, _)| name(*d, src) == *n).copied());
+        // (a name defined twice: its last, as the module's dict keeps)
+        cls = named.iter().find_map(|n| top.iter().rev().find(|(d, _)| name(*d, src) == *n).copied());
         related = cls.is_some();
     }
     let Some((class, outer)) = cls else { return (crumbs, None) };
@@ -87,7 +106,11 @@ pub fn python_context(text: &str, line: usize) -> (Vec<Crumb>, Option<Class>) {
         .child_by_field_name("superclasses")
         .map(|args| {
             let mut c = args.walk();
-            args.named_children(&mut c).filter(|n| n.kind() != "comment").map(|n| text_of(n, src).to_owned()).collect()
+            // (its bases only, as ast's ClassDef.bases: not metaclass=…, nor *bases)
+            args.named_children(&mut c)
+                .filter(|n| !matches!(n.kind(), "comment" | "keyword_argument" | "list_splat" | "dictionary_splat"))
+                .map(|n| text_of(n, src).to_owned())
+                .collect()
         })
         .unwrap_or_default();
     let class_out = Class {
@@ -151,8 +174,16 @@ fn signature_names(func: Node, src: &[u8]) -> Vec<String> {
     let mut types = Vec::new();
     if let Some(params) = func.child_by_field_name("parameters") {
         let mut c = params.walk();
-        for p in params.named_children(&mut c) {
+        let all: Vec<Node> = params.named_children(&mut c).collect();
+        // (ast's args.args and kwonlyargs: not those before a / (posonlyargs), nor *args: and **kw:)
+        let from = all.iter().position(|p| p.kind() == "positional_separator").map_or(0, |at| at + 1);
+        for p in &all[from..] {
+            let splat = {
+                let mut c = p.walk();
+                p.named_children(&mut c).any(|n| matches!(n.kind(), "list_splat_pattern" | "dictionary_splat_pattern"))
+            };
             if matches!(p.kind(), "typed_parameter" | "typed_default_parameter")
+                && !splat
                 && let Some(t) = p.child_by_field_name("type")
             {
                 types.push(t);
@@ -169,9 +200,17 @@ fn signature_names(func: Node, src: &[u8]) -> Vec<String> {
     names
 }
 
+/// The names in an annotation, as ast.walk finds Names: an attribute's object, not its attribute (mod.Point: mod).
 fn identifiers(node: Node, src: &[u8], out: &mut Vec<String>) {
     if node.kind() == "identifier" {
         out.push(text_of(node, src).to_owned());
+        return;
+    }
+    if node.kind() == "attribute" {
+        if let Some(object) = node.child_by_field_name("object") {
+            identifiers(object, src, out);
+        }
+        return;
     }
     let mut c = node.walk();
     for child in node.children(&mut c) {
@@ -218,24 +257,64 @@ fn members(class: Node, src: &[u8]) -> Vec<Crumb> {
     out
 }
 
-/// A class's docstring's first paragraph, its lines joined (ast.get_docstring, cleaned, split at a blank line).
+/// A class's docstring's first paragraph, its lines joined (ast.get_docstring, cleaned as inspect.cleandoc does, split
+/// at a blank line). Not a bytes or f-string (not a docstring to ast).
 fn docstring(class: Node, src: &[u8]) -> String {
     let Some(first) = body_children(class).into_iter().next() else { return String::new() };
     if first.kind() != "expression_statement" {
         return String::new();
     }
-    let Some(s) = first.named_child(0).filter(|n| n.kind() == "string") else { return String::new() };
-    // (its words: the string's content, its quotes and prefix left out)
-    let mut c = s.walk();
-    let body: String = s
-        .named_children(&mut c)
-        .filter(|n| n.kind() == "string_content")
-        .map(|n| text_of(n, src))
-        .collect();
-    let lines: Vec<&str> = body.lines().map(str::trim).collect();
-    let cleaned = lines.join("\n");
-    let cleaned = cleaned.trim();
+    let Some(expr) = first.named_child(0) else { return String::new() };
+    let strings: Vec<Node> = match expr.kind() {
+        "string" => vec![expr],
+        // ("a" "b": one docstring, ab)
+        "concatenated_string" => {
+            let mut c = expr.walk();
+            expr.named_children(&mut c).filter(|n| n.kind() == "string").collect()
+        }
+        _ => return String::new(),
+    };
+    let mut body = String::new();
+    for s in strings {
+        let mut c = s.walk();
+        for part in s.named_children(&mut c) {
+            match part.kind() {
+                "string_start" if text_of(part, src).chars().any(|ch| matches!(ch, 'b' | 'B' | 'f' | 'F')) => return String::new(),
+                "string_content" => body.push_str(text_of(part, src)),
+                _ => {}
+            }
+        }
+    }
+    let cleaned = cleandoc(&body);
     cleaned.split("\n\n").next().unwrap_or_default().replace('\n', " ")
+}
+
+/// inspect.cleandoc: tabs expanded, the first line's leading space gone, the rest's common indent gone, blank lines at
+/// either end gone.
+fn cleandoc(doc: &str) -> String {
+    let expanded = doc.replace('\t', "        ");
+    let mut lines: Vec<&str> = expanded.split('\n').collect();
+    let margin = lines
+        .iter()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    if let Some(first) = lines.first_mut() {
+        out.push(first.trim_start().to_owned());
+    }
+    for l in lines.iter().skip(1) {
+        out.push(l.get(margin..).unwrap_or("").to_owned());
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    while out.first().is_some_and(|l| l.trim().is_empty()) {
+        out.remove(0);
+    }
+    out.join("\n")
 }
 
 #[cfg(test)]
@@ -300,5 +379,23 @@ def plain():
         // (outside any definition)
         assert_eq!(python_context(SRC, 1), (Vec::new(), None));
         assert!(is_python("a/b.py") && is_python("x.pyi") && !is_python("a.rs"));
+    }
+
+    #[test]
+    fn bases_signatures_and_docstrings_as_ast_reads_them() {
+        let src = "class A(B, metaclass=M):\n    \"Part \" \"one.\"\n    def f(self):\n        pass\n\n\nclass P:\n    b\"not a doc\"\n\n\ndef star(*ps: P, **kw: P):\n    pass\n\n\ndef only(p: P, /):\n    pass\n\n\ndef dotted(x: mod.P):\n    pass\n\n\ndef kw(*, q: P):\n    pass\n";
+        let (_, a) = python_context(src, 4);
+        let a = a.unwrap();
+        assert_eq!(a.bases, vec!["B"]);
+        assert_eq!(a.doc, "Part one.");
+        let p = python_context(src, 8).1.unwrap();
+        assert_eq!(p.doc, "");
+        // (*ps: P, **kw: P, before /, mod.P: no related class; a keyword-only one: P)
+        for line in [12, 16, 20] {
+            assert!(python_context(src, line).1.is_none(), "line {line}");
+        }
+        assert_eq!(python_context(src, 24).1.map(|c| c.name), Some("P".to_owned()));
+        // (cleandoc: the common indent gone, a deeper one kept)
+        assert_eq!(cleandoc("Top.\n    a\n      b\n"), "Top.\na\n  b");
     }
 }

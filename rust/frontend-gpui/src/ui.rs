@@ -48,7 +48,13 @@ impl Metrics {
             body: body * scale,
             caption: n("font.caption", 12.5) * scale,
             mono: n("font.mono", 13.5) * scale,
-            bar: n("gap.bar", 46.),
+            // (a theme's skin.json header height (IceWM's slim title bar) over the tokens' Adwaita 46)
+            bar: theme
+                .artwork()
+                .and_then(|artwork| artwork.skin.as_ref())
+                .and_then(|skin| skin.properties.get("header")?.get("height")?.as_f64())
+                .filter(|h| (20. ..=80.).contains(h))
+                .map_or_else(|| n("gap.bar", 46.), |h| h as f32),
             chat_max: n("gap.chat-max", 860.),
             chat_tighten: n("gap.chat-tighten", 600.),
             chat_h: n("gap.chat-h", 16.),

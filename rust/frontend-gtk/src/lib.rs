@@ -59,6 +59,7 @@ pub mod chat;
 mod follow;
 #[cfg(feature = "gtk")]
 mod dialogs;
+#[cfg(feature = "gtk")]
 mod window_place;
 #[cfg(feature = "gtk")]
 mod docs_pane;

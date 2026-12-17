@@ -922,8 +922,10 @@ impl Record {
 
     /// A page's short name as its row and tab show it: what's typed in its title while it's being renamed (P247-1).
     fn page_label(&self, page: &str) -> String {
+        // (only while that page's tab is the one shown: its title the one being typed in)
+        let shown = matches!(self.tabs.get(self.selected), Some(Tab::Note(n)) if n.page == page);
         match &self.title_live {
-            Some((p, typed)) if p == page => typed.clone(),
+            Some((p, typed)) if p == page && shown => typed.clone(),
             _ => short_page(page).to_string(),
         }
     }
@@ -2071,6 +2073,7 @@ impl Record {
     }
 
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.title_live = None;
         if at < self.tabs.len() {
             self.tabs.remove(at);
         }
@@ -3110,11 +3113,17 @@ impl Record {
                     if up_page == HOME || this.at_list.as_ref().is_some_and(|l| !l.shown.is_empty()) {
                         return;
                     }
+                    // (the first line as it's drawn: a long first paragraph wraps, and Up on its lower rows stays in it)
                     let (on_first, caret_x) = {
                         let t = up_text.read(cx);
                         let value = t.value();
                         let at = t.cursor().min(value.len());
-                        (!value[..at].contains('\n'), t.bounds_for_offset(at).map(|b| b.origin.x))
+                        let (caret, top) = (t.bounds_for_offset(at), t.bounds_for_offset(0));
+                        let first_row = match (caret, top) {
+                            (Some(c), Some(t)) => (c.origin.y - t.origin.y).abs() < c.size.height / 2.,
+                            _ => !value[..at].contains('\n'),
+                        };
+                        (first_row, caret.map(|b| b.origin.x))
                     };
                     if !on_first {
                         return;

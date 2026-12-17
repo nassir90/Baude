@@ -27,6 +27,13 @@ pub struct RawModel {
     pub default_effort: Option<String>,
     #[serde(default, rename = "supportsFastMode")]
     pub supports_fast_mode: Option<bool>,
+    /// Its context window, version and Ollama digest (a provider's): what tells two models of one name apart (P194-1).
+    #[serde(default)]
+    pub window: Option<i64>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 impl From<&ListedModel> for RawModel {
@@ -39,6 +46,7 @@ impl From<&ListedModel> for RawModel {
             supported_effort_levels: m.supported_effort_levels.clone(),
             default_effort: m.default_effort.clone().flatten(),
             supports_fast_mode: m.supports_fast_mode,
+            ..Self::default()
         }
     }
 }
@@ -48,6 +56,9 @@ impl From<&ProviderModel> for RawModel {
         Self {
             value: model.value.clone(),
             display_name: model.display_name.clone(),
+            window: model.window.as_ref().and_then(|w| w.as_number().as_i64()),
+            version: model.version.clone(),
+            digest: model.digest.clone(),
             ..Self::default()
         }
     }
@@ -80,6 +91,12 @@ pub struct ModelChoice {
     pub default_effort: Option<String>,
     /// It has fast mode.
     pub fast: bool,
+    /// What it's picked by: its value, and where another model has its name, a short form of its digest after an @
+    /// (P194-1).
+    pub key: String,
+    pub digest: Option<String>,
+    window: Option<i64>,
+    version: Option<String>,
 }
 
 impl ModelChoice {
@@ -98,7 +115,21 @@ impl ModelChoice {
                 .unwrap_or_default(),
             default_effort: model.default_effort.clone(),
             fast: model.supports_fast_mode == Some(true),
+            key: value.to_owned(),
+            digest: model.digest.clone().filter(|d| !d.is_empty()),
+            window: model.window,
+            version: model.version.clone(),
         })
+    }
+
+    /// Whether another listing of its name is the same model: an Ollama digest each, the same (a missing one, from an
+    /// older host or an endpoint, counts as unknown, not different: providers.same).
+    fn same_as(&self, other: &ModelChoice) -> bool {
+        self.value.eq_ignore_ascii_case(&other.value)
+            && match (&self.digest, &other.digest) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
     }
 
     /// One the list doesn't have, named by its value.
@@ -110,6 +141,10 @@ impl ModelChoice {
             efforts: Vec::new(),
             default_effort: None,
             fast: false,
+            key: value.to_owned(),
+            digest: None,
+            window: None,
+            version: None,
         }
     }
 
@@ -141,17 +176,22 @@ impl ModelChoices {
     /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}).
     pub fn new(listed: &[RawModel]) -> Self {
         let mut choices = Self::default();
-        let mut seen = BTreeSet::new();
         for model in listed {
             let Some(choice) = ModelChoice::from_raw(model) else {
                 continue;
             };
             if choice.value == "default" {
                 choices.default = choices.default.take().or(choice.resolved);
-            } else if seen.insert(choice.value.to_lowercase()) {
+            } else if let Some(same) = choices.models.iter_mut().find(|c| c.same_as(&choice)) {
+                // (the same model listed again: its digest learnt where the first didn't say it)
+                if same.digest.is_none() {
+                    same.digest = choice.digest;
+                }
+            } else {
                 choices.models.push(choice);
             }
         }
+        told_apart(&mut choices.models);
         choices
     }
 
@@ -167,6 +207,48 @@ impl ModelChoices {
         );
         let listed: Vec<RawModel> = hosts.filter_map(|host| host.info.as_ref()).flat_map(host_models).collect();
         Self::new(&listed)
+    }
+
+    /// The hosts that offer the model picked by key (its value and, for one of several of its name, its digest),
+    /// preferred first if it does: where a new session on it starts (P194-1: another host's other model of the same
+    /// name isn't it).
+    pub fn hosts_with_key(app: &AppState, key: &str, preferred: Option<&str>) -> Vec<String> {
+        let all = Self::offered(app, preferred);
+        let Some(picked) = all.models.iter().find(|m| m.key == key).cloned() else {
+            return Self::hosts_with(app, key, preferred);
+        };
+        let mut out: Vec<String> = app
+            .hosts
+            .remotes
+            .iter()
+            .filter(|(_, host)| {
+                host.info.as_ref().is_some_and(|info| Self::new(&host_models(info)).models.iter().any(|m| m.same_as(&picked)))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(at) = preferred.and_then(|p| out.iter().position(|h| h == p)) {
+            let first = out.remove(at);
+            out.insert(0, first);
+        }
+        out
+    }
+
+    /// The key of a host's own model of value among these (what's shown picked for a chat on it): its digest's where
+    /// several of its name are told apart; the value where it's alone.
+    pub fn key_on(&self, app: &AppState, host: &str, value: &str) -> String {
+        let digest = app
+            .hosts
+            .remotes
+            .get(host)
+            .and_then(|r| r.info.as_ref())
+            .map(|info| host_models(info))
+            .and_then(|models| models.into_iter().find(|m| m.value.eq_ignore_ascii_case(value)))
+            .and_then(|m| m.digest);
+        self.models
+            .iter()
+            .filter(|m| m.value.eq_ignore_ascii_case(value))
+            .find(|m| digest.is_none() || m.digest.is_none() || m.digest == digest)
+            .map_or_else(|| value.to_owned(), |m| m.key.clone())
     }
 
     /// The hosts (their keys) that offer value, preferred first if it does: where a new session on it can start.
@@ -344,6 +426,36 @@ pub fn icon(value: &str, label: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    fn ollama(value: &str, digest: Option<&str>, window: Option<i64>) -> RawModel {
+        RawModel { value: value.into(), digest: digest.map(str::to_owned), window, ..RawModel::default() }
+    }
+
+    #[test]
+    fn models_of_one_name_but_another_digest_are_told_apart() {
+        let listed = [
+            ollama("ollama/coder:latest", Some("sha256:b31e04f9aa"), Some(32768)),
+            ollama("ollama/coder:latest", Some("sha256:7f22595c11"), Some(32768)),
+            // (the same model again, its digest unsaid: one of them, not a third)
+            ollama("ollama/coder:latest", None, Some(32768)),
+            ollama("ollama/qwen3:8b", Some("sha256:aaaa"), None),
+            ollama("ollama/qwen3:8b", Some("sha256:aaaa"), None),
+        ];
+        let choices = ModelChoices::new(&listed);
+        let coder: Vec<_> = choices.models.iter().filter(|m| m.value == "ollama/coder:latest").collect();
+        assert_eq!(coder.len(), 2);
+        assert_eq!(coder[0].label, "ollama/coder:latest (b31e04f)");
+        assert_eq!(coder[1].label, "ollama/coder:latest (7f22595)");
+        assert_eq!(coder[0].key, "ollama/coder:latest@b31e04f");
+        // (the same model on both: listed once, its name as it is)
+        let qwen: Vec<_> = choices.models.iter().filter(|m| m.value == "ollama/qwen3:8b").collect();
+        assert_eq!(qwen.len(), 1);
+        assert_eq!(qwen[0].key, "ollama/qwen3:8b");
+        // (what differs said: a window, where the windows differ)
+        let windows = ModelChoices::new(&[ollama("m", Some("sha256:1"), Some(32768)), ollama("m", Some("sha256:2"), Some(131072))]);
+        assert_eq!(windows.models[0].label, "m (32k)");
+        assert_eq!(windows.models[1].label, "m (131k)");
+    }
+
     use super::*;
 
     fn listed() -> Vec<RawModel> {
@@ -403,5 +515,47 @@ mod tests {
         assert_eq!(family("ollama/qwen3:8b", "qwen3:8b"), Some("qwen"));
         assert_eq!(family("antigravity/x", "X"), Some("gemini"));
         assert_eq!(family("mystery", "Mystery"), None);
+    }
+}
+
+/// A digest's first seven characters, its "sha256:" left off: what tells apart two models only it does.
+fn short_digest(digest: &str) -> String {
+    digest.trim_start_matches("sha256:").chars().take(7).collect()
+}
+
+/// Models of one name that aren't the same (their digests differ) named by what differs among them (providers'
+/// labels, P194-1): their window, else their version, else their digest's start; a tag all share isn't shown. Each
+/// one's key then carries its digest's start.
+fn told_apart(models: &mut [ModelChoice]) {
+    let names: BTreeSet<String> = models.iter().map(|m| m.value.to_lowercase()).collect();
+    for name in names {
+        let at: Vec<usize> = (0..models.len()).filter(|&i| models[i].value.to_lowercase() == name).collect();
+        if at.len() < 2 {
+            continue;
+        }
+        let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
+            at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
+        };
+        let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
+        let version = |m: &ModelChoice| m.version.clone();
+        let (by_window, by_version) = (differ(&window), differ(&version));
+        for &i in &at {
+            let m = &models[i];
+            let tag = if by_window {
+                window(m)
+            } else if by_version {
+                version(m)
+            } else {
+                m.digest.as_deref().map(short_digest)
+            };
+            let short = m.digest.as_deref().map(short_digest);
+            let (label, value) = (m.label.clone(), m.value.clone());
+            if let Some(tag) = tag {
+                models[i].label = format!("{label} ({tag})");
+            }
+            if let Some(short) = short {
+                models[i].key = format!("{value}@{short}");
+            }
+        }
     }
 }

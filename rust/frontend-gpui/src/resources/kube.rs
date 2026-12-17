@@ -1099,7 +1099,7 @@ pub trait KubeOps: ResCore {
         let picked: Vec<String> = k.context.iter().cloned().collect();
         let open = k.open_list;
         let contexts_list = |this: &mut Self, id: &'static str, cx: &mut Context<Self>| {
-            let items = names.iter().map(|n| Item { key: n.clone(), name: n.clone(), icon: None }).collect();
+            let items = names.iter().map(|n| Item { faint: None, key: n.clone(), name: n.clone(), icon: None }).collect();
             let on_pick: OnPick<Self> = Rc::new(|this: &mut Self, key: String, _, _: &mut Window, cx: &mut Context<Self>| {
                 if let Some(k) = this.views_mut().kube.as_mut() {
                     k.open_list = None;
@@ -1115,7 +1115,7 @@ pub trait KubeOps: ResCore {
             let mut all: BTreeSet<String> = k.namespaces.iter().cloned().collect();
             all.extend(k.ns_shown.iter().flatten().cloned());
             let shown = k.ns_shown.clone().unwrap_or_default();
-            let items = all.into_iter().map(|n| Item { key: n.clone(), name: n, icon: None }).collect();
+            let items = all.into_iter().map(|n| Item { faint: None, key: n.clone(), name: n, icon: None }).collect();
             let on_pick: OnPick<Self> = Rc::new(|this: &mut Self, ns: String, additive: bool, _: &mut Window, cx: &mut Context<Self>| {
                 let Some(k) = this.views_mut().kube.as_mut() else { return };
                 let mut picks: BTreeSet<String> = k.ns_shown.iter().flatten().cloned().collect();

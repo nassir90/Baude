@@ -1831,6 +1831,19 @@ impl Shell {
                                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                         )
                     })
+                    // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
+                    .when(client_core::held::has_held(&chat_row.chat), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .bg(theme.foreground.opacity(0.08))
+                                .text_size(px(11.))
+                                .text_color(dim)
+                                .child(say("sidebar.held", &[])),
+                        )
+                    })
                     // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
                     .when(chat_row.asleep, |el| {
                         el.child(
@@ -2068,13 +2081,18 @@ impl Shell {
                     self.frame
                         .all_groups
                         .iter()
-                        .map(|g| super::host_list::Item { key: g.clone(), name: g.clone(), icon: Some("adwaita/folder-symbolic.svg".into()) })
+                        .map(|g| super::host_list::Item { faint: None, key: g.clone(), name: g.clone(), icon: Some("adwaita/folder-symbolic.svg".into()) })
                         .collect()
                 } else {
                     let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
                     hosts
                         .iter()
-                        .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(super::prefs_kit::icon_path(h.icon())) })
+                        .map(|h| super::host_list::Item {
+                            faint: (!h.alive).then(|| say("hosts.down", &[("host", h.name.as_str().into())])),
+                            key: h.remote.clone(),
+                            name: h.name.clone(),
+                            icon: Some(super::prefs_kit::icon_path(h.icon())),
+                        })
                         .collect()
                 };
                 let picked: Vec<String> = match menu {
@@ -2168,7 +2186,15 @@ impl Shell {
                 match menu {
                     Menu::Model => {
                         // (Settings → Meta's palette too: model_palette; made as it opens, never an older one's)
-                        let picked = self.frame.models.find(picked_model.as_deref()).map(|c| c.value.clone());
+                        // (by its key: one of several of its name, the one on the chat's host (P194-1))
+                        let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+                        let picked = self.frame.models.find(picked_model.as_deref()).map(|c| {
+                            let value = c.value.clone();
+                            match &host {
+                                Some(host) => self.network.read(|app| self.frame.models.key_on(app, host, &value)),
+                                None => c.key.clone(),
+                            }
+                        });
                         let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
                         let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
                         entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx));
@@ -2335,7 +2361,13 @@ impl Shell {
         let queued_chat = self.view.selected_chat.clone();
         let mut queued = queued_chat.as_ref().map(|chat| self.network.read(|app| client_core::queue::queued(app, chat))).unwrap_or_default();
         queued.extend(self.scene_queued.iter().cloned());
-        let seen_now: Vec<(String, String)> = queued.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        // (and what its host holds for it, over them: held answers, P314-1)
+        let held = Rc::new(self.held_shown());
+        let seen_now: Vec<(String, String)> = held
+            .iter()
+            .map(|h| (h.id.clone(), h.said.clone()))
+            .chain(queued.iter().map(|t| (t.id.clone(), t.text.clone())))
+            .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
         let n = self.shown.len();
@@ -2355,9 +2387,9 @@ impl Shell {
         let asleep = self.scene_queued_asleep || queued_chat.as_ref().is_some_and(|c| self.chat_asleep(c, cx));
         let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
         // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
-        let queued_alone = (self.shown.is_empty() && !queued.is_empty()).then(|| {
+        let queued_alone = (self.shown.is_empty() && (!queued.is_empty() || !held.is_empty())).then(|| {
             let chat = self.view.selected_chat.clone();
-            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
+            chat.map(|chat| queued_turns(&chat, &held, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
         }).flatten();
         // (its pictures kept as this well's (lightbox::scope): another pane on the same chat neither hidden by a flight out
         // of one here nor the place it flies from)
@@ -2413,25 +2445,25 @@ impl Shell {
                 let row = div().group(group).w_full().child(item);
                 // (the last block: the queued messages under it still, as the others' are)
                 if index + 1 == shown.len()
-                    && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())
+                    && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
                 {
                     return column()
                         .w_full()
                         .child(row)
-                        .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
+                        .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                         .into_any_element();
                 }
                 return row.into_any_element();
             }
             // (the last block: the queued messages under it, scrolled with the chat, the chat's end padding under them)
             if index + 1 == shown.len()
-                && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())
+                && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
             {
                 let item = transcript_item(&item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx);
                 return column()
                     .w_full()
                     .child(item)
-                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
+                    .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                     .into_any_element();
             }
             transcript_item(
@@ -3539,6 +3571,7 @@ fn fxhash(text: &str) -> u64 {
 #[allow(clippy::too_many_arguments)]
 fn queued_turns(
     chat: &client_core::state::HostItem,
+    held: &[client_core::held::Held],
     turns: &[client_core::wire::types::QueuedMessage],
     entity: &gpui::WeakEntity<Shell>,
     m: Metrics,
@@ -3572,6 +3605,52 @@ fn queued_turns(
     };
     let icon = |path: &'static str| svg().path(path).size(px(12.)).text_color(dim);
     let mut col = column().w_full().pb(px((chat_v - m.message / 2.).max(0.)));
+    // (what its host held for it, over what's queued (chatparts.HeldTurn): grey as a queued one, who it's from at its
+    // top, ✕ and ↑ beside it with the pointer on it: P314-1, P333-1)
+    for h in held {
+        let group = SharedString::from(format!("held-{}", h.id));
+        let (e1, e2) = (entity.clone(), entity.clone());
+        let (c1, c2) = (chat.clone(), chat.clone());
+        let (i1, i2) = (h.id.clone(), h.id.clone());
+        let buttons = row()
+            .gap(px(2.))
+            .mb(px(lift))
+            .when(!shown, |r| r.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(button(SharedString::from(format!("held-drop-{i1}")), say("held.delete", &[])).child(icon("adwaita/window-close-symbolic.svg")).on_click(move |_, _, cx| {
+                let _ = e1.update(cx, |this, cx| this.held_drop(c1.clone(), i1.clone(), cx));
+            }))
+            .child(
+                button(SharedString::from(format!("held-send-{i2}")), say("held.send", &[]))
+                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.)).text_color(dim).child("↑"))
+                    .on_click(move |_, _, cx| {
+                        let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
+                    }),
+            );
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx);
+        let line_row = row()
+            .group(group)
+            .w_full()
+            .justify_end()
+            .items_end()
+            .gap(px(6.))
+            .child(buttons)
+            .child(
+                column()
+                    .max_w(relative(0.86))
+                    .gap(px(4.))
+                    .text_size(px(m.body))
+                    .rounded(px(bubble))
+                    .bg(theme.foreground.opacity(0.07))
+                    .text_color(theme.foreground.opacity(0.55))
+                    .px(px(12.))
+                    .py(px(pad))
+                    .child(div().text_size(px(m.caption)).text_color(theme.muted_foreground).text_right().child(h.sender.from_line().join(" · ")))
+                    .child(words),
+            );
+        col = col.child(
+            div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
+        );
+    }
     for turn in turns {
         let group = SharedString::from(format!("queued-{}", turn.id));
         let (e1, e2, e3) = (entity.clone(), entity.clone(), entity.clone());

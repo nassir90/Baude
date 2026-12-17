@@ -1396,7 +1396,7 @@ impl Shell {
             .frame
             .hosts
             .iter()
-            .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(super::prefs_kit::icon_path(h.icon())) })
+            .map(|h| super::host_list::Item { faint: None, key: h.remote.clone(), name: h.name.clone(), icon: Some(super::prefs_kit::icon_path(h.icon())) })
             .collect();
         let face = |id: &'static str, label: String| {
             div()
@@ -1427,7 +1427,7 @@ impl Shell {
             let list = open.then(|| {
                 let (items, picked): (Vec<super::host_list::Item>, Vec<String>) = if which == "inbox-bots" {
                     (
-                        bots.iter().map(|b| super::host_list::Item { key: b.clone(), name: b.clone(), icon: None }).collect(),
+                        bots.iter().map(|b| super::host_list::Item { faint: None, key: b.clone(), name: b.clone(), icon: None }).collect(),
                         self.view.inbox_bots.iter().cloned().collect(),
                     )
                 } else {

@@ -259,6 +259,8 @@ pub struct ForwardBot {
     pub host_label: String,
     pub session: String,
     pub name: String,
+    /// Its picture's stamp, if it has one (the picture as its host keeps it, fetched by it).
+    pub picture: Option<String>,
 }
 
 impl ForwardBot {
@@ -285,6 +287,7 @@ pub fn forward_bots(app: &AppState) -> Vec<ForwardBot> {
                     host_label: remote.label().unwrap_or(key).to_owned(),
                     session: chat.id.clone(),
                     name: desktop::chat_title(chat),
+                    picture: chat.bot.clone().flatten().and_then(|b| b.picture.flatten()).map(|p| p.to_string()),
                 })
         })
         .collect();

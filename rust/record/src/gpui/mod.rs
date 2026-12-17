@@ -3959,12 +3959,13 @@ impl Record {
     /// Maximise the Chat (☰, Ctrl+Shift+Enter): the left bar and the right panel put away, and again, back as they
     /// were (P344-2).
     fn toggle_maximised(&mut self, cx: &mut Context<Self>) {
+        // (back only while both are still put away, as Baude's: one shown again by hand, it's maximised again)
         match self.maximised.take() {
-            Some((side, right)) => {
+            Some((side, right)) if !self.side && !self.right_open => {
                 self.side = side;
                 right_panel::set_open(self, right, cx);
             }
-            None => {
+            _ => {
                 self.maximised = Some((self.side, self.right_open));
                 self.side = false;
                 right_panel::set_open(self, false, cx);

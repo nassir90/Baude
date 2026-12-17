@@ -212,7 +212,7 @@ pub fn mesh_update<H: AppDialogsHost>(this: &mut H, m: &mesh_versions::Machine, 
 /// ☰ → Restart Daemon: this machine's host restarted once nothing runs (an older one asked to quit then), what it's
 /// waiting for said in a toast with its Details; what went wrong said.
 pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
-    let Some(key) = this.res_local() else {
+    let Some(key) = this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) else {
         this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx);
         return;
     };

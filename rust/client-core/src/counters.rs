@@ -17,8 +17,9 @@ struct Counts {
     counts: BTreeMap<(String, String), (i64, f64, f64)>,
     since: f64,
     flush: Option<f64>,
-    /// Telemetry collected (set_on): nothing's counted otherwise.
-    on: bool,
+    /// Telemetry collected (set_on): None till the host's said (counted, dropped if it says off), nothing counted
+    /// once it's said off.
+    on: Option<bool>,
 }
 
 static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
@@ -32,7 +33,7 @@ pub fn add(kind: TelemetryCountKind, name: &str, seconds: Option<f64>) {
     let name: String = name.chars().take(NAME_MAX).collect();
     let mut all = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
     let c = all.get_or_insert_with(|| Counts { since: crate::rt::now(), ..Counts::default() });
-    if !c.on {
+    if c.on == Some(false) {
         return;
     }
     if c.counts.is_empty() {
@@ -51,10 +52,10 @@ pub fn add(kind: TelemetryCountKind, name: &str, seconds: Option<f64>) {
 pub fn set_on(on: bool) {
     let mut all = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
     let c = all.get_or_insert_with(|| Counts { since: crate::rt::now(), ..Counts::default() });
-    if c.on && !on {
+    if !on {
         c.counts.clear();
     }
-    c.on = on;
+    c.on = Some(on);
 }
 
 /// How often what's counted is taken (a scene's sooner: its shot shows them).
@@ -100,7 +101,7 @@ pub fn give_back(counts: &[TelemetryCount]) {
         let secs = c.seconds.as_f64().unwrap_or(0.);
         let mut all = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let all = all.get_or_insert_with(|| Counts { since: crate::rt::now(), ..Counts::default() });
-        if !all.on {
+        if all.on == Some(false) {
             return;
         }
         let e = all.counts.entry((word(&c.kind), c.name.clone())).or_default();
@@ -116,12 +117,14 @@ mod tests {
 
     #[test]
     fn what_was_used_is_counted_and_taken_once_a_minute() {
-        // (telemetry off: nothing counted)
+        // (before the host says: counted, then dropped as it says off; off: nothing counted)
+        add(TelemetryCountKind::Op, "before", Some(1.));
+        set_on(false);
         add(TelemetryCountKind::Op, "before", Some(1.));
         set_on(true);
         add(TelemetryCountKind::Op, "sessions", Some(0.25));
         add(TelemetryCountKind::Op, "sessions", Some(0.75));
-        add(TelemetryCountKind::Menu, "MainMenu.menu: Settings", None);
+        add(TelemetryCountKind::Menu, "MainMenu.menu/Settings", None);
         // (not a minute yet)
         assert!(take().is_none());
         set_flush(0.);
@@ -130,7 +133,7 @@ mod tests {
         assert_eq!(op.count.as_number().as_i64(), Some(2));
         assert_eq!(op.seconds.as_f64(), Some(1.0));
         assert_eq!(op.max.clone().flatten().and_then(|m| m.as_f64()), Some(0.75));
-        assert!(counts.iter().any(|c| c.name == "MainMenu.menu: Settings"));
+        assert!(counts.iter().any(|c| c.name == "MainMenu.menu/Settings"));
         assert!(!counts.iter().any(|c| c.name == "before"));
         // (taken: counting again from nothing)
         assert!(take().is_none());

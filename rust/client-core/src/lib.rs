@@ -135,3 +135,23 @@ pub use baude_wire as wire;
 pub mod record;
 pub mod voice_route;
 pub mod frame;
+
+/// rust/parity/checks.jsonl: no two acceptance checks share an id (two PRs merged at once both took C-839,
+/// 2026-12-17). Here so every worker's usual `cargo test -p client-core --lib` catches it before a merge.
+#[cfg(test)]
+mod parity_checks {
+    #[test]
+    fn no_two_checks_share_an_id() {
+        let mut seen = std::collections::BTreeMap::new();
+        for (n, line) in include_str!("../../parity/checks.jsonl").lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let row: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}", n + 1));
+            let id = row["id"].as_str().unwrap_or_else(|| panic!("line {}: no id", n + 1)).to_owned();
+            if let Some(first) = seen.insert(id.clone(), n + 1) {
+                panic!("{id} is on lines {first} and {}: give the newer one the next free id", n + 1);
+            }
+        }
+    }
+}

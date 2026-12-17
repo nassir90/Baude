@@ -51,7 +51,6 @@ impl Recorder {
     /// started again).
     pub fn heard(&mut self, on: bool, pid: Option<i64>) -> bool {
         let mut hello = false;
-        crate::counters::set_on(on);
         if on != self.on {
             self.on = on;
             if on {

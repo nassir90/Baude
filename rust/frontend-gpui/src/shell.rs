@@ -566,6 +566,9 @@ struct Shell {
     scene_stopping: Option<(i64, i64)>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    _counters_now: (),
+    /// The settings-end scene: Settings' page scrolled to its end.
+    scene_settings_end: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
@@ -1035,6 +1038,11 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
+            // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
+            scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
+            _counters_now: if launch.scene.iter().any(|s| s == "counters-now") {
+                client_core::counters::set_flush(2.);
+            },
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,

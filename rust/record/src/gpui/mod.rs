@@ -23,7 +23,7 @@ use client_core::{
         store::{Notebook, OpenChat, Store},
         time_ago,
         transcripts::{
-            Reader as Records, Recent, Said, chat_text, citation_link, recent_sessions, rename_chat, session_facts,
+            Reader as Records, Recent, Said, chat_text, citation_link, rename_chat, session_facts,
         },
     },
     wire::constants,
@@ -1904,9 +1904,11 @@ impl Record {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         let found: Entity<Vec<Recent>> = cx.new(|_| Vec::new());
         let f = found.clone();
+        // (a Bot's thread titled with its Bot's name, as recordstore.session_facts' bots)
+        let bots = self.network.read(client_core::record::transcripts::bot_transcript_names);
         let task = cx
             .background_executor()
-            .spawn(async move { recent_sessions(80) });
+            .spawn(async move { client_core::record::transcripts::recent_sessions_named(80, &bots) });
         cx.spawn(async move |_, cx| {
             let got = task.await;
             let _ = f.update(cx, |list, cx| {

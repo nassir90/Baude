@@ -513,6 +513,11 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
 /// A chat's title, folder and when it was last typed in (epoch seconds), from its first and last 256 KB: a custom
 /// title (Rename), else the one Claude gave it, else its first words.
 pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
+    session_facts_named(path, None)
+}
+
+/// session_facts, a Bot's transcript titled with its Bot's name (bot: its name, if the transcript's a Bot's).
+pub fn session_facts_named(path: &Path, bot: Option<&str>) -> (String, String, Option<f64>) {
     const CHUNK: u64 = 262_144;
     let Ok(mut f) = fs::File::open(path) else {
         return (String::new(), String::new(), None);
@@ -578,7 +583,9 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
                 .map(|l| l.chars().take(90).collect::<String>())
         })
         .filter(|l| !l.is_empty());
-    let title = title
+    let title = bot
+        .map(str::to_owned)
+        .or(title)
         .or(ai_title)
         .or(first_line)
         .unwrap_or_else(|| "Untitled chat".into());
@@ -725,6 +732,28 @@ pub fn session_path(session: &str) -> Option<PathBuf> {
 
 /// The last `limit` chats by their files' times, newest typed in first (Open a Chat…).
 pub fn recent_sessions(limit: usize) -> Vec<Recent> {
+    recent_sessions_named(limit, &std::collections::HashMap::new())
+}
+
+/// Each Bot's transcript (its file's stem) and its Bot's name, of every Bot the network lists (recordstore.bot_names): a
+/// Bot of this machine's by its CLI's session id where it has one (its transcript here is the CLI's), another host's
+/// by its session id (the mirror's name).
+pub fn bot_transcript_names(app: &crate::state::AppState) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for remote in app.hosts.remotes.values() {
+        let local = remote.mine();
+        for chat in &remote.chats {
+            let Some(Some(bot)) = &chat.bot else { continue };
+            let key = if local { chat.cli_id.clone().flatten().filter(|c| !c.is_empty()).unwrap_or_else(|| chat.id.clone()) } else { chat.id.clone() };
+            let name = if bot.name.is_empty() { "Bot".to_owned() } else { bot.name.clone() };
+            out.insert(key, name);
+        }
+    }
+    out
+}
+
+/// recent_sessions, a Bot's transcript titled with its Bot's name (bots: bot_transcript_names).
+pub fn recent_sessions_named(limit: usize, bots: &std::collections::HashMap<String, String>) -> Vec<Recent> {
     let mtime = |p: &Path| {
         fs::metadata(p)
             .and_then(|m| m.modified())
@@ -741,7 +770,8 @@ pub fn recent_sessions(limit: usize) -> Vec<Recent> {
         .into_iter()
         .take(limit)
         .map(|(m, path)| {
-            let (title, cwd, said) = session_facts(&path);
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let (title, cwd, said) = session_facts_named(&path, bots.get(&stem).map(String::as_str));
             Recent {
                 path,
                 title,
@@ -1019,5 +1049,26 @@ mod tests {
         assert!(when.is_some());
         rename_chat(&p, "Build").unwrap();
         assert_eq!(session_facts(&p).0, "Build");
+    }
+}
+
+#[cfg(test)]
+mod bot_title_tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_transcript_is_titled_with_its_bots_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"cwd\":\"/tmp/w\",\"message\":{\"role\":\"user\",\"content\":\"hello there\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(session_facts(&path).0, "hello there");
+        assert_eq!(session_facts_named(&path, Some("Baude")).0, "Baude");
+        let mut bots = std::collections::HashMap::new();
+        bots.insert("abc".to_owned(), "Baude".to_owned());
+        assert_eq!(session_facts_named(&path, bots.get("abc").map(String::as_str)).1, "/tmp/w");
     }
 }

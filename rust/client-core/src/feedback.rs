@@ -1133,6 +1133,14 @@ mod tests {
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: (only this test files through gh; nothing else here reads BAUDE_GH)
         unsafe { std::env::set_var("BAUDE_GH", &gh) };
+        // (let go however the test ends, a panic too: no later test files through this gh)
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                unsafe { std::env::remove_var("BAUDE_GH") };
+            }
+        }
+        let _unset = Unset;
         // (a 1×1 PNG)
         let png = base64::engine::general_purpose::STANDARD
             .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -1148,7 +1156,6 @@ mod tests {
             std::fs::write(folder.join(name), data).unwrap();
         }
         let url = file_issue(&folder, "acme/notes", false).unwrap();
-        unsafe { std::env::remove_var("BAUDE_GH") };
         assert_eq!(url, "https://github.com/acme/notes/issues/9");
         let said = std::fs::read_to_string(&log).unwrap();
         let mark = "baude-note-20261217-120000";

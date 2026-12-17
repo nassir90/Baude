@@ -42,7 +42,10 @@ pub async fn call<Q: Message + Sync, R: Message>(
         Ok(Err(error)) => Err(conn_error(error)),
         Err(_) => Err(say("host_status.no_answer", &[])),
     };
-    crate::counters::add(baude_wire::types::TelemetryCountKind::Op, Q::OP, Some(crate::rt::now() - asked));
+    // (not telemetry's own: the row that carries the counts would make one every minute, and sit in Slowest)
+    if Q::OP != "telemetry" {
+        crate::counters::add(baude_wire::types::TelemetryCountKind::Op, Q::OP, Some(crate::rt::now() - asked));
+    }
     answer
 }
 

@@ -39,12 +39,12 @@ impl Shell {
             Some("meta") => "MetaSettings.dialog",
             _ => "Settings.dialog",
         };
-        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         if matches!(self.area.overlays.first(), Some(Overlay::Settings)) {
             self.area.overlays.clear();
             cx.notify();
             return;
         }
+        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
         self.area.pages.page = Page::of(page.unwrap_or_default());

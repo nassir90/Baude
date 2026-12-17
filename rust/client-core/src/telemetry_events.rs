@@ -51,6 +51,7 @@ impl Recorder {
     /// started again).
     pub fn heard(&mut self, on: bool, pid: Option<i64>) -> bool {
         let mut hello = false;
+        crate::counters::set_on(on);
         if on != self.on {
             self.on = on;
             if on {
@@ -133,11 +134,11 @@ impl Recorder {
         // (the app's panics since (crash.rs): told as errors)
         let errors = crate::crash::take();
         // (what was used and run since the last row, once a minute: counters.rs)
-        let counted = crate::counters::take();
+        let app = serde_json::to_value(&self.app).ok().and_then(|v| serde_json::from_value(v).ok());
+        let counted = app.is_some().then(crate::counters::take).flatten();
         if self.queue.is_empty() && !hello && errors.is_empty() && counted.is_none() {
             return None;
         }
-        let app = serde_json::to_value(&self.app).ok().and_then(|v| serde_json::from_value(v).ok());
         let counters = counted.zip(app).map(|((from, at, counts), app)| baude_wire::types::TelemetryCounters {
             at: serde_json::Number::from_f64(at).unwrap_or_else(|| 0.into()),
             from: serde_json::Number::from_f64(from).unwrap_or_else(|| 0.into()),

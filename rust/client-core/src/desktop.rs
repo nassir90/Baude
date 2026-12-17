@@ -96,13 +96,11 @@ impl Dot {
         if dead {
             return Self::Inactive;
         }
-        // (at work: a turn going, or its agent's jobs running in the background, background tasks or commands)
-        let jobs = chat.running_tasks.as_ref().is_some_and(|t| !t.is_empty())
-            || chat.commands.as_ref().is_some_and(|c| !c.is_empty());
+        // (at work only while its agent's inferring, a turn going: background tasks or commands it left running
+        // don't count, the side panel's Processes shows those; owner, 2026-12-17)
         match chat.state {
             Some(SessionState::Working) => Self::Working,
             Some(SessionState::Waiting) => Self::Waiting,
-            _ if jobs => Self::Working,
             _ if chat.cut.as_ref().is_some_and(Option::is_some) => Self::Waiting,
             _ if unseen(chat) => Self::Done,
             _ => Self::Inactive,
@@ -708,6 +706,16 @@ mod tests {
         settings.group_names = Some(vec!["Made".into(), "Both".into()]);
         settings.chat_groups = Some([("a".to_owned(), "Both".to_owned()), ("b".to_owned(), String::new()), ("c".to_owned(), "Moved".to_owned())].into());
         assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into()]);
+    }
+
+    #[test]
+    fn background_jobs_alone_dont_make_a_chat_working() {
+        use crate::wire::types::SessionState;
+        let mut chat: Session = serde_json::from_value(serde_json::json!({"id": "c"})).unwrap();
+        chat.commands = Some(serde_json::from_value(serde_json::json!([{"id": "b1", "what": "sleep 100", "background": true}])).unwrap());
+        assert_eq!(Dot::of(&chat, false), Dot::Inactive, "an idle chat with a command running in the background");
+        chat.state = Some(SessionState::Working);
+        assert_eq!(Dot::of(&chat, false), Dot::Working, "a turn going");
     }
 
     #[test]

@@ -225,6 +225,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
+            // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
+            // resize (P543's glow); not settled first, so what lags a frame behind shows)
+            let resize = launch.scene.iter().find_map(|s| {
+                let (w, h) = s.strip_prefix("resize:")?.split_once('x')?;
+                Some(gpui::size(gpui::px(w.parse().ok()?), gpui::px(h.parse().ok()?)))
+            });
             let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
             let first_kept = first.clone();
             let mut launch = launch;
@@ -271,7 +277,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, resize, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -297,6 +303,7 @@ fn snapshot_once_settled(
     path: PathBuf,
     wait: u64,
     frame_scene: bool,
+    resize: Option<gpui::Size<gpui::Pixels>>,
     cx: &mut App,
 ) {
     let ready = path.with_extension("ready");
@@ -336,6 +343,10 @@ fn snapshot_once_settled(
         cx.background_executor()
             .timer(Duration::from_millis(500))
             .await;
+        if let Some(size) = resize {
+            let _ = cx.update_window(any, |_, window, _| window.resize(size));
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (BAUDE_SNAPSHOT_RENDER=1: gpui's own frame, not the screen's copy of the window, which is blank without the
@@ -555,6 +566,9 @@ struct Shell {
     scene_stopping: Option<(i64, i64)>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    _counters_now: (),
+    /// The settings-end scene: Settings' page scrolled to its end.
+    scene_settings_end: bool,
     /// Held answers on their way (↑ or ✕ pressed, their host's answer to come): not drawn meanwhile.
     held_going: BTreeSet<String>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
@@ -1035,6 +1049,11 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
+            // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
+            scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
+            _counters_now: if launch.scene.iter().any(|s| s == "counters-now") {
+                client_core::counters::set_flush(2.);
+            },
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             inbox_peeks: BTreeMap::new(),

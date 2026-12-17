@@ -32,11 +32,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // (a screen opened, counted: Settings → Telemetry's Most Used, P557-1)
+        let screen = match page {
+            Some("telemetry") => "Telemetry.dialog",
+            Some("subscriptions") => "Subscriptions.dialog",
+            Some("meta") => "MetaSettings.dialog",
+            _ => "Settings.dialog",
+        };
         if matches!(self.area.overlays.first(), Some(Overlay::Settings)) {
             self.area.overlays.clear();
             cx.notify();
             return;
         }
+        client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
         self.area.pages.page = Page::of(page.unwrap_or_default());
@@ -137,6 +145,14 @@ impl Shell {
             Some(body) => body,
             None => self.general_page(look, window, cx),
         };
+        // (settings-end, a scene's: the page scrolled to its end, its last groups in the shot)
+        if self.scene_settings_end {
+            let end = self.area.settings_scroll.max_offset().y;
+            if end > gpui::px(0.) {
+                self.area.settings_scroll.set_offset(gpui::point(gpui::px(0.), -end));
+            }
+            window.request_animation_frame();
+        }
         let page = kit::column()
             .id("settings-page")
             .flex_1()

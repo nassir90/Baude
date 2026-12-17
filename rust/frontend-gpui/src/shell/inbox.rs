@@ -88,6 +88,10 @@ pub(super) struct InboxInputs {
     /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
     forward_closed: Option<(HostItem, std::time::Instant)>,
     forward_note: Option<Entity<InputState>>,
+    /// The inbox-ask:forward scene: the opened ask's Forward… opened once it's drawn, its first Bot picked.
+    pub(super) forward_scene: bool,
+    /// The Bot picked in Forward… (its host, its session): what Forward sends it to.
+    forward_pick: Option<(String, String)>,
     /// The proposal each ask's form was last filled from: filled once as it comes, what's typed after it kept.
     filled_from: BTreeMap<String, String>,
 }
@@ -841,6 +845,18 @@ impl Shell {
         let theme = cx.theme().clone();
         let item = ask.item();
         let id = ask.ask.id.clone();
+        // (the scene's: once there are Bots to pick, on the ask opened)
+        let first_bot = if self.inbox_inputs.forward_scene && self.inbox_inputs.open.as_ref() == Some(&item) {
+            self.network.read(inboxask::forward_bots).first().map(|b| (b.host.clone(), b.session.clone()))
+        } else {
+            None
+        };
+        if let Some(first) = first_bot {
+            self.inbox_inputs.forward_scene = false;
+            self.inbox_inputs.forward_open = Some(item.clone());
+            self.list_opened(&say("inbox.search_bots", &[]), window, cx);
+            self.inbox_inputs.forward_pick = Some(first);
+        }
         let open = self.inbox_inputs.forward_open.as_ref() == Some(&item);
         let face = div().id(gpui::SharedString::from(format!("forward-{id}"))).cursor_pointer()
             .flex().items_center().gap(px(4.)).px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
@@ -860,6 +876,7 @@ impl Shell {
                         this.menu = None;
                         this.inbox_inputs.filter_open = None;
                         this.inbox_inputs.forward_open = Some(item.clone());
+                        this.inbox_inputs.forward_pick = None;
                         if let Some(note) = &this.inbox_inputs.forward_note {
                             note.update(cx, |s, cx| s.set_value("", window, cx));
                         }
@@ -877,25 +894,39 @@ impl Shell {
                 .into_iter()
                 .filter(|b| { let said = b.words(); words.iter().all(|w| said.contains(w.as_str())) })
                 .collect();
-            let first = bots.first().cloned();
+            // (the one picked: Forward's; none picked, Forward's off (forward_popover))
+            let picked = bots.iter().find(|b| self.inbox_inputs.forward_pick.as_ref() == Some(&(b.host.clone(), b.session.clone()))).cloned();
             let mut rows = div().flex().flex_col().gap(px(2.)).text_size(px(13.))
                 .child(div().pb(px(4.)).child(frontend_gpui::fields::search_field(Input::new(&self.host_search), cx)));
             let mut list = div().id(gpui::SharedString::from(format!("forward-bots-{id}"))).flex().flex_col().gap(px(2.)).max_h(px(320.)).overflow_y_scroll();
             for (k, bot) in bots.into_iter().enumerate() {
+                // (its picture, its name, its host after it; a click picks it, a double click forwards it at once)
+                let key = (bot.host.clone(), bot.session.clone());
+                let on = self.inbox_inputs.forward_pick.as_ref() == Some(&key);
+                let face = bot.picture.clone().and_then(|stamp| self.bot_pictures.get(&(bot.host.clone(), bot.session.clone(), stamp)).cloned());
                 let (host, ask_id) = (ask.host.clone(), id.clone());
                 list = list.child(div().id(gpui::SharedString::from(format!("forward-{id}-{k}"))).cursor_pointer()
-                    .flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.))
-                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .flex().items_center().gap(px(8.)).px(px(8.)).py(px(4.)).rounded(px(6.))
+                    .when(on, |d| d.bg(theme.primary.opacity(0.18)))
+                    .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.08))))
+                    .child(frontend_gpui::faces::bot_face(&bot.name, face, 24.))
                     .child(div().flex_1().min_w_0().truncate().child(bot.name.clone()))
                     .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(bot.host_label.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.forward_ask(&host, &ask_id, bot.clone(), window, cx))));
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                        if ev.click_count() > 1 {
+                            this.forward_ask(&host, &ask_id, bot.clone(), window, cx);
+                        } else {
+                            this.inbox_inputs.forward_pick = Some(key.clone());
+                            cx.notify();
+                        }
+                    })));
             }
             rows = rows.child(list).child(div().pt(px(4.)).child(Input::new(&note)));
             let (host, ask_id) = (ask.host.clone(), id.clone());
             rows = rows.child(div().flex().justify_end().pt(px(4.)).child(
                 div().id(gpui::SharedString::from(format!("forward-go-{id}")))
                     .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
-                    .map(|d| match first.clone() {
+                    .map(|d| match picked.clone() {
                         Some(bot) => d.cursor_pointer().bg(theme.primary).text_color(theme.primary_foreground)
                             .on_click(cx.listener(move |this, _, window, cx| this.forward_ask(&host, &ask_id, bot.clone(), window, cx))),
                         None => d.bg(theme.foreground.opacity(0.06)).text_color(theme.muted_foreground),

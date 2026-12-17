@@ -1492,3 +1492,37 @@ mod companion_tests {
         assert!(!wrapper_runs("#!/bin/sh\n# baude: emission\n"));
     }
 }
+
+#[cfg(test)]
+mod subagent_files {
+    use super::*;
+
+    #[test]
+    fn a_network_chats_subagents_are_read_as_far_as_each_has_come() {
+        // (P108: the subagents op, read again from where the head has each)
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        fs::write(&transcript, "{}\n").unwrap();
+        let subs = dir.path().join("chat/subagents");
+        fs::create_dir_all(&subs).unwrap();
+        fs::write(subs.join("agent-1.jsonl"), "{\"a\":1}\n{\"a\":2}\n").unwrap();
+        fs::write(subs.join("agent-1.meta.json"), "{\"name\":\"x\"}").unwrap();
+        fs::write(subs.join(".hidden.jsonl"), "{}\n").unwrap();
+        fs::write(subs.join("notes.txt"), "no").unwrap();
+        let got = read_subagents(Some(&transcript), &json!({}), &json!(1 << 20));
+        let files = got.files.unwrap();
+        let names: Vec<_> = files.iter().map(|f| f.name.clone().unwrap()).collect();
+        assert_eq!(names, ["agent-1.jsonl", "agent-1.meta.json"]);
+        let data = STANDARD.decode(files[0].data.clone().unwrap()).unwrap();
+        assert_eq!(data, b"{\"a\":1}\n{\"a\":2}\n");
+        assert_eq!(got.more, Some(false));
+        // (had whole already: nothing sent again)
+        let mtime = mtime_ns(&fs::metadata(subs.join("agent-1.meta.json")).unwrap());
+        let have = json!({"agent-1.jsonl": [16], "agent-1.meta.json": [12, mtime]});
+        let again = read_subagents(Some(&transcript), &have, &json!(1 << 20)).files.unwrap();
+        assert!(again.iter().all(|f| f.data.as_deref() == Some("")), "{:?}", again.iter().map(|f| &f.data).collect::<Vec<_>>());
+        // (a chat with none: none)
+        assert!(read_subagents(None, &json!({}), &json!(1)).files.unwrap().is_empty());
+    }
+}
+

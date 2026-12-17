@@ -1564,12 +1564,13 @@ fn refused_read(server: &Server, conn: u64, msg: &Value, path: &Path) -> Outgoin
 
 fn trash(path: &Path) -> io::Result<PathBuf> {
     let freedesktop = !cfg!(target_os = "macos") || std::env::var_os("XDG_DATA_HOME").is_some();
-    let base = xdg("XDG_DATA_HOME", ".local/share").join("Trash");
-    let dir = if freedesktop {
-        base.join("files")
-    } else {
-        home().join(".Trash")
-    };
+    trash_in(path, &xdg("XDG_DATA_HOME", ".local/share").join("Trash"), freedesktop.then_some(()).map_or_else(|| home().join(".Trash"), |_| PathBuf::new()))
+}
+
+/// trash, its trash given: freedesktop's base (files/ and info/), or (mac's empty) the folder it's moved into.
+fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
+    let freedesktop = mac.as_os_str().is_empty();
+    let dir = if freedesktop { base.join("files") } else { mac };
     mkdir(&dir)?;
     let name = path.file_name().unwrap_or_default();
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -3236,6 +3237,16 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
     session.ask_due.clear();
 }
 
+/// An ask nobody answered in time, answered as its chat's ask_default says: allowed as asked, or refused saying why.
+fn unanswered(ask: &Value, allow: bool, wait: Duration) -> Value {
+    let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+    if allow {
+        json!({"behavior":"allow","updatedInput":input})
+    } else {
+        json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())})
+    }
+}
+
 /// Asks nobody answered in time, answered as the session's ask_default says; (session, request) of its questions'
 /// ones put in closed.
 pub(crate) fn resolve_asks(
@@ -3269,9 +3280,7 @@ pub(crate) fn resolve_asks(
                 if ask["request"]["tool_name"] == "AskUserQuestion" {
                     closed.push((sid.clone(), rid.clone()));
                 }
-                let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
-                proc.send(control(&ask["request_id"], if allow { json!({"behavior":"allow","updatedInput":input}) }
-                    else { json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())}) }));
+                proc.send(control(&ask["request_id"], unanswered(&ask, allow, wait)));
                 changed = true;
             }
             false
@@ -3362,6 +3371,54 @@ mod interrupt_grace {
         assert!(!interrupt_overdue(at(9), false, false, now), "its turn ended");
         assert!(!interrupt_overdue(at(9), true, true, now), "being stopped already");
         assert!(!interrupt_overdue(None, true, false, now), "never interrupted");
+    }
+}
+
+#[cfg(test)]
+mod deleted_to_trash {
+    use super::*;
+
+    #[test]
+    fn a_deleted_chats_files_go_to_the_trash_never_over_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Trash");
+        let make = |name: &str| {
+            let p = dir.path().join(name);
+            fs::write(&p, name).unwrap();
+            p
+        };
+        let first = trash_in(&make("a b.jsonl"), &base, PathBuf::new()).unwrap();
+        assert_eq!(first, base.join("files/a b.jsonl"));
+        let info = fs::read_to_string(base.join("info/a b.jsonl.trashinfo")).unwrap();
+        assert!(info.starts_with("[Trash Info]\nPath=") && info.contains("a%20b.jsonl"), "{info}");
+        // (a second of the same name: numbered, the first left as it was)
+        let second = trash_in(&make("a b.jsonl"), &base, PathBuf::new()).unwrap();
+        assert_eq!(second, base.join("files/a b 2.jsonl"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "a b.jsonl");
+        // (macOS: into ~/.Trash, no info)
+        let mac = dir.path().join(".Trash");
+        fs::create_dir(&mac).unwrap();
+        assert_eq!(trash_in(&make("c.json"), &base, mac.clone()).unwrap(), mac.join("c.json"));
+    }
+}
+
+#[cfg(test)]
+mod unanswered_asks {
+    use super::*;
+
+    #[test]
+    fn an_ask_nobody_answers_in_time_is_answered_as_its_default_says() {
+        // (P123: ask_timeout and ask_default)
+        let ask = json!({"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"}}});
+        let wait = Duration::from_secs(90);
+        assert_eq!(unanswered(&ask, true, wait), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
+        assert_eq!(unanswered(&ask, false, wait), json!({"behavior": "deny", "message": "Nobody answered within 90 s."}));
+        let mut session = Session::default();
+        assert_eq!(ask_timeout(&session), None, "none set: asks wait");
+        session.meta.ask_timeout = Some(90.0);
+        assert_eq!(ask_timeout(&session), Some(wait));
+        session.meta.ask_timeout = Some(0.0);
+        assert_eq!(ask_timeout(&session), None, "0: none");
     }
 }
 

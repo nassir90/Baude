@@ -1,16 +1,14 @@
 //! The machine as baudelib/telemetry.py samples it, without starting a program where it can help it: its memory,
 //! swap and memory pressure (macOS's host_statistics64 and sysctl, Linux's /proc), its processes' CPU and memory
 //! (libproc's proc_pidinfo, /proc), their command lines, the home folder's disk, the disks' bytes read and written
-//! (IOKit's through ioreg, /proc/diskstats), the battery (pmset, /sys) and how long since the last input (macOS's
+//! (IOKit's registry, /proc/diskstats), the battery (IOKit's AppleSmartBattery, /sys) and how long since the last input (macOS's
 //! CoreGraphics, found at run time as Python's ctypes finds it).
 
 #[cfg(target_os = "linux")]
 use std::fs;
-#[cfg(target_os = "macos")]
-use std::process::Command;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::OnceLock;
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 use baude_wire::types::TelemetrySample;
 
@@ -327,62 +325,91 @@ pub(crate) fn disk_space(out: &mut TelemetrySample) {
     }
 }
 
+/// IOKit's registry, read in place (what ioreg prints of it), so the sampler starts no program (P560).
 #[cfg(target_os = "macos")]
-fn run(program: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut out, &mut text);
-        text
-    });
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20))
+mod iokit {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use io_kit_sys::types::io_iterator_t;
+    use io_kit_sys::{
+        IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty, IOServiceGetMatchingServices,
+        IOServiceMatching, kIOMasterPortDefault,
+    };
+
+    /// Each service of class's key property, as it's kept (none for one without it); false if none could be looked at.
+    fn each(class: &str, key: &str, mut f: impl FnMut(CFType)) -> bool {
+        let Ok(class) = std::ffi::CString::new(class) else { return false };
+        let key = CFString::new(key);
+        // SAFETY: IOServiceMatching's dictionary is taken (released) by IOServiceGetMatchingServices; each entry the
+        // iterator gives, and the iterator, are released once looked at; a property is ours (the create rule).
+        unsafe {
+            let matching = IOServiceMatching(class.as_ptr());
+            if matching.is_null() {
+                return false;
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+            let mut services: io_iterator_t = 0;
+            if IOServiceGetMatchingServices(kIOMasterPortDefault, matching as _, &mut services) != 0 {
+                return false;
             }
+            loop {
+                let entry = IOIteratorNext(services);
+                if entry == 0 {
+                    break;
+                }
+                let value = IORegistryEntryCreateCFProperty(entry, key.as_concrete_TypeRef(), std::ptr::null(), 0);
+                if !value.is_null() {
+                    f(CFType::wrap_under_create_rule(value));
+                }
+                IOObjectRelease(entry);
+            }
+            IOObjectRelease(services);
         }
+        true
     }
-    reader.join().ok()
+
+    /// (bytes read, bytes written) by every block storage driver since it started, or None if none could be looked at.
+    pub(super) fn disk_bytes() -> Option<(u64, u64)> {
+        let (mut read, mut wrote, mut any) = (0u64, 0u64, false);
+        let ok = each("IOBlockStorageDriver", "Statistics", |v| {
+            let Some(stats) = v.downcast::<CFDictionary>() else { return };
+            // SAFETY: a CFDictionary's keys and values are CF objects; Statistics' are strings to numbers.
+            let stats: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(stats.as_concrete_TypeRef()) };
+            let n = |k: &str| stats.find(CFString::new(k)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+            read += n("Bytes (Read)").unwrap_or(0).max(0) as u64;
+            wrote += n("Bytes (Write)").unwrap_or(0).max(0) as u64;
+            any = true;
+        });
+        (ok && any).then_some((read, wrote))
+    }
+
+    /// The battery's (charge, percent; charging or charged on power), or None for a machine without one.
+    pub(super) fn battery() -> Option<(i64, bool)> {
+        let number = |key: &str| {
+            let mut got = None;
+            each("AppleSmartBattery", key, |v| got = got.or_else(|| v.downcast::<CFNumber>().and_then(|n| n.to_i64())));
+            got
+        };
+        let flag = |key: &str| {
+            let mut got = None;
+            each("AppleSmartBattery", key, |v| got = got.or_else(|| v.downcast::<CFBoolean>().map(bool::from)));
+            got.unwrap_or(false)
+        };
+        let (now, most) = (number("CurrentCapacity")?, number("MaxCapacity").filter(|m| *m > 0)?);
+        let level = ((now * 100 + most / 2) / most).clamp(0, 100);
+        // (as pmset says "charging", "charged" or "finishing charge")
+        let charging = flag("IsCharging") || flag("FullyCharged") && flag("ExternalConnected");
+        Some((level, charging))
+    }
 }
 
 /// (bytes read, bytes written) by this machine's disks since it started, or None.
 pub(crate) fn disk_bytes() -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
-        let text = run(
-            "ioreg",
-            &[
-                "-r",
-                "-c",
-                "IOBlockStorageDriver",
-                "-k",
-                "Statistics",
-                "-d",
-                "1",
-            ],
-        )?;
-        let sum = |key: &str| -> u64 {
-            let re = regex::Regex::new(&format!(r#""{}"=(\d+)"#, regex::escape(key))).unwrap();
-            re.captures_iter(&text)
-                .filter_map(|c| c[1].parse::<u64>().ok())
-                .sum()
-        };
-        let (read, wrote) = (sum("Bytes (Read)"), sum("Bytes (Write)"));
-        (!text.is_empty()).then_some((read, wrote))
+        iokit::disk_bytes()
     }
     #[cfg(target_os = "linux")]
     {
@@ -422,17 +449,9 @@ pub(crate) fn battery(out: &mut TelemetrySample) {
     out.battery_charging = Some(None);
     #[cfg(target_os = "macos")]
     {
-        static RE: OnceLock<regex::Regex> = OnceLock::new();
-        let re = RE.get_or_init(|| regex::Regex::new(r"(\d+)%;\s*([\w ]+?);").unwrap());
-        if let Some(text) = run("pmset", &["-g", "batt"])
-            && let Some(m) = re.captures(&text)
-            && let Ok(level) = m[1].parse::<i64>()
-        {
+        if let Some((level, charging)) = iokit::battery() {
             out.battery = Some(Some(level.into()));
-            out.battery_charging = Some(Some(matches!(
-                m[2].trim(),
-                "charging" | "charged" | "finishing charge"
-            )));
+            out.battery_charging = Some(Some(charging));
         }
     }
     #[cfg(target_os = "linux")]
@@ -482,3 +501,37 @@ pub(crate) fn idle_seconds() -> Option<f64> {
     #[cfg(not(target_os = "macos"))]
     None
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod iokit_read {
+    /// What the sampler reads of IOKit's registry is what ioreg and pmset say of it (only the test runs them).
+    #[test]
+    fn disks_and_battery_are_read_as_ioreg_and_pmset_say() {
+        let out = |p: &str, a: &[&str]| std::process::Command::new(p).args(a).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let (read, wrote) = super::iokit::disk_bytes().expect("this Mac's disks");
+        if let Some(text) = out("ioreg", &["-r", "-c", "IOBlockStorageDriver", "-k", "Statistics", "-d", "1"]) {
+            let sum = |key: &str| -> u64 {
+                regex::Regex::new(&format!(r#""{}"=(\d+)"#, regex::escape(key))).unwrap().captures_iter(&text).filter_map(|c| c[1].parse::<u64>().ok()).sum()
+            };
+            // (read just after: never less; the disks keep working, so at most a little more)
+            let (r2, w2) = (sum("Bytes (Read)"), sum("Bytes (Write)"));
+            assert!(r2 >= read && r2 - read < 1 << 30, "read {read} then ioreg {r2}");
+            assert!(w2 >= wrote && w2 - wrote < 1 << 30, "wrote {wrote} then ioreg {w2}");
+        }
+        let battery = super::iokit::battery();
+        if let Some(text) = out("pmset", &["-g", "batt"]) {
+            let said = regex::Regex::new(r"(\d+)%;\s*([\w ]+?);").unwrap().captures(&text).map(|m| {
+                (m[1].parse::<i64>().unwrap(), matches!(m[2].trim(), "charging" | "charged" | "finishing charge"))
+            });
+            match (battery, said) {
+                (Some((level, charging)), Some((l2, c2))) => {
+                    assert!((level - l2).abs() <= 1, "IOKit {level}% pmset {l2}%");
+                    assert_eq!(charging, c2, "charging");
+                }
+                (None, None) => {}
+                other => panic!("IOKit and pmset disagree on a battery: {other:?}"),
+            }
+        }
+    }
+}
+

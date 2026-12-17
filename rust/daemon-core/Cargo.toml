@@ -54,5 +54,10 @@ backtrace = "0.3"
 pprof = "0.15"
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# (the telemetry sampler reads disks' bytes and the battery from IOKit's registry: no ioreg or pmset run for them)
+io-kit-sys = "0.5"
+core-foundation = "0.10"
+
 [dev-dependencies]
 tempfile = "3"

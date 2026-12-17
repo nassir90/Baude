@@ -423,6 +423,10 @@ pub(crate) struct Session {
     pub acting_by: BTreeMap<Option<String>, bool>,
     /// Its agent streams what it writes (text come whole after is what was streamed already).
     pub streamed: bool,
+    /// Its transcript being scanned off the host's lock for what an agent's message changed (sessions::scan_soon),
+    /// and another scan wanted once that one's done.
+    pub scanning: bool,
+    pub scan_again: bool,
     /// Its turn's latest tool calls in plain words (the newest last): Inbox Running's lines (#492).
     pub doing: Vec<Doing>,
     /// What its turn's tools looked at: browser, terminal, Running's pictures (#492).

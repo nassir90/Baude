@@ -1029,13 +1029,15 @@ fn session_request(
             })
         }
         Request::ChatSize(_) => {
-            // Worked out from its transcript as it is, off the host's lock: never kept.
-            let path = session.transcript(&server.dir);
+            // Worked out from its transcript as it is, off the host's lock: never kept. (Its transcript looked for
+            // there too: a stat, or a search of every project's folder for one never found yet.)
+            let finder = session.transcript_finder(&server.dir);
             let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
                 return Ok(None);
             };
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
+                let path = finder.find();
                 let answer = match chat_size(path.as_deref()) {
                     Ok((bytes, messages, images)) => Outgoing::from(wire::ChatSizeReply {
                         req: crate::server::req_of(&request),
@@ -1053,19 +1055,20 @@ fn session_request(
         }
         // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
         Request::Transcript(_) => {
-            let path = session.transcript(&server.dir);
+            let finder = session.transcript_finder(&server.dir);
             let (offset, limit) = (msg["offset"].clone(), msg["limit"].clone());
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(path.as_deref(), &offset, &limit);
+                let mut out = read_lines(finder.find().as_deref(), &offset, &limit);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
             }));
         }
         Request::Subagents(_) => {
-            let path = session.transcript(&server.dir).filter(|_| !session.keeps_transcript());
+            let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
             let (have, limit) = (msg["have"].clone(), msg["limit"].clone());
             return Ok(off_lock_reply(server, conn, move || {
+                let path = finder.and_then(crate::state::TranscriptFinder::find);
                 let mut out = read_subagents(path.as_deref(), &have, &limit);
                 out.req = req;
                 out.session = sid;
@@ -2259,10 +2262,11 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         }
                     }
                 }
-                // (as Python: kept on disk as claude changes what it's in, and at a turn's end; a stream event
-                // writes nothing to its transcript either)
+                // (what its agent's message wrote to its transcript read off the host's lock (a stream event writes
+                // nothing): read under it, each message's new lines (a picture's base64, a MB at a time) held every
+                // other request up: BaudeInternal#618)
                 if kind != "stream_event" {
-                    let _ = session.rescan(&server.dir);
+                    scan_soon(server, &mut session);
                 }
                 if kind == "result" {
                     let _ = session.save(&server.dir);
@@ -2562,6 +2566,42 @@ pub(crate) fn rename_overdue(server: &mut Server) {
 fn context_changes(kind: &str, subtype: Option<&str>) -> bool {
     matches!(kind, "result" | "set_model" | "rewind_conversation")
         || kind == "system" && subtype == Some("compact_boundary")
+}
+
+/// A chat's transcript scanned for what its agent's last message wrote (its path, its title, its counts), off the
+/// host's lock: what's to be scanned taken under it, read on a blocking thread, kept under it again. One scan at a
+/// time for each chat; one wanted meanwhile done once it's over, so what's kept is never an older read's.
+pub(crate) fn scan_soon(server: &Server, session: &mut Session) {
+    if session.scanning {
+        session.scan_again = true;
+        return;
+    }
+    let (Some(host), Ok(rt)) = (crate::tasks::host_of(server), tokio::runtime::Handle::try_current()) else {
+        // (no runtime or host to come back to (a test's server): read here)
+        let _ = session.rescan(&server.dir);
+        return;
+    };
+    session.scanning = true;
+    let (sid, dir, to) = (session.session_id().to_owned(), server.dir.clone(), session.to_scan(&server.dir));
+    drop(rt.spawn_blocking(move || {
+        let scanned = to.scan();
+        let mut server = host.lock().unwrap();
+        let again = match server.sessions.get_mut(&sid) {
+            Some(session) => {
+                let _ = session.scanned(&dir, scanned);
+                session.scanning = false;
+                std::mem::take(&mut session.scan_again)
+            }
+            None => false,
+        };
+        if again {
+            // (taken out to be scanned again: scan_soon takes the server and the chat apart)
+            if let Some(mut session) = server.sessions.remove(&sid) {
+                scan_soon(&server, &mut session);
+                server.sessions.insert(sid, session);
+            }
+        }
+    }));
 }
 
 /// How much of its window the agent has used, asked of it; Codex says it itself.

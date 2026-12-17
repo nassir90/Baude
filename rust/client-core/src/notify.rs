@@ -25,6 +25,14 @@ pub struct Watch {
     seen: HashMap<HostItem, Dot>,
 }
 
+/// Whether a chat is in front on any machine of the mesh, as its hosts say (Info.front: each machine's apps' telemetry).
+pub fn in_front(app: &AppState, item: &HostItem) -> bool {
+    let Some(id) = app.hosts.remotes.get(&item.host).and_then(|r| r.id()) else { return false };
+    app.hosts.remotes.values().filter_map(|r| r.info.as_ref()).any(|info| {
+        info.front.iter().flatten().any(|f| f.host == id && f.session == item.id)
+    })
+}
+
 /// What a chat's dot going from was to now says, if anything: waiting on you, or its turn over.
 pub fn change(was: Dot, now: Dot) -> Option<String> {
     if was == now {
@@ -54,7 +62,10 @@ impl Watch {
         for (item, was) in &mut self.seen {
             let Some(chat) = app.session(item) else { continue };
             let now = Dot::of(chat, false);
-            if let Some(body) = change(*was, now) {
+            if let Some(body) = change(*was, now)
+                // (in front of someone on a machine of the mesh: they see it, nothing to tell)
+                && !in_front(app, item)
+            {
                 told.push(Tell { item: item.clone(), title: crate::desktop::chat_title(chat), body });
             }
             *was = now;
@@ -85,6 +96,35 @@ pub fn macos_script(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_in_front_on_any_machine_isnt_told() {
+        // (P533: the hosts list the chats in front on their machines; a turn's end there is seen, not notified)
+        use serde_json::json;
+        let mut app = AppState::default();
+        let host = |key: &str, id: &str, front: serde_json::Value, state: &str| {
+            let mut remote = crate::hosts::Remote::new(0, key.into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+            remote.info = Some(serde_json::from_value(json!({"id": id, "front": front})).unwrap());
+            remote.chats = vec![serde_json::from_value(json!({"id": "c1", "state": state})).unwrap()];
+            remote
+        };
+        app.hosts.remotes.insert("here".into(), host("here", "host-a", json!([]), "working"));
+        // (another machine's app has host-a's c1 in front)
+        app.hosts.remotes.insert("there".into(), host("there", "host-b", json!([{"host": "host-a", "session": "c1"}]), "idle"));
+        let item = HostItem { host: "here".into(), id: "c1".into() };
+        assert!(in_front(&app, &item));
+        assert!(!in_front(&app, &HostItem { host: "there".into(), id: "c1".into() }), "host-b's c1 isn't");
+        let mut watch = Watch::default();
+        watch.watch(&app, &item);
+        app.hosts.remotes.get_mut("here").unwrap().chats = vec![serde_json::from_value(json!({"id": "c1", "state": "idle"})).unwrap()];
+        assert!(watch.changes(&app).is_empty(), "its turn ended in front of someone: not told");
+        // (the same with nobody in front of it: told)
+        app.hosts.remotes.get_mut("there").unwrap().info = Some(serde_json::from_value(json!({"id": "host-b", "front": []})).unwrap());
+        app.hosts.remotes.get_mut("here").unwrap().chats = vec![serde_json::from_value(json!({"id": "c1", "state": "working"})).unwrap()];
+        watch.changes(&app);
+        app.hosts.remotes.get_mut("here").unwrap().chats = vec![serde_json::from_value(json!({"id": "c1", "state": "idle"})).unwrap()];
+        assert_eq!(watch.changes(&app).len(), 1, "not in front: told");
+    }
 
     #[test]
     fn a_turn_ending_or_waiting_is_said_nothing_else() {

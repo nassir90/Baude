@@ -189,6 +189,36 @@ fn account(socket: &str) {
     );
 }
 
+/// The fixture token account's limits as a turn of its last said them, five minutes ago (usage_seen.json in the host's
+/// state dir, keyed by its id): its card's bars with "Last update 5 minutes ago" (P523-1).
+fn seen(socket: &str, state: &str) {
+    let mut host = Host::open(socket);
+    host.req = 1;
+    host.send(json!({"op": "accounts", "what": "list", "req": 3}));
+    let got = host.pump(Duration::from_secs(30), |m, _| m["req"] == 3);
+    let Some(id) = got["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["name"] == "Work")
+        .and_then(|a| a["id"].as_str())
+    else {
+        println!("no fixture account to have seen");
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let seen = now - 300.0;
+    let kept = json!({id: {
+        "five_hour": {"percent": 42.0, "resets": now + 2.0 * 3600.0, "seen": seen},
+        "seven_day": {"percent": 18.0, "resets": now + 3.0 * 86400.0, "seen": seen},
+    }});
+    let path = std::path::Path::new(state).join("usage_seen.json");
+    std::fs::write(&path, kept.to_string()).expect("usage_seen.json");
+    println!("fixture account: seen");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -199,6 +229,7 @@ fn main() {
     {
         ["--answers", path] => println!("{}", fixture(path)["answers"]),
         ["--account", socket] => account(socket),
+        ["--seen", socket, state] => seen(socket, state),
         [socket, path] => seed(socket, path),
         _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET"),
     }

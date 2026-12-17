@@ -122,6 +122,8 @@ fi
 if [ "${SCENES:-}" = settings ]; then
     # (a fixture subscription beside the CLI default: a token account, which says its usage comes after a message)
     "$seed" --account "$BAUDE_RUNTIME_DIR/host.sock" || echo "no fixture account"
+    # (SEEN=1: its limits as a turn said them five minutes ago, bars and "Last update" in place of the after-a-message line)
+    [ -n "${SEEN:-}" ] && { "$seed" --seen "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/server" || echo "no fixture usage"; }
     # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
                      changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"

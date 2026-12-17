@@ -219,6 +219,32 @@ fn seen(socket: &str, state: &str) {
     println!("fixture account: seen");
 }
 
+/// A task of the Bot chat session's, run now, waiting on a press in the Inbox (baudetask.inbox): a run waiting for
+/// input, for days if it must (P516-1).
+fn asking(socket: &str, session: &str) {
+    let mut host = Host::open(socket);
+    // (a desktop host takes no Bot as a chat starts: made one here)
+    host.request(json!({"op": "bot", "session": session, "bot": {"name": "Juniper"}}));
+    let script = "import baudetask\nbaudetask.inbox(\"Ship tonight's build?\", [\"Ship\", \"Hold\"]).wait()\n";
+    host.request(json!({"op": "tasks", "session": session,
+                        "set": {"id": "nightly", "name": "Nightly build", "runtime": "python", "script": script}}));
+    let started = host.request(json!({"op": "run_task", "session": session, "id": "nightly"}));
+    let run = started["run"]["id"].as_str().unwrap_or_default().to_owned();
+    // (till its run's raised its ask and waits: asking)
+    for _ in 0..60 {
+        let got = host.request(json!({"op": "task_run", "session": session, "run": run}));
+        match got["run"]["status"].as_str() {
+            Some("asking") => {
+                println!("fixture task: asking");
+                return;
+            }
+            Some("running") | None => std::thread::sleep(Duration::from_millis(500)),
+            Some(other) => die(&format!("the fixture task's run {other}: {got}")),
+        }
+    }
+    die("the fixture task's run never asked");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -230,7 +256,8 @@ fn main() {
         ["--answers", path] => println!("{}", fixture(path)["answers"]),
         ["--account", socket] => account(socket),
         ["--seen", socket, state] => seen(socket, state),
+        ["--asking", socket, session] => asking(socket, session),
         [socket, path] => seed(socket, path),
-        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE"),
+        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION"),
     }
 }

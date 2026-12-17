@@ -453,7 +453,8 @@ impl Shell {
         } else {
             let els: Vec<AnyElement> = rows
                 .into_iter()
-                .map(|b| {
+                .enumerate()
+                .map(|(i, b)| {
                     let prefix = match &b.bot {
                         Some((_, _, name)) => kit::avatar(name, 20.),
                         None => kit::icon(kit::icon_path(b.icon), 16.)
@@ -479,8 +480,17 @@ impl Shell {
                         }))
                         .into_any_element()
                     });
-                    kit::action_row(b.title, None, vec![prefix], see.into_iter().collect(), look)
-                        .into_any_element()
+                    let row = kit::action_row(b.title, None, vec![prefix], see.into_iter().collect(), look);
+                    // (what it is, as its tooltip: its name, then what the host says it is, "a task's run, waiting
+                    // for input")
+                    match b.tip {
+                        Some(tip) => div()
+                            .id(SharedString::from(format!("blocker-{i}")))
+                            .child(row)
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .into_any_element(),
+                        None => row.into_any_element(),
+                    }
                 })
                 .collect();
             kit::boxed(els, look).into_any_element()
@@ -1504,6 +1514,18 @@ impl Shell {
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
             "waiting-for" => {
+                // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
+                // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting
+                // for and the host stays up under the shot whatever runs)
+                if arg.as_deref() == Some("restart")
+                    && let Some(key) = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))
+                {
+                    let client = self.network.client(&key);
+                    self.runtime.spawn(async move {
+                        let _ = restart::send_restart(client.clone(), &restart::restart_msg(false)).await;
+                        let _ = restart::send_restart(client, &restart::pause_msg()).await;
+                    });
+                }
                 self.area.overlays.push(Overlay::WaitingFor {
                     host: Some(host),
                     initial: None,

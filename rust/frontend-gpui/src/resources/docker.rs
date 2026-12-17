@@ -469,7 +469,7 @@ pub trait DockerOps: ResCore {
         let host = d.host_name.clone();
         let context = d.context.clone().unwrap_or_default();
         let list = d.context_open.then(|| {
-            let items = d.contexts.iter().map(|c| Item { key: c.clone(), name: c.clone(), icon: None }).collect();
+            let items = d.contexts.iter().map(|c| Item { faint: None, key: c.clone(), name: c.clone(), icon: None }).collect();
             let picked: Vec<String> = d.context.iter().cloned().collect();
             let on_pick: OnPick<Self> = Rc::new(|this: &mut Self, key: String, _, _: &mut Window, cx: &mut Context<Self>| {
                 if let Some(d) = this.views_mut().docker.as_mut() {

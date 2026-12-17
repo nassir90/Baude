@@ -556,7 +556,7 @@ impl Render for BrowserPane {
                 flat_icon("b-host", "adwaita/network-server-symbolic.svg", self.pane.host_tip()),
                 &self.profile_search,
                 move || {
-                    let items = hosts.iter().map(|(key,name)| crate::host_list::Item {
+                    let items = hosts.iter().map(|(key,name)| crate::host_list::Item { faint: None,
                         key: key.clone(), name: name.clone(), icon: Some("adwaita/network-server-symbolic.svg".into()),
                     }).collect();
                     (items,selected.clone())
@@ -574,7 +574,7 @@ impl Render for BrowserPane {
             )
         });
         let exit_pick = (self.window_mode && !self.pane.exit_nodes.is_empty()).then(|| {
-            let items:Vec<_> = self.pane.exit_nodes.iter().map(|(key,name)| crate::host_list::Item {
+            let items:Vec<_> = self.pane.exit_nodes.iter().map(|(key,name)| crate::host_list::Item { faint: None,
                 key:key.clone(), name:name.clone(), icon:Some("adwaita/network-server-symbolic.svg".into()),
             }).collect();
             let selected = self.pane.exit_node.clone();

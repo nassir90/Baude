@@ -1254,7 +1254,7 @@ pub trait ResCore: ResourcesHost {
                 if t.funnel == Some(i) {
                     let values = t.filters.values(i, &all, &q);
                     let picked: Vec<String> = t.filters.picked.get(&c.title).into_iter().flatten().cloned().collect();
-                    let items = values.iter().map(|(v, n)| Item { key: v.clone(), name: resources::value_label(v, *n), icon: None }).collect();
+                    let items = values.iter().map(|(v, n)| Item { faint: None, key: v.clone(), name: resources::value_label(v, *n), icon: None }).collect();
                     let on_pick: OnPick<Self> = Rc::new(move |this: &mut Self, value: String, additive: bool, _: &mut Window, cx: &mut Context<Self>| {
                         let q = this.res_query(w, cx);
                         let Some(f) = this.res_mut(w) else { return };

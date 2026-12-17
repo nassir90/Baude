@@ -1504,7 +1504,7 @@ impl Render for EmissionView {
             &self.exit_search,
             move || {
                 let selected = owner.upgrade().map(|m| m.routing.borrow().label().to_string()).unwrap_or_default();
-                let items = route::nodes().into_iter().map(|(key,name)| crate::host_list::Item {
+                let items = route::nodes().into_iter().map(|(key,name)| crate::host_list::Item { faint: None,
                     icon: Some(if key==route::LOCAL { "adwaita/computer-symbolic.svg" } else { "adwaita/network-server-symbolic.svg" }.into()),
                     key,name,
                 }).collect();

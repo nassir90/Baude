@@ -73,6 +73,8 @@ shot() {  # scene theme mode [args for the app]
     shift 3
     base="$out/$scene-$theme-$mode"
     local args=(--snapshot "$base-gpui.png" --size "$size" --cwd "$proj" "$@")
+    # (EXTRA: more of the app's own flags, as "--scene held:Done")
+    [ -n "${EXTRA:-}" ] && eval "args+=($EXTRA)"
     [ "$mode" = dark ] && args+=(--dark) || args+=(--light)
     [ "$theme" != default ] && args+=(--theme "$package")
     ${run[@]+"${run[@]}"} "$bin" "${args[@]}" >"$base-gpui.log" 2>&1 </dev/null &

@@ -6,21 +6,14 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Multiplex, Baude's terminal: tabs of terminals a Bot can find, read and type into"
 
-# (one for each frontend, named for it: multiplex-gtk and multiplex-gpui, side by side in target/; each opens its own)
-[[bin]]
-name = "multiplex-gtk"
-path = "src/main.rs"
-required-features = ["gtk"]
-
+# (named for its frontend, GPUI, as the app list and packaging look for it)
 [[bin]]
 name = "multiplex-gpui"
 path = "src/main.rs"
 required-features = ["gpui"]
 
 [features]
-# The gtk-rs frontend (terminals drawn by VTE), the GPUI one (alacritty_terminal's grid, drawn by GPUI), or both:
-# `multiplex --frontend gpui` picks one when both are built.
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:frontend-gtk", "frontend-gtk/gtk"]
+# The GPUI frontend (alacritty_terminal's grid, drawn by GPUI).
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]
 
@@ -31,9 +24,6 @@ baude-theme.workspace = true
 client-core.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
-libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
-frontend-gtk = { path = "../frontend-gtk", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }

@@ -2,13 +2,13 @@
 
 The owner's bar: as you scroll, every pixel of the chat moves exactly as the input does, at any speed, through a
 fling's slowing down, and through mouse-wheel notches, with no jump when older messages are read or drawn and no dropped
-frame. ButterBench measures that in any head (GTK, GPUI, web) and judges every head the same way.
+frame. ButterBench measures that in any head (GPUI, web) and judges every head the same way.
 
 ## The probe (each head has one)
 
 A head's `butterbench:PROFILE` scene opens the chat. It starts as soon as the chat's first rows are drawn (a cold
 start, as on first click) and scrolls it by the profile's input, one step per frame from the frame clock.
-`scrollprobe:V:S` is `butterbench:steady:V:S`. The profiles, the same in every head (frontend-gtk's butterbench.rs):
+`scrollprobe:V:S` is `butterbench:steady:V:S`. The profiles, the same in every head (client-core's butterbench.rs):
 
 | profile | input |
 |---|---|

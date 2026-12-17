@@ -2,7 +2,7 @@
 # ButterBench: every input profile played on a chat from a cold start, each judged and graphed.
 #   run.sh <frontend binary> <session id> <out dir> [profiles...]
 # The binary takes --session ID --scene butterbench:PROFILE --snapshot PATH and writes $BAUDE_SCROLL_PROBE
-# (frontend-gtk does; any head that does is judged the same way). Frame times swing with what else the machine is
+# (frontend-gpui does; any head that does is judged the same way). Frame times swing with what else the machine is
 # doing, so each profile's played RUNS times (3) and its median run, by frames over 25 ms, is the one reported and
 # graphed. Needs python3 with matplotlib (PYTHON=...).
 set -u

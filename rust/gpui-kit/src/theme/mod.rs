@@ -67,6 +67,9 @@ pub struct Theme {
     pub transparent: Hsla,
     /// Show the scrollbar mode, default: Scrolling
     pub scrollbar_show: ScrollbarShow,
+    /// (Baude) Classic scrollbars, a theme's (its skin's "scrollbars": "classic"): always shown, a square raised thumb
+    /// the bar's width on a trough, bevelled from the window's face (classic_scrollbar).
+    pub scrollbar_classic: bool,
     /// Tile grid size, default is 4px.
     pub tile_grid_size: Pixels,
     /// The shadow of the tile panel.
@@ -199,6 +202,7 @@ impl From<&ThemeColor> for Theme {
             radius_lg: px(8.),
             shadow: true,
             scrollbar_show: ScrollbarShow::default(),
+            scrollbar_classic: false,
             tile_grid_size: px(8.),
             tile_shadow: true,
             tile_radius: px(0.),
@@ -207,6 +211,23 @@ impl From<&ThemeColor> for Theme {
             dark_theme: Rc::new(ThemeConfig::default()),
             highlight_theme: HighlightTheme::default_light(),
         }
+    }
+}
+
+/// (Baude) A classic scrollbar's colours (Theme::scrollbar_classic), worked out from the window's face as a classic
+/// theme's CSS does (GTK's shade(): its light edge 1.5 times as light, its shadow 2/3, the outer edge black).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassicScrollbar {
+    pub face: Hsla,
+    pub light: Hsla,
+    pub shadow: Hsla,
+    pub dark: Hsla,
+}
+
+impl ClassicScrollbar {
+    pub fn of(face: Hsla) -> Self {
+        let shade = |k: f32| Hsla { l: (face.l * k).clamp(0., 1.), s: (face.s * k).clamp(0., 1.), ..face };
+        Self { face, light: shade(1.5), shadow: shade(0.667), dark: gpui::black() }
     }
 }
 

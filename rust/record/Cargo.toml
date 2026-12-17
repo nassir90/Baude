@@ -6,20 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Record, Baude's notebooks: pages of notes in Markdown, and the Claude Code chats read beside them"
 
-# (one for each frontend, named for it: record-gtk and record-gpui, side by side in target/; each opens its own)
-[[bin]]
-name = "record-gtk"
-path = "src/main.rs"
-required-features = ["gtk"]
-
+# (named for its frontend, GPUI, as the app list and packaging look for it)
 [[bin]]
 name = "record-gpui"
 path = "src/main.rs"
 required-features = ["gpui"]
 
 [features]
-# The gtk-rs frontend, the GPUI one, or both: `record --frontend gpui` picks one when both are built.
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:frontend-gtk", "frontend-gtk/gtk", "dep:baude-scene"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame saved once it's settled (frontend_gpui::snapshot)
 snapshot = ["gpui", "frontend-gpui/snapshot"]
@@ -34,9 +27,6 @@ jiff = "0.2"
 regex = "1"
 futures-util = { version = "0.3", optional = true }
 tokio = { workspace = true, features = ["sync", "rt-multi-thread"] }
-gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
-libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
-frontend-gtk = { path = "../frontend-gtk", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }

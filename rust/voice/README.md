@@ -1,4 +1,4 @@
-# Voice in Baude GTK and GPUI
+# Voice in Baude
 
 With the composer empty, click the gray microphone to start listening.
 Hold it to search and change the defaults for Output Model, Input Model
@@ -76,8 +76,7 @@ A different backend or a Codex session starts a new call.
 
 Use ⌘N on macOS to pick a Baude window, Multiplex terminal, Emission,
 Kubernetes or Docker. The plus control splits a content frame.
-GTK embeds Emission's native tabs in a separate profile per frame slot.
-GPUI opens Emission in its own window. Docker and Kubernetes are read-only
+Baude opens Emission in its own window. Docker and Kubernetes are read-only
 views using the chosen host's current context. Use the resource selector
 or refresh to reload.
 
@@ -109,7 +108,6 @@ for both setup and launch to relocate it. MLX weights use the Hugging Face cache
 From `rust/`, with a native toolchain and CMake installed, run
 
 ```sh
-cargo run --locked -p frontend-gtk --features gtk
 cargo run --locked -p frontend-gpui --features runtime-shaders
 cargo test --locked -p frontend-gpui --features runtime-shaders shell::voice
 cargo test --locked -p baude-voice

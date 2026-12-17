@@ -287,6 +287,22 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
     args
 }
 
+/// Where a window kept by a restart goes back: its top-left as kept, if enough of its title bar (the strip a pointer
+/// drags it by: its top MIN_SHOWN points, at least MIN_SHOWN of them wide) is still on one of the displays (each
+/// (x, y, width, height) in the same points: the main screen's top-left, y down); else None, for the head to place it
+/// (a display unplugged, or moved, since). BaudeInternal#708.
+pub fn placed(window: &WindowState, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+    const MIN_SHOWN: i32 = 40;
+    let (x, y) = window.position?;
+    let (w, _) = window.size.unwrap_or((MIN_SHOWN, MIN_SHOWN));
+    let shown = displays.iter().any(|&(dx, dy, dw, dh)| {
+        let wide = (x + w).min(dx + dw) - x.max(dx);
+        let top_in = y >= dy && y + MIN_SHOWN <= dy + dh;
+        wide >= MIN_SHOWN.min(w) && top_in
+    });
+    shown.then_some((x, y))
+}
+
 /// The windows to open again after the first (it came back from the arguments the restart started it with): a
 /// process's every window kept, not only the one the restart was done from.
 pub fn others(state: &RestartState) -> &[WindowState] {
@@ -464,4 +480,23 @@ fn every_window_after_the_first_is_opened_again() {
     assert_eq!(rest, ["/b", "/c"]);
     assert!(others(&RestartState::default()).is_empty());
     assert_eq!(window_args(&window("/a")), ["--cwd", "/a", "--size", "800x600"]);
+}
+
+#[test]
+fn placed_on_a_display_only() {
+    let at = |position: Option<(i32, i32)>| WindowState { size: Some((800, 600)), position, ..Default::default() };
+    let main = (0, 0, 1440, 900);
+    let right = (1440, 0, 1920, 1080);
+    // (where it was, on the main screen or a second)
+    assert_eq!(placed(&at(Some((100, 50))), &[main]), Some((100, 50)));
+    assert_eq!(placed(&at(Some((2000, 100))), &[main, right]), Some((2000, 100)));
+    // (the second screen unplugged: the head places it)
+    assert_eq!(placed(&at(Some((2000, 100))), &[main]), None);
+    // (its title bar above the screen's top, or only a sliver of it left on the screen)
+    assert_eq!(placed(&at(Some((100, -20))), &[main]), None);
+    assert_eq!(placed(&at(Some((1420, 100))), &[main]), None);
+    // (mostly off to the left, its title bar's right end still showing)
+    assert_eq!(placed(&at(Some((-700, 100))), &[main]), Some((-700, 100)));
+    // (not kept, as GTK on Wayland)
+    assert_eq!(placed(&at(None), &[main]), None);
 }

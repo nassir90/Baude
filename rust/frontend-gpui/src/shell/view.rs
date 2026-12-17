@@ -753,7 +753,8 @@ impl Shell {
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
-        let Some(backdrop) = self.backdrop.as_mut() else {
+let sidebar_full = self.sidebar_full(&self.skin.clone());
+                let Some(backdrop) = self.backdrop.as_mut() else {
             return;
         };
         let size = window.viewport_size();
@@ -766,13 +767,18 @@ impl Shell {
         };
         let left = left_edge;
         let panel = panel_w > 0.;
-        let right = if panel { panel_w } else { 8. };
+        // (the chat column's own padding (view's render): no gutters, flush at the top and 16 clear of the foot and,
+        // the panel shut, of the right edge)
+        let skin = self.skin.clone();
+        let gutterless = skin.look.gutterless;
+        let (top_gap, foot) = if gutterless { (0., 16.) } else { (top_gap, 8.) };
+        let right = if panel { panel_w } else if gutterless { 16. } else { 8. };
         // (where the chat's well is: top_gap under the bar, 8 above the window's foot)
         let stage = rect(
             left,
             metrics.bar + top_gap,
             (w - left - right).max(1.),
-            (h - metrics.bar - top_gap - 8.).max(1.),
+            (h - metrics.bar - top_gap - foot).max(1.),
         );
         let home = self.history.blocks.is_empty();
         let shot = if home {
@@ -785,7 +791,11 @@ impl Shell {
         // frosted whole was a slab behind them)
         if self.sidebar && !self.skin.look.paper() {
             frost.push(baude_scene::Pane {
-                rect: rect(0., metrics.bar, self.sidebar_width, h - metrics.bar),
+                // (a full-height sidebar's from the window's top, beside the bar)
+                rect: {
+                    let top = if sidebar_full { 0. } else { metrics.bar };
+                    rect(0., top, self.sidebar_width, h - top)
+                },
                 radius: 0.,
             });
         }
@@ -1733,13 +1743,16 @@ impl Shell {
             // (a skin with a Search row (Claude's): the search box and its filters only once it's clicked, a plain row
             // till then)
             .map(|head| {
-                if skin.look.search_row && !self.search_shown {
+                // (the field kept while something's searched for, however it came: a scene's search:TEXT too)
+                if skin.look.search_row && !self.search_shown && self.view.sidebar_query.is_empty() {
                     return head.child(
                         nav_row("search-row", "adwaita/system-search-symbolic.svg", say("common.search", &[]), false, false)
                             .mt(px(2.))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.search_shown = true;
-                                this.search.update(cx, |s, cx| s.focus(window, cx));
+                                // (focused once the field's drawn: it isn't in the window till the next frame)
+                                let search = this.search.clone();
+                                window.on_next_frame(move |window, cx| search.update(cx, |s, cx| s.focus(window, cx)));
                                 cx.notify();
                             })),
                     );

@@ -885,6 +885,11 @@ impl Shell {
                 this.view.sidebar_query = input.read(cx).value().to_string();
                 this.refresh(cx);
             }
+            // (a skin's Search row (search_row): the field left empty, the row back in its place)
+            if matches!(event, InputEvent::Blur) && this.view.sidebar_query.is_empty() && this.search_shown {
+                this.search_shown = false;
+                cx.notify();
+            }
         })
         .detach();
         cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {

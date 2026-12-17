@@ -1117,7 +1117,9 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         .into_iter()
         .map(strip_reminders)
         .filter(|t| {
-            !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n))
+            !t.trim().is_empty()
+                && !baude_wire::is_image_scale_note(t)
+                && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n))
         })
         .map(str::to_owned)
         .collect()
@@ -1142,6 +1144,7 @@ fn strip_reminders(text: &str) -> &str {
 fn is_prompt(rec: &Value) -> bool {
     if rec["type"] != "user"
         || truthy(&rec["isMeta"])
+        || truthy(&rec["turnCompanion"])
         || truthy(&rec["isSidechain"])
         || truthy(&rec["isCompactSummary"])
     {

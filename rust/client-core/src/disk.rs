@@ -55,6 +55,9 @@ struct DiskRecord {
     cwd: Option<String>,
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// Claude Code's own row beside a turn (an image's scaling note): never typed.
+    #[serde(default, rename = "turnCompanion")]
+    turn_companion: Option<bool>,
     #[serde(default, rename = "isSidechain")]
     is_sidechain: Option<bool>,
     #[serde(default, rename = "isCompactSummary")]
@@ -87,6 +90,7 @@ struct DiskPart {
 /// What was typed in a user record (none for tool results, meta records and injected text).
 fn typed(record: &DiskRecord) -> Option<String> {
     if record.is_meta == Some(true)
+        || record.turn_companion == Some(true)
         || record.is_sidechain == Some(true)
         || record.is_compact_summary == Some(true)
     {
@@ -102,12 +106,13 @@ fn typed(record: &DiskRecord) -> Option<String> {
                 .iter()
                 .filter(|part| part.kind == "text")
                 .filter_map(|part| part.text.as_deref())
+                .filter(|text| !baude_wire::is_image_scale_note(text))
                 .collect::<Vec<_>>()
                 .join(" ")
         }
     };
     let text = text.trim();
-    (!text.is_empty() && !UNTYPED.iter().any(|start| text.starts_with(start)))
+    (!text.is_empty() && !baude_wire::is_image_scale_note(text) && !UNTYPED.iter().any(|start| text.starts_with(start)))
         .then(|| text.to_owned())
 }
 

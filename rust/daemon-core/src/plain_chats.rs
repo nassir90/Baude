@@ -77,6 +77,9 @@ struct Line {
     sidechain: Option<bool>,
     #[serde(default, rename = "isMeta")]
     meta: Option<bool>,
+    /// Claude Code's own row beside a turn (an image's scaling note): never its title.
+    #[serde(default, rename = "turnCompanion")]
+    companion: Option<bool>,
     /// A summary line's (Claude Code's own title for it).
     #[serde(default)]
     summary: Option<String>,
@@ -124,11 +127,13 @@ fn one_line(text: &str) -> Option<String> {
 fn title_of(content: &serde_json::Value) -> Option<String> {
     // (a message's content: Claude Code's, a string or blocks; only text read)
     match content {
+        serde_json::Value::String(s) if baude_wire::is_image_scale_note(s) => None,
         serde_json::Value::String(s) => one_line(untagged(s)),
         serde_json::Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
-            .find_map(|b| b["text"].as_str().and_then(|t| one_line(untagged(t)))),
+            .filter_map(|b| b["text"].as_str().filter(|t| !baude_wire::is_image_scale_note(t)))
+            .find_map(|t| one_line(untagged(t))),
         _ => None,
     }
 }
@@ -159,6 +164,7 @@ fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
             && line.kind.as_deref() == Some("user")
             && line.sidechain != Some(true)
             && line.meta != Some(true)
+            && line.companion != Some(true)
         {
             head.title = line.message.as_ref().and_then(|m| m.content.as_ref()).and_then(title_of);
         }

@@ -2428,7 +2428,7 @@ fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
             continue;
         };
         let kind = d["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) {
+        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) || truthy(&d["turnCompanion"]) {
             continue;
         }
         let content = &d["message"]["content"];

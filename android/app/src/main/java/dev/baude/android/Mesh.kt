@@ -1944,7 +1944,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
             return
         }
         if (type != "user" && type != "assistant") return
-        if (o.optBoolean("isMeta") || (o.optBoolean("isSidechain") && !sidechain)) return
+        if (o.optBoolean("isMeta") || o.optBoolean("turnCompanion") || (o.optBoolean("isSidechain") && !sidechain)) return
         if (o.optBoolean("isCompactSummary")) { // (what it wrote for itself: under its mark)
             val content = o.optJSONObject("message")?.opt("content")
             val first = when (content) {
@@ -1977,7 +1977,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                             t.startsWith("<task-notification") -> out.add(Line("task", taskNote(t).toString(), uuid))
                             t.startsWith(STOPPED) -> out.add(Line("stopped", "", uuid))
                             t.contains("<command-name>") -> typed.add(command(t))
-                            t.isEmpty() || NOT_TYPED.any { t.startsWith(it) } -> {}
+                            t.isEmpty() || NOT_TYPED.any { t.startsWith(it) } || isImageScaleNote(t) -> {}
                             else -> typed.add(t)
                         }
                     } else if (t.isNotBlank()) {
@@ -2029,6 +2029,13 @@ private fun command(t: String): String {
 
 private val LEADING_REMINDERS = Regex("""\A(?:\s*<system-reminder>.*?</system-reminder>)+\s*""", RegexOption.DOT_MATCHES_ALL)
 private const val STOPPED = "[Request interrupted by user"
+/** Claude Code's own note on an image it scaled down to show, one a line ("[Image: original 1900x2269, displayed at
+ *  1758x2100. Multiply coordinates by 1.08 to map to original image.]"): never said. One only mentioned is kept. */
+fun isImageScaleNote(text: String): Boolean {
+    val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    return lines.isNotEmpty() && lines.all { it.startsWith("[Image: original ") && it.endsWith("to map to original image.]") }
+}
+
 private val NOT_TYPED = listOf("<system-reminder", "<local-command", "<command-", "Caveat:", "<ci-monitor-event")
 
 fun toolLine(b: JSONObject): String {

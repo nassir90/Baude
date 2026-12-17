@@ -417,6 +417,7 @@ fn said(text: &str) -> Option<ChatBlock> {
     let start = text.trim_start();
     if start.is_empty()
         || stopped_mark(start)
+        || baude_wire::is_image_scale_note(start)
         || ["<system-reminder", "<local-command", "Caveat:"].iter().any(|p| start.starts_with(p))
     {
         return None;
@@ -657,6 +658,9 @@ struct TranscriptRow {
     /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// Claude Code's own row beside a turn (an image's scaling note), not always marked isMeta: never drawn.
+    #[serde(default, rename = "turnCompanion")]
+    turn_companion: Option<bool>,
     /// A `_said` this window made up for a Send now's run of several messages (Network::said_now), whose host sends
     /// it with a uuid of its own: its copy known by its text.
     #[serde(default, rename = "_local")]
@@ -1409,7 +1413,7 @@ impl ChatHistory {
             }
             return;
         }
-        if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() || row.is_meta == Some(true) {
+        if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() || row.is_meta == Some(true) || row.turn_companion == Some(true) {
             return;
         }
         let count = self.blocks.len();
@@ -2254,6 +2258,27 @@ mod turn_tests {
         assert_eq!(said("a</pasted_content> b <pasted_content id=\"2\">c"), Some(ChatBlock::User("a b c".into())));
         let ci = "<ci-monitor-event>Watching PR\n\n2 CI checks failed on owner/repo PR #2243. More\n</ci-monitor-event>";
         assert!(matches!(said(ci), Some(ChatBlock::Fold { title, .. }) if title == "2 CI checks failed on owner/repo PR #2243"));
+    }
+
+    #[test]
+    fn claude_codes_image_scaling_notes_are_never_shown_as_said() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let note = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]";
+        let mut transcript = Transcript::default();
+        for row in [
+            format!(r#"{{"type":"user","uuid":"c1","isMeta":true,"turnCompanion":true,"message":{{"content":"{note}"}}}}"#),
+            format!(r#"{{"type":"user","uuid":"c2","turnCompanion":true,"message":{{"content":[{{"type":"text","text":"anything"}}]}}}}"#),
+            format!(r#"{{"type":"user","uuid":"c3","message":{{"content":"{note}\n{note}"}}}}"#),
+            r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/x.png"}}]}}"#.to_owned(),
+            format!(r#"{{"type":"user","uuid":"r1","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"read"}},{{"type":"text","text":"{note}"}}]}}}}"#),
+            format!(r#"{{"type":"user","uuid":"u1","message":{{"content":"Can I stop getting stuff like this: {note}"}}}}"#),
+        ] {
+            transcript.push_live(v(&row));
+        }
+        let history = ChatHistory::read(&transcript);
+        let said: Vec<_> = history.blocks.iter().filter_map(|b| if let ChatBlock::User(t) = b { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(said, [format!("Can I stop getting stuff like this: {note}").as_str()], "{:?}", history.blocks);
+        assert!(history.blocks.iter().any(|b| matches!(b, ChatBlock::Tool(t) if t.output.is_some())), "the call's output kept: {:?}", history.blocks);
     }
 
     #[test]

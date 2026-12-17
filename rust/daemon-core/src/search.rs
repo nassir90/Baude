@@ -29,6 +29,11 @@ struct Rec {
     message: RecMessage,
     #[serde(default, deserialize_with = "crate::given::string")]
     timestamp: Option<String>,
+    /// Claude Code's own rows (a caveat, a reminder; an image's scaling note beside a turn): nobody said them.
+    #[serde(default, rename = "isMeta", deserialize_with = "crate::given::truthy")]
+    is_meta: bool,
+    #[serde(default, rename = "turnCompanion", deserialize_with = "crate::given::truthy")]
+    turn_companion: bool,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -41,11 +46,12 @@ struct RecMessage {
 fn text_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     use serde::Deserialize;
     Ok(match Value::deserialize(d)? {
+        Value::String(s) if baude_wire::is_image_scale_note(&s) => String::new(),
         Value::String(s) => s,
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
+            .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty() && !baude_wire::is_image_scale_note(t)))
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -54,6 +60,9 @@ fn text_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 /// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
 fn said(rec: Rec) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<String>)> {
+    if rec.is_meta || rec.turn_companion {
+        return None;
+    }
     let who = match rec.kind.as_deref()? {
         "user" => wire::SearchChatsReplyHitsItemWho::User,
         "assistant" => wire::SearchChatsReplyHitsItemWho::Assistant,
@@ -428,6 +437,18 @@ mod tests {
         assert_eq!((who, text.as_str(), at), (wire::SearchChatsReplyHitsItemWho::User, "hi there", None));
         assert!(read(r#"{"type":"system","message":{"content":"x"}}"#).is_none());
         assert_eq!(read(r#"{"type":"user","message":5}"#).map(|s| s.1), Some(String::new()));
+    }
+
+    #[test]
+    fn claude_codes_own_rows_and_image_notes_are_not_searched() {
+        let read = |line: &str| msg_of(line.as_bytes(), 0).map(|m| m.text);
+        let note = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]";
+        assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":"{note}"}}}}"#)), None);
+        assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":[{{"type":"text","text":"{note}"}}]}}}}"#)), None);
+        assert_eq!(read(r#"{"type":"user","turnCompanion":true,"message":{"content":"hidden"}}"#), None);
+        assert_eq!(read(r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#), None);
+        let asked = format!("Can I stop getting stuff like this: {note}");
+        assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":"{asked}"}}}}"#)), Some(asked));
     }
 
     #[test]

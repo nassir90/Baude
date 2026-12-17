@@ -509,3 +509,35 @@ print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfi
 pub(crate) fn hidden_has(key: &str) -> bool {
     hidden().iter().any(|h| h == key)
 }
+
+#[cfg(test)]
+mod docker_found {
+    use super::*;
+
+    /// P497: Docker found outside PATH, in where its installers put it (Docker Desktop, OrbStack, Rancher Desktop),
+    /// and Homebrew's folder put after PATH's own as the host starts (state::widened_path).
+    #[test]
+    fn docker_is_looked_for_where_its_installers_put_it() {
+        let globs: Vec<&str> = table()["docker"].detect["macos"].iter().filter_map(|w| w.glob.as_deref()).collect();
+        for place in ["/Applications/Docker.app/Contents/Resources/bin/docker", "~/.docker/bin/docker", "~/.orbstack/bin/docker", "~/.rd/bin/docker"] {
+            assert!(globs.contains(&place), "{place} not in {globs:?}");
+        }
+        assert!(table()["docker"].detect["macos"].iter().any(|w| w.env.as_deref() == Some("BAUDE_DOCKER")));
+        #[cfg(target_os = "macos")]
+        {
+            // (None: PATH has every folder already)
+            let path = crate::state::widened_path().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+            assert!(std::env::split_paths(&path).any(|p| p == Path::new("/opt/homebrew/bin")), "Homebrew's folder");
+        }
+        // (a glob's ~ expanded, its first runnable match taken)
+        let dir = tempfile::tempdir().unwrap();
+        let docker = dir.path().join("docker");
+        std::fs::write(&docker, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(glob_first(&docker.to_string_lossy()), Some(docker));
+    }
+}

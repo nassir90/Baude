@@ -392,6 +392,8 @@ impl Render for Shell {
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
+        // (a file asked to be shown as code (a link, the Files page, Signal): its tab, whatever's in front now)
+        self.take_code_wanted(window, cx);
         let body = if let Some(aside) = self.aside {
             self.aside_page(aside, &skin, metrics, window, cx).min_w_0()
         } else if self.view.inbox_open {
@@ -400,7 +402,6 @@ impl Render for Shell {
             // (the main area's tabs (main_tabs.rs): their bar while there's more than the chat; the chat's own well
             // (the active one if it's that, else drawn as the others are: wells.rs) while its tab's in front, else the
             // tab's page in its place)
-            self.take_code_wanted(window, cx);
             let bar = self.tab_bar(cx);
             let page = match self.tab_page(window, cx) {
                 Some(page) => page,
@@ -549,17 +550,26 @@ impl Render for Shell {
             .children(self.pane_picker.map(|_| self.pane_picker_view(cx)))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
-            .on_action(cx.listener(|this, _: &super::main_menu::CloseTab, _, cx| {
-                this.close_current_tab(cx);
+            // (the main area's tabs' keys: not under a dialog or a sheet, and on when there's nothing for them to do)
+            .on_action(cx.listener(|this, _: &super::main_menu::CloseTab, window, cx| {
+                if this.dialog_up(window, cx) || !this.close_current_tab(cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::TabBack, window, cx| {
-                this.tabs_go(-1, window, cx);
+                if this.dialog_up(window, cx) || !this.tabs_go(-1, window, cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::TabForward, window, cx| {
-                this.tabs_go(1, window, cx);
+                if this.dialog_up(window, cx) || !this.tabs_go(1, window, cx) {
+                    cx.propagate();
+                }
             }))
-            .on_action(cx.listener(|this, _: &super::main_menu::TabUp, _, cx| {
-                this.go_up(cx);
+            .on_action(cx.listener(|this, _: &super::main_menu::TabUp, window, cx| {
+                if this.dialog_up(window, cx) || !this.go_up(cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))

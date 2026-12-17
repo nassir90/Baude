@@ -15,8 +15,12 @@ use super::{
 impl Shell {
     /// ☰ → Ongoing Feedback: the page shown, read at once and again while it's shown.
     pub(super) fn open_fixes(&mut self, cx: &mut Context<Self>) {
+        // (its tab in front, read at once: select_tab)
+        let shown = self.fixes_tab_shown();
         self.open_fixes_tab(cx);
-        fixes_ui::open(self, cx);
+        if shown {
+            fixes_ui::open(self, cx);
+        }
     }
 
     /// Merge or Discard confirmed (AlertAction::Fixes).

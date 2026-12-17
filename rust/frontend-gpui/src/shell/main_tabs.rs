@@ -91,10 +91,21 @@ impl Shell {
 
     fn select_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         if at < self.main_tabs.tabs.len() {
+            let was_fixes = self.fixes_tab_shown();
             self.main_tabs.at = at;
+            // (Ongoing Feedback in front again: read at once, and again while it's shown (fixes_ui::open's poll stops
+            // as it's left))
+            if self.fixes_tab_shown() && !was_fixes {
+                frontend_gpui::fixes_ui::open(self, cx);
+            }
             self.remember(cx);
             cx.notify();
         }
+    }
+
+    /// Whether a dialog or a sheet is over the window (the tabs' keys are its then).
+    pub(super) fn dialog_up(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx)
     }
 
     /// What's in front kept in the history (unless it's what was last, or it's being gone back or forward to): forward
@@ -267,6 +278,9 @@ impl Shell {
             self.main_tabs.moving = true;
             let done = match &key {
                 Key::Chat => {
+                    // (the chat in front, Meta's or the Inbox's page put away, as a file's code puts them)
+                    self.aside = None;
+                    self.view.inbox_open = false;
                     self.main_tabs.at = 0;
                     true
                 }

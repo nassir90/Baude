@@ -1978,7 +1978,7 @@ pub(crate) fn claude_message(
 ) -> bool {
     let sid = session.session_id().to_owned();
     crate::hostkept::heard(server, session, msg);
-    match (msg["type"].as_str(), msg["subtype"].as_str()) {
+    match (said.kind.as_deref(), said.subtype.as_deref()) {
         (Some("_stopping"), _) => {
             // (an adapter's agent that can't go on, stopping itself: as one the host stopped)
             if let Some(proc) = session.process.as_mut() {
@@ -1987,7 +1987,7 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("_limit_reset"), _) => {
-            if let Some(reset) = msg["reset"].as_f64()
+            if let Some(reset) = said.reset
                 && server.setup.limit_resets.insert(sid.clone(), reset) != Some(reset)
             {
                 let parent = session.meta.spawned_by.clone();
@@ -1996,8 +1996,8 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("_codex_exhausted"), _) => {
-            let key = store::usage_key("codex", msg["profile"].as_str().unwrap_or_default());
-            let reset = msg["reset"].as_f64();
+            let key = store::usage_key("codex", said.profile.as_deref().unwrap_or_default());
+            let reset = said.reset;
             if store::exhausted(&key, reset.map(crate::hostresume::after)) {
                 limit_reached(server, session, &key, reset);
             }
@@ -2005,11 +2005,7 @@ pub(crate) fn claude_message(
         }
         (Some("_agy_models"), _) => {
             // (a chat's agy said its account's models: antigravity.rs's catalog)
-            let choices = msg["choices"].as_array().cloned().unwrap_or_default();
-            if crate::antigravity::model_update(
-                choices,
-                msg["profile"].as_str().unwrap_or_default(),
-            ) {
+            if crate::antigravity::model_update(said.choices.clone(), said.profile.as_deref().unwrap_or_default()) {
                 server.info_dirty = true;
             }
             return true;
@@ -2017,11 +2013,11 @@ pub(crate) fn claude_message(
         (Some("_agy_exhausted"), _) => {
             // (agy said its quota's used up: the subscription disabled only where its limits say every other model
             // family's used up too, so chats on another family go on)
-            let profile = msg["profile"].as_str().unwrap_or_default();
+            let profile = said.profile.as_deref().unwrap_or_default();
             let key = store::usage_key("antigravity", profile);
-            let reset = msg["reset"].as_f64();
+            let reset = said.reset;
             let read = last_usage().remove(&key).map(|r| r.1);
-            if all_families_exhausted(read.as_deref(), msg["model"].as_str())
+            if all_families_exhausted(read.as_deref(), said.model.as_deref())
                 && store::exhausted(&key, reset.map(crate::hostresume::after))
             {
                 limit_reached(server, session, &key, reset);
@@ -2034,7 +2030,7 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("system"), Some("codex_turn_started")) => {
-            let thread = msg["session_id"].as_str().map(str::to_owned);
+            let thread = said.session_id.clone();
             if !session.meta.ephemeral && session.meta.cli_id != thread {
                 session.meta.cli_id = thread;
                 session.meta.codex_started = true;
@@ -2043,7 +2039,7 @@ pub(crate) fn claude_message(
             return false;
         }
         (Some("system"), Some("codex_context")) => {
-            crate::sessions::keep_context(server, session, &msg["usage"]);
+            crate::sessions::keep_context(server, session, said.usage.as_ref().unwrap_or(&Value::Null));
             return false;
         }
         _ => {}
@@ -2052,9 +2048,9 @@ pub(crate) fn claude_message(
         return false;
     }
     let profile = profile(&session.meta);
-    if msg["type"] == "system"
-        && msg["subtype"] == "init"
-        && let Some(cli) = msg["session_id"].as_str().filter(|c| !c.is_empty())
+    if said.is("system")
+        && said.subtype_is("init")
+        && let Some(cli) = said.session_id.as_deref().filter(|c| !c.is_empty())
         && !profile.is_empty()
         && server.setup.remembered.insert(sid.clone())
     {
@@ -2066,7 +2062,7 @@ pub(crate) fn claude_message(
         let parent = session.meta.spawned_by.clone();
         tell_parent(server, &sid, session.title(), parent.as_deref(), ChildStopped::Limit(Some(reset)));
     }
-    if msg["type"] == "rate_limit_event" {
+    if said.is("rate_limit_event") {
         let key = store::usage_key("claude", &profile);
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);

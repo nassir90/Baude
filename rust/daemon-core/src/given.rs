@@ -140,6 +140,15 @@ pub(crate) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     Ok(T::deserialize(any(d)?).unwrap_or_default())
 }
 
+/// What was given as T if it's a JSON object (an array isn't one, though serde would fill a struct from it), else
+/// T's default.
+pub(crate) fn object<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(match any(d)? {
+        v @ Value::Object(_) => T::deserialize(v).unwrap_or_default(),
+        _ => T::default(),
+    })
+}
+
 /// A list, those of its items that are Ts (null or not a list: none).
 pub(crate) fn each<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     d: D,

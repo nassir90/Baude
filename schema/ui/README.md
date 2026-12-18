@@ -129,7 +129,7 @@ An entry or a part may carry:
     "94fe8190-5ead-48a2-bfe8-83493bb7bbad"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message":
     "96b6b609-ce76-4e05-ac4f-d263c29199e9"}]`.
 - **A missing dependency is shown one way.** Where a feature needs a program or library that isn't there
-  (schema/deps: VTE, WebKitGTK, kubectl, Docker, Claude Code, Codex CLI, Git, GitHub CLI, Node.js, Xvfb, …), every app
+  (schema/deps: WebKitGTK, kubectl, Docker, Claude Code, Codex CLI, Git, GitHub CLI, Node.js, Xvfb, …), every app
   shows the same thing in the feature's place, never a toast alone, a raw error or nothing: a package icon
   (`package-x-generic-symbolic`), "<Feature> needs <dependency>" ("Git isn't installed" where they share a name), the
   command that installs it on that machine in monospace with Copy (else its install page), and Try Again, or Restart

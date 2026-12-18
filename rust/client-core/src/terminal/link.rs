@@ -5,7 +5,7 @@
 //!
 //! The socket is served on a thread; each request goes to the frontend as a [`Call`] to answer on its own thread,
 //! where its terminals are. What a request reads and how long it waits are worked out here once, over [`Screen`],
-//! which each frontend's terminal (VTE's, alacritty_terminal's) gives.
+//! which the frontend's terminal (alacritty_terminal's) gives.
 
 use std::{
     path::{Path, PathBuf},

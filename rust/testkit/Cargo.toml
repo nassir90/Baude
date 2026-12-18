@@ -1,6 +1,6 @@
 [package]
 name = "baude-testkit"
-description = "What the Rust suite's tests and scene renders run in place of real programs: a fake claude."
+description = "What the Rust suite's tests and scene renders run in place of real programs: a fake claude and a fake Codex App Server."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,10 @@ path = "src/bin/fake-claude.rs"
 serde_json.workspace = true
 jiff.workspace = true
 uuid = { version = "1", features = ["v4"] }
+
+[[bin]]
+name = "fake-codex"
+path = "src/bin/fake-codex.rs"
 
 [[bin]]
 name = "seed-scenes"

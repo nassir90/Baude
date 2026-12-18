@@ -67,10 +67,10 @@ pub(crate) struct Said {
     #[serde(deserialize_with = "given::lenient")]
     pub duration_ms: Option<serde_json::Number>,
     /// A control_response's: the request it answers, how it went, and what it gave.
-    #[serde(deserialize_with = "given::lenient")]
+    #[serde(deserialize_with = "given::object")]
     pub response: Option<ControlResponse>,
     /// A control_request's: what it asks (its request_id is said back as it came, so it's read from the line).
-    #[serde(deserialize_with = "given::lenient")]
+    #[serde(deserialize_with = "given::object")]
     pub request: Option<ControlRequest>,
     // (an adapter's notes for the host)
     #[serde(deserialize_with = "given::number")]
@@ -112,13 +112,18 @@ pub(crate) struct ControlRequest {
     pub subtype: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub tool_name: Option<String>,
-    /// The tool's input (the tool's own, any JSON: passed on as it is).
-    pub input: Option<Value>,
+    /// The tool's input (the tool's own, any JSON: passed on as it is; Some(None): given as null).
+    #[serde(deserialize_with = "given::present")]
+    pub input: Option<Option<Value>>,
 }
 
 impl Said {
     /// A message of the agent's read as the host reads it (any JSON it said).
     pub(crate) fn of(msg: &Value) -> Self {
+        // (a line that isn't an object says nothing the host reads: serde would fill fields from an array's items)
+        if !msg.is_object() {
+            return Self::default();
+        }
         given::read_as(msg).unwrap_or_default()
     }
 
@@ -252,4 +257,28 @@ pub(crate) struct StreamEvent {
     pub content_block: Option<Block>,
     #[serde(deserialize_with = "given::lenient")]
     pub message: Option<Message>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_messages_are_read_only_from_objects() {
+        // (a response or request given as an array, or a whole line that is one, says nothing)
+        let said = Said::of(&json!({"type": "control_response", "response": ["baude_1", "success", {}]}));
+        assert!(said.response.is_none());
+        let said = Said::of(&json!({"type": "control_request", "request": ["can_use_tool", "Bash", {}]}));
+        assert!(said.request.is_none());
+        assert!(Said::of(&json!(["control_response", "x"])).kind.is_none());
+        // (an input given as null is kept as null, one not given as none)
+        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool", "input": null}}));
+        assert_eq!(said.request.unwrap().input, Some(None));
+        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool"}}));
+        assert_eq!(said.request.unwrap().input, None);
+        let said = Said::of(&json!({"type": "control_response", "response": {"request_id": 5, "subtype": "success"}}));
+        let response = said.response.unwrap();
+        assert!(response.succeeded() && response.request_id.is_none());
+    }
 }

@@ -2134,15 +2134,18 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 let request = said.request.unwrap_or_default();
                 if request.subtype.as_deref() != Some("can_use_tool") {
                     proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
-                        "error":format!("baude-server: unsupported {}", request.subtype.unwrap_or_default())}}));
+                        "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
                 } else if request.tool_name.as_deref().is_some_and(|tool| session.allowed.contains(tool)) {
-                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.input.clone().unwrap_or_else(|| json!({}))})));
+                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
+                        None => json!({}),
+                        Some(given) => given.clone().unwrap_or(Value::Null),
+                    }})));
                 } else if let Some(rid) = ask_key(rid) {
                     let rid = rid.as_str();
                     session.asks.insert(rid.to_owned(), msg.clone());
                     if request.tool_name.as_deref() == Some("AskUserQuestion") {
                         // (its questions in the Inbox too)
-                        let input = request.input.as_ref().and_then(|i| crate::given::read_as(i).ok()).unwrap_or_default();
+                        let input = request.input.clone().flatten().and_then(|i| crate::given::read_as(&i).ok()).unwrap_or_default();
                         crate::inbox::question(server, &session, rid, &input);
                     }
                     if let Some(wait) = ask_timeout(&session) {

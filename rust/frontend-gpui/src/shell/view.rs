@@ -1726,6 +1726,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         menu_for(Menu::Host),
                     )),
             )
+            // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
+            // host picked beside New session, a folder there: Shell::open_folder)
+            .child(
+                nav_row("open-folder", "adwaita/folder-open-symbolic.svg", say("feedback.open_folder", &[]), false, false)
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+            )
             .child(
                 // (in foil when the skin dresses it so: GTK's .skin-foil, its icon in the foil's ink too)
                 match skin.inbox_foil() {

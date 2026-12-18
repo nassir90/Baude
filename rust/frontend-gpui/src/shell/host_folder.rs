@@ -5,7 +5,7 @@
 #[allow(unused_imports)]
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use client_core::{copy::say, folder_browser as fb};
-use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{prelude::FluentBuilder as _, AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::{ActiveTheme, input::{Input, InputEvent, InputState}};
 
 use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look};

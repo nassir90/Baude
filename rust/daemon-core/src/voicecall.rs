@@ -30,6 +30,9 @@ struct Rpc {
     id: Option<Option<Value>>,
     #[serde(deserialize_with = "given::string")]
     method: Option<String>,
+    /// Whether it has a method at all (a string or not): a request or notice, not an answer.
+    #[serde(skip)]
+    has_method: bool,
     #[serde(deserialize_with = "given::object")]
     params: RpcParams,
     #[serde(deserialize_with = "given::object")]
@@ -42,7 +45,12 @@ impl Rpc {
     /// A line read as one (not an object: says nothing).
     fn of(line: &str) -> Result<Self, serde_json::Error> {
         let value: Value = serde_json::from_str(line)?;
-        Ok(if value.is_object() { given::read_as(&value).unwrap_or_default() } else { Self::default() })
+        if !value.is_object() {
+            return Ok(Self::default());
+        }
+        let mut rpc: Self = given::read_as(&value).unwrap_or_default();
+        rpc.has_method = value.get("method").is_some();
+        Ok(rpc)
     }
 
     /// Its number, if it's a whole one.
@@ -457,7 +465,7 @@ pub(crate) async fn settings(
         loop {
             let line = lines.next_line().await.map_err(io)?.ok_or("Codex disconnected")?;
             let msg = Rpc::of(&line).map_err(|e| e.to_string())?;
-            if msg.number() != Some(expected) || msg.method.is_some() { continue; }
+            if msg.number() != Some(expected) || msg.has_method { continue; }
             if let Some(error) = msg.error.message { return Err(error); }
             match expected {
                 1 => write(&mut input, json!({"method":"initialized"})).await.map_err(io)?,
@@ -569,5 +577,8 @@ mod rpc_tests {
         // (a line that isn't an object says nothing)
         assert!(Rpc::of(r#"[1,"thread/realtime/sdp"]"#).unwrap().method.is_none());
         assert!(Rpc::of("not json").is_err());
+        // (a method that isn't a string is still one: not an answer)
+        assert!(Rpc::of(r#"{"id":1,"method":null,"result":{}}"#).unwrap().has_method);
+        assert!(!Rpc::of(r#"{"id":1,"result":{}}"#).unwrap().has_method);
     }
 }

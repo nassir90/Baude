@@ -67,6 +67,20 @@ struct Shared {
     identity: Identity,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
+    /// Itself, for the saves its own thread makes.
+    me: Weak<Shared>,
+    /// servers.json's saves: at most one in flight, those asked for meanwhile made after it, as one.
+    saving: Mutex<Saving>,
+    /// servers.json as last read or written, by its size and time: parsed again only once it's changed.
+    disk: Mutex<Option<(u64, std::time::SystemTime, File)>>,
+}
+
+/// The saves of servers.json asked for: whether one's being made, and what's to be saved after it (a host's key:
+/// only its entry, the read-only way; None: the whole list).
+#[derive(Default)]
+struct Saving {
+    running: bool,
+    wanted: Vec<Option<String>>,
 }
 
 /// A handle to the network. Dropping the last one stops every connection.
@@ -101,7 +115,7 @@ impl Network {
     fn with_file(file: Option<PathBuf>, options: NetworkOptions) -> Self {
         let book = HostBook::load(&read_file(file.as_ref()), &options.destinations, now());
         let (revision, _) = watch::channel(0);
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|me| Shared {
             inner: Mutex::new(Inner {
                 state: AppState {
                     hosts: book,
@@ -116,6 +130,9 @@ impl Network {
             readonly: options.readonly,
             identity: options.identity,
             app_tools: tokio::sync::broadcast::channel(256).0,
+            me: me.clone(),
+            saving: Mutex::default(),
+            disk: Mutex::default(),
         });
         {
             let mut inner = shared.lock();
@@ -552,27 +569,100 @@ impl Shared {
     }
 
     /// servers.json written. A save the user asked for (force) is written at once; the rest wait for the next
-    /// change. Only one host's entry when the list is read-only here (only: its key).
+    /// change. Only one host's entry when the list is read-only here (only: its key). Written on a thread of its
+    /// own, never the caller's (the app's main thread, for a host added or renamed): at most one at a time, those
+    /// asked for meanwhile made once it's done, as one.
     fn save(&self, inner: &mut Inner, force: bool, only: Option<&str>) {
         inner.saved_at = Some(Instant::now());
-        let Some(file) = &self.file else {
-            return;
-        };
-        if self.readonly && !force {
+        if self.file.is_none() || self.readonly && !force {
             return;
         }
-        let on_disk = read_file(Some(file));
-        let data = if self.readonly {
-            inner.state.hosts.to_file_one(only, &on_disk)
-        } else {
-            Some(inner.state.hosts.to_file(&on_disk))
-        };
-        if let Some(data) = data
-            && let Ok(mut bytes) = serde_json::to_vec_pretty(&data)
+        let mut saving = self.saving.lock().unwrap();
+        let wanted = if self.readonly { only.map(str::to_owned) } else { None };
+        if !saving.wanted.contains(&wanted) {
+            saving.wanted.push(wanted);
+        }
+        if saving.running {
+            return;
+        }
+        saving.running = true;
+        drop(saving);
+        let me = self.me.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            if let Some(shared) = me.upgrade() {
+                shared.saves();
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = me;
+    }
+
+    /// (save's thread) Each save asked for made, till none's left: the file read off the lock (as cached), merged
+    /// with what's known under it, written off it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn saves(&self) {
+        let Some(file) = &self.file else { return };
+        loop {
+            let wanted = {
+                let mut saving = self.saving.lock().unwrap();
+                if saving.wanted.is_empty() {
+                    saving.running = false;
+                    return;
+                }
+                std::mem::take(&mut saving.wanted)
+            };
+            for only in wanted {
+                let on_disk = self.on_disk();
+                let data = {
+                    let mut inner = self.lock();
+                    if self.readonly {
+                        inner.state.hosts.to_file_one(only.as_deref(), &on_disk)
+                    } else {
+                        Some(inner.state.hosts.to_file(&on_disk))
+                    }
+                };
+                if let Some(data) = data
+                    && let Ok(mut bytes) = serde_json::to_vec_pretty(&data)
+                {
+                    bytes.push(b'\n');
+                    if crate::files::write_atomic(file, &bytes).is_ok() {
+                        self.keep_disk(data);
+                    }
+                }
+            }
+        }
+    }
+
+    /// servers.json as it is on disk: parsed again only when its size or time has changed since it was last read
+    /// or written here.
+    fn on_disk(&self) -> File {
+        let Some(path) = &self.file else { return File::default() };
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            bytes.push(b'\n');
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = crate::files::write_atomic(file, &bytes);
+            let Ok(meta) = std::fs::metadata(path) else { return File::default() };
+            let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
+            if let Some((len, at, file)) = &*self.disk.lock().unwrap()
+                && (*len, *at) == stamp
+            {
+                return file.clone();
+            }
+            let file = read_file(Some(path));
+            *self.disk.lock().unwrap() = Some((stamp.0, stamp.1, file.clone()));
+            file
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            File::default()
+        }
+    }
+
+    /// What was just written kept as what's on disk (its size and time as it now is).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_disk(&self, written: File) {
+        if let Some(meta) = self.file.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
+            *self.disk.lock().unwrap() = Some((meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH), written));
         }
     }
 }
@@ -617,7 +707,7 @@ async fn tick(shared: Weak<Shared>) {
         if shared.file.is_none() {
             continue;
         }
-        let on_disk = read_file(shared.file.as_ref());
+        let on_disk = shared.on_disk();
         let mut inner = shared.lock();
         let hosts = &mut inner.state.hosts;
         let changed = [

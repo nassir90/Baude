@@ -1670,10 +1670,12 @@ impl Shell {
                 .any(|host| host.remote == local && host.alive)
         {
             self.start_draft = false;
-            self.new_host = Some(local);
+            // (the launch's own new chat, here, the host picked beside New session left as it's kept)
+            let picked = self.new_host.replace(local);
             // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
             self.launch_start = true;
             self.start(self.cwd.clone(), None, cx);
+            self.new_host = picked;
         }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
@@ -1978,7 +1980,28 @@ impl Shell {
     }
 
     fn host_for_new(&self) -> Option<String> {
-        self.new_host.clone().or_else(|| self.frame.local.clone())
+        self.new_host.clone().or_else(|| self.kept_host().map(|(key, _)| key)).or_else(|| self.frame.local.clone())
+    }
+
+    /// The host picked beside New session as settings.json keeps it (its key, its name then), unless it's this
+    /// machine's.
+    pub(super) fn kept_host(&self) -> Option<(String, String)> {
+        let s = &self.area.settings;
+        let key = s.new_session_host.clone().filter(|k| !k.is_empty() && k != "here" && Some(k) != self.frame.local.as_ref())?;
+        let name = s.new_session_host_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| key.clone());
+        Some((key, name))
+    }
+
+    /// A host picked beside New session: new chats start on it, kept across restarts.
+    pub(super) fn pick_new_host(&mut self, key: String) {
+        let local = self.frame.local.as_ref() == Some(&key);
+        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string()).unwrap_or_default();
+        let kept = if local { String::new() } else { key.clone() };
+        self.save_setting(move |s| {
+            s.new_session_host = Some(kept);
+            s.new_session_host_name = Some(name);
+        });
+        self.new_host = Some(key);
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.

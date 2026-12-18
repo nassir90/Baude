@@ -1561,11 +1561,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let look = &skin.look;
         let dressed = look.dressed();
         let dim = theme.muted_foreground;
-        let host = self
-            .host_for_new()
-            .and_then(|key| self.frame.new_hosts.iter().find(|h| h.remote == key))
+        // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
+        let new_key = self.host_for_new();
+        let host = new_key
+            .as_ref()
+            .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
+            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
             .unwrap_or_else(|| say("senders.local", &[]));
+        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
+        // (sidebarmenu.show_host_state), quietly)
+        let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
+            let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
+            self.network.read(|app| desktop::host_state(app, &key, &name))
+        });
         let mut menu = self
             .menu
             .map(|open| (open, self.menu_view(open, cx).into_any_element()));
@@ -2151,9 +2160,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let start = self.sidebar_start.borrow_mut().take().map(|start| {
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
+        let host_note = host_note.map(|said| {
+            row()
+                .mx(px(14.))
+                .mt(px(4.))
+                .gap(px(6.))
+                .text_size(px(metrics.caption))
+                .text_color(dim)
+                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
+                .child(div().min_w_0().flex_1().child(said))
+        });
         ground
             .children(start)
             .child(head)
+            .children(host_note)
             .child(rows)
             .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
@@ -2210,7 +2230,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.new_host = Some(key),
+                        Menu::Host => this.pick_new_host(key),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
                     }

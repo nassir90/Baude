@@ -473,7 +473,7 @@ impl Shell {
                 write.update(cx, |s, cx| s.focus(window, cx));
             }
             div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
-                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(self.reply_box(&write, ask.item(), cx)))
+                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(self.reply_box(&write, ask.item(), !ask.ask.question.as_ref().is_some_and(Option::is_some), cx)))
         });
         col = col.child(self.ask_card(&ask, true, false, window, cx));
         // (its thread, folded at its foot: each earlier version, what it changed from the one before (as Record draws a
@@ -521,6 +521,8 @@ impl Shell {
     /// one still waiting opened in its place, as the Inbox is read now (inbox::next_open: never the one just answered,
     /// nor one answered meanwhile on another head); none, the list.
     fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+        // (anything left attached to its box let go of: it's answered)
+        self.ask_attachments.remove(item);
         let at = self.inbox_inputs.tabs.iter().position(|t| t == item);
         if let Some(at) = at {
             self.inbox_inputs.tabs.remove(at);
@@ -1007,7 +1009,7 @@ impl Shell {
             return card.into_any_element();
         }
         let write = self.ask_write(ask, window, cx);
-        card.child(self.reply_box(&write, ask.item(), cx)).into_any_element()
+        card.child(self.reply_box(&write, ask.item(), !ask.ask.question.as_ref().is_some_and(Option::is_some), cx)).into_any_element()
     }
 
     /// Over the asks: how many are selected, and Dismiss Selected (or, none selected, Dismiss All: every ask shown
@@ -1835,18 +1837,44 @@ impl gpui::Render for AskInChat {
 impl Shell {
     fn send_reply(&mut self, input: &Entity<InputState>, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         let text = input.read(cx).value().trim().to_owned();
-        // (what's attached goes with it: images and PDFs, as the chat's box sends them (AskPage.send, P837-1))
+        // (what's attached goes with it: images and PDFs, as the chat's box sends them (AskPage.send, P837-1); taken off
+        // its box once its host has it, left there if it won't take it, the words put back too)
         let (attached, ids) = self.ask_attachments_of(&item);
         if text.is_empty() && attached.is_empty() { return; }
         self.stop_draft(input);
         input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.ask_attachments_sent(&item, &ids);
+        let Some(client) = self.network.client(&item.host) else {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.toast(say("sidebar.no_connection", &[]), cx);
+            return;
+        };
         let id = item.id.clone();
-        let host = item.host.clone();
-        self.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &attached).await }, Some(item), cx);
+        let words = text.clone();
+        let task = self.runtime.spawn(async move { client.inbox_say(&id, &words, &attached).await.map_err(|e| e.to_string()) });
+        let (input, handle) = (input.clone(), self.window);
+        cx.spawn(async move |weak, cx| {
+            let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| match done {
+                    Ok(()) => {
+                        this.ask_attachments_sent(&item, &ids);
+                        this.ask_answered(&item, cx);
+                    }
+                    Err(why) => {
+                        // (what's been written since kept)
+                        if input.read(cx).value().trim().is_empty() {
+                            input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                        }
+                        this.toast(why, cx);
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
-    fn reply_box(&self, write: &Entity<InputState>, item: HostItem, cx: &mut Context<Shell>) -> gpui::Div {
+    /// takes_files: its host takes images and PDFs with what's written (not a model's own question's: words alone).
+    fn reply_box(&self, write: &Entity<InputState>, item: HostItem, takes_files: bool, cx: &mut Context<Shell>) -> gpui::Div {
         use super::attachments::Tray;
         let theme = cx.theme().clone();
         let input = write.clone();
@@ -1854,7 +1882,7 @@ impl Shell {
         let tray = Tray::Ask(item.clone());
         let attach = {
             let tray = tray.clone();
-            div().id(gpui::SharedString::from(format!("ask-attach-{}", item.id))).size(px(28.)).flex_none().flex().items_center().justify_center()
+            div().id(gpui::SharedString::from(format!("ask-attach-{}-{}", item.host, item.id))).size(px(28.)).flex_none().flex().items_center().justify_center()
                 .rounded(px(8.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.1)))
                 .child(super::view::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
@@ -1868,7 +1896,7 @@ impl Shell {
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
             .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
             .items_end()
-            .child(attach)
+            .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
             // line via gpui_kit::input::ShiftEnter, as Meta's box)
             .child(div().flex_1().min_w_0()
@@ -1887,14 +1915,15 @@ impl Shell {
             .children(strip.map(|s| div().px(px(12.)).child(s)))
             .child(row)
             .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| s.opacity(0.85).border_color(cx.theme().ring))
-            .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                this.attach_paths_to(drop_tray.clone(), paths.paths().to_vec(), cx);
-            }))
-            .capture_action(cx.listener(move |this, _: &gpui_kit::input::Paste, _, cx| {
-                if this.paste_attach_to(paste_tray.clone(), cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .when(takes_files, |d| d
+                .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                    this.attach_paths_to(drop_tray.clone(), paths.paths().to_vec(), cx);
+                }))
+                .capture_action(cx.listener(move |this, _: &gpui_kit::input::Paste, _, cx| {
+                    if this.paste_attach_to(paste_tray.clone(), cx) {
+                        cx.stop_propagation();
+                    }
+                })))
     }
 }
 

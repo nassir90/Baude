@@ -257,7 +257,7 @@ impl Shell {
         let held = self.tray_held(tray).filter(|h| !h.is_empty())?;
         let ids = match tray {
             Tray::Chat(_) => String::from("chat"),
-            Tray::Ask(ask) => format!("ask-{}", ask.id),
+            Tray::Ask(ask) => format!("ask-{}-{}", ask.host, ask.id),
         };
         let theme = cx.theme().clone();
         let pictures: Vec<Shown> = held.iter().filter(|h| h.picture()).map(Held::shown).collect();

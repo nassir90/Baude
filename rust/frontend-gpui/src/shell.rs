@@ -3425,16 +3425,18 @@ impl Shell {
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let typed = self.composer.read(cx).value();
         let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
-        // (replying to one of the chat's asks: what's written goes to it; Baude's own /commands still the chat's; with
-        // files attached, the chat's, as its ask's words are words alone: the reply let go of, not shown as if it were)
+        // (replying to one of the chat's asks: what's written goes to it, what's attached with it (P837-1); Baude's own
+        // /commands still the chat's; a model's own question (AskUserQuestion) takes words alone, so with files attached
+        // it's the chat's: the reply let go of, not shown as if it were)
         let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if let Some((chat, ask)) = self.replying.clone()
             && self.view.selected_chat.as_ref() == Some(&chat)
             && !text.trim_start().starts_with('/')
         {
-            if attached {
+            let takes_files = !ask.ask.question.as_ref().is_some_and(Option::is_some);
+            if attached && !takes_files {
                 self.replying = None;
-            } else if !text.trim().is_empty() {
+            } else if !text.trim().is_empty() || attached {
                 return self.send_ask_reply(chat, ask, typed.to_string(), window, cx);
             }
         }

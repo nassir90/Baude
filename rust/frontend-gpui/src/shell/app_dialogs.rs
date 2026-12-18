@@ -1440,8 +1440,13 @@ impl Shell {
                 }
                 cx.notify();
             }
-            // (the health menu: what's wrong, each host's line)
+            // (the health menu: what's wrong, each host's line; with --scene health-sample, a sample host health and two
+            // notices in Recent)
             "health" => {
+                if self.scene_health {
+                    self.toast_with(say("sidebar.group_deleted", &[("name", "Errands".into())]), Some((say("common.undo", &[]), super::area::ToastAction::OpenUrl("https://example.com".into()))), 1, cx);
+                    self.toast(say("hosts.now_deactivated", &[("host", "studio".into())]), cx);
+                }
                 self.menu = Some(super::Menu::Health);
                 cx.notify();
             }

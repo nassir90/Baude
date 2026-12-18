@@ -349,7 +349,7 @@ pub fn health_rows(health: &crate::wire::types::Health) -> Vec<HealthRow> {
         .map(|item| {
             let disk = item.kind == HealthItemKind::Disk;
             let sub = disk.then(|| {
-                let free = item.free.flatten().map(|n| n as f64);
+                let free = item.free.clone().flatten().and_then(|n| n.as_i64()).map(|n| n as f64);
                 say("health.disk_free", &[("free", crate::kube_view::fmt_bytes(free).into())])
             });
             HealthRow { icon: if disk { "drive-harddisk-symbolic" } else { "dialog-warning-symbolic" }, title: health_item_label(item), sub }
@@ -357,14 +357,28 @@ pub fn health_rows(health: &crate::wire::types::Health) -> Vec<HealthRow> {
         .collect()
 }
 
+/// A scene's health (--scene health-sample): disk pressure with 600 MB free, an OOM kill an hour ago, and the memory
+/// the host (180 MB) and its agents (2.4 GB) take of 16 GB.
+pub fn health_scene() -> crate::wire::types::Health {
+    serde_json::from_value(serde_json::json!({
+        "items": [
+            {"kind": "disk", "free": 600_000_000},
+            {"kind": "oom", "at": crate::when::now() - 3600.0},
+        ],
+        "memory": {"total": 17_179_869_184_i64, "host": 188_743_680, "agents": 2_576_980_378_i64},
+    }))
+    .unwrap_or_default()
+}
+
 /// The line under them: the memory the host and its agents take, of the machine's; None while that isn't told.
 pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String> {
-    let mem = health.memory.as_ref()?;
-    let total = mem.total.flatten()?;
+    let mem = &health.memory;
+    let n = |v: &Option<Option<baude_wire::Integer>>| v.clone().flatten().and_then(|i| i.as_i64());
+    let total = n(&mem.total)?;
     let b = |n: Option<i64>| crate::kube_view::fmt_bytes(n.map(|n| n as f64));
     Some(say(
         "health.memory_line",
-        &[("host", b(mem.host.flatten()).into()), ("agents", b(mem.agents.flatten()).into()), ("total", b(Some(total)).into())],
+        &[("host", b(n(&mem.host)).into()), ("agents", b(n(&mem.agents)).into()), ("total", b(Some(total)).into())],
     ))
 }
 

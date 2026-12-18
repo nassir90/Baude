@@ -220,7 +220,8 @@ impl Shell {
         let s = &self.area.settings;
         let ours = s.group_names.as_ref().is_some_and(|g| g.contains(&group))
             || s.chat_groups.as_ref().is_some_and(|g| g.values().any(|v| *v == group));
-        if ours && !group.is_empty() {
+        // (Desktop's is Claude Desktop's chats' own: never renamed or deleted)
+        if ours && !group.is_empty() && group != say("sidebar.desktop_group", &[]) {
             self.group_menu = Some((group, at));
             cx.notify();
         }

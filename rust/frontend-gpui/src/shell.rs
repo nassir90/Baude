@@ -1582,10 +1582,11 @@ impl Shell {
                     }
                 })
                 .collect();
+            let picked_new = self.picked_new_host();
             let preferred = selected
                 .as_ref()
                 .map(|chat| chat.host.as_str())
-                .or(self.new_host.as_deref())
+                .or(picked_new.as_deref())
                 .or(local.as_deref());
             let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
             let frame = Frame {
@@ -2008,7 +2009,12 @@ impl Shell {
     }
 
     fn host_for_new(&self) -> Option<String> {
-        self.new_host.clone().or_else(|| self.kept_host().map(|(key, _)| key)).or_else(|| self.frame.local.clone())
+        self.picked_new_host().or_else(|| self.frame.local.clone())
+    }
+
+    /// The host picked beside New session, this run's or the one kept from before; None: this machine.
+    pub(super) fn picked_new_host(&self) -> Option<String> {
+        self.new_host.clone().or_else(|| self.kept_host().map(|(key, _)| key))
     }
 
     /// The host picked beside New session as settings.json keeps it (its key, its name then), unless it's this
@@ -2023,7 +2029,10 @@ impl Shell {
     /// A host picked beside New session: new chats start on it, kept across restarts.
     pub(super) fn pick_new_host(&mut self, key: String) {
         let local = self.frame.local.as_ref() == Some(&key);
-        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string()).unwrap_or_default();
+        // (its name; one not listed yet keeps the name it was kept with)
+        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string())
+            .or_else(|| self.kept_host().filter(|(k, _)| *k == key).map(|(_, n)| n))
+            .unwrap_or_default();
         let kept = if local { String::new() } else { key.clone() };
         self.save_setting(move |s| {
             s.new_session_host = Some(kept);

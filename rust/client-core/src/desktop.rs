@@ -375,7 +375,7 @@ pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
     if held > 0 {
         tip.push(say("sidebar.tip_held", &[("n", (held as i64).into())]));
     }
-    let group = group_of(view, chat);
+    let group = group_of(app, view, &row.host, chat);
     if !group.is_empty() {
         tip.push(say("sidebar.tip_group", &[("group", group.into())]));
     }
@@ -416,9 +416,14 @@ pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
     }
 }
 
-/// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in.
-fn group_of<'a>(view: &'a ViewState, chat: &'a Session) -> &'a str {
-    view.chat_groups.get(&chat.id).map(String::as_str).or(chat.group.as_ref().and_then(Option::as_deref)).unwrap_or("")
+/// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in, else its host's.
+fn group_of<'a>(app: &'a AppState, view: &'a ViewState, host: &str, chat: &'a Session) -> &'a str {
+    view.chat_groups
+        .get(&chat.id)
+        .map(String::as_str)
+        .or(chat.group.as_ref().and_then(Option::as_deref))
+        .or_else(|| app.hosts.remotes.get(host)?.info.as_ref()?.group.as_deref())
+        .unwrap_or("")
 }
 
 /// The group a new chat's put in (sessionsidebar.new_group): the one group picked in the Groups filter; else, the
@@ -434,7 +439,7 @@ pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup])
         .filter(|g| g.key != "archived")
         .flat_map(|g| &g.rows)
         .filter(|r| !r.unsaved && !r.chat.id.is_empty() && r.chat.spawned_by.as_ref().and_then(Option::as_ref).is_none())
-        .map(|r| group_of(view, &r.chat))
+        .map(|r| group_of(app, view, &r.host, &r.chat))
         .collect();
     if groups.len() == 1 {
         return groups.into_iter().next().unwrap_or_default().to_owned();
@@ -442,7 +447,7 @@ pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup])
     if picked.is_empty() {
         return String::new();
     }
-    let open = view.selected_chat.as_ref().and_then(|item| app.session(item)).map(|c| group_of(view, c)).unwrap_or("");
+    let open = view.selected_chat.as_ref().and_then(|item| Some(group_of(app, view, &item.host, app.session(item)?))).unwrap_or("");
     if picked.contains(open) { open.to_owned() } else { String::new() }
 }
 

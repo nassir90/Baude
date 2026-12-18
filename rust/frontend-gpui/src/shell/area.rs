@@ -375,7 +375,7 @@ impl Shell {
 
     pub(super) fn picked_host(&self) -> HostChoice {
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-        host_filter::chosen(&self.hosts_here(), self.new_host.as_deref(), here.as_deref())
+        host_filter::chosen(&self.hosts_here(), self.picked_new_host().as_deref(), here.as_deref())
     }
 
     pub(super) fn client_for(&self, remote: &str) -> Option<Client> {

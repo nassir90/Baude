@@ -159,7 +159,9 @@ impl Shell {
         match key.key.as_str() {
             "tab" if plain => {
                 let typed = entry.read(cx).value().to_string();
-                if let Some(done) = fb::completion(&typed, part, rows) {
+                // (only from the listing for what's typed now, not an older one still on its way)
+                let current = fb::listing_for(&typed, home) == (dir.clone(), part.clone());
+                if current && let Some(done) = fb::completion(&typed, part, rows) {
                     went(done, &entry.clone(), window, cx);
                 }
                 true

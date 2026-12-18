@@ -1462,6 +1462,11 @@ impl Shell {
                 cx.notify();
             }
             // (model-menu[:Q]: the header's model palette opened, Q typed in its search: model_palette.rs)
+            // (the left bar's All groups ▾ open: the groups, Group by, New Group…)
+            "groups-menu" => {
+                self.menu = Some(super::Menu::Groups);
+                cx.notify();
+            }
             "model-menu" => {
                 self.menu = Some(super::Menu::Model);
                 let words = arg.clone().unwrap_or_default();

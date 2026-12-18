@@ -1843,6 +1843,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
         });
         let mut first_header = true;
+        // (hosts deactivated: their chats greyed, no crossed-out cloud: it's not a lost connection)
+        let off_hosts: std::collections::BTreeSet<String> =
+            self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
             // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
@@ -1918,12 +1921,18 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
-                            // (archived, and open (or up the open one's chain): where it was, greyed, as GTK's dim-label)
-                            .when(chat_row.chat.archived == Some(true) && group.key != "archived", |el| el.text_color(dim))
+                            // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
+                            // child on its archive clock; archived, and open (or up the open one's chain), where it was)
+                            .when(
+                                chat_row.dead
+                                    || chat_row.chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some)
+                                    || (chat_row.chat.archived == Some(true) && group.key != "archived"),
+                                |el| el.text_color(dim),
+                            )
                             // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
-                    .when(chat_row.dead, |el| {
+                    .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("dead:{}:{}", chat.host, chat.id)))

@@ -2043,7 +2043,7 @@ impl Shell {
                     let pic = div().id(gpui::SharedString::from(format!("{id}-pic"))).w(px(tile_w)).h(px(tile_w * 10. / 16.)).mb(px(4.))
                         .rounded(px(8.)).overflow_hidden().bg(theme.foreground.opacity(0.06))
                         .flex().items_center().justify_center()
-                        .when(here, |e| e.cursor_pointer().child(gpui::img(path.clone()).size_full().object_fit(gpui::ObjectFit::Cover))
+                        .when(here, |e| e.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let paths = this.inbox_inputs.gallery_paths.clone();
                                 let items = super::lightbox::files(&paths);

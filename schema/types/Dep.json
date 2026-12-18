@@ -5,7 +5,7 @@
   "properties": {
     "dep": {
       "type": "string",
-      "description": "Its key in schema/deps (vte, kubectl, docker, …)."
+      "description": "Its key in schema/deps (kubectl, docker, …)."
     },
     "name": {
       "type": "string",

@@ -198,6 +198,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// ⌘W with the Inbox shown: the ask in front's tab closed; false on its list.
+    pub(super) fn close_inbox_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.inbox_inputs.open.as_ref().and_then(|o| self.inbox_inputs.tabs.iter().position(|t| t == o)) else {
+            return false;
+        };
+        self.inbox_tab_close(at + 1, cx);
+        true
+    }
+
     fn inbox_tab_moved(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         self.inbox_inputs.touched = true;
         let tabs = &mut self.inbox_inputs.tabs;

@@ -1774,9 +1774,7 @@ fn input(
             }
             ensure(server, session)?;
             if let Some(given) = &given {
-                let taken = &mut session.meta.taken;
-                taken.push(given.clone());
-                taken.drain(..taken.len().saturating_sub(64));
+                took(&mut session.meta, given);
             }
             let uuid = given.unwrap_or_else(new_id);
             value["uuid"] = json!(uuid);
@@ -2736,8 +2734,14 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
             .join("\n\n"),
         _ => String::new(),
     };
-    let id = inner["uuid"].as_str().filter(|u| crate::state::is_id(u)).map_or_else(new_id, str::to_owned);
+    let given = inner["uuid"].as_str().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
+    // (a message sent again, its head unsure it arrived: taken once, whether it's gone to the agent or still waits
+    // here; the phone resends by its uuid, P336)
+    if given.is_some_and(|g| session.meta.taken.iter().any(|t| t == g) || turns.iter().any(|t| t.id == g)) {
+        return Ok(());
+    }
+    let id = given.map_or_else(new_id, str::to_owned);
     let sender = sent_by(server, conn, msg);
     turns.push(wire::QueuedMessage {
         id,
@@ -3266,10 +3270,21 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         }
         // (a task's asks it held: sent, their waits on, joined in one message or not)
         let ids: Vec<String> = run.iter().map(|t| t.id.clone()).collect();
+        // (each of a joined run's own ids taken too, as one sent alone is (input): a head resending one isn't
+        // passed on again under the run's new id)
+        if run.len() > 1 {
+            ids.iter().for_each(|id| took(&mut session.meta, id));
+        }
         crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
     }
     Ok(())
+}
+
+/// A user message's uuid kept as taken (the last 64, in its saved meta): one sent again is answered and not passed on.
+fn took(meta: &mut crate::meta::SessionMeta, id: &str) {
+    meta.taken.push(id.to_owned());
+    meta.taken.drain(..meta.taken.len().saturating_sub(64));
 }
 
 fn shell_tool(tool: &Value) -> bool {

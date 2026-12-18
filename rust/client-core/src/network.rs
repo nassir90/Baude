@@ -379,10 +379,19 @@ impl Network {
         })
     }
 
-    /// Saves now, whole.
+    /// Saves now, whole, and waits (2 s at most) for it to be written: for an app about to quit.
     pub fn save(&self) {
-        let mut inner = self.shared.lock();
-        self.shared.save(&mut inner, true, None);
+        {
+            let mut inner = self.shared.lock();
+            self.shared.save(&mut inner, true, None);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while self.shared.saving.lock().unwrap().running && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
@@ -719,5 +728,42 @@ async fn tick(shared: Weak<Shared>) {
             shared.reconcile(&mut inner);
             shared.changed(&mut inner);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod save_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
+        let home = tempfile::tempdir().unwrap();
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        let added: Vec<String> = (0..20)
+            .map(|i| {
+                let place = Where {
+                    via: WhereVia::Unix,
+                    path: Some(home.path().join(format!("gone-{i}.sock")).to_string_lossy().into_owned()),
+                    ..Where::default()
+                };
+                network.add(place, true).expect("added")
+            })
+            .collect();
+        // (each add asked for a save: made after, on their own thread, the last with every host)
+        let file = home.path().join("servers.json");
+        let mut had = 0;
+        for _ in 0..100 {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            had = added.iter().filter(|key| text.contains(key.as_str())).count();
+            if had == added.len() && !network.shared.saving.lock().unwrap().running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(had, added.len());
+        assert!(network.shared.saving.lock().unwrap().wanted.is_empty());
+        // (read again only once it's changed: the parse kept is what was written)
+        let kept = network.shared.on_disk();
+        assert_eq!(kept.servers.len(), File::parse_bytes(&std::fs::read(&file).unwrap()).servers.len());
     }
 }

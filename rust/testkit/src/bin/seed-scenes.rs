@@ -277,6 +277,19 @@ fn ask_with(socket: &str, session: &str, id: &str, name: &str, script: &str) {
     die("the fixture task's run never asked");
 }
 
+/// A chat whose agent asked its person in the Inbox (fake-claude's ASKPERSON): the ask shown in the chat under its
+/// call (P662-1). Its id said.
+fn ask_chat(socket: &str, cwd: &str) {
+    let mut host = Host::open(socket);
+    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Release notes", "prompt": "ASKPERSON about the release notes",
+                                      "attach": true, "answers": true, "mode": "default"}));
+    let sid = started["session"]["id"].as_str().unwrap_or_else(|| die("a start answered with no chat")).to_owned();
+    // (till its turn's over: the ask raised, its call in the chat)
+    let s = sid.clone();
+    host.pump(Duration::from_secs(30), |m, _| m["op"] == "claude" && m["session"] == s.as_str() && m["msg"]["type"] == "result");
+    println!("{sid}");
+}
+
 /// A chat at work on a long command (fake-claude's STEPS, FAKE_STEP_S long), a message queued for it meanwhile:
 /// Send now's scene (P546-1). Its id said.
 fn steps(socket: &str, cwd: &str) {
@@ -309,6 +322,7 @@ fn main() {
         ["--asking", socket, session] => asking(socket, session),
         ["--pictures", socket, session] => pictures(socket, session),
         ["--steps", socket, cwd] => steps(socket, cwd),
+        ["--ask-chat", socket, cwd] => ask_chat(socket, cwd),
         [socket, path] => seed(socket, path),
         _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION | --steps SOCKET CWD"),
     }

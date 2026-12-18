@@ -653,8 +653,8 @@ impl Shell {
             let long = tall > CUT + 1.;
             let whole = self.inbox_inputs.shown_whole.contains(&cut_key);
             let cut = long && !whole;
-            // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card))
-            let card_bg = theme.background.blend(theme.foreground.opacity(if in_chat { 0.08 } else { 0.05 }));
+            // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card, on the chat's well))
+            let card_bg = if in_chat { theme.list.blend(theme.foreground.opacity(0.08)) } else { theme.background.blend(theme.foreground.opacity(0.05)) };
             let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), cut_key.clone(), item.clone());
             card = card.child(
                 div()

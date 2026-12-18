@@ -332,6 +332,42 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
+/// A row of the health light's list (healthlight.item_row): its icon, its title, and what's under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HealthRow {
+    pub icon: &'static str,
+    pub title: String,
+    pub sub: Option<String>,
+}
+
+/// The health light's rows for a host's health items: memory pressure; disk pressure and how much is free; an OOM
+/// kill and when.
+pub fn health_rows(health: &crate::wire::types::Health) -> Vec<HealthRow> {
+    health
+        .items
+        .iter()
+        .map(|item| {
+            let disk = item.kind == HealthItemKind::Disk;
+            let sub = disk.then(|| {
+                let free = item.free.flatten().map(|n| n as f64);
+                say("health.disk_free", &[("free", crate::kube_view::fmt_bytes(free).into())])
+            });
+            HealthRow { icon: if disk { "drive-harddisk-symbolic" } else { "dialog-warning-symbolic" }, title: health_item_label(item), sub }
+        })
+        .collect()
+}
+
+/// The line under them: the memory the host and its agents take, of the machine's; None while that isn't told.
+pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String> {
+    let mem = health.memory.as_ref()?;
+    let total = mem.total.flatten()?;
+    let b = |n: Option<i64>| crate::kube_view::fmt_bytes(n.map(|n| n as f64));
+    Some(say(
+        "health.memory_line",
+        &[("host", b(mem.host.flatten()).into()), ("agents", b(mem.agents.flatten()).into()), ("total", b(Some(total)).into())],
+    ))
+}
+
 /// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
 /// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {

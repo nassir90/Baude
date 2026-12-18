@@ -556,6 +556,13 @@ impl Render for Shell {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &super::main_menu::ToggleMeta, window, cx| {
+                if this.dialog_up(window, cx) {
+                    cx.propagate();
+                } else {
+                    this.toggle_meta(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &super::main_menu::TabBack, window, cx| {
                 if this.dialog_up(window, cx) || !this.tabs_go(-1, window, cx) {
                     cx.propagate();
@@ -1561,11 +1568,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let look = &skin.look;
         let dressed = look.dressed();
         let dim = theme.muted_foreground;
-        let host = self
-            .host_for_new()
-            .and_then(|key| self.frame.new_hosts.iter().find(|h| h.remote == key))
+        // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
+        let new_key = self.host_for_new();
+        let host = new_key
+            .as_ref()
+            .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
+            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
             .unwrap_or_else(|| say("senders.local", &[]));
+        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
+        // (sidebarmenu.show_host_state), quietly)
+        let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
+            let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
+            self.network.read(|app| desktop::host_state(app, &key, &name))
+        });
         let mut menu = self
             .menu
             .map(|open| (open, self.menu_view(open, cx).into_any_element()));
@@ -1653,7 +1669,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
@@ -1725,6 +1741,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         },
                         menu_for(Menu::Host),
                     )),
+            )
+            // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
+            // host picked beside New session, a folder there: Shell::open_folder)
+            .child(
+                nav_row("open-folder", "adwaita/folder-open-symbolic.svg", say("feedback.open_folder", &[]), false, false)
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
             )
             .child(
                 // (in foil when the skin dresses it so: GTK's .skin-foil, its icon in the foil's ink too)
@@ -1827,6 +1850,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
         });
         let mut first_header = true;
+        // (hosts deactivated: their chats greyed, no crossed-out cloud: it's not a lost connection)
+        let off_hosts: std::collections::BTreeSet<String> =
+            self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
             // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
@@ -1902,10 +1928,18 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
+                            // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
+                            // child on its archive clock; archived, and open (or up the open one's chain), where it was)
+                            .when(
+                                chat_row.dead
+                                    || chat_row.chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some)
+                                    || (chat_row.chat.archived == Some(true) && group.key != "archived"),
+                                |el| el.text_color(dim),
+                            )
                             // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
-                    .when(chat_row.dead, |el| {
+                    .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("dead:{}:{}", chat.host, chat.id)))
@@ -1974,7 +2008,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .child(drawn)
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     }));
-                let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
+                let tip = self.frame.row_tips.get(chat).cloned();
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
                 let scene_rows = self.scene_row_menu.is_some();
@@ -2142,9 +2176,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let start = self.sidebar_start.borrow_mut().take().map(|start| {
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
+        let host_note = host_note.map(|said| {
+            row()
+                .mx(px(14.))
+                .mt(px(4.))
+                .gap(px(6.))
+                .text_size(px(metrics.caption))
+                .text_color(dim)
+                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
+                .child(div().min_w_0().flex_1().child(said))
+        });
         ground
             .children(start)
             .child(head)
+            .children(host_note)
             .child(rows)
             .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
@@ -2180,7 +2225,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     self.frame
                         .all_groups
                         .iter()
-                        .map(|g| super::host_list::Item { faint: None, key: g.clone(), name: g.clone(), icon: Some("adwaita/folder-symbolic.svg".into()) })
+                        .map(|g| super::host_list::Item { faint: None, key: g.clone(), name: desktop::group_label(g), icon: Some("adwaita/folder-symbolic.svg".into()) })
                         .collect()
                 } else {
                     let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
@@ -2201,7 +2246,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.new_host = Some(key),
+                        Menu::Host => this.pick_new_host(key),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
                     }
@@ -2253,6 +2298,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             )),
                         );
                     }
+                    // (and New Group…, no chat moved to it: sessionsidebar's ask_new_group(None))
+                    entries = entries.child(
+                        menu_button("groups-new", format!("{}…", say("sidebar.new_group_ellipsis", &[])), false)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                this.ask_new_group(None, window, cx);
+                            })),
+                    );
                 }
             }
             Menu::Account => {

@@ -1087,3 +1087,36 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
             .clone()
     }))
 }
+
+impl Shell {
+    /// Ctrl+M from anywhere in the window (windowdrafts.toggle_meta, P167-1): Meta shown, the keys in its box; or, when
+    /// it's showing with nothing over it, closed (close_meta), back to what was shown before it (the chat's tabs or the
+    /// Inbox), the keys, if they were in Meta, back where they were.
+    pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aside == Some(super::Aside::Meta) && self.lightbox.is_none() {
+            let (inbox, focus) = self.meta_back.take().unwrap_or((false, None));
+            let in_meta = gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).contains_focused(window, cx);
+            self.aside = None;
+            self.view.inbox_open = inbox;
+            if in_meta {
+                match focus {
+                    Some(focus) => window.focus(&focus, cx),
+                    None if !inbox => self.focus_box = true,
+                    None => {}
+                }
+            }
+            cx.notify();
+            return;
+        }
+        // (what's over the chat put away first: the large picture, the @ and / lists (show_meta))
+        self.lightbox = None;
+        self.at_list = None;
+        self.slash_list = None;
+        let focus = window.focused(cx);
+        self.show_aside(super::Aside::Meta, cx);
+        if let Some((_, kept)) = self.meta_back.as_mut() {
+            *kept = focus;
+        }
+        self.meta.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+}

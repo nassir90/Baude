@@ -34,7 +34,8 @@ actions!(
         CloseTab,
         TabBack,
         TabForward,
-        TabUp
+        TabUp,
+        ToggleMeta
     ]
 );
 
@@ -58,6 +59,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("shift-f"), OpenTranscriptSearch, None),
         // (a new pane beside the active one: frames.rs pane_picker)
         KeyBinding::new(gpui_kit::secondary!("p"), OpenPanePicker, None),
+        // (Meta shown, or closed if it's showing: Control on macOS too, where ⌘M minimises (widgets.META_KEY))
+        KeyBinding::new("ctrl-m", ToggleMeta, Some("BaudeShell")),
         // (the main area's tabs (main_tabs.rs): ⌘W the one in front closed (the chat stays); ⌥⌘ ← → ↑ a browser's back,
         // forward and up)
         // (not in a terminal: its own ⌘W closes its tab, Ctrl+W is readline's)

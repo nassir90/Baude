@@ -462,6 +462,8 @@ enum QueueChange {
 #[derive(Default)]
 struct Frame {
     groups: Vec<SidebarGroup>,
+    /// Each row's tooltip (desktop::row_tips), made with the rows, not as they're drawn.
+    row_tips: std::collections::HashMap<client_core::state::HostItem, String>,
     /// The Hosts filter's (host_filter::host_list's WithChats).
     hosts: Vec<client_core::host_filter::HostChoice>,
     /// New session's picker (host_filter::host_list's Reached).
@@ -496,6 +498,9 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     aside: Option<Aside>,
+    /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
+    /// what had the keys; closing Meta with it goes back there.
+    meta_back: Option<(bool, Option<gpui::FocusHandle>)>,
     /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop_tell).
     turn_watch: client_core::notify::Watch,
     /// The window in front, as it last said (observe_window_activation).
@@ -984,6 +989,7 @@ impl Shell {
             menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
+            meta_back: None,
             turn_watch: Default::default(),
             window_active: window.is_window_active(),
             arcs: Vec::new(),
@@ -1451,6 +1457,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
+        let picked_new = self.picked_new_host();
         let frame = self.network.read(|state| {
             let local = state
                 .hosts
@@ -1583,10 +1590,12 @@ impl Shell {
             let preferred = selected
                 .as_ref()
                 .map(|chat| chat.host.as_str())
-                .or(self.new_host.as_deref())
+                .or(picked_new.as_deref())
                 .or(local.as_deref());
+            let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
             let frame = Frame {
-                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]),
+                row_tips: desktop::row_tips(state, &self.view, &groups),
+                groups,
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
                 new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
                 host_lines,
@@ -1694,10 +1703,12 @@ impl Shell {
                 .any(|host| host.remote == local && host.alive)
         {
             self.start_draft = false;
-            self.new_host = Some(local);
+            // (the launch's own new chat, here, the host picked beside New session left as it's kept)
+            let picked = self.new_host.replace(local);
             // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
             self.launch_start = true;
             self.start(self.cwd.clone(), None, cx);
+            self.new_host = picked;
         }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
@@ -2002,7 +2013,36 @@ impl Shell {
     }
 
     fn host_for_new(&self) -> Option<String> {
-        self.new_host.clone().or_else(|| self.frame.local.clone())
+        self.picked_new_host().or_else(|| self.frame.local.clone())
+    }
+
+    /// The host picked beside New session, this run's or the one kept from before; None: this machine.
+    pub(super) fn picked_new_host(&self) -> Option<String> {
+        self.new_host.clone().or_else(|| self.kept_host().map(|(key, _)| key))
+    }
+
+    /// The host picked beside New session as settings.json keeps it (its key, its name then), unless it's this
+    /// machine's.
+    pub(super) fn kept_host(&self) -> Option<(String, String)> {
+        let s = &self.area.settings;
+        let key = s.new_session_host.clone().filter(|k| !k.is_empty() && k != "here" && Some(k) != self.frame.local.as_ref())?;
+        let name = s.new_session_host_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| key.clone());
+        Some((key, name))
+    }
+
+    /// A host picked beside New session: new chats start on it, kept across restarts.
+    pub(super) fn pick_new_host(&mut self, key: String) {
+        let local = self.frame.local.as_ref() == Some(&key);
+        // (its name; one not listed yet keeps the name it was kept with)
+        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string())
+            .or_else(|| self.kept_host().filter(|(k, _)| *k == key).map(|(_, n)| n))
+            .unwrap_or_default();
+        let kept = if local { String::new() } else { key.clone() };
+        self.save_setting(move |s| {
+            s.new_session_host = Some(kept);
+            s.new_session_host_name = Some(name);
+        });
+        self.new_host = Some(key);
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -2670,6 +2710,10 @@ impl Shell {
 
     /// Meta's or the Shared docs' page in the chat's place (the Inbox closed).
     fn show_aside(&mut self, aside: Aside, cx: &mut Context<Self>) {
+        // (Meta opened, however: what closing it with Ctrl+M goes back to, the Inbox or the chat's tabs (meta_back))
+        if aside == Aside::Meta && self.aside != Some(Aside::Meta) {
+            self.meta_back = Some((self.view.inbox_open && self.aside.is_none(), None));
+        }
         self.aside = Some(aside);
         self.view.inbox_open = false;
         if aside == Aside::Shared {
@@ -2857,6 +2901,54 @@ impl Shell {
         .detach();
     }
 
+    /// The left bar's Open folder… (sessionsidebar.open_folder): with another machine's host picked beside New session,
+    /// a folder there (Open a folder on <host>) and a new chat in it, or, that host out of reach, why, in a toast;
+    /// here, a folder picked (open_folder_at).
+    pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.host_for_new() else { return };
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if here.as_deref() != Some(host.as_str()) {
+            let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
+                return self.toast(said, cx);
+            }
+            return self.ask_host_folder_for(host, true, window, cx);
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(say("sidebar.open_folder_tip", &[]).into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.first() else { return };
+            let cwd = path.to_string_lossy().into_owned();
+            let _ = weak.update(cx, |this, cx| this.open_folder_at(cwd, cx));
+        })
+        .detach();
+    }
+
+    /// A folder picked in Open folder… (windowdrafts.pick_folder): the open chat carried on there, as /cd does, if
+    /// it's had a message, is this machine's and may be written in (not archived, not read-only); else a new chat
+    /// there.
+    fn open_folder_at(&mut self, cwd: String, cx: &mut Context<Self>) {
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let carried = self.view.selected_chat.clone().filter(|item| {
+            here.as_deref() == Some(item.host.as_str())
+                && self.current().is_some_and(|c| c.draft != Some(true))
+                && !self.read_only().0
+        });
+        match carried {
+            Some(_) if self.chat_busy() => {
+                self.failure = Some(say("slash_commands.cd_busy", &[]));
+                cx.notify();
+            }
+            Some(item) => self.move_to_folder(Some(item), cwd, cx),
+            None => self.start(Some(cwd), None, cx),
+        }
+    }
+
     /// Whether the open chat's folder may be moved now: not another machine's chat (or a New session on another
     /// machine), not at a turn; said why not.
     fn may_move_folder(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2979,6 +3071,13 @@ impl Shell {
             self.cwd = Some(cwd.clone());
         }
         let mut options = self.draft_options.clone();
+        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed:
+        // sessionsidebar.new_chat's new_group and put_in)
+        if child.is_none() {
+            let group = self.network.read(|app| desktop::new_chat_group(app, &self.view, &self.frame.groups));
+            desktop::put_in(&mut self.view, &group);
+            options.group = Some(group);
+        }
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)

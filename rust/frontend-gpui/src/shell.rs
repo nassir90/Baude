@@ -1370,6 +1370,13 @@ impl Shell {
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
+        // (inbox-search:WORDS: the Inbox searched for them, as if typed in its search)
+        if let Some(words) = launch.scene.iter().find_map(|s| s.strip_prefix("inbox-search:")) {
+            shell.view.inbox_query = words.to_owned();
+        }
+        // (Asks · Pictures as it was left; inbox-pictures: Pictures)
+        shell.view.inbox_pictures = shell.area.settings.inbox_view.as_deref() == Some("pictures")
+            || launch.scene.iter().any(|s| s == "inbox-pictures");
         // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
         // every second till RESTORE_WAIT's up (inbox.rs put_inbox))
         if let Some(state) = launch.inbox.clone() {

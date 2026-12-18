@@ -50,6 +50,23 @@ pub(super) struct Peeked {
 }
 /// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
 const CUT: f32 = 160.;
+/// A picture button at least this wide, as many to a row as fit, PICTURE_ROW at most, this far apart; its picture at
+/// most PICTURE_TALL times as tall as it's wide (inboxview's).
+const PICTURE_BUTTON: f32 = 240.;
+const PICTURE_ROW: usize = 3;
+const PICTURE_GAP: f32 = 12.;
+const PICTURE_TALL: f32 = 1.25;
+/// A cut ask's pictures in a row by its Show more: this tall, this many at most (four if they're all portrait), as
+/// wide as their shape cropped to these widths to height (inboxview.PREVIEW_*).
+const PREVIEW_TALL: f32 = 88.;
+const PREVIEWS: usize = 3;
+const PREVIEWS_PORTRAIT: usize = 4;
+const PREVIEW_SHAPES: (f32, f32) = (0.6, 1.6);
+/// The Pictures gallery's tiles: each at least this wide, this many to a row at most, this far apart
+/// (inboxview.GALLERY_TILE, GALLERY_ROW, GALLERY_GAP).
+const GALLERY_TILE: f32 = 240.;
+const GALLERY_ROW: usize = 4;
+const GALLERY_GAP: f32 = 14.;
 /// How long a restart's Inbox waits for its hosts to say the asks it had open, before opening those that are there.
 pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
@@ -78,8 +95,10 @@ pub(super) struct InboxInputs {
     pub(super) history: bool,
     /// Its thread's earlier versions shown whole, not as what each changed (Changes | Whole).
     pub(super) thread_whole: bool,
-    /// The inbox-ask scene: the first ask opened once the asks are read.
+    /// The inbox-ask scene: the first ask opened once the asks are read (inbox-ask-titled:WORDS: the first whose title
+    /// says them).
     pub(super) open_first: bool,
+    pub(super) open_titled: Option<String>,
     /// An ask's page just opened: its box given the cursor as it's next drawn.
     pub(super) focus_write: bool,
     /// The search over the Inbox (what it says the view's inbox_query), made as the page's first drawn.
@@ -94,6 +113,12 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
+    /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
+    grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
+    /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
+    /// the large view steps through).
+    gallery_width: std::rc::Rc<std::cell::Cell<f32>>,
+    gallery_paths: Vec<String>,
     /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
     forward_open: Option<HostItem>,
     /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
@@ -127,7 +152,8 @@ impl Shell {
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
         let inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
         if self.inbox_inputs.open_first {
-            if let Some(first) = inbox.asks.first() {
+            let titled = self.inbox_inputs.open_titled.clone();
+            if let Some(first) = inbox.asks.iter().find(|a| titled.as_ref().is_none_or(|t| a.title().contains(t.as_str()))) {
                 self.inbox_inputs.open_first = false;
                 self.inbox_inputs.open = Some(first.item());
                 if !self.inbox_inputs.tabs.contains(&first.item()) {
@@ -271,6 +297,13 @@ impl Shell {
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
+        // (Pictures: every picture of the asks shown, by day, in the place of all that's below (inboxview.Gallery))
+        if self.view.inbox_pictures {
+            col = col.child(self.inbox_gallery(inbox, now, window, cx));
+            return div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
+                .child(div().flex().justify_center().w_full().child(col))
+                .into_any_element();
+        }
         // (a selected ask that's gone (answered or dismissed elsewhere, stopped, or hidden by the search) no longer
         // selected: only what's shown is dismissed)
         let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
@@ -519,6 +552,8 @@ impl Shell {
     fn ask_card(&mut self, ask: &AskRef, full: bool, in_chat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = ask.ask.id.clone();
+        // (its elements' ids: the chat's copy of an ask apart from the list's, both on screen at once)
+        let eid = if in_chat { format!("chat-{id}") } else { id.clone() };
         let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now()));
         let chat = HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
         let item = ask.item();
@@ -532,7 +567,7 @@ impl Shell {
             .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)
             .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
-            .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
+            .child(div().id(gpui::SharedString::from(format!("ask-head-{eid}"))).flex().items_center().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     // (Shift- or ⌘-click (Ctrl elsewhere): selected or not, for Dismiss Selected; a click opens it)
                     let m = ev.modifiers();
@@ -545,14 +580,18 @@ impl Shell {
                     }
                     this.open_ask(opens.clone(), cx);
                 })))
-                .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
+                .child(div().id(gpui::SharedString::from(format!("ask-title-{eid}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                    // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
+                    .when(!full, |d| { let whole = ask.title(); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
+                    // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
+                    .when(!full, |d| d.child(super::fade_text::fade_text_found(ask.title(), self.inbox_found(cx)))))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
                 // (in its chat, waiting: Reply, answered in words from the chat's own box (BaudeInternal#499, #680))
                 .when(in_chat && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting), |d| {
                     let (chat, asked) = (chat.clone(), ask.clone());
                     d.child(
                         div()
-                            .id(gpui::SharedString::from(format!("ask-reply-{id}")))
+                            .id(gpui::SharedString::from(format!("ask-reply-{eid}")))
                             .flex()
                             .items_center()
                             .gap(px(5.))
@@ -573,15 +612,26 @@ impl Shell {
                             })),
                     )
                 }))
-            .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
+            // (who it's from: not in the chat that asked (AskInChat's no_sender, #397, P686-1))
+            .when(!in_chat, |d| d.child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
-                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx))));
+                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx)))));
         let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
         // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
         // their alt text till they're here)
         let number = ask.ask.versions.len().max(1);
         let host = ask.host.clone();
-        let (body, missing) = inboxask::with_kept_pictures(&inboxask::body(ask, &version, false), &version, |name| {
+        // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
+        // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
+        // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
+        // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
+        let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
+        let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
+        let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
+        let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
+        let text = inboxask::body(ask, &version, false);
+        let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
+        let (body, missing) = inboxask::with_kept_pictures(&text, &version, |name| {
             let path = inboxask::kept_picture(&host, &id, number, name);
             path.is_file().then_some(path)
         });
@@ -597,16 +647,17 @@ impl Shell {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
-        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx);
-        if listed {
+        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
+        if cutting {
             // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
             // cut only when that hides some of it, as measured laid out)
-            let tall = self.inbox_inputs.body_heights.borrow().get(&id).copied().unwrap_or(0.);
+            let tall = self.inbox_inputs.body_heights.borrow().get(&cut_key).copied().unwrap_or(0.);
             let long = tall > CUT + 1.;
-            let whole = self.inbox_inputs.shown_whole.contains(&id);
+            let whole = self.inbox_inputs.shown_whole.contains(&cut_key);
             let cut = long && !whole;
-            let card_bg = theme.background.blend(theme.foreground.opacity(0.05));
-            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), id.clone(), item.clone());
+            // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card, on the chat's well))
+            let card_bg = if in_chat { theme.list.blend(theme.foreground.opacity(0.08)) } else { theme.background.blend(theme.foreground.opacity(0.05)) };
+            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), cut_key.clone(), item.clone());
             card = card.child(
                 div()
                     .on_children_prepainted(move |bounds, window, _| {
@@ -620,7 +671,7 @@ impl Shell {
                             }
                         }
                     })
-                    .id(gpui::SharedString::from(format!("ask-cut-{id}")))
+                    .id(gpui::SharedString::from(format!("ask-cut-{eid}")))
                     .relative()
                     .w_full()
                     .when(cut, |d| d.max_h(px(CUT)).overflow_hidden())
@@ -652,11 +703,10 @@ impl Shell {
                         )
                     }),
             );
-            if long {
-                let key = id.clone();
-                card = card.child(
-                    div()
-                        .id(gpui::SharedString::from(format!("ask-more-{id}")))
+            if long || !previews.is_empty() {
+                let key = cut_key.clone();
+                let show = div()
+                        .id(gpui::SharedString::from(format!("ask-more-{eid}")))
                         .cursor_pointer()
                         .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)
@@ -668,8 +718,12 @@ impl Shell {
                                 this.inbox_inputs.shown_whole.insert(key.clone());
                             }
                             cx.notify();
-                        })),
-                );
+                        }));
+                card = card.child(if tasting {
+                    self.ask_previews(ask, &previews, number, cx).child(div().flex_none().child(show)).into_any_element()
+                } else {
+                    show.into_any_element()
+                });
             }
         } else {
             card = card.child(body_view);
@@ -814,7 +868,17 @@ impl Shell {
         let suggested = inboxask::proposed_button(ask);
         let n = version.n.as_ref().and_then(|n| n.as_i64());
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
+        // (picture buttons, large, a few to a row over the rest (inboxview.PictureGrid, picture_button: P568-1); while
+        // the ask's tasting, each a plain button with its picture's number, as its preview has it)
+        let mut units: Vec<AnyElement> = Vec::new();
+        let numbers = inboxask::numbered(&version);
+        let unit_w = {
+            let wide = self.inbox_inputs.grid_widths.borrow().get(&id).copied().unwrap_or(0.);
+            let per_row = (((wide + PICTURE_GAP) / (PICTURE_BUTTON + PICTURE_GAP)).floor() as usize).clamp(1, PICTURE_ROW);
+            ((wide - PICTURE_GAP * (per_row - 1) as f32) / per_row as f32).max(120.)
+        };
         for (i, b) in version.buttons.iter().enumerate() {
+            let pictured = b.picture.clone().flatten();
             let primary = matches!(b.style, Some(InboxButtonStyle::Primary));
             // (one of the accent palette's: its colour (accent.*), white words on it, dark on yellow; as GTK's ask-tint)
             let tint = b
@@ -829,7 +893,9 @@ impl Shell {
             let (host, id2, fields2) = (ask.host.clone(), id.clone(), fields.clone());
             // (the one a model's answer would press: ringed in the accent colour, as GTK's ask-suggested)
             let ringed = suggested == Some(i);
-            buttons = buttons.child(div().id(gpui::SharedString::from(format!("press-{id}-{i}"))).cursor_pointer()
+            let in_grid = pictured.is_some() && !tasting;
+            let badge = pictured.as_ref().filter(|_| tasting).and_then(|name| numbers.iter().rfind(|(n, _)| n == name)).map(|(_, k)| number_badge(*k, &theme));
+            let press = div().id(gpui::SharedString::from(format!("press-{id}-{i}"))).cursor_pointer()
                 .rounded(px(8.)).font_weight(FontWeight::BOLD)
                 .map(|d| if ringed {
                     d.px(px(12.)).py(px(4.)).border_2().border_color(theme.primary.opacity(0.8))
@@ -847,6 +913,8 @@ impl Shell {
                         .bg(if primary { theme.primary } else { theme.foreground.opacity(0.1) })
                         .when(primary, |d| d.text_color(theme.primary_foreground)),
                 })
+                .when(in_grid, |d| d.w_full().flex().justify_center().text_center())
+                .when_some(badge, |d, badge| d.flex().items_center().gap(px(8.)).child(badge))
                 .child(b.label.clone())
                 .on_click({
                     let item = item.clone();
@@ -855,7 +923,11 @@ impl Shell {
                         let id = id2.clone();
                         this.inbox_act_then(&host, move |c| async move { c.inbox_press(&id, i, values, n).await }, Some(item.clone()), cx);
                     })
-                }));
+                });
+            match pictured.filter(|_| in_grid) {
+                Some(name) => units.push(self.picture_unit(ask, &version, number, &name, &b.label, unit_w, press.into_any_element(), cx)),
+                None => buttons = buttons.child(press),
+            }
         }
         let (host, id3) = (ask.host.clone(), id.clone());
         // (stopped: nothing to dismiss, Remove alone, as the web's)
@@ -895,6 +967,24 @@ impl Shell {
                     let id = id5.clone();
                     this.inbox_act(&host, move |c| async move { c.inbox_remove(&id).await }, cx);
                 })));
+        }
+        if !units.is_empty() {
+            // (as wide as it's laid out, measured as it's drawn: its units as many to a row as fit)
+            let (widths, key) = (std::rc::Rc::clone(&self.inbox_inputs.grid_widths), id.clone());
+            card = card.child(
+                div().w_full()
+                    .on_children_prepainted(move |bounds, window, _| {
+                        if let Some(b) = bounds.first() {
+                            let w = f32::from(b.size.width);
+                            let mut known = widths.borrow_mut();
+                            if known.get(&key).is_none_or(|was| (was - w).abs() > 0.5) {
+                                known.insert(key.clone(), w);
+                                window.on_next_frame(|window, _| window.refresh());
+                            }
+                        }
+                    })
+                    .child(div().w_full().flex().flex_wrap().gap(px(PICTURE_GAP)).children(units)),
+            );
         }
         card = card.child(buttons);
         // (words written under it, answering it; on its page pinned at the page's foot instead: ask_page)
@@ -1247,7 +1337,7 @@ impl Shell {
         let mut lines = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0().child(
             div().flex().items_center().gap(px(8.))
                 .child(face)
-                .child(div().flex_1().min_w_0().truncate().child(client_core::desktop::chat_title(&row.chat)))
+                .child(div().flex_1().min_w_0().flex().items_center().child(super::fade_text::fade_text_found(client_core::desktop::chat_title(&row.chat), self.inbox_found(cx))))
                 .when(!row.tag.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.tag.clone())))
                 .when_some(row.model.clone(), |d, m| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(m.label)))
                 .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.host_label.clone())))
@@ -1963,6 +2053,207 @@ impl Shell {
                     .children(list),
             );
         }
+        // (at its right, Asks · Pictures, kept for next time (inboxview.show_pictures, BaudeInternal#491))
+        let pictures = self.view.inbox_pictures;
+        let theme = cx.theme().clone();
+        let segment = |id: &'static str, label: String, on: bool| {
+            div().id(id).px(px(12.)).py(px(5.)).cursor_pointer().text_size(px(13.))
+                .when(on, |d| d.bg(theme.foreground.opacity(0.12)).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.06))))
+                .child(label)
+        };
+        let views = div().flex().flex_none().rounded(px(8.)).overflow_hidden().border_1().border_color(theme.border)
+            .child(segment("inbox-view-asks", say("inbox.view_asks", &[]), !pictures).on_click(cx.listener(|this, _, _, cx| this.inbox_show_pictures(false, cx))))
+            .child(div().w(px(1.)).bg(theme.border))
+            .child(segment("inbox-view-pictures", say("inbox.view_pictures", &[]), pictures).on_click(cx.listener(|this, _, _, cx| this.inbox_show_pictures(true, cx))));
+        row = row.child(views);
         row.into_any_element()
     }
+
+    /// A cut ask's pictures, a taste of them (inboxview.Previews): PREVIEWS at most (PREVIEWS_PORTRAIT if those are all
+    /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
+    /// there are more, a picture button's number in its corner; a click on one opens it large among the ask's. Its
+    /// Show more goes after them.
+    fn ask_previews(&mut self, ask: &AskRef, previews: &[inboxask::Preview], number: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let portrait = previews.len() >= PREVIEWS_PORTRAIT
+            && previews[..PREVIEWS_PORTRAIT].iter().all(|p| p.height.unwrap_or(0) > p.width.unwrap_or(0));
+        let shown = &previews[..previews.len().min(if portrait { PREVIEWS_PORTRAIT } else { PREVIEWS })];
+        // (every one of them fetched, those behind "+n" too: the large view steps through all the ask's)
+        for p in &previews[shown.len()..] {
+            if !inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name).is_file() {
+                self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
+            }
+        }
+        let mut row = div().flex().items_center().gap(px(8.)).w_full().min_w_0();
+        for (k, p) in shown.iter().enumerate() {
+            let (w, h) = (p.width.unwrap_or(4).max(1) as f32, p.height.unwrap_or(3).max(1) as f32);
+            let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
+            let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name);
+            let here = path.is_file();
+            if !here {
+                self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
+            }
+            let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
+            let opens = path.to_string_lossy().into_owned();
+            row = row.child(
+                div().id(gpui::SharedString::from(format!("preview-{}-{k}", ask.ask.id))).relative().flex_shrink(1.)
+                    .w(px(width)).min_w(px(24.)).h(px(PREVIEW_TALL)).rounded(px(8.)).overflow_hidden()
+                    .bg(theme.foreground.opacity(0.06))
+                    .when(here, |d| d.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_ask_picture(&opens, window, cx))))
+                    .when_some(p.number, |d, n| d.child(div().absolute().top(px(5.)).left(px(5.)).child(number_badge(n, &theme))))
+                    .when_some(more, |d, more| d.child(
+                        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::black().opacity(0.45))
+                            .text_color(gpui::white()).font_weight(FontWeight::BOLD).child(say("git.added", &[("n", (more as i64).into())])),
+                    )),
+            );
+        }
+        row
+    }
+
+    /// A picture button (inboxview.picture_button): its picture, which a click opens large, over a full-width button
+    /// with its label, which presses it; its picture as wide as its unit and as tall as its shape has it, PICTURE_TALL
+    /// times its width at most.
+    #[allow(clippy::too_many_arguments)]
+    fn picture_unit(&mut self, ask: &AskRef, version: &client_core::wire::types::InboxVersion, number: usize, name: &str, label: &str, width: f32, press: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let listed = inboxask::picture(version, name);
+        let (w, h) = listed
+            .map(|p| (p.width.clone().flatten().and_then(|w| w.as_i64()).unwrap_or(4) as f32, p.height.clone().flatten().and_then(|h| h.as_i64()).unwrap_or(3) as f32))
+            .unwrap_or((4., 3.));
+        let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
+        let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
+        let here = path.is_file();
+        if !here {
+            self.fetch_ask_picture(&ask.host, &ask.ask.id, number, name.to_owned(), cx);
+        }
+        let opens = path.to_string_lossy().into_owned();
+        div().flex().flex_col().gap(px(6.)).w(px(width))
+            .child(
+                div().id(gpui::SharedString::from(format!("picture-{}-{name}", ask.ask.id))).w_full().h(px(tall)).rounded(px(10.)).overflow_hidden()
+                    .border_1().border_color(theme.border).bg(theme.foreground.opacity(0.06))
+                    .flex().items_center().justify_center()
+                    .when(here, |d| d.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_ask_picture(&opens, window, cx))))
+                    .when(!here, |d| d.text_size(px(12.)).text_color(theme.muted_foreground).child(label.to_owned())),
+            )
+            .child(press)
+            .into_any_element()
+    }
+
+    /// One of an ask's pictures opened large, ← → through that ask's (as a click on one in its body does).
+    fn open_ask_picture(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let among = ASK_PICTURES.with_borrow(|all| {
+            all.get(&window.window_handle().window_id())
+                .and_then(|(_, asks)| asks.values().find(|p| p.iter().any(|q| q == path)).cloned())
+        });
+        let paths = among.unwrap_or_else(|| vec![path.to_owned()]);
+        let items = super::lightbox::files(&paths);
+        let at = paths.iter().position(|p| p == path).unwrap_or(0);
+        if let Some(me) = items.get(at).cloned() {
+            self.open_picture_among(&me, Some(items), None, window, cx);
+        }
+    }
+
+    /// What the Inbox's search is for and the tint its matches are shaded in (found.match, as the sidebar's), while
+    /// it's searched (chatfind.shade_found, BaudeInternal#471).
+    fn inbox_found(&self, cx: &gpui::App) -> Option<(String, gpui::Hsla)> {
+        let query = self.view.inbox_query.trim();
+        (!query.is_empty()).then(|| (query.to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx)))
+    }
+
+    /// Asks or Pictures, kept for next time (inboxview.show_pictures).
+    fn inbox_show_pictures(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.view.inbox_pictures == on {
+            return;
+        }
+        self.view.inbox_pictures = on;
+        self.save_setting(|s| s.inbox_view = Some(if on { "pictures" } else { "asks" }.to_owned()));
+        cx.notify();
+    }
+
+    /// The Inbox's Pictures (inboxview.Gallery, GalleryTile): under each day's heading, as many to a row as fit
+    /// (each at least GALLERY_TILE wide, GALLERY_ROW at most), each picture cropped to one shape, its ask's title under
+    /// it and who asked and when; the picture opens large among the gallery's, the words open the ask.
+    fn inbox_gallery(&mut self, inbox: &inbox::Inbox, now: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let days = inbox::gallery(inbox, now);
+        if days.is_empty() {
+            let filtered = !self.view.inbox_query.trim().is_empty() || !self.view.inbox_bots.is_empty() || !self.view.inbox_hosts.is_empty();
+            let empty = say(if filtered { "find.no_matches" } else { "inbox.no_pictures" }, &[]);
+            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(empty).into_any_element();
+        }
+        // (as wide as it's laid out, measured as it's drawn)
+        let wide = self.inbox_inputs.gallery_width.get();
+        let per_row = (((wide + GALLERY_GAP) / (GALLERY_TILE + GALLERY_GAP)).floor() as usize).clamp(1, GALLERY_ROW);
+        let tile_w = ((wide - GALLERY_GAP * (per_row - 1) as f32) / per_row as f32).max(80.);
+        // (the pictures here, in the gallery's order: one clicked opens large, ← → through them all)
+        let mut kept_all: Vec<String> = Vec::new();
+        let found = self.inbox_found(cx);
+        let mut col = div().flex().flex_col().gap(px(10.)).w_full();
+        for (d, day) in days.iter().enumerate() {
+            col = col.child(div().when(d > 0, |e| e.pt(px(14.))).font_weight(FontWeight::BOLD).child(day.label.clone()));
+            for (r, chunk) in day.pictures.chunks(per_row).enumerate() {
+                let mut row = div().flex().gap(px(GALLERY_GAP));
+                for (i, (ask, preview)) in chunk.iter().enumerate() {
+                    let number = ask.ask.versions.len().max(1);
+                    let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
+                    let here = path.is_file();
+                    if here {
+                        kept_all.push(path.to_string_lossy().into_owned());
+                    } else {
+                        self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);
+                    }
+                    let id = format!("gallery-{d}-{r}-{i}");
+                    let opens = ask.item();
+                    let shown = path.to_string_lossy().into_owned();
+                    let pic = div().id(gpui::SharedString::from(format!("{id}-pic"))).w(px(tile_w)).h(px(tile_w * 10. / 16.)).mb(px(4.))
+                        .rounded(px(8.)).overflow_hidden().bg(theme.foreground.opacity(0.06))
+                        .flex().items_center().justify_center()
+                        .when(here, |e| e.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let paths = this.inbox_inputs.gallery_paths.clone();
+                                let items = super::lightbox::files(&paths);
+                                let at = paths.iter().position(|p| *p == shown).unwrap_or(0);
+                                if let Some(me) = items.get(at).cloned() {
+                                    this.open_picture_among(&me, Some(items), None, window, cx);
+                                }
+                            })))
+                        .when(!here, |e| e.px(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(div().truncate().child(preview.alt.clone())));
+                    let title = Some(ask.title()).filter(|t| !t.is_empty()).unwrap_or_else(|| ask.asker.clone());
+                    let when = inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), now);
+                    let words = div().id(gpui::SharedString::from(format!("{id}-words"))).w(px(tile_w)).flex().flex_col().gap(px(2.)).cursor_pointer()
+                        .child(div().flex().font_weight(FontWeight::BOLD).child(super::fade_text::fade_text_found(title.clone(), found.clone())))
+                        .child(div().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{} · {when}", ask.asker)))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(title.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_ask(opens.clone(), cx)));
+                    row = row.child(div().flex().flex_col().gap(px(2.)).child(pic).child(words));
+                }
+                col = col.child(row);
+            }
+        }
+        self.inbox_inputs.gallery_paths = kept_all;
+        let width = std::rc::Rc::clone(&self.inbox_inputs.gallery_width);
+        let _ = window;
+        div().w_full()
+            .on_children_prepainted(move |bounds, window, _| {
+                if let Some(b) = bounds.first() {
+                    let w = f32::from(b.size.width);
+                    if (width.get() - w).abs() > 0.5 {
+                        width.set(w);
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+            })
+            .child(col)
+            .into_any_element()
+    }
+}
+
+/// A picture button's number, in a circle, as its preview and its plain button have it (inboxview.number_badge).
+fn number_badge(n: usize, theme: &gpui_kit::Theme) -> gpui::Div {
+    div().flex_none().size(px(20.)).rounded_full().flex().items_center().justify_center()
+        .bg(theme.foreground.opacity(0.75)).text_color(theme.background).text_size(px(11.)).font_weight(FontWeight::BOLD)
+        .child(n.to_string())
 }

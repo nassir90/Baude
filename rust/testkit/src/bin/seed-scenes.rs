@@ -223,13 +223,44 @@ fn seen(socket: &str, state: &str) {
 /// A task of the Bot chat session's, run now, waiting on a press in the Inbox (baudetask.inbox): a run waiting for
 /// input, for days if it must (P516-1).
 fn asking(socket: &str, session: &str) {
+    let script = "import baudetask\nbaudetask.inbox(\"Ship tonight's build?\", [\"Ship\", \"Hold\"]).wait()\n";
+    ask_with(socket, session, "nightly", "Nightly build", script);
+}
+
+/// The Bot's task "Launch posters", run now, two asks raised with pictures (a picture in its body, picture buttons,
+/// one only listed), waiting on a press: the Inbox's Pictures (P892-1).
+fn pictures(socket: &str, session: &str) {
+    let script = r#"import baudetask, struct, zlib
+def png(w, h, top, bottom):
+    rows = []
+    for y in range(h):
+        c = bytes(round(t + (b - t) * y / (h - 1)) for t, b in zip(top, bottom))
+        rows.append(b"\x00" + c * w)
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+first = baudetask.inbox("Which poster for the launch?\n\n![The blue one](blue.png)",
+                        [{"label": "Blue", "picture": "blue.png"}, {"label": "Amber", "picture": "amber.png"}],
+                        title="Launch poster",
+                        pictures={"blue.png": png(320, 200, (52, 101, 164), (26, 50, 90)),
+                                  "amber.png": png(320, 200, (245, 190, 70), (200, 110, 30)),
+                                  "sketch.png": png(200, 320, (120, 180, 120), (40, 90, 60))})
+baudetask.inbox("The banner for the site, as drawn:\n\n![Banner](banner.png)", ["Use it", "Redo"], title="Site banner",
+                pictures={"banner.png": png(480, 160, (180, 90, 160), (90, 40, 120))})
+first.wait()
+"#;
+    ask_with(socket, session, "posters", "Launch posters", script);
+}
+
+/// A task of the Bot chat session's set and run now, till its run asks (a person, in the Inbox).
+fn ask_with(socket: &str, session: &str, id: &str, name: &str, script: &str) {
     let mut host = Host::open(socket);
     // (a desktop host takes no Bot as a chat starts: made one here)
     host.request(json!({"op": "bot", "session": session, "bot": {"name": "Juniper"}}));
-    let script = "import baudetask\nbaudetask.inbox(\"Ship tonight's build?\", [\"Ship\", \"Hold\"]).wait()\n";
     host.request(json!({"op": "tasks", "session": session,
-                        "set": {"id": "nightly", "name": "Nightly build", "runtime": "python", "script": script}}));
-    let started = host.request(json!({"op": "run_task", "session": session, "id": "nightly"}));
+                        "set": {"id": id, "name": name, "runtime": "python", "script": script}}));
+    let started = host.request(json!({"op": "run_task", "session": session, "id": id}));
     let run = started["run"]["id"].as_str().unwrap_or_default().to_owned();
     // (till its run's raised its ask and waits: asking)
     for _ in 0..60 {
@@ -244,6 +275,19 @@ fn asking(socket: &str, session: &str) {
         }
     }
     die("the fixture task's run never asked");
+}
+
+/// A chat whose agent asked its person in the Inbox (fake-claude's ASKPERSON): the ask shown in the chat under its
+/// call (P662-1). Its id said.
+fn ask_chat(socket: &str, cwd: &str) {
+    let mut host = Host::open(socket);
+    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Release notes", "prompt": "ASKPERSON about the release notes",
+                                      "attach": true, "answers": true, "mode": "default"}));
+    let sid = started["session"]["id"].as_str().unwrap_or_else(|| die("a start answered with no chat")).to_owned();
+    // (till its turn's over: the ask raised, its call in the chat)
+    let s = sid.clone();
+    host.pump(Duration::from_secs(30), |m, _| m["op"] == "claude" && m["session"] == s.as_str() && m["msg"]["type"] == "result");
+    println!("{sid}");
 }
 
 /// A chat at work on a long command (fake-claude's STEPS, FAKE_STEP_S long), a message queued for it meanwhile:
@@ -276,7 +320,9 @@ fn main() {
         ["--account", socket] => account(socket),
         ["--seen", socket, state] => seen(socket, state),
         ["--asking", socket, session] => asking(socket, session),
+        ["--pictures", socket, session] => pictures(socket, session),
         ["--steps", socket, cwd] => steps(socket, cwd),
+        ["--ask-chat", socket, cwd] => ask_chat(socket, cwd),
         [socket, path] => seed(socket, path),
         _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION | --steps SOCKET CWD"),
     }

@@ -6,6 +6,8 @@
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile; a step's command
 //!   asked to the background (background_tasks) goes there, a background task till the turn ends;
 //! - "QUESTION" asks AskUserQuestion;
+//! - "ASKPERSON" asks its person in the Inbox (mcp__chat__ask_user: the ask raised on its host, at
+//!   $BAUDE_RUNTIME_DIR/host.sock), a long one, and ends its turn;
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
@@ -346,6 +348,50 @@ impl Fake {
         self.result("searched");
     }
 
+    /// "ASKPERSON": an ask of its person raised in the Inbox as mcp__chat__ask_user raises one (inbox_raise on its host,
+    /// for this chat), long enough to be cut where it's shown; its call and its result (the ask's id) in the turn.
+    fn ask_person(&mut self, n: u64) {
+        use std::io::BufReader;
+        let tid = format!("askp{n}");
+        let s = self.session.clone();
+        let body = "The release notes for 2.4 are drafted. Before they go out, a few things to settle:\n\n\
+            1. **The headline.** \"Faster sync\" or \"Offline first\"? Sync is 3x faster, but offline is what people asked for.\n\
+            2. **The migration note.** Settings move to a new file; the old one is read once and left in place.\n\
+            3. **Known issues.** Two flaky tests on CI, both in the importer; neither shows outside CI.\n\
+            4. **Thanks.** Twelve outside contributors this release; I'd list them all by name.\n\
+            5. **Screenshots.** The new settings page and the sync status light, light and dark.\n\
+            6. **Upgrade path.** 2.2 and older go through 2.3 first; the note says so at the top.\n\
+            7. **Date.** Thursday morning, after the last CI run is green.\n\n\
+            Pick a headline, or tell me what to change.";
+        let input = json!({"title": "Release notes for 2.4", "body": body, "buttons": ["Faster sync", "Offline first"]});
+        let raised = (|| -> Result<String, String> {
+            let dir = env::var("BAUDE_RUNTIME_DIR").map_err(|_| "no BAUDE_RUNTIME_DIR".to_owned())?;
+            let stream = std::os::unix::net::UnixStream::connect(format!("{dir}/host.sock")).map_err(|e| format!("{dir}/host.sock: {e}"))?;
+            stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+            let mut write = stream.try_clone().map_err(|e| e.to_string())?;
+            writeln!(write, "{}", json!({"op": "hello", "client": "fake-claude", "as": s, "req": 0})).map_err(|e| e.to_string())?;
+            writeln!(write, "{}", json!({"op": "inbox_raise", "session": s, "title": input["title"], "body": input["body"],
+                "buttons": [{"label": "Faster sync"}, {"label": "Offline first"}], "req": 1})).map_err(|e| e.to_string())?;
+            for line in BufReader::new(stream).lines() {
+                let msg: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                if msg["req"] == 1 {
+                    return msg["ask"].as_str().map(str::to_owned).ok_or_else(|| msg.to_string());
+                }
+            }
+            Err("the host said nothing".to_owned())
+        })();
+        self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("msg{n}"),
+            "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "mcp__chat__ask_user", "input": input}]}}));
+        let said = match &raised {
+            Ok(ask) => json!({"ask": ask, "version": 1, "status": "waiting"}).to_string(),
+            Err(why) => format!("the ask couldn't be raised: {why}"),
+        };
+        self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": raised.is_err(), "content": said}]}}));
+        self.say("I've asked you in the Inbox.", &format!("msg{n}b"));
+        self.result("asked");
+    }
+
     /// "QUESTION": AskUserQuestion, asked as a permission; its answers said back.
     fn ask_question(&mut self, n: u64) {
         let (tid, rid) = (format!("ask{n}"), format!("perm{n}"));
@@ -660,6 +706,8 @@ fn main() {
             let a = a.clone();
             fake.say(&a, &format!("answer{turns}"));
             fake.result(&a);
+        } else if text.contains("ASKPERSON") {
+            fake.ask_person(turns);
         } else if text.contains("QUESTION")
             || msg["message"]["content"].to_string().contains("QUESTION")
         {

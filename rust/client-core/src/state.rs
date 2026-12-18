@@ -812,6 +812,8 @@ settings! {
     inbox_folded: Vec<String>,
     /// The Inbox's Dismissed section opened, and kept so.
     inbox_dismissed_open: bool,
+    /// The Inbox's Asks · Pictures switch: "pictures" or "asks" (inboxview.show_pictures).
+    inbox_view: String,
     /// The Files page's gallery on.
     files_gallery: bool,
     /// Browsers kept read-only, by id.

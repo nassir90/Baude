@@ -1377,11 +1377,18 @@ impl Shell {
             // (the Inbox's first ask opened on its own page, once its asks are read)
             "inbox-ask" => {
                 self.inbox_inputs.open_first = true;
+                self.inbox_inputs.open_titled = None;
                 // (inbox-ask:history: its thread unfolded; history-whole: its earlier versions whole)
                 self.inbox_inputs.history = arg.as_deref().is_some_and(|a| a.starts_with("history"));
                 // (inbox-ask:forward: its Forward… opened, its first Bot picked)
                 self.inbox_inputs.forward_scene = arg.as_deref() == Some("forward");
                 self.inbox_inputs.thread_whole = arg.as_deref() == Some("history-whole");
+                self.show_inbox(cx);
+            }
+            // (inbox-ask-titled:WORDS: the first ask whose title says them opened on its own page)
+            "inbox-ask-titled" => {
+                self.inbox_inputs.open_first = true;
+                self.inbox_inputs.open_titled = arg.clone();
                 self.show_inbox(cx);
             }
             "shared" => self.show_aside(super::Aside::Shared, cx),

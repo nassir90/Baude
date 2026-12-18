@@ -399,6 +399,34 @@ pub struct Inbox {
     pub empty: Option<String>,
 }
 
+/// A day of the Inbox's Pictures: its key and heading (date_group's), and each picture shown under it with its ask.
+pub struct GalleryDay {
+    pub key: String,
+    pub label: String,
+    pub pictures: Vec<(AskRef, crate::inboxask::Preview)>,
+}
+
+/// The Inbox's Pictures (inboxview.Gallery, BaudeInternal#491): every picture in the latest version of each ask the
+/// Inbox shows (waiting, answered and not yet taken, dismissed; its search and filters already applied), newest ask
+/// first, under a heading for each day as the sidebar's.
+pub fn gallery(inbox: &Inbox, now: f64) -> Vec<GalleryDay> {
+    let mut asks: Vec<&AskRef> = inbox.asks.iter().chain(&inbox.replied).chain(inbox.dismissed.iter().flat_map(|d| &d.asks)).collect();
+    let at = |a: &AskRef| a.ask.at.as_f64().unwrap_or(0.0);
+    asks.sort_by(|a, b| at(b).total_cmp(&at(a)));
+    let mut days: Vec<GalleryDay> = Vec::new();
+    for a in asks {
+        let Some(latest) = a.latest() else { continue };
+        let (key, label) = date_group(at(a), now);
+        for p in crate::inboxask::gallery_pictures(latest) {
+            match days.last_mut().filter(|d| d.key == key) {
+                Some(day) => day.pictures.push((a.clone(), p)),
+                None => days.push(GalleryDay { key: key.clone(), label: label.clone(), pictures: vec![(a.clone(), p)] }),
+            }
+        }
+    }
+    days
+}
+
 /// After the ask at `was_at` in the list (`answered`) is answered: the next ask still waiting, as the Inbox is read
 /// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped meanwhile (Python's AskPage
 /// moved on to a stale one). The first waiting from its place on, else the nearest before it; None: none's left.
@@ -879,5 +907,32 @@ mod next_tests {
         assert_eq!(next_open(&fresh, &item("c"), 2), Some(item("b")));
         // (the answered one still listed as waiting, its host not told yet: never it)
         assert_eq!(next_open(&[ask("a", "waiting")], &item("a"), 0), None);
+    }
+
+    #[test]
+    fn gallery_newest_ask_first_body_pictures_then_the_rest_by_day() {
+        let pictured = |id: &str, at: f64, body: &str, names: &[&str]| {
+            let pictures: Vec<_> = names.iter().map(|n| serde_json::json!({"name": n, "mime": "image/png", "size": 1})).collect();
+            let ask: InboxAsk = serde_json::from_value(serde_json::json!({
+                "id": id, "session": "s", "at": at, "status": "waiting", "comments": [],
+                "versions": [{"at": at, "body": body, "pictures": pictures, "buttons": [], "form": []}],
+            }))
+            .unwrap();
+            AskRef { host: "h".into(), ask, asker: String::new(), host_label: String::new(), alive: true, bot_face: None }
+        };
+        let now = 1_000_000_000.0;
+        let inbox = Inbox {
+            asks: vec![
+                pictured("old", now - 3. * 86_400., "", &["o.png"]),
+                pictured("new", now - 60., "see ![the second](b.png)", &["a.png", "b.png"]),
+            ],
+            ..Default::default()
+        };
+        let days = gallery(&inbox, now);
+        let shown: Vec<(&str, &str)> = days.iter().flat_map(|d| d.pictures.iter().map(|(a, p)| (a.ask.id.as_str(), p.name.as_str()))).collect();
+        // (the newer ask first; its body's picture before the rest it lists)
+        assert_eq!(shown, [("new", "b.png"), ("new", "a.png"), ("old", "o.png")]);
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].label, crate::copy::say("sidebar.today", &[]));
     }
 }

@@ -64,7 +64,12 @@ pub(crate) fn handle(
 ) -> Option<Option<Outgoing>> {
     let op = request.op();
     // (a head's answer, or close, for one of its chats' app tools, by its relay's number: apptools.rs)
-    if matches!(op, "mcp" | "mcp_close") && crate::apptools::owns(server, conn, msg["conn"].as_u64()) {
+    let relay = match request {
+        Request::Mcp(wire::Mcp { conn, .. }) | Request::McpClose(wire::McpClose { conn, .. }) => conn.as_ref(),
+        _ => None,
+    };
+    let relay = relay.and_then(baude_wire::Integer::as_i64).and_then(|n| u64::try_from(n).ok());
+    if relay.is_some() && crate::apptools::owns(server, conn, relay) {
         crate::apptools::take(server, conn, msg);
         return Some(None);
     }

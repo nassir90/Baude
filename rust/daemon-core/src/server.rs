@@ -958,30 +958,41 @@ enum Dispatch {
     Relay(wire::Relay),
     Stop,
     /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
-    Restore(Value, String, Option<PathBuf>),
+    Restore(Value, Restoring),
 }
 
 /// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
 /// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
-fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
-    let sent = &msg["msg"];
-    let runs = match msg["op"].as_str()? {
-        "input" => {
-            sent["type"] == "user"
-                || sent["type"] == "control_request"
-                    && sent["request"]["subtype"] == "rewind_conversation"
+/// A chat's folder to make again before its message is taken: the chat, the folder, its transcript.
+pub(crate) struct Restoring {
+    sid: String,
+    cwd: String,
+    transcript: Option<PathBuf>,
+}
+
+fn restore_wanted(server: &Server, conn: u64, request: &Request) -> Option<Restoring> {
+    let (sid, runs) = match request {
+        Request::Input(input) => {
+            // (the agent's message, Claude Code's stream-json: any JSON, passed on as it is)
+            let sent = input.msg.as_ref();
+            let said = |key: &str| sent.and_then(|m| m.get(key));
+            let kind = said("type").and_then(Value::as_str);
+            let rewind = said("request").and_then(|r| r.get("subtype")).and_then(Value::as_str);
+            (&input.session, kind == Some("user") || kind == Some("control_request") && rewind == Some("rewind_conversation"))
         }
-        "held" => truthy(&msg["send"]),
-        _ => false,
+        Request::HeldOp(held) => (&held.session, held.send == Some(true)),
+        _ => return None,
     };
     let session = server
         .sessions
-        .get(id(&msg["session"])?)
-        .filter(|s| runs && s.deleting.is_none())?;
+        .get(sid)
+        .filter(|s| runs && crate::state::is_id(sid) && s.deleting.is_none())?;
     let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir())?;
-    server
-        .allowed(conn, "manage_write", Some(session))
-        .then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+    server.allowed(conn, "manage_write", Some(session)).then(|| Restoring {
+        sid: sid.clone(),
+        cwd: cwd.to_owned(),
+        transcript: session.transcript(&server.dir),
+    })
 }
 
 /// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
@@ -990,6 +1001,7 @@ fn restored(
     host: &Host,
     conn: u64,
     msg: &Value,
+    sid: &str,
     cwd: &str,
     got: Result<Option<String>, crate::worktree::Gone>,
 ) -> bool {
@@ -997,7 +1009,6 @@ fn restored(
     match got {
         Ok(None) => true,
         Ok(Some(branch)) => {
-            let sid = msg["session"].as_str().unwrap_or_default();
             eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
             let note = claude(sid, &crate::worktree::note(cwd, &branch));
             let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
@@ -1045,11 +1056,15 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if server.stopped {
         return Dispatch::Continue;
     }
-    if !restored && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg) {
-        return Dispatch::Restore(msg, cwd, transcript);
+    if !restored && let Some(restoring) = restore_wanted(&server, conn, &request) {
+        return Dispatch::Restore(msg, restoring);
     }
-    let op = msg["op"].as_str().unwrap().to_owned();
-    let op = op.as_str();
+    let op = request.op();
+    // (a hello's as: the chat it acts for, the chat's own tools' connection)
+    let hello_as = match &request {
+        Request::Hello(hello) => hello.r#as.clone().filter(|sid| crate::state::is_id(sid)),
+        _ => None,
+    };
     if op == "hello" && server.connections[&conn].origin.is_none() {
         if let Request::Hello(wire::Hello { task: Some(task), req, .. }) = &request
             && server.connections[&conn].task.is_none()
@@ -1072,12 +1087,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 }
             }
         } else if server.connections[&conn].task.is_none()
-            && let Some(sid) = id(&msg["as"])
+            && let Some(sid) = &hello_as
         {
-            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.clone());
         }
         if server.connections[&conn].task.is_none()
-            && let Some(started) = id(&msg["as"])
+            && let Some(started) = hello_as
+                .as_ref()
                 .and_then(|sid| server.sessions.get(sid))
                 .and_then(|s| s.meta.started_by.as_ref())
         {
@@ -1569,13 +1585,17 @@ where
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
                 host.lock().unwrap().prefetched = None;
-                while let Dispatch::Restore(msg, cwd, transcript) = next {
-                    // (this connection waits, as Python's thread for it did; the others and the lock don't)
+                while let Dispatch::Restore(msg, Restoring { sid, cwd, transcript }) = next {
+                    // (this connection waits; the others and the lock don't)
                     let at = cwd.clone();
                     let got = tokio::task::spawn_blocking(move || crate::worktree::restore(&at, transcript.as_deref()))
                         .await
                         .unwrap_or(Ok(None));
-                    next = if restored(&host, conn, &msg, &cwd, got) { dispatch_as(&host, conn, msg, true) } else { Dispatch::Continue };
+                    next = if restored(&host, conn, &msg, &sid, &cwd, got) {
+                        dispatch_as(&host, conn, msg, true)
+                    } else {
+                        Dispatch::Continue
+                    };
                 }
                 // (counted with how long its handling took here, as Python's serverrun counts them)
                 crate::ownwatch::op(&op, began.elapsed().as_secs_f64());

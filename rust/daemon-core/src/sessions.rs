@@ -68,7 +68,7 @@ fn failure(msg: &Value, issue: Failure) -> Outgoing {
 pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Option<Outgoing> {
     match request {
         Request::Start(s) => return Some(start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))),
-        Request::ReadFile(_) => return read_file(server, conn, msg),
+        Request::ReadFile(asked) => return read_file(server, conn, asked),
         Request::Circumvent(c) => return Some(crate::circumvent::op(server, conn, c, msg)),
         _ => {}
     }
@@ -978,9 +978,9 @@ fn session_request(
             changed = true;
             Outgoing::from(wire::CwdSet { req, session: sid, cwd: Some(cwd.to_string_lossy().into_owned()), ..Default::default() })
         }
-        Request::Rename(_) => {
-            let title = tidy(&display(&msg["title"]), 200);
-            if title.is_empty() || msg["title"].is_null() {
+        Request::Rename(rename) => {
+            let title = tidy(rename.title.as_deref().unwrap_or_default(), 200);
+            if title.is_empty() {
                 return Err(invalid("a title can't be empty"));
             }
             // A running claude writes it in its transcript itself (rename_session); else it's written here.
@@ -1054,22 +1054,22 @@ fn session_request(
             return Ok(None);
         }
         // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
-        Request::Transcript(_) => {
+        Request::Transcript(asked) => {
             let finder = session.transcript_finder(&server.dir);
-            let (offset, limit) = (msg["offset"].clone(), msg["limit"].clone());
+            let (offset, limit) = (int(&asked.offset), int(&asked.limit));
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), &offset, &limit);
+                let mut out = read_lines(finder.find().as_deref(), offset, limit);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
             }));
         }
-        Request::Subagents(_) => {
+        Request::Subagents(asked) => {
             let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
-            let (have, limit) = (msg["have"].clone(), msg["limit"].clone());
+            let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
             return Ok(off_lock_reply(server, conn, move || {
                 let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = read_subagents(path.as_deref(), &have, &limit);
+                let mut out = read_subagents(path.as_deref(), &have, limit);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
@@ -1288,31 +1288,37 @@ fn session_request(
             changed = true;
             Outgoing::from(wire::HeldReply { req, session: sid, ..Default::default() })
         }
-        Request::WaitsOnOp(_) => {
-            let on = &msg["on"];
-            if id(&on["session"]).is_none() || !on["host"].is_null() && id(&on["host"]).is_none() {
+        Request::WaitsOnOp(waits_on) => {
+            let Some(on) = waits_on.on.as_ref().filter(|on| {
+                is_id(&on.session) && on.host.as_ref().is_none_or(|h| h.as_deref().is_none_or(is_id))
+            }) else {
                 return bad("waits_on needs on: {session, host (None: this one)}");
-            }
-            let key = on["key"].as_str().map(|s| shorten(s, 64)).filter(|k| !k.is_empty());
-            let (on_session, on_host) = (on["session"].as_str().unwrap_or_default(), on["host"].as_str());
+            };
+            let key = on.key.as_deref().map(|s| shorten(s, 64)).filter(|k| !k.is_empty());
+            let (on_session, on_host) = (on.session.as_str(), on.host.clone().flatten());
+            let on_host = on_host.as_deref();
             let waits = &mut session.meta.waits_on;
             let same = |w: &crate::meta::WaitOn| {
                 w.session == on_session && w.host.as_deref() == on_host && w.key == key
             };
             let asked = waits.iter().any(|w| same(w) && w.asked);
             waits.retain(|w| !same(w));
-            if msg["done"] != true {
-                let notify = on["notify"] == true;
+            if waits_on.done != Some(true) {
+                let notify = on.notify == Some(true);
                 let wait = crate::meta::WaitOn {
                     session: on_session.to_owned(),
                     host: on_host.map(str::to_owned),
-                    kind: if on["kind"] == "chat" { crate::meta::WaitKind::Chat } else { crate::meta::WaitKind::Subagent },
-                    text: on["text"].as_str().map(str::to_owned),
-                    offset: on["offset"].as_i64().unwrap_or(0),
-                    title: on["title"].as_str().map(|s| shorten(s, 200)),
-                    until: on["until"].as_f64().unwrap_or(0.0),
+                    kind: if on.kind == Some(wire::WaitTargetKind::Chat) {
+                        crate::meta::WaitKind::Chat
+                    } else {
+                        crate::meta::WaitKind::Subagent
+                    },
+                    text: on.text.clone().flatten(),
+                    offset: int(&on.offset).unwrap_or(0),
+                    title: on.title.as_deref().map(|s| shorten(s, 200)),
+                    until: on.until.as_ref().and_then(serde_json::Number::as_f64).unwrap_or(0.0),
                     notify,
-                    skip: on["skip"].as_u64().filter(|s| notify && *s <= 1).map(|s| s as u8),
+                    skip: int(&on.skip).filter(|s| notify && (0..=1).contains(s)).map(|s| s as u8),
                     key,
                     asked,
                     followed: notify,
@@ -1451,10 +1457,10 @@ fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 
 /// A file in one of its chats' folders, or linked or named in the chat msg.session's transcript (read in chunks via
 /// offset), read off the lock; a member's only in a folder or chat it may read.
-fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Outgoing> {
-    let path = expand(msg["path"].as_str().unwrap_or_default());
+fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgoing> {
+    let path = expand(asked.path.as_deref().unwrap_or_default());
     let path_str = path.to_string_lossy().into_owned();
-    let req = crate::server::req_of(msg);
+    let req = asked.req.clone();
     if !path.is_absolute() {
         return Some(Outgoing::from(wire::File {
             req,
@@ -1469,7 +1475,7 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Outgoing> {
             && server.allowed(conn, "manage_read", Some(s))
     });
     let linkable = (!managed)
-        .then(|| text(&msg["session"]).and_then(|sid| server.sessions.get(sid)))
+        .then(|| asked.session.as_deref().filter(|sid| !sid.is_empty()).and_then(|sid| server.sessions.get(sid)))
         .flatten()
         .filter(|s| server.allowed(conn, "manage_read", Some(s)))
         .map(|s| {
@@ -1480,21 +1486,17 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Outgoing> {
             )
         });
     if !managed && linkable.is_none() {
-        return Some(refused_read(server, conn, msg, &path));
+        return Some(refused_read(server, conn, req, &path));
     }
     let member = server.connections[&conn].origin.is_some();
     let (offset, limit) = (
-        msg["offset"].as_u64().unwrap_or(0),
-        msg["limit"]
-            .as_i64()
+        int(&asked.offset).and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
+        int(&asked.limit)
             .filter(|n| *n != 0)
             .unwrap_or(4 << 20)
             .clamp(1, 4 << 20) as u64,
     );
-    let msg_ = msg.clone();
     let work = move || -> Outgoing {
-        let msg = msg_;
-        let req = crate::server::req_of(&msg);
         if let Some((sid, finder, cwd)) = linkable {
             let linked = finder
                 .find()
@@ -1558,12 +1560,12 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Outgoing> {
 }
 
 /// read_file's refusal of a path in no chat's folder it may read: a member's, refused; this host's own, said.
-fn refused_read(server: &Server, conn: u64, msg: &Value, path: &Path) -> Outgoing {
+fn refused_read(server: &Server, conn: u64, req: crate::server::Req, path: &Path) -> Outgoing {
     if server.connections[&conn].origin.is_some() {
-        return Outgoing::from(denied(req_of(msg), "manage_read"));
+        return Outgoing::from(denied(req, "manage_read"));
     }
     Outgoing::from(wire::File {
-        req: crate::server::req_of(msg),
+        req,
         path: Some(path.to_string_lossy().into_owned()),
         error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])),
         ..Default::default()
@@ -3279,6 +3281,11 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         offset += run.len();
     }
     Ok(())
+}
+
+/// A request's integer, as i64 (None: not given, or past i64).
+fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
+    given.as_ref().and_then(baude_wire::Integer::as_i64)
 }
 
 /// A user message's uuid kept as taken (the last 64, in its saved meta): one sent again is answered and not passed on.

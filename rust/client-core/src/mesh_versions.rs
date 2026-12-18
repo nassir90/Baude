@@ -76,6 +76,13 @@ fn code_of_member(member: &Member) -> Code {
     )
 }
 
+static SCENE_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mesh-behind scene: every machine reached said to be behind (a sandbox host has no checkout to be behind).
+pub fn scene_behind() {
+    SCENE_BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A machine on the dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machine {
@@ -324,6 +331,13 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
     }
     if out.is_empty() {
         return None;
+    }
+    // (the mesh-behind scene's: each machine reached three commits behind, so its Update and Update All show)
+    if SCENE_BEHIND.load(std::sync::atomic::Ordering::Relaxed) {
+        for m in out.iter_mut().filter(|m| m.down.is_none() && !m.phone) {
+            m.daemon.commit = Some("0a1b2c3d4e5f60718293a4b5c6d7e8f901234567".to_owned());
+            m.daemon.behind = Some(3);
+        }
     }
     let newest = mesh
         .and_then(|m| m.newest.as_ref().and_then(Option::as_deref))

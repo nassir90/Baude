@@ -665,12 +665,11 @@
         },
         {
           "name": "shell tab",
-          "shows": "A shell in a pod (its row's shell button; a new tab each time). Its controls at the strip's end: a small dim state text (empty while it runs, \"kubectl exited with <code>\" once it ends), a container picker of the pod's running containers (not init containers). Inside under the strip (without VTE in the app: the missing-dependency state, \"Terminal needs VTE\", its install command with Copy, and Restart), a Multiplex terminal running kubectl exec -it in the container (on the host the view reads, run there by its host process when that's another host, with the kubectl that host is set to use): bash if the container has it, else sh. It starts (and starts again) only once the host says the cluster is still the one shown, its server too, and kubectl exec is pointed at that server, so a shell never opens in a cluster deleted and made again under the same context name; one that fails within its first seconds on a kubeconfig caught half written is run once more. Its text in the window's light or dark colours. Its edges glow in the accent while a Bot is at its terminal tools there, as Emission's page does.",
+          "shows": "A shell in a pod (its row's shell button; a new tab each time). Its controls at the strip's end: a small dim state text (empty while it runs, \"kubectl exited with <code>\" once it ends), a container picker of the pod's running containers (not init containers). Inside under the strip, a Multiplex terminal running kubectl exec -it in the container (on the host the view reads, run there by its host process when that's another host, with the kubectl that host is set to use): bash if the container has it, else sh. It starts (and starts again) only once the host says the cluster is still the one shown, its server too, and kubectl exec is pointed at that server, so a shell never opens in a cluster deleted and made again under the same context name; one that fails within its first seconds on a kubeconfig caught half written is run once more. Its text in the window's light or dark colours. Its edges glow in the accent while a Bot is at its terminal tools there, as Emission's page does.",
           "copy": [
             "kube.shell",
             "kube.container",
             "kube.kubectl_exited",
-            "deps.needs",
             "multiplex.not_started"
           ],
           "actions": [

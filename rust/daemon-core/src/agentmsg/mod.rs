@@ -66,6 +66,12 @@ pub(crate) struct Said {
     pub num_turns: Option<baude_wire::Integer>,
     #[serde(deserialize_with = "given::lenient")]
     pub duration_ms: Option<serde_json::Number>,
+    /// A control_response's: the request it answers, how it went, and what it gave.
+    #[serde(deserialize_with = "given::lenient")]
+    pub response: Option<ControlResponse>,
+    /// A control_request's: what it asks (its request_id is said back as it came, so it's read from the line).
+    #[serde(deserialize_with = "given::lenient")]
+    pub request: Option<ControlRequest>,
     // (an adapter's notes for the host)
     #[serde(deserialize_with = "given::number")]
     pub reset: Option<f64>,
@@ -73,6 +79,41 @@ pub(crate) struct Said {
     pub profile: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub model: Option<String>,
+    /// _agy_models': the account's models as agy lists them (its own, any JSON: antigravity.rs reads them).
+    #[serde(deserialize_with = "given::each")]
+    pub choices: Vec<Value>,
+    /// codex_context's: its context's usage (keep_context reads it).
+    pub usage: Option<Value>,
+}
+
+/// A control_response's response: the request it answers and how it went.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ControlResponse {
+    #[serde(deserialize_with = "given::string")]
+    pub request_id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub subtype: Option<String>,
+    /// What it gave (Claude Code's own: its init, its context's usage, an interrupt's state), any JSON.
+    pub response: Option<Value>,
+}
+
+impl ControlResponse {
+    pub fn succeeded(&self) -> bool {
+        self.subtype.as_deref() == Some("success")
+    }
+}
+
+/// A control_request's request: what the agent asks of the host (a tool's use, mostly).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ControlRequest {
+    #[serde(deserialize_with = "given::string")]
+    pub subtype: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub tool_name: Option<String>,
+    /// The tool's input (the tool's own, any JSON: passed on as it is).
+    pub input: Option<Value>,
 }
 
 impl Said {

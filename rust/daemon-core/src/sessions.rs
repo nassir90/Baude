@@ -2063,11 +2063,13 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             let said = crate::agentmsg::Said::of(&msg);
             let kind = said.kind.clone().unwrap_or_default();
             if kind == "control_response" {
-                let rid = msg["response"]["request_id"].as_str().unwrap_or_default();
+                let response = said.response.unwrap_or_default();
+                let rid = response.request_id.as_deref().unwrap_or_default();
+                let gave = response.response.as_ref().unwrap_or(&Value::Null);
                 if rid == "baude_1" && proc.initializing {
                     proc.initializing = false;
-                    if msg["response"]["subtype"] == "success" {
-                        let given = &msg["response"]["response"];
+                    if response.succeeded() {
+                        let given = gave;
                         session.meta.init = Some(std::sync::Arc::new(if given.is_object() { given.clone() } else { json!({}) }));
                         if program(session.meta.model.as_deref()) == "claude" {
                             let mut init = json!({});
@@ -2109,20 +2111,17 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }
                 } else if session.renames.contains_key(rid) {
                     let rid = rid.to_owned();
-                    let by_claude = msg["response"]["subtype"] == "success";
+                    let by_claude = response.succeeded();
                     finish_rename(server, &mut session, &rid, by_claude);
                 } else if session.context_route.as_deref() == Some(rid) {
                     session.context_route = None;
-                    if msg["response"]["subtype"] == "success" {
-                        let usage = msg["response"]["response"].clone();
-                        keep_context(server, &mut session, &usage);
+                    if response.succeeded() {
+                        keep_context(server, &mut session, gave);
                     }
                     server.sessions.insert(sid, session);
                     return;
                 } else if let Some((conn, theirs)) = session.routes.remove(rid) {
-                    if msg["response"]["subtype"] == "success"
-                        && msg["response"]["response"]["running"] == false
-                    {
+                    if response.succeeded() && gave.get("running") == Some(&Value::Bool(false)) {
                         session.busy = false;
                         session.interrupted = None;
                     }
@@ -2130,22 +2129,20 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     server.send(conn, crate::server::claude(&sid, &msg));
                 }
             } else if kind == "control_request" {
+                // (its number said back as it came: a string or a number)
                 let rid = &msg["request_id"];
-                let request = &msg["request"];
-                if request["subtype"] != "can_use_tool" {
+                let request = said.request.unwrap_or_default();
+                if request.subtype.as_deref() != Some("can_use_tool") {
                     proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
-                        "error":format!("baude-server: unsupported {}",display(&request["subtype"]))}}));
-                } else if request["tool_name"]
-                    .as_str()
-                    .is_some_and(|tool| session.allowed.contains(tool))
-                {
-                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(|| json!({}))})));
+                        "error":format!("baude-server: unsupported {}", request.subtype.unwrap_or_default())}}));
+                } else if request.tool_name.as_deref().is_some_and(|tool| session.allowed.contains(tool)) {
+                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.input.clone().unwrap_or_else(|| json!({}))})));
                 } else if let Some(rid) = ask_key(rid) {
                     let rid = rid.as_str();
                     session.asks.insert(rid.to_owned(), msg.clone());
-                    if request["tool_name"] == "AskUserQuestion" {
+                    if request.tool_name.as_deref() == Some("AskUserQuestion") {
                         // (its questions in the Inbox too)
-                        let input = crate::given::read_as(&request["input"]).unwrap_or_default();
+                        let input = request.input.as_ref().and_then(|i| crate::given::read_as(i).ok()).unwrap_or_default();
                         crate::inbox::question(server, &session, rid, &input);
                     }
                     if let Some(wait) = ask_timeout(&session) {
@@ -2161,7 +2158,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     );
                 }
             } else {
-                if kind == "system" && msg["subtype"] == "init" {
+                if kind == "system" && said.subtype_is("init") {
                     // The MCP servers it has, by their names: info's tool_names.
                     let had = server.identity.mcp_servers.clone();
                     let mut named: BTreeSet<String> = had.iter().flatten().cloned().collect();
@@ -2175,9 +2172,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }
                 }
                 if kind == "system"
-                    && msg["subtype"] == "init"
+                    && said.subtype_is("init")
                     && program(session.meta.model.as_deref()) != "codex"
-                    && let Some(cli) = id(&msg["session_id"])
+                    && let Some(cli) = said.session_id.as_deref().filter(|s| is_id(s))
                     && cli != session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(&sid)
                 {
                     session.meta.cli_id = Some(cli.to_owned());
@@ -2277,7 +2274,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     true,
                     None,
                 );
-                if context_changes(&kind, msg["subtype"].as_str()) && kind != "result" {
+                if context_changes(&kind, said.subtype.as_deref()) && kind != "result" {
                     ask_context(server, &mut session);
                 }
                 if kind == "result" {

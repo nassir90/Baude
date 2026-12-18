@@ -148,7 +148,7 @@ impl Shell {
         window.focus(&self.overlay_focus, cx);
     }
 
-    fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),

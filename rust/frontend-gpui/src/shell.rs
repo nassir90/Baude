@@ -470,6 +470,8 @@ struct Frame {
     models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
+    /// This machine's host's health, by its name (healthlight's list: its items, the memory it and its agents take).
+    local_health: Option<(String, client_core::wire::types::Health)>,
 }
 
 struct Shell {
@@ -1489,6 +1491,7 @@ impl Shell {
                 id: folder,
             });
             let mut problems = Vec::new();
+            let mut local_health = None;
             let host_lines = state
                 .hosts
                 .remotes
@@ -1539,11 +1542,16 @@ impl Shell {
                     for said in outs {
                         problems.push(format!("{label}: {said}"));
                     }
+                    // (this machine's host's health: the light's own list (local_health); another's, a line each)
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
-                        for item in &health.items {
-                            let text = desktop::health_item_label(item);
-                            problems.push(format!("{label}: {text}"));
+                        if remote.mine() {
+                            local_health = Some((label.clone(), health.clone()));
+                        } else {
+                            for item in &health.items {
+                                let text = desktop::health_item_label(item);
+                                problems.push(format!("{label}: {text}"));
+                            }
                         }
                     }
                     match link {
@@ -1572,6 +1580,7 @@ impl Shell {
                 local,
                 current,
                 problems,
+                local_health,
             };
             frame
         });

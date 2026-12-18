@@ -1830,23 +1830,40 @@ impl gpui::Render for AskInChat {
 impl Shell {
     fn send_reply(&mut self, input: &Entity<InputState>, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         let text = input.read(cx).value().trim().to_owned();
-        if text.is_empty() { return; }
+        // (what's attached goes with it: images and PDFs, as the chat's box sends them (AskPage.send, P837-1))
+        let (attached, ids) = self.ask_attachments_of(&item);
+        if text.is_empty() && attached.is_empty() { return; }
         self.stop_draft(input);
         input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.ask_attachments_sent(&item, &ids);
         let id = item.id.clone();
         let host = item.host.clone();
-        self.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &[]).await }, Some(item), cx);
+        self.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &attached).await }, Some(item), cx);
     }
 
     fn reply_box(&self, write: &Entity<InputState>, item: HostItem, cx: &mut Context<Shell>) -> gpui::Div {
+        use super::attachments::Tray;
         let theme = cx.theme().clone();
         let input = write.clone();
-        super::view::row().w_full().px(px(8.)).py(px(4.))
+        // (its +: images and PDFs picked, attached to it; pasted or dropped on it, the same (chatinput.AttachTray))
+        let tray = Tray::Ask(item.clone());
+        let attach = {
+            let tray = tray.clone();
+            div().id(gpui::SharedString::from(format!("ask-attach-{}", item.id))).size(px(28.)).flex_none().flex().items_center().justify_center()
+                .rounded(px(8.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.1)))
+                .child(super::view::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.attach_dialog_to(tray.clone(), window, cx)))
+        };
+        let strip = self.attach_strip_of(&tray, frontend_gpui::theme::number_or("radius.card", 12., cx), cx);
+        let (drop_tray, paste_tray) = (tray.clone(), tray);
+        let row = super::view::row().w_full().px(px(8.)).py(px(4.))
             .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
             .border_1()
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
             .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
             .items_end()
+            .child(attach)
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
             // line via gpui_kit::input::ShiftEnter, as Meta's box)
             .child(div().flex_1().min_w_0()
@@ -1860,7 +1877,19 @@ impl Shell {
                     })
                 })
                 .child(Input::new(write).appearance(false)))
-            .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx))
+            .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx));
+        div().flex().flex_col().gap(px(6.)).w_full()
+            .children(strip.map(|s| div().px(px(12.)).child(s)))
+            .child(row)
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| s.opacity(0.85).border_color(cx.theme().ring))
+            .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                this.attach_paths_to(drop_tray.clone(), paths.paths().to_vec(), cx);
+            }))
+            .capture_action(cx.listener(move |this, _: &gpui_kit::input::Paste, _, cx| {
+                if this.paste_attach_to(paste_tray.clone(), cx) {
+                    cx.stop_propagation();
+                }
+            }))
     }
 }
 

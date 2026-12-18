@@ -536,6 +536,8 @@ struct Shell {
     attached: Option<HostItem>,
     /// What's attached to the message being written, each chat's own as its draft is (attachments.rs).
     attachments: BTreeMap<Option<HostItem>, Vec<attachments::Held>>,
+    /// What's attached to an Inbox ask's box, by the ask (its host's, its id): sent with its reply.
+    ask_attachments: BTreeMap<HostItem, Vec<attachments::Held>>,
     /// ⌘K while it's open, the @ list while an @word's typed, and the box as last followed (palette.rs).
     palette: Option<palette::Palette>,
     /// ⌘⇧F open (transcript_search.rs).
@@ -1037,6 +1039,7 @@ impl Shell {
             }))),
             attached: None,
             attachments: BTreeMap::new(),
+            ask_attachments: BTreeMap::new(),
             palette: None,
             transcript_search: None,
             at_list: None,
@@ -2392,7 +2395,13 @@ impl Shell {
         };
         let back = (chat, ask.clone());
         let (id, text) = (ask.ask.id.clone(), client_core::markdown_box::to_markdown(&typed));
-        let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &[]).await.map_err(|e| e.to_string()) });
+        // (what's attached to the chat's box goes to the ask with it, taken off the box (P837-1: the chat's Reply too))
+        let source = self.box_key();
+        let held = self.attachments.get(&source).cloned().unwrap_or_default();
+        let attached: Vec<_> = held.iter().map(attachments::Held::attachment).collect();
+        let sent: Vec<u64> = held.iter().map(|h| h.id).collect();
+        self.attachments_sent(&source, &sent);
+        let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &attached).await.map_err(|e| e.to_string()) });
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let failed = match task.await {
@@ -2410,6 +2419,13 @@ impl Shell {
                         if this.view.selected_chat.as_ref() == Some(&back.0) && this.replying.is_none() {
                             this.replying = Some(back.clone());
                         }
+                    }
+                    // (what went with it put back on its chat's box, ahead of anything attached since)
+                    if !held.is_empty() {
+                        let now = this.attachments.entry(source.clone()).or_default();
+                        let since = std::mem::take(now);
+                        now.extend(held.iter().cloned());
+                        now.extend(since);
                     }
                     this.failure = Some(failed);
                     cx.notify();

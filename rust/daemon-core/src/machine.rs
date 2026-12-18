@@ -156,6 +156,48 @@ fn linux_memory(out: &mut TelemetrySample) {
     }
 }
 
+/// This process's own memory totals, in bytes, as a memory snapshot says them (TelemetryTotal's names): rss; on
+/// macOS its footprint (Activity Monitor's); on Linux its footprint as RSS and swap, and uss (what's its own alone).
+/// Empty where the system can't say.
+pub(crate) fn own_memory() -> Vec<(&'static str, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: rusage_info_v2 is plain data; proc_pid_rusage writes it whole for RUSAGE_INFO_V2.
+        unsafe {
+            let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+            if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&raw mut info).cast()) == 0 {
+                return vec![("rss", info.ri_resident_size), ("footprint", info.ri_phys_footprint)];
+            }
+        }
+        Vec::new()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // (/proc's kB lines: "VmRSS:   1234 kB")
+        let field = |text: &str, key: &str| -> Option<u64> {
+            let line = text.lines().find(|l| l.starts_with(key))?;
+            Some(line[key.len()..].trim().trim_end_matches("kB").trim().parse::<u64>().ok()? * 1024)
+        };
+        let mut out = Vec::new();
+        if let Ok(status) = fs::read_to_string("/proc/self/status")
+            && let Some(rss) = field(&status, "VmRSS:")
+        {
+            out.push(("rss", rss));
+            out.push(("footprint", rss + field(&status, "VmSwap:").unwrap_or(0)));
+        }
+        if let Ok(rollup) = fs::read_to_string("/proc/self/smaps_rollup")
+            && let (Some(clean), Some(dirty)) = (field(&rollup, "Private_Clean:"), field(&rollup, "Private_Dirty:"))
+        {
+            out.push(("uss", clean + dirty));
+        }
+        out
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
 /// {pid: (CPU seconds so far, resident bytes)} of those still running.
 #[allow(deprecated)]
 pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {

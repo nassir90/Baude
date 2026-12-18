@@ -1789,7 +1789,8 @@ fn input(
                 && std::mem::take(&mut meta.draft)
                 && meta.prompt.as_deref().is_none_or(str::is_empty)
             {
-                let content = &said.message.content;
+                // (Claude Code's content, read where it lies: not copied)
+                let content = &value["message"]["content"];
                 let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
                     content
                         .as_array()
@@ -2723,7 +2724,7 @@ fn said_by(sender: &Value, content: &Value) -> Value {
 /// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
 fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session) -> io::Result<()> {
     let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
-    let content = said.message.content;
+    let content = msg["msg"]["message"]["content"].clone();
     let text = match &content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks

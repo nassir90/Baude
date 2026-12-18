@@ -107,8 +107,7 @@ pub(crate) struct HeadSaid {
     pub request: HeadRequest,
     #[serde(deserialize_with = "given::object")]
     pub response: HeadResponse,
-    #[serde(deserialize_with = "given::object")]
-    pub message: HeadMessage,
+    // (its message's content isn't decoded: Claude Code's own, pictures and all, read where it lies and passed on)
 }
 
 impl HeadSaid {
@@ -181,13 +180,6 @@ pub(crate) struct Behavior {
     /// Whether it says the tool's input (Some(None): as null).
     #[serde(rename = "updatedInput", deserialize_with = "given::present")]
     pub updated_input: Option<Option<Value>>,
-}
-
-/// A user message's message: its content (Claude Code's, a string or blocks: any JSON, passed on).
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct HeadMessage {
-    pub content: Value,
 }
 
 /// A control_response's response: the request it answers and how it went.
@@ -403,7 +395,7 @@ mod tests {
         let said = HeadSaid::of(&json!({"type": "control_response", "response": {"response": {"behavior": "allow"}}}));
         assert_eq!(said.response.response.updated_input, None);
         let said = HeadSaid::of(&json!({"type": "user", "uuid": "u1", "message": {"content": [{"type": "text", "text": "hi"}]}}));
-        assert_eq!((said.uuid.as_deref(), said.message.content[0]["text"].as_str()), (Some("u1"), Some("hi")));
+        assert_eq!(said.uuid.as_deref(), Some("u1"));
         assert!(HeadSaid::of(&json!(["user"])).kind.is_none());
         assert!(HeadSaid::of(&json!({"type": "user", "request": ["set_model", "x"]})).request.subtype.is_none());
     }

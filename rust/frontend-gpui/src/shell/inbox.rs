@@ -50,6 +50,11 @@ pub(super) struct Peeked {
 }
 /// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
 const CUT: f32 = 160.;
+/// The Pictures gallery's tiles: each at least this wide, this many to a row at most, this far apart
+/// (inboxview.GALLERY_TILE, GALLERY_ROW, GALLERY_GAP).
+const GALLERY_TILE: f32 = 240.;
+const GALLERY_ROW: usize = 4;
+const GALLERY_GAP: f32 = 14.;
 /// How long a restart's Inbox waits for its hosts to say the asks it had open, before opening those that are there.
 pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
@@ -94,6 +99,10 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
+    /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
+    /// the large view steps through).
+    gallery_width: std::rc::Rc<std::cell::Cell<f32>>,
+    gallery_paths: Vec<String>,
     /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
     forward_open: Option<HostItem>,
     /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
@@ -271,6 +280,13 @@ impl Shell {
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
+        // (Pictures: every picture of the asks shown, by day, in the place of all that's below (inboxview.Gallery))
+        if self.view.inbox_pictures {
+            col = col.child(self.inbox_gallery(inbox, now, window, cx));
+            return div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
+                .child(div().flex().justify_center().w_full().child(col))
+                .into_any_element();
+        }
         // (a selected ask that's gone (answered or dismissed elsewhere, stopped, or hidden by the search) no longer
         // selected: only what's shown is dismissed)
         let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
@@ -1963,6 +1979,106 @@ impl Shell {
                     .children(list),
             );
         }
+        // (at its right, Asks · Pictures, kept for next time (inboxview.show_pictures, BaudeInternal#491))
+        let pictures = self.view.inbox_pictures;
+        let theme = cx.theme().clone();
+        let segment = |id: &'static str, label: String, on: bool| {
+            div().id(id).px(px(12.)).py(px(5.)).cursor_pointer().text_size(px(13.))
+                .when(on, |d| d.bg(theme.foreground.opacity(0.12)).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.06))))
+                .child(label)
+        };
+        let views = div().flex().flex_none().rounded(px(8.)).overflow_hidden().border_1().border_color(theme.border)
+            .child(segment("inbox-view-asks", say("inbox.view_asks", &[]), !pictures).on_click(cx.listener(|this, _, _, cx| this.inbox_show_pictures(false, cx))))
+            .child(div().w(px(1.)).bg(theme.border))
+            .child(segment("inbox-view-pictures", say("inbox.view_pictures", &[]), pictures).on_click(cx.listener(|this, _, _, cx| this.inbox_show_pictures(true, cx))));
+        row = row.child(views);
         row.into_any_element()
+    }
+
+    /// Asks or Pictures, kept for next time (inboxview.show_pictures).
+    fn inbox_show_pictures(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.view.inbox_pictures == on {
+            return;
+        }
+        self.view.inbox_pictures = on;
+        self.save_setting(|s| s.inbox_view = Some(if on { "pictures" } else { "asks" }.to_owned()));
+        cx.notify();
+    }
+
+    /// The Inbox's Pictures (inboxview.Gallery, GalleryTile): under each day's heading, as many to a row as fit
+    /// (each at least GALLERY_TILE wide, GALLERY_ROW at most), each picture cropped to one shape, its ask's title under
+    /// it and who asked and when; the picture opens large among the gallery's, the words open the ask.
+    fn inbox_gallery(&mut self, inbox: &inbox::Inbox, now: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let days = inbox::gallery(inbox, now);
+        if days.is_empty() {
+            let filtered = !self.view.inbox_query.trim().is_empty() || !self.view.inbox_bots.is_empty() || !self.view.inbox_hosts.is_empty();
+            let empty = say(if filtered { "find.no_matches" } else { "inbox.no_pictures" }, &[]);
+            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(empty).into_any_element();
+        }
+        // (as wide as it's laid out, measured as it's drawn)
+        let wide = self.inbox_inputs.gallery_width.get();
+        let per_row = (((wide + GALLERY_GAP) / (GALLERY_TILE + GALLERY_GAP)).floor() as usize).clamp(1, GALLERY_ROW);
+        let tile_w = ((wide - GALLERY_GAP * (per_row - 1) as f32) / per_row as f32).max(80.);
+        // (the pictures here, in the gallery's order: one clicked opens large, ← → through them all)
+        let mut kept_all: Vec<String> = Vec::new();
+        let mut col = div().flex().flex_col().gap(px(10.)).w_full();
+        for (d, day) in days.iter().enumerate() {
+            col = col.child(div().when(d > 0, |e| e.pt(px(14.))).font_weight(FontWeight::BOLD).child(day.label.clone()));
+            for (r, chunk) in day.pictures.chunks(per_row).enumerate() {
+                let mut row = div().flex().gap(px(GALLERY_GAP));
+                for (i, (ask, preview)) in chunk.iter().enumerate() {
+                    let number = ask.ask.versions.len().max(1);
+                    let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
+                    let here = path.is_file();
+                    if here {
+                        kept_all.push(path.to_string_lossy().into_owned());
+                    } else {
+                        self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);
+                    }
+                    let id = format!("gallery-{d}-{r}-{i}");
+                    let opens = ask.item();
+                    let shown = path.to_string_lossy().into_owned();
+                    let pic = div().id(gpui::SharedString::from(format!("{id}-pic"))).w(px(tile_w)).h(px(tile_w * 10. / 16.)).mb(px(4.))
+                        .rounded(px(8.)).overflow_hidden().bg(theme.foreground.opacity(0.06))
+                        .flex().items_center().justify_center()
+                        .when(here, |e| e.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let paths = this.inbox_inputs.gallery_paths.clone();
+                                let items = super::lightbox::files(&paths);
+                                let at = paths.iter().position(|p| *p == shown).unwrap_or(0);
+                                if let Some(me) = items.get(at).cloned() {
+                                    this.open_picture_among(&me, Some(items), None, window, cx);
+                                }
+                            })))
+                        .when(!here, |e| e.px(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(div().truncate().child(preview.alt.clone())));
+                    let title = Some(ask.title()).filter(|t| !t.is_empty()).unwrap_or_else(|| ask.asker.clone());
+                    let when = inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), now);
+                    let words = div().id(gpui::SharedString::from(format!("{id}-words"))).w(px(tile_w)).flex().flex_col().gap(px(2.)).cursor_pointer()
+                        .child(div().truncate().font_weight(FontWeight::BOLD).child(title.clone()))
+                        .child(div().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{} · {when}", ask.asker)))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(title.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_ask(opens.clone(), cx)));
+                    row = row.child(div().flex().flex_col().gap(px(2.)).child(pic).child(words));
+                }
+                col = col.child(row);
+            }
+        }
+        self.inbox_inputs.gallery_paths = kept_all;
+        let width = std::rc::Rc::clone(&self.inbox_inputs.gallery_width);
+        let _ = window;
+        div().w_full()
+            .on_children_prepainted(move |bounds, window, _| {
+                if let Some(b) = bounds.first() {
+                    let w = f32::from(b.size.width);
+                    if (width.get() - w).abs() > 0.5 {
+                        width.set(w);
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+            })
+            .child(col)
+            .into_any_element()
     }
 }

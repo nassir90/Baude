@@ -73,6 +73,8 @@ fi
 [ -n "${SENDNOW:-}" ] && steps=$("$seed" --steps "$BAUDE_RUNTIME_DIR/host.sock" "$HOME/projects/sessions-proj")
 # (ASKING=1: the Bot Juniper's task "Nightly build" run, waiting on a press in the Inbox: a run waiting for input)
 if [ -n "${ASKING:-}" ]; then "$seed" --asking "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture task"; fi
+# (PICTURES=1: Juniper's task "Launch posters" run, two asks with pictures waiting in the Inbox: its Pictures)
+if [ -n "${PICTURES:-}" ]; then "$seed" --pictures "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture pictures"; fi
 # (SCENE_SETUP: a script sourced here, the host up and seeded, to add what a scene needs: more hosts, their
 # servers.json; a process it starts goes in pids to be stopped)
 [ -n "${SCENE_SETUP:-}" ] && source "$SCENE_SETUP"

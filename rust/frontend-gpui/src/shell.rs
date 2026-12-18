@@ -2833,6 +2833,54 @@ impl Shell {
         .detach();
     }
 
+    /// The left bar's Open folder… (sessionsidebar.open_folder): with another machine's host picked beside New session,
+    /// a folder there (Open a folder on <host>) and a new chat in it, or, that host out of reach, why, in a toast;
+    /// here, a folder picked (open_folder_at).
+    pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.host_for_new() else { return };
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if here.as_deref() != Some(host.as_str()) {
+            let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
+                return self.toast(said, cx);
+            }
+            return self.ask_host_folder_for(host, None, window, cx);
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(say("sidebar.open_folder_tip", &[]).into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.first() else { return };
+            let cwd = path.to_string_lossy().into_owned();
+            let _ = weak.update(cx, |this, cx| this.open_folder_at(cwd, cx));
+        })
+        .detach();
+    }
+
+    /// A folder picked in Open folder… (windowdrafts.pick_folder): the open chat carried on there, as /cd does, if
+    /// it's had a message, is this machine's and may be written in (not archived, not read-only); else a new chat
+    /// there.
+    fn open_folder_at(&mut self, cwd: String, cx: &mut Context<Self>) {
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let carried = self.view.selected_chat.clone().filter(|item| {
+            here.as_deref() == Some(item.host.as_str())
+                && self.current().is_some_and(|c| c.draft != Some(true))
+                && !self.read_only().0
+        });
+        match carried {
+            Some(_) if self.chat_busy() => {
+                self.failure = Some(say("slash_commands.cd_busy", &[]));
+                cx.notify();
+            }
+            Some(item) => self.move_to_folder(Some(item), cwd, cx),
+            None => self.start(Some(cwd), None, cx),
+        }
+    }
+
     /// Whether the open chat's folder may be moved now: not another machine's chat (or a New session on another
     /// machine), not at a turn; said why not.
     fn may_move_folder(&mut self, cx: &mut Context<Self>) -> bool {

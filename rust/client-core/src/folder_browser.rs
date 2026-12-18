@@ -50,12 +50,15 @@ pub fn listing_for(typed: &str, home: &str) -> (String, String) {
     }
 }
 
-/// Of a folder's entries (name, whether a folder), the folders shown for the part typed, sorted, ".." first (not at a
-/// root).
-pub fn shown(dir: &str, part: &str, entries: &[(String, bool)]) -> Vec<String> {
+/// Of a folder's entries (name, whether a folder), the folders shown for the part typed (its case not minded), sorted,
+/// ".." first (not at a root); hidden ones once a "." is typed, or all of them shown (Ctrl+H).
+pub fn shown(dir: &str, part: &str, entries: &[(String, bool)], hidden: bool) -> Vec<String> {
+    let lower = part.to_lowercase();
     let mut out: Vec<String> = entries
         .iter()
-        .filter(|(name, is_dir)| *is_dir && name.starts_with(part) && (!name.starts_with('.') || part.starts_with('.')))
+        .filter(|(name, is_dir)| {
+            *is_dir && name.to_lowercase().starts_with(&lower) && (hidden || !name.starts_with('.') || part.starts_with('.'))
+        })
         .map(|(name, _)| name.clone())
         .collect();
     out.sort_by_key(|n| n.to_lowercase());
@@ -63,6 +66,36 @@ pub fn shown(dir: &str, part: &str, entries: &[(String, bool)]) -> Vec<String> {
         out.insert(0, "..".to_owned());
     }
     out
+}
+
+/// Tab in the path, as GTK's file chooser and a shell complete it (windowremote.folder_completion): the path typed,
+/// the part its folders are listed for (listing_for's) and the folders listed (".." left out). The path a folder
+/// with no "/" yet: it, with one; one folder its last part begins: that one, with a "/" to go on into it; several:
+/// as much as all of them share; nothing more to put: None (a bell).
+pub fn completion(typed: &str, part: &str, names: &[String]) -> Option<String> {
+    let names: Vec<&String> = names.iter().filter(|n| *n != "..").collect();
+    if typed.trim().is_empty() {
+        return None;
+    }
+    if part.is_empty() && !typed.ends_with('/') && !typed.ends_with('\\') {
+        return Some(format!("{typed}/"));
+    }
+    if !typed.to_lowercase().ends_with(&part.to_lowercase()) {
+        return None;
+    }
+    let stem: String = {
+        let keep = typed.chars().count() - part.chars().count();
+        typed.chars().take(keep).collect()
+    };
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!("{stem}{one}/")),
+        [first, ..] => {
+            let lower: Vec<Vec<char>> = names.iter().map(|n| n.to_lowercase().chars().collect()).collect();
+            let shared = (0..lower[0].len()).take_while(|&i| lower.iter().all(|n| n.get(i) == lower[0].get(i))).count();
+            (shared > part.chars().count()).then(|| format!("{stem}{}", first.chars().take(shared).collect::<String>()))
+        }
+    }
 }
 
 /// The path once a listed folder's picked: gone into, with a "/" to list what's in it ("..": the folder above).
@@ -95,11 +128,24 @@ mod tests {
     #[test]
     fn folders_shown_and_gone_into() {
         let e = vec![("b".to_owned(), true), (".git".to_owned(), true), ("a".to_owned(), true), ("f.txt".to_owned(), false)];
-        assert_eq!(shown("/x", "", &e), ["..", "a", "b"]);
-        assert_eq!(shown("/x", ".", &e), [".git"]);
+        assert_eq!(shown("/x", "", &e, false), ["..", "a", "b"]);
+        assert_eq!(shown("/x", ".", &e, false), [".git"]);
+        assert_eq!(shown("/x", "", &e, true), ["..", ".git", "a", "b"]);
+        assert_eq!(shown("/x", "A", &e, false), ["a"]);
         assert_eq!(into("/x/y", ".."), "/x/");
         assert_eq!(into("/x", ".."), "/");
         assert_eq!(into("/x", "a"), "/x/a/");
+    }
+
+    #[test]
+    fn tab_completes_as_a_shell_does() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(completion("~", "", &names(&["a"])), Some("~/".into()));
+        assert_eq!(completion("~/pro", "pro", &names(&["projects"])), Some("~/projects/".into()));
+        assert_eq!(completion("~/p", "p", &names(&["photos", "photo-book"])), Some("~/photo".into()));
+        assert_eq!(completion("~/photo", "photo", &names(&["photos", "photo-book"])), None);
+        assert_eq!(completion("~/x/", "", &names(&["..", "only"])), Some("~/x/only/".into()));
+        assert_eq!(completion("~/x/", "", &names(&[".."])), None);
     }
 
     #[test]
@@ -108,7 +154,7 @@ mod tests {
         assert_eq!(listing_for("C:/", "C:/Users/n"), ("C:/".into(), "".into()));
         assert_eq!(listing_for("C:/Us", "C:/Users/n"), ("C:/".into(), "Us".into()));
         assert_eq!(into("C:/Users", ".."), "C:/");
-        assert_eq!(shown("C:/", "", &[]), Vec::<String>::new());
+        assert_eq!(shown("C:/", "", &[], false), Vec::<String>::new());
         assert_eq!(untilde("projects/x", "/home/n"), "/home/n/projects/x");
         assert_eq!(listing_for("pro", "/home/n"), ("/home/n".into(), "pro".into()));
     }

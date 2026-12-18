@@ -397,6 +397,27 @@ pub fn row_tips(app: &AppState, view: &ViewState, groups: &[SidebarGroup]) -> st
 /// Where Claude Code and Claude Desktop make a chat's worktree, in its repository's folder.
 const WORKTREES: &str = "/.claude/worktrees/";
 
+/// What's in the way of the host New session's on (sidebarmenu.host_state), as a chat on it says it: None while
+/// it's there; deactivated; out of reach, and why; not known yet (forgotten, or a member not listed yet), looked for.
+/// name: what it was called when it was picked, for one not known.
+pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
+    use crate::state::LinkState;
+    let Some(r) = app.hosts.remotes.get(key) else {
+        return Some(say("hosts.looking", &[("host", name.into())]));
+    };
+    let host = r.label().unwrap_or(name).to_owned();
+    match &r.link {
+        _ if r.deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
+        LinkState::Connected => None,
+        LinkState::Deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
+        LinkState::Disconnected(why) if !why.is_empty() => {
+            Some(say("hosts.down_because", &[("host", host.into()), ("why", why.as_str().into())]))
+        }
+        LinkState::Disconnected(_) => Some(say("hosts.down", &[("host", host.into())])),
+        LinkState::Connecting => Some(say("hosts.looking", &[("host", host.into())])),
+    }
+}
+
 /// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in.
 fn group_of<'a>(view: &'a ViewState, chat: &'a Session) -> &'a str {
     view.chat_groups.get(&chat.id).map(String::as_str).or(chat.group.as_ref().and_then(Option::as_deref)).unwrap_or("")

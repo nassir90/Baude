@@ -4,9 +4,13 @@
 //!   `account/read` (a ChatGPT account), `account/rateLimits/read`;
 //! - `thread/start` and `thread/resume` (a thread id of its own, or the one resumed);
 //! - `turn/start`: the turn started, an agent message streamed in deltas and completed, the thread's token usage and
-//!   the account's limits, the turn completed. A prompt saying "run" first runs a command, asking its approval
-//!   (`item/commandExecution/requestApproval`) and going on once it's answered: declined, it says so;
-//! - `turn/interrupt`: the turn ended as interrupted (also one waiting on an approval); `turn/steer`: taken.
+//!   the account's limits, the turn completed. A prompt saying "RUN" first runs a command: asking its approval
+//!   (`item/commandExecution/requestApproval`) and going on once it's answered (declined, it says so), unless its
+//!   thread or turn was told approvalPolicy "never";
+//! - `turn/interrupt`: the turn (its turnId, if it says one) ended as interrupted, also one waiting on an approval;
+//!   `turn/steer`: taken;
+//! - the threads it started are kept in $CODEX_HOME/fake-threads, as Codex keeps its rollouts: resuming one it never
+//!   started fails as Codex's does ("no rollout found for thread id …").
 //!
 //! Every line it receives goes to FAKE_CODEX_LOG, after a START line with its arguments. FAKE_CODEX_ANSWERS
 //! ({words in the prompt: the answer}) answers as a test wants.
@@ -55,6 +59,25 @@ struct Fake {
     /// What the thread's turns have used so far (input, output).
     used: (i64, i64),
     waiting: Option<Waiting>,
+    /// Whether the thread asks before running a command (not with approvalPolicy "never").
+    asks: bool,
+}
+
+/// Where the threads it started are kept (as Codex keeps its rollouts), if CODEX_HOME says.
+fn threads_file() -> Option<std::path::PathBuf> {
+    env::var("CODEX_HOME").ok().filter(|h| !h.is_empty()).map(|h| std::path::Path::new(&h).join("fake-threads"))
+}
+
+fn kept_thread(id: &str) -> bool {
+    threads_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| t.lines().any(|l| l == id))
+}
+
+fn keep_thread(id: &str) {
+    if let Some(f) = threads_file()
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(f)
+    {
+        let _ = writeln!(f, "{id}");
+    }
 }
 
 impl Fake {
@@ -78,11 +101,18 @@ impl Fake {
 
     fn turn(&mut self, thread: &str, turn: String, prompt: &str) {
         notify("turn/started", json!({"threadId": thread, "turn": {"id": turn, "status": "inProgress"}}));
-        if prompt.contains("run") {
+        if prompt.contains("RUN") {
             let item = self.id("cmd");
             notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {
                 "type": "commandExecution", "id": item, "command": "ls -la", "cwd": env::current_dir().unwrap_or_default(),
                 "status": "inProgress"}}));
+            if !self.asks {
+                notify("item/completed", json!({"threadId": thread, "turnId": turn, "item": {
+                    "type": "commandExecution", "id": item, "command": "ls -la", "status": "completed",
+                    "aggregatedOutput": "total 0\n", "exitCode": 0}}));
+                self.reply(thread, &turn, prompt);
+                return;
+            }
             self.next_rpc += 1;
             let rpc = self.next_rpc;
             out(&json!({"id": rpc, "method": "item/commandExecution/requestApproval", "params": {
@@ -140,13 +170,26 @@ impl Fake {
                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}],
                 "defaultReasoningEffort": "medium", "isDefault": i == 0, "hidden": false})).collect::<Vec<_>>(),
                 "nextCursor": null}),
+            // (voice's: voicecall.rs checks a ChatGPT account before a call)
             "account/read" => json!({"account": {"type": "chatgpt", "email": "someone@example.com", "planType": "plus"}}),
             "account/rateLimits/read" => json!({"rateLimits": limits()}),
             "thread/start" | "thread/resume" => {
                 if let Some(model) = p["model"].as_str() {
                     self.model = model.to_owned();
                 }
-                let thread = p["threadId"].as_str().map_or_else(|| self.id("thread"), str::to_owned);
+                self.asks = p["approvalPolicy"].as_str() != Some("never");
+                let thread = match p["threadId"].as_str() {
+                    Some(id) if method == "thread/resume" && threads_file().is_some() && !kept_thread(id) => {
+                        out(&json!({"id": id, "error": {"code": -32600, "message": format!("No rollout found for thread id {id}")}}));
+                        return;
+                    }
+                    Some(id) => id.to_owned(),
+                    None => {
+                        let id = self.id("thread");
+                        keep_thread(&id);
+                        id
+                    }
+                };
                 json!({"thread": {"id": thread}, "model": self.model, "reasoningEffort": p["effort"]})
             }
             "turn/start" => {
@@ -156,6 +199,9 @@ impl Fake {
                 if let Some(model) = p["model"].as_str() {
                     self.model = model.to_owned();
                 }
+                if let Some(policy) = p["approvalPolicy"].as_str() {
+                    self.asks = policy != "never";
+                }
                 // (answered first, as Codex does: then the turn's own notifications)
                 let turn = self.id("turn");
                 out(&json!({"id": id, "result": {"turn": {"id": turn, "status": "inProgress"}}}));
@@ -164,16 +210,19 @@ impl Fake {
             }
             "turn/interrupt" => {
                 out(&json!({"id": id, "result": {}}));
-                if let Some(waiting) = self.waiting.take() {
+                let asked = p["turnId"].as_str();
+                if let Some(waiting) = self.waiting.take_if(|w| asked.is_none_or(|t| t == w.turn)) {
                     notify("turn/completed", json!({"threadId": waiting.thread, "turn": {"id": waiting.turn, "status": "interrupted"}}));
                 }
                 return;
             }
             "turn/steer" => json!({}),
-            _ => {
+            // (a request it doesn't know refused, as Codex does; a notice it doesn't know let be)
+            _ if id.is_some() => {
                 out(&json!({"id": id, "error": {"code": -32601, "message": format!("fake-codex: no {method}")}}));
                 return;
             }
+            _ => return,
         };
         out(&json!({"id": id, "result": result}));
     }
@@ -186,7 +235,7 @@ fn limits() -> Value {
 
 fn main() {
     log(&format!("START {}", env::args().skip(1).collect::<Vec<_>>().join(" ")));
-    let mut fake = Fake { n: 0, next_rpc: 1000, model: MODELS[0].0.to_owned(), used: (0, 0), waiting: None };
+    let mut fake = Fake { n: 0, next_rpc: 1000, model: MODELS[0].0.to_owned(), used: (0, 0), waiting: None, asks: true };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         log(&line);

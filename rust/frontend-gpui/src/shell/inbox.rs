@@ -886,7 +886,7 @@ impl Shell {
             // (the one a model's answer would press: ringed in the accent colour, as GTK's ask-suggested)
             let ringed = suggested == Some(i);
             let in_grid = pictured.is_some() && !tasting;
-            let badge = pictured.as_ref().filter(|_| tasting).and_then(|name| numbers.iter().find(|(n, _)| n == name)).map(|(_, k)| number_badge(*k, &theme));
+            let badge = pictured.as_ref().filter(|_| tasting).and_then(|name| numbers.iter().rfind(|(n, _)| n == name)).map(|(_, k)| number_badge(*k, &theme));
             let press = div().id(gpui::SharedString::from(format!("press-{id}-{i}"))).cursor_pointer()
                 .rounded(px(8.)).font_weight(FontWeight::BOLD)
                 .map(|d| if ringed {
@@ -2071,6 +2071,12 @@ impl Shell {
         let portrait = previews.len() >= PREVIEWS_PORTRAIT
             && previews[..PREVIEWS_PORTRAIT].iter().all(|p| p.height.unwrap_or(0) > p.width.unwrap_or(0));
         let shown = &previews[..previews.len().min(if portrait { PREVIEWS_PORTRAIT } else { PREVIEWS })];
+        // (every one of them fetched, those behind "+n" too: the large view steps through all the ask's)
+        for p in &previews[shown.len()..] {
+            if !inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name).is_file() {
+                self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
+            }
+        }
         let mut row = div().flex().items_center().gap(px(8.)).w_full().min_w_0();
         for (k, p) in shown.iter().enumerate() {
             let (w, h) = (p.width.unwrap_or(4).max(1) as f32, p.height.unwrap_or(3).max(1) as f32);
@@ -2108,7 +2114,7 @@ impl Shell {
         let (w, h) = listed
             .map(|p| (p.width.clone().flatten().and_then(|w| w.as_i64()).unwrap_or(4) as f32, p.height.clone().flatten().and_then(|h| h.as_i64()).unwrap_or(3) as f32))
             .unwrap_or((4., 3.));
-        let tall = (width * (h / w.max(1.))).min(width * PICTURE_TALL);
+        let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
         let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
         let here = path.is_file();
         if !here {

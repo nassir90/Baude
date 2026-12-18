@@ -1377,6 +1377,7 @@ impl Shell {
             // (the Inbox's first ask opened on its own page, once its asks are read)
             "inbox-ask" => {
                 self.inbox_inputs.open_first = true;
+                self.inbox_inputs.open_titled = None;
                 // (inbox-ask:history: its thread unfolded; history-whole: its earlier versions whole)
                 self.inbox_inputs.history = arg.as_deref().is_some_and(|a| a.starts_with("history"));
                 // (inbox-ask:forward: its Forward… opened, its first Bot picked)

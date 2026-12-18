@@ -41,28 +41,48 @@ pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
     if out.is_file() {
         return Ok(out);
     }
-    let frames = decode(video)?;
-    if frames.is_empty() {
-        return Err(format!("{}: no frames in it", video.display()));
-    }
     let part = out.with_extension("gif.part");
-    {
+    // (each frame written as it's decoded, never all of them held at once; a half-written one taken away)
+    let written = (|| -> Result<usize, String> {
         let file = File::create(&part).map_err(|e| e.to_string())?;
         let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(std::io::BufWriter::new(file), 20);
         encoder.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| e.to_string())?;
         let delay = image::Delay::from_numer_denom_ms(1000, FPS as u32);
-        encoder
-            .encode_frames(frames.into_iter().map(|f| image::Frame::from_parts(f, 0, 0, delay)))
-            .map_err(|e| e.to_string())?;
+        let mut count = 0;
+        let mut failed = None;
+        decode(video, &mut |frame| {
+            if failed.is_none() {
+                match encoder.encode_frame(image::Frame::from_parts(frame, 0, 0, delay)) {
+                    Ok(()) => count += 1,
+                    Err(e) => failed = Some(e.to_string()),
+                }
+            }
+        })?;
+        match failed {
+            Some(why) => Err(why),
+            None => Ok(count),
+        }
+    })();
+    match written {
+        Ok(0) => {
+            let _ = std::fs::remove_file(&part);
+            Err(format!("{}: no frames in it", video.display()))
+        }
+        Ok(_) => std::fs::rename(&part, &out).map(|()| out).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            e.to_string()
+        }),
+        Err(why) => {
+            let _ = std::fs::remove_file(&part);
+            Err(why)
+        }
     }
-    std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-    Ok(out)
 }
 
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
 /// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
 #[cfg(target_os = "macos")]
-fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
+fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use objc2::AllocAnyThread as _;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
@@ -75,40 +95,47 @@ fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
     unsafe {
         generator.setAppliesPreferredTrackTransform(true);
         generator.setMaximumSize(CGSize { width: f64::from(WIDE), height: f64::from(WIDE) * 4. });
-        generator.setRequestedTimeToleranceBefore(kCMTimeZero);
+        // (near enough a frame at each time, not exactly it: each exact one decodes back from its keyframe)
+        let near = CMTime::with_seconds(1.0 / 24.0, 600);
+        generator.setRequestedTimeToleranceBefore(near);
         generator.setRequestedTimeToleranceAfter(kCMTimeZero);
     }
     let length = unsafe { asset.duration() };
     let seconds = if length.timescale > 0 { length.value as f64 / f64::from(length.timescale) } else { 0. };
-    let mut frames = Vec::new();
+    let mut any = false;
     let mut refused = None;
     let mut at = 0.0;
     while at < seconds.min(SECONDS) {
-        #[allow(deprecated)]
-        let got = unsafe { generator.copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut()) };
+        // (each frame's objects let go of as it's done: this thread has no pool of its own)
+        let got = objc2::rc::autoreleasepool(|_| -> Result<Option<image::RgbaImage>, String> {
+            #[allow(deprecated)]
+            let cg = unsafe { generator.copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut()) }
+                .map_err(|e| e.localizedDescription().to_string())?;
+            let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+            Ok(png.and_then(|png| image::load_from_memory(&png.to_vec()).ok()).map(|img| img.to_rgba8()))
+        });
         at += 1.0 / FPS;
-        let cg = match got {
-            Ok(cg) => cg,
-            Err(e) => {
-                refused.get_or_insert_with(|| e.localizedDescription().to_string());
-                continue;
+        match got {
+            Ok(Some(img)) => {
+                any = true;
+                frame(img);
             }
-        };
-        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
-        let Some(png) = (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }) else { continue };
-        if let Ok(img) = image::load_from_memory(&png.to_vec()) {
-            frames.push(img.to_rgba8());
+            Ok(None) => {}
+            Err(why) => {
+                refused.get_or_insert(why);
+            }
         }
     }
     match refused {
-        Some(why) if frames.is_empty() => Err(format!("{}: {why}", video.display())),
-        _ => Ok(frames),
+        Some(why) if !any => Err(format!("{}: {why}", video.display())),
+        _ => Ok(()),
     }
 }
 
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: baseline H.264).
 #[cfg(not(target_os = "macos"))]
-fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
+fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use openh264::{decoder::Decoder, formats::YUVSource as _};
     let file = File::open(video).map_err(|e| format!("{}: {e}", video.display()))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
@@ -124,7 +151,7 @@ fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
     // (its parameter sets go in ahead of its first frame)
     let mut first = Some(start);
     let mut refused = None;
-    let mut frames = Vec::new();
+    let mut any = false;
     let mut next = 0.0;
     for i in 1..=samples {
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
@@ -152,7 +179,8 @@ fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
         let mut rgba = vec![0u8; w * h * 4];
         yuv.write_rgba8(&mut rgba);
         let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) else { continue };
-        frames.push(if w as u32 > WIDE {
+        any = true;
+        frame(if w as u32 > WIDE {
             let tall = (h as u32 * WIDE / w as u32).max(1);
             image::imageops::resize(&img, WIDE, tall, image::imageops::FilterType::Triangle)
         } else {
@@ -160,8 +188,8 @@ fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
         });
     }
     match refused {
-        Some(why) if frames.is_empty() => Err(format!("{}: {why}", video.display())),
-        _ => Ok(frames),
+        Some(why) if !any => Err(format!("{}: {why}", video.display())),
+        _ => Ok(()),
     }
 }
 

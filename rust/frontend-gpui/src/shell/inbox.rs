@@ -59,6 +59,8 @@ const PICTURE_TALL: f32 = 1.25;
 /// A cut ask's pictures in a row by its Show more: this tall, this many at most (four if they're all portrait), as
 /// wide as their shape cropped to these widths to height (inboxview.PREVIEW_*).
 const PREVIEW_TALL: f32 = 88.;
+/// A video that couldn't be made into its looping GIF tried again this long after.
+const VIDEO_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 const PREVIEWS: usize = 3;
 const PREVIEWS_PORTRAIT: usize = 4;
 const PREVIEW_SHAPES: (f32, f32) = (0.6, 1.6);
@@ -113,8 +115,9 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
-    /// The videos made into their looping GIFs this run (or being made): each once.
-    videos_made: std::collections::BTreeSet<std::path::PathBuf>,
+    /// The videos made into their looping GIFs this run, or being made (None), or that couldn't be and when (tried
+    /// again VIDEO_RETRY on).
+    videos_made: BTreeMap<std::path::PathBuf, Option<std::time::Instant>>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
@@ -2154,24 +2157,33 @@ impl Shell {
     }
 
     /// What's drawn for an ask's picture kept at path: itself; a video, its looping GIF, made off the window's thread
-    /// the first time it's asked for (once a run; one that couldn't be made said in the log, its alt text left) and
+    /// the first time it's asked for (one that couldn't be made said in the log, its alt text left, tried again
+    /// VIDEO_RETRY on) and
     /// drawn once it's there. None while there's nothing to draw yet.
     fn drawn_picture(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) -> Option<std::path::PathBuf> {
         if !path.is_file() {
             return None;
         }
         let shown = frontend_gpui::looping_video::shown(&path);
-        if shown.is_none() && self.inbox_inputs.videos_made.insert(path.clone()) {
+        let tried = self.inbox_inputs.videos_made.get(&path).copied();
+        if shown.is_none() && tried.is_none_or(|failed| failed.is_some_and(|at| at.elapsed() > VIDEO_RETRY)) {
+            self.inbox_inputs.videos_made.insert(path.clone(), None);
             let task = cx.background_executor().spawn(async move {
                 let made = frontend_gpui::looping_video::make_looping(&path);
                 (path, made)
             });
             cx.spawn(async move |weak, cx| {
                 let (path, made) = task.await;
-                if let Err(why) = made {
+                let failed = made.err();
+                if let Some(why) = &failed {
                     eprintln!("inbox: {} not played: {why}", path.display());
                 }
-                let _ = weak.update(cx, |_, cx| cx.notify());
+                let _ = weak.update(cx, |this, cx| {
+                    if failed.is_some() {
+                        this.inbox_inputs.videos_made.insert(path, Some(std::time::Instant::now()));
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         }

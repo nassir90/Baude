@@ -41,7 +41,11 @@ export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
 # (GPUI's own frame read back, not the screen's copy of the window: offscreen, nothing brought to the front)
 export BAUDE_SNAPSHOT_RENDER=1
-[ -n "${VIDEO:-}" ] && export SCENE_VIDEO=$(cd "$(dirname "$VIDEO")" && pwd)/$(basename "$VIDEO")
+if [ -n "${VIDEO:-}" ]; then
+    video_dir=$(cd "$(dirname "$VIDEO")" && pwd)
+    export SCENE_VIDEO=$video_dir/$(basename "$VIDEO")
+    [ -f "$SCENE_VIDEO" ] || { echo "VIDEO: no file at $VIDEO" >&2; exit 1; }
+fi
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")

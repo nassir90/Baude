@@ -1383,6 +1383,8 @@ impl Shell {
                 // (inbox-ask:forward: its Forward… opened, its first Bot picked)
                 self.inbox_inputs.forward_scene = arg.as_deref() == Some("forward");
                 self.inbox_inputs.thread_whole = arg.as_deref() == Some("history-whole");
+                // (inbox-ask:attached: a picture and a PDF attached to its box)
+                self.inbox_inputs.attach_scene = arg.as_deref() == Some("attached");
                 self.show_inbox(cx);
             }
             // (inbox-ask-titled:WORDS: the first ask whose title says them opened on its own page)

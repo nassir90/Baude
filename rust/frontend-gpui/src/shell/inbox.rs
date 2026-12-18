@@ -129,6 +129,8 @@ pub(super) struct InboxInputs {
     /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
     forward_closed: Option<(HostItem, std::time::Instant)>,
     forward_note: Option<Entity<InputState>>,
+    /// The inbox-ask:attached scene: a picture and a PDF put on the opened ask's box.
+    pub(super) attach_scene: bool,
     /// The inbox-ask:forward scene: the opened ask's Forward… opened once it's drawn, its first Bot picked.
     pub(super) forward_scene: bool,
     /// The Bot picked in Forward… (its host, its session): what Forward sends it to.
@@ -165,6 +167,9 @@ impl Shell {
                     self.inbox_inputs.tabs.push(first.item());
                 }
                 self.inbox_inputs.focus_write = true;
+                if std::mem::take(&mut self.inbox_inputs.attach_scene) {
+                    self.scene_attach(first.item());
+                }
             }
         }
         let page = match self.inbox_inputs.open.clone() {

@@ -78,6 +78,16 @@ impl Shell {
         }
     }
 
+    /// The inbox-ask:attached scene's: a picture (a gradient made here) and a PDF on an ask's box.
+    pub(super) fn scene_attach(&mut self, ask: HostItem) {
+        let picture = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba([(60 + x / 2) as u8, 110, (140 + y / 2) as u8, 255]));
+        let mut png = Vec::new();
+        let _ = image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+        let held = self.ask_attachments.entry(ask).or_default();
+        held.push(Held::of(Attachment { name: "mockup.png".into(), media_type: "image/png".into(), data: png }));
+        held.push(Held::of(Attachment { name: "release-checklist.pdf".into(), media_type: "application/pdf".into(), data: b"%PDF-1.4\n%scene\n".to_vec() }));
+    }
+
     /// What's attached to an ask's box, as sent with its reply.
     pub(super) fn ask_attachments_of(&self, ask: &HostItem) -> (Vec<Attachment>, Vec<u64>) {
         let held = self.ask_attachments.get(ask).map(Vec::as_slice).unwrap_or_default();

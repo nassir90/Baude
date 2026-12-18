@@ -548,7 +548,7 @@ impl Shell {
             .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)
             .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
-            .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
+            .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().items_center().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     // (Shift- or ⌘-click (Ctrl elsewhere): selected or not, for Dismiss Selected; a click opens it)
                     let m = ev.modifiers();
@@ -561,7 +561,9 @@ impl Shell {
                     }
                     this.open_ask(opens.clone(), cx);
                 })))
-                .child(div().flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                .child(div().id(gpui::SharedString::from(format!("ask-title-{id}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                    // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
+                    .when(!full, |d| { let whole = ask.title(); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
                     // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
                     .when(!full, |d| d.child(super::fade_text::fade_text_found(ask.title(), self.inbox_found(cx)))))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))

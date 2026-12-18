@@ -350,6 +350,44 @@ pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<S
     first.into_iter().chain(rest).chain([String::new()]).collect()
 }
 
+/// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in.
+fn group_of<'a>(view: &'a ViewState, chat: &'a Session) -> &'a str {
+    view.chat_groups.get(&chat.id).map(String::as_str).or(chat.group.as_ref().and_then(Option::as_deref)).unwrap_or("")
+}
+
+/// The group a new chat's put in (sessionsidebar.new_group): the one group picked in the Groups filter; else, the
+/// chats listed all in one group, that one (not counting the open one not written in yet, an archived one, nor one a
+/// Bot or another chat started); none picked, no group (""); else the open chat's, if it's one of those picked.
+pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup]) -> String {
+    let picked = &view.sidebar_groups;
+    if picked.len() == 1 {
+        return picked.iter().next().cloned().unwrap_or_default();
+    }
+    let groups: BTreeSet<&str> = listed
+        .iter()
+        .filter(|g| g.key != "archived")
+        .flat_map(|g| &g.rows)
+        .filter(|r| !r.unsaved && !r.chat.id.is_empty() && r.chat.spawned_by.as_ref().and_then(Option::as_ref).is_none())
+        .map(|r| group_of(view, &r.chat))
+        .collect();
+    if groups.len() == 1 {
+        return groups.into_iter().next().unwrap_or_default().to_owned();
+    }
+    if picked.is_empty() {
+        return String::new();
+    }
+    let open = view.selected_chat.as_ref().and_then(|item| app.session(item)).map(|c| group_of(view, c)).unwrap_or("");
+    if picked.contains(open) { open.to_owned() } else { String::new() }
+}
+
+/// A new chat's group (new_chat_group) picked in the Groups filter too, if it isn't, so the chat's listed
+/// (sessionsidebar.put_in).
+pub fn put_in(view: &mut ViewState, group: &str) {
+    if !view.sidebar_groups.is_empty() {
+        view.sidebar_groups.insert(group.to_owned());
+    }
+}
+
 /// A group's name as the Groups filter shows it: No group for "".
 pub fn group_label(group: &str) -> String {
     if group.is_empty() { say("sidebar.no_group", &[]) } else { group.to_owned() }
@@ -735,6 +773,32 @@ mod tests {
         settings.group_names = Some(vec!["Alpha".into(), "beta".into()]);
         assert_eq!(filter_groups(&app, &settings), vec!["Desktop".to_owned(), "Alpha".into(), "beta".into(), "zeta".into(), String::new()]);
         assert_eq!(group_label(""), "No group");
+    }
+
+    #[test]
+    fn a_new_chat_goes_into_the_one_group_picked_or_listed() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let chat = |id: &str, group: &str| Session { id: id.into(), cwd: Some(Some("/p".into())), group: Some(Some(group.into())), ..Default::default() };
+        remote.chats = vec![chat("a", "Work"), chat("b", "Work"), chat("c", "Home")];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState::default();
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "", "none picked, several listed: no group");
+        view.sidebar_groups.insert("Work".into());
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Work", "the one picked");
+        view.sidebar_groups.insert("Home".into());
+        view.selected_chat = Some(HostItem { host: "local".into(), id: "c".into() });
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Home", "several picked: the open chat's");
+        view.sidebar_groups = ["Home".to_owned(), "Gone".to_owned()].into();
+        view.selected_chat = None;
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Home", "the one group listed");
+        let mut view = ViewState::default();
+        put_in(&mut view, "Home");
+        assert!(view.sidebar_groups.is_empty(), "none picked: all are listed already");
     }
 
     #[test]

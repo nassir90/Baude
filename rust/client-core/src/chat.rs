@@ -75,6 +75,8 @@ pub struct ChatOptions {
     pub effort: Option<String>,
     pub mode: Option<String>,
     pub fast: bool,
+    /// The group a new chat's started in (desktop::new_chat_group); a parent's own, for a child, comes first.
+    pub group: Option<String>,
 }
 
 /// How much of a long chat's transcript is read at a time from its end: its last page shown at once, older ones as
@@ -278,7 +280,7 @@ impl Client {
             effort: options.effort.clone().map(Some),
             account: child.and_then(|c| c.account.clone()),
             mode: Some(Some(mode)),
-            group: child.and_then(|c| c.group.clone()).map(Some),
+            group: child.and_then(|c| c.group.clone()).or_else(|| options.group.clone().filter(|g| !g.is_empty())).map(Some),
             title: None,
             attach: attach.map(|_| true),
             answers: attach,

@@ -2951,6 +2951,13 @@ impl Shell {
             self.cwd = Some(cwd.clone());
         }
         let mut options = self.draft_options.clone();
+        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed:
+        // sessionsidebar.new_chat's new_group and put_in)
+        if child.is_none() {
+            let group = self.network.read(|app| desktop::new_chat_group(app, &self.view, &self.frame.groups));
+            desktop::put_in(&mut self.view, &group);
+            options.group = Some(group);
+        }
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)

@@ -248,6 +248,7 @@ struct HostInfo {
 
 #[derive(Deserialize)]
 struct Ask {
+    // (Claude Code's, a string or a number: said back to it as it came)
     #[serde(default)]
     request_id: Value,
 }

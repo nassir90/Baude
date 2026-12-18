@@ -1818,7 +1818,7 @@ object Mesh {
         Settings.load(app)
         if (!Settings.notify.value) return // (Settings → Notifications off)
         if (inFront(contact.hostId, contact.id)) return // (in front of you on a machine of the mesh)
-        if (end != null && seenPast(session(contact.hostId, contact.id), end.size?.toLong() ?: 0)) return // (seen
+        if (end != null && seenPast(session(contact.hostId, contact.id), end.size?.toLong() ?: Long.MAX_VALUE)) return // (seen
         // already, elsewhere)
         if (!asked && contact.session.bot?.picture != null && contact.pictureKey !in pictures) // (its picture first)
             return picture(contact) { post(contact, text, tag, asked = true, end = end) }

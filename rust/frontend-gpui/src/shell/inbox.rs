@@ -133,7 +133,6 @@ impl Shell {
                 self.inbox_inputs.focus_write = true;
             }
         }
-        self.put_inbox(&inbox, cx);
         let page = match self.inbox_inputs.open.clone() {
             Some(item) => self.ask_page(item, &inbox, window, cx),
             None => None,
@@ -214,7 +213,7 @@ impl Shell {
         })
     }
 
-    /// A restart's Inbox put back (baudewindow.put_inbox): once every ask it had open is listed again, or its hosts
+    /// A restart's Inbox put back (baudewindow.put_inbox; asked each second while restoring, every ask read): once every ask it had open is listed again, or its hosts
     /// have had RESTORE_WAIT to say them, the tabs of those that are still there opened in their order, the one in
     /// front shown.
     pub(super) fn put_inbox(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) {
@@ -388,9 +387,9 @@ impl Shell {
         };
         let theme = cx.theme().clone();
         let full = self.area.settings.full_width();
-        // (its title over it; back to the list is the Inbox's pinned tab)
-        let bar = div().flex().items_center().gap(px(8.)).px(px(28.)).pt(px(8.)).pb(px(4.))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(ask.title()));
+        // (its title over it, in its column; back to the list is the Inbox's pinned tab)
+        let bar = div().flex().justify_center().w_full().pt(px(8.)).pb(px(4.))
+            .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).truncate().font_weight(FontWeight::BOLD).child(ask.title()));
         let mut col = div().flex().flex_col().gap(px(14.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(18.));
         // (answered elsewhere while it's open: a banner across the page's top, as adw::Banner)
         let banner = gone.then(|| div().w_full().px(px(16.)).py(px(8.)).text_center().bg(theme.primary.opacity(0.18)).child(say("inbox.gone", &[])));

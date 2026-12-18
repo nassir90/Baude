@@ -887,7 +887,8 @@ mod tests {
     #[test]
     fn a_rows_tooltip_says_its_host_group_and_worktree() {
         let mut app = AppState::default();
-        let mut remote = crate::hosts::Remote::new(0, "far".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let address = crate::wire::types::Where { via: crate::wire::types::WhereVia::Ssh, dest: Some("studio.lan".into()), ..Default::default() };
+        let mut remote = crate::hosts::Remote::new(0, "far".into(), address, crate::hosts::FoundBy::Hand);
         remote.alias = Some("Studio".into());
         remote.deactivated = true;
         app.hosts.remotes.insert("far".into(), remote);
@@ -900,7 +901,7 @@ mod tests {
         };
         let row = SidebarRow { host: "far".into(), chat, depth: 0, dot: Dot::Inactive, dead: false, unsaved: false, asleep: false };
         let tip = row_tip(&app, &ViewState::default(), &row);
-        assert_eq!(tip, "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio, deactivated\nGroup Work\nWorktree brave-fox of /src/app");
+        assert_eq!(tip, "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio (studio.lan), deactivated\nGroup Work\nWorktree brave-fox of /src/app");
     }
 
     #[test]

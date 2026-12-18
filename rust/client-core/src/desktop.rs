@@ -531,9 +531,26 @@ pub fn sidebar_groups_at(
     entries.sort_by(|a, b| sort_key(b.chat).total_cmp(&sort_key(a.chat)));
 
     let listed: BTreeSet<&str> = entries.iter().map(|e| e.chat.id.as_str()).collect();
+    // (the open chat, archived, and those up its spawned_by chain that are too: listed where they'd be, greyed, till
+    // another chat's opened (sessionsidebar.open_archived, BaudeInternal#406))
+    let kept: BTreeSet<&str> = {
+        let find = |id: &str| entries.iter().find(|e| e.chat.id == id);
+        let open = view.selected_chat.as_ref().and_then(|s| entries.iter().find(|e| e.host == s.host && e.chat.id == s.id));
+        let mut out = BTreeSet::new();
+        if let Some(open) = open.filter(|e| e.chat.archived == Some(true)) {
+            let mut at = Some(open);
+            while let Some(e) = at.filter(|e| !out.contains(e.chat.id.as_str())) {
+                if e.chat.archived == Some(true) {
+                    out.insert(e.chat.id.as_str());
+                }
+                at = e.chat.spawned_by.as_ref().and_then(Option::as_deref).and_then(find);
+            }
+        }
+        out
+    };
     let archived_ids: BTreeSet<&str> = entries
         .iter()
-        .filter(|e| e.chat.archived == Some(true))
+        .filter(|e| e.chat.archived == Some(true) && !kept.contains(e.chat.id.as_str()))
         .map(|e| e.chat.id.as_str())
         .collect();
     // (an archived chat under a live one stands on its own, under Archived; forks and spawned children nest under their parent across hosts)
@@ -553,7 +570,7 @@ pub fn sidebar_groups_at(
                     .and_then(Option::as_deref)
                     .filter(|id| *id != chat.id.as_str() && listed.contains(id))
             })?;
-        (chat.archived != Some(true) || archived_ids.contains(candidate)).then_some(candidate)
+        (!archived_ids.contains(chat.id.as_str()) || archived_ids.contains(candidate)).then_some(candidate)
     }
     let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (idx, entry) in entries.iter().enumerate() {
@@ -649,7 +666,7 @@ pub fn sidebar_groups_at(
                 continue;
             }
         }
-        if chat.archived == Some(true) {
+        if archived_ids.contains(chat.id.as_str()) {
             archived.extend(tree);
             continue;
         }
@@ -865,6 +882,34 @@ mod tests {
         let row = SidebarRow { host: "far".into(), chat, depth: 0, dot: Dot::Inactive, dead: false, unsaved: false, asleep: false };
         let tip = row_tip(&app, &ViewState::default(), &row);
         assert_eq!(tip, "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio, deactivated\nGroup Work\nWorktree brave-fox of /src/app");
+    }
+
+    #[test]
+    fn the_open_archived_chat_stays_where_it_was_with_its_archived_parents() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let chat = |id: &str, parent: Option<&str>, archived: bool| Session {
+            id: id.into(),
+            cwd: Some(Some("/p".into())),
+            said: num(100.),
+            spawned_by: parent.map(|p| Some(p.to_owned())),
+            archived: Some(archived),
+            ..Default::default()
+        };
+        remote.chats = vec![chat("bot", None, true), chat("child", Some("bot"), true), chat("other", None, true), chat("live", None, false)];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState::default();
+        let where_is = |groups: &[SidebarGroup], id: &str| -> Vec<String> {
+            groups.iter().filter(|g| g.rows.iter().any(|r| r.chat.id == id)).map(|g| g.key.clone()).collect()
+        };
+        let shut = sidebar_groups_at(&app, &view, None, &[], 200.);
+        assert_eq!(where_is(&shut, "child"), ["archived"]);
+        view.selected_chat = Some(HostItem { host: "local".into(), id: "child".into() });
+        let open = sidebar_groups_at(&app, &view, None, &[], 200.);
+        assert_eq!(where_is(&open, "child"), ["/p"], "listed once, where it was");
+        assert_eq!(where_is(&open, "bot"), ["/p"], "its archived parent with it");
+        assert_eq!(where_is(&open, "other"), ["archived"]);
     }
 
     #[test]

@@ -1902,6 +1902,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
+                            // (archived, and open (or up the open one's chain): where it was, greyed, as GTK's dim-label)
+                            .when(chat_row.chat.archived == Some(true) && group.key != "archived", |el| el.text_color(dim))
                             // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )

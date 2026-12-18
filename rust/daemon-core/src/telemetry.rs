@@ -2726,6 +2726,33 @@ impl Telemetry {
         inner.fronts.is_empty() && inner.told_at.elapsed().as_secs_f64() > AWAY_IDLE_S
     }
 
+    /// The host process's own memory snapshot: its totals (none where the system can't say them).
+    fn own_memory(&self) -> Option<wire::TelemetryMemory> {
+        let began = Instant::now();
+        let totals: Vec<wire::TelemetryTotal> = machine::own_memory()
+            .into_iter()
+            .map(|(name, bytes)| wire::TelemetryTotal {
+                name: name.to_owned(),
+                bytes: Integer::from(i64::try_from(bytes).unwrap_or(i64::MAX)),
+                ..Default::default()
+            })
+            .collect();
+        if totals.is_empty() {
+            return None;
+        }
+        Some(wire::TelemetryMemory {
+            at: serde_json::Number::from_f64((crate::state::now() * 1000.0).round() / 1000.0)?,
+            app: wire::TelemetryMemoryApp::Host,
+            pid: Some(Some(Integer::from(i64::from(std::process::id())))),
+            took: Some(serde_json::Number::from_f64((began.elapsed().as_secs_f64() * 1e4).round() / 1e4)),
+            totals: Some(totals),
+            held: Some(Vec::new()),
+            commit: Some(self.ver.commit.clone()),
+            wire: Some(self.ver.wire.clone()),
+            ..Default::default()
+        })
+    }
+
     fn sampling(&self, wake: &Wake, on: bool) {
         if !on {
             while !wake.is_set() {
@@ -2769,6 +2796,12 @@ impl Telemetry {
             });
             if with_procs {
                 procs_at = Some(Instant::now());
+                // (the host's own memory snapshot, as its apps tell theirs: on the same 30 s, 2 min away)
+                if let Some(snap) = self.own_memory()
+                    && let Err(e) = self.write("memory", &[snap])
+                {
+                    eprintln!("baude-server: telemetry: {e}");
+                }
             }
             if let Err(e) = self.write("metrics", &[self.sample(with_procs)]) {
                 eprintln!(

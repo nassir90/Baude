@@ -2080,7 +2080,7 @@ impl Shell {
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
             let opens = path.to_string_lossy().into_owned();
             row = row.child(
-                div().id(gpui::SharedString::from(format!("preview-{}-{k}", ask.ask.id))).relative().flex_shrink()
+                div().id(gpui::SharedString::from(format!("preview-{}-{k}", ask.ask.id))).relative().flex_shrink(1.)
                     .w(px(width)).min_w(px(24.)).h(px(PREVIEW_TALL)).rounded(px(8.)).overflow_hidden()
                     .bg(theme.foreground.opacity(0.06))
                     .when(here, |d| d.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
@@ -2103,9 +2103,9 @@ impl Shell {
         let theme = cx.theme().clone();
         let listed = inboxask::picture(version, name);
         let (w, h) = listed
-            .map(|p| (p.width.clone().flatten().and_then(|w| w.as_f64()).unwrap_or(4.), p.height.clone().flatten().and_then(|h| h.as_f64()).unwrap_or(3.)))
+            .map(|p| (p.width.clone().flatten().and_then(|w| w.as_i64()).unwrap_or(4) as f32, p.height.clone().flatten().and_then(|h| h.as_i64()).unwrap_or(3) as f32))
             .unwrap_or((4., 3.));
-        let tall = (width * (h / w.max(1.)) as f32).min(width * PICTURE_TALL);
+        let tall = (width * (h / w.max(1.))).min(width * PICTURE_TALL);
         let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
         let here = path.is_file();
         if !here {

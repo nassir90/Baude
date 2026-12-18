@@ -1453,6 +1453,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
+        let picked_new = self.picked_new_host();
         let frame = self.network.read(|state| {
             let local = state
                 .hosts
@@ -1582,7 +1583,6 @@ impl Shell {
                     }
                 })
                 .collect();
-            let picked_new = self.picked_new_host();
             let preferred = selected
                 .as_ref()
                 .map(|chat| chat.host.as_str())

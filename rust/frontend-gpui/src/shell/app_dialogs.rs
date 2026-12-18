@@ -480,7 +480,9 @@ impl Shell {
                         }))
                         .into_any_element()
                     });
-                    let row = kit::action_row(b.title, None, vec![prefix], see.into_iter().collect(), look);
+                    // (one line each, cut where it's too long, as GTK's: P489-1)
+                    let title = div().truncate().child(b.title).into_any_element();
+                    let row = kit::action_row_el("", Some(title), vec![prefix], see.into_iter().collect(), look);
                     // (what it is, as its tooltip: its name, then what the host says it is, "a task's run, waiting
                     // for input")
                     match b.tip {
@@ -544,7 +546,7 @@ impl Shell {
             None,
             Some(extra.into_any_element()),
             responses,
-            600.,
+            560.,
             look,
         )
         .into_any_element()

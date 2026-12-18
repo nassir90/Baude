@@ -1258,22 +1258,20 @@ fn subagents(path: Option<&Path>) -> BTreeMap<String, fs::Metadata> {
         .collect()
 }
 
-fn chunk_limit(limit: &Value) -> u64 {
+fn chunk_limit(limit: Option<i64>) -> u64 {
     limit
-        .as_i64()
         .filter(|n| *n != 0)
         .unwrap_or(1 << 20)
         .clamp(4096, 16 << 20) as u64
 }
 
-pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> wire::TranscriptReply {
+pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>) -> wire::TranscriptReply {
     let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
-        let offset = if offset.as_i64().is_some_and(|n| n < 0) {
-            return Err(io::Error::other("negative offset"));
-        } else {
-            offset.as_u64().filter(|at| *at <= size).unwrap_or(0)
+        let offset = match offset {
+            Some(n) if n < 0 => return Err(io::Error::other("negative offset")),
+            given => given.map(|n| n as u64).filter(|at| *at <= size).unwrap_or(0),
         };
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
@@ -1303,7 +1301,12 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> 
     })
 }
 
-pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -> wire::SubagentsReply {
+/// have: where the head's copy of each is, {name: [size, mtime]} (the schema's items are any JSON).
+pub(crate) fn read_subagents(
+    path: Option<&Path>,
+    have: &BTreeMap<String, Vec<Value>>,
+    limit: Option<i64>,
+) -> wire::SubagentsReply {
     let Some(path) = path else {
         return wire::SubagentsReply {
             files: Some(Vec::new()),
@@ -1316,12 +1319,13 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
     let mut more = false;
     for (name, stat) in subagents(Some(path)) {
         let file = subagent_dir(path).join(&name);
-        let offset = have[&name][0].as_u64().unwrap_or_default();
+        let had = have.get(&name);
+        let offset = had.and_then(|h| h.first()).and_then(Value::as_u64).unwrap_or_default();
         let size = stat.len();
         let mtime_val = mtime_ns(&stat);
         let mtime_json = json!(mtime_val);
         let lines = name.ends_with(".jsonl");
-        let changed = offset != size || (!lines && have[&name][1] != mtime_json);
+        let changed = offset != size || (!lines && had.and_then(|h| h.get(1)) != Some(&mtime_json));
         if changed && room <= 0 {
             more = true;
             break;
@@ -1337,8 +1341,8 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
         if changed && lines {
             let got = read_lines(
                 Some(&file),
-                &json!(if offset < size { offset } else { 0 }),
-                &json!(room),
+                Some(if offset < size { offset as i64 } else { 0 }),
+                Some(room),
             );
             let got_offset = got.offset.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
             let got_next = got.next.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1513,7 +1517,7 @@ mod subagent_files {
         fs::write(subs.join("agent-1.meta.json"), "{\"name\":\"x\"}").unwrap();
         fs::write(subs.join(".hidden.jsonl"), "{}\n").unwrap();
         fs::write(subs.join("notes.txt"), "no").unwrap();
-        let got = read_subagents(Some(&transcript), &json!({}), &json!(1 << 20));
+        let got = read_subagents(Some(&transcript), &BTreeMap::new(), Some(1 << 20));
         let files = got.files.unwrap();
         let names: Vec<_> = files.iter().map(|f| f.name.clone().unwrap()).collect();
         assert_eq!(names, ["agent-1.jsonl", "agent-1.meta.json"]);
@@ -1522,11 +1526,14 @@ mod subagent_files {
         assert_eq!(got.more, Some(false));
         // (had whole already: nothing sent again)
         let mtime = mtime_ns(&fs::metadata(subs.join("agent-1.meta.json")).unwrap());
-        let have = json!({"agent-1.jsonl": [16], "agent-1.meta.json": [12, mtime]});
-        let again = read_subagents(Some(&transcript), &have, &json!(1 << 20)).files.unwrap();
+        let have = BTreeMap::from([
+            ("agent-1.jsonl".to_owned(), vec![json!(16)]),
+            ("agent-1.meta.json".to_owned(), vec![json!(12), json!(mtime)]),
+        ]);
+        let again = read_subagents(Some(&transcript), &have, Some(1 << 20)).files.unwrap();
         assert!(again.iter().all(|f| f.data.as_deref() == Some("")), "{:?}", again.iter().map(|f| &f.data).collect::<Vec<_>>());
         // (a chat with none: none)
-        assert!(read_subagents(None, &json!({}), &json!(1)).files.unwrap().is_empty());
+        assert!(read_subagents(None, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
     }
 }
 

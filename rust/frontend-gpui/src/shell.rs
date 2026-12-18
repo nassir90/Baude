@@ -2867,7 +2867,7 @@ impl Shell {
             if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
                 return self.toast(said, cx);
             }
-            return self.ask_host_folder_for(host, None, window, cx);
+            return self.ask_host_folder_for(host, true, window, cx);
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,

@@ -1465,6 +1465,7 @@ impl Shell {
             // (the left bar's All groups ▾ open: the groups, Group by, New Group…)
             "groups-menu" => {
                 self.menu = Some(super::Menu::Groups);
+                self.list_opened(&say("sidebar.search_groups", &[]), window, cx);
                 cx.notify();
             }
             "model-menu" => {

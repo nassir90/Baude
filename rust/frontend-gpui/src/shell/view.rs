@@ -1662,7 +1662,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);

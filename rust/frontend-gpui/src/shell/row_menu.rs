@@ -110,12 +110,7 @@ impl Shell {
             RowAction::Demote => self.rotate(item, true, false, cx),
             RowAction::Rotate => self.rotate(item, false, false, cx),
             RowAction::MoveToGroup(group) => self.move_to_group(std::slice::from_ref(&item.id), &group),
-            RowAction::NewGroup => {
-                let entry = self.input(&say("new_session.new_group", &[]), "", window, cx);
-                entry.update(cx, |s, cx| s.focus(window, cx));
-                self.area.overlays.push(Overlay::NewGroup { chat: Some(item.id.clone()), name: entry });
-                cx.notify();
-            }
+            RowAction::NewGroup => self.ask_new_group(Some(item.id.clone()), window, cx),
             RowAction::Access => {
                 let title = f.bot.clone().unwrap_or_else(|| f.title.clone());
                 self.open_chat_access(&item.host, &item.id, &title, window, cx);
@@ -309,6 +304,14 @@ impl Shell {
             );
         }
         self.refresh(cx);
+    }
+
+    /// New Group…: its name asked for, the chat given (a row's) moved to it once it's made; none (the Groups menu's).
+    pub(super) fn ask_new_group(&mut self, chat: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.input(&say("new_session.new_group", &[]), "", window, cx);
+        entry.update(cx, |s, cx| s.focus(window, cx));
+        self.area.overlays.push(Overlay::NewGroup { chat, name: entry });
+        cx.notify();
     }
 
     /// New Group…'s answer: a group made (blank does nothing), the chat put in it if one's given.

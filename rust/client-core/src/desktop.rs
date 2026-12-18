@@ -334,11 +334,25 @@ pub fn health_item_label(item: &HealthItem) -> String {
 
 /// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
 /// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
+/// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
+/// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
+/// in, those hosts' chats were started in), then No group ("").
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
-    let mut all: std::collections::BTreeSet<String> = app.hosts.groups().into_iter().collect();
+    let mut all: BTreeSet<String> = app.hosts.groups().into_iter().collect();
     all.extend(settings.group_names.clone().unwrap_or_default());
-    all.extend(settings.chat_groups.clone().unwrap_or_default().into_values().filter(|g| !g.is_empty()));
-    all.into_iter().collect()
+    all.extend(settings.chat_groups.clone().unwrap_or_default().into_values());
+    let desktop = say("sidebar.desktop_group", &[]);
+    let listed_only = app.hosts.remotes.values().flat_map(|r| &r.chats).any(|c| c.desktop == Some(true) || c.taken_up == Some(false));
+    let first = (all.remove(&desktop) || listed_only).then_some(desktop);
+    all.remove("");
+    let mut rest: Vec<String> = all.into_iter().collect();
+    rest.sort_by_key(|g| g.to_lowercase());
+    first.into_iter().chain(rest).chain([String::new()]).collect()
+}
+
+/// A group's name as the Groups filter shows it: No group for "".
+pub fn group_label(group: &str) -> String {
+    if group.is_empty() { say("sidebar.no_group", &[]) } else { group.to_owned() }
 }
 
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
@@ -705,7 +719,22 @@ mod tests {
         let mut settings = crate::state::Settings::default();
         settings.group_names = Some(vec!["Made".into(), "Both".into()]);
         settings.chat_groups = Some([("a".to_owned(), "Both".to_owned()), ("b".to_owned(), String::new()), ("c".to_owned(), "Moved".to_owned())].into());
-        assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into()]);
+        assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into(), String::new()]);
+    }
+
+    #[test]
+    fn the_groups_filter_lists_desktop_first_and_no_group_last() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![
+            Session { id: "d".into(), group: Some(Some("Desktop".into())), taken_up: Some(false), ..Default::default() },
+            Session { id: "z".into(), group: Some(Some("zeta".into())), ..Default::default() },
+        ];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut settings = crate::state::Settings::default();
+        settings.group_names = Some(vec!["Alpha".into(), "beta".into()]);
+        assert_eq!(filter_groups(&app, &settings), vec!["Desktop".to_owned(), "Alpha".into(), "beta".into(), "zeta".into(), String::new()]);
+        assert_eq!(group_label(""), "No group");
     }
 
     #[test]

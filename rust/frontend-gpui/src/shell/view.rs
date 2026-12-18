@@ -2180,7 +2180,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     self.frame
                         .all_groups
                         .iter()
-                        .map(|g| super::host_list::Item { faint: None, key: g.clone(), name: g.clone(), icon: Some("adwaita/folder-symbolic.svg".into()) })
+                        .map(|g| super::host_list::Item { faint: None, key: g.clone(), name: desktop::group_label(g), icon: Some("adwaita/folder-symbolic.svg".into()) })
                         .collect()
                 } else {
                     let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
@@ -2253,6 +2253,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             )),
                         );
                     }
+                    // (and New Group…, no chat moved to it: sessionsidebar's ask_new_group(None))
+                    entries = entries.child(
+                        menu_button("groups-new", format!("{}…", say("sidebar.new_group_ellipsis", &[])), false)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                this.ask_new_group(None, window, cx);
+                            })),
+                    );
                 }
             }
             Menu::Account => {

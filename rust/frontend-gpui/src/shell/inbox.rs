@@ -95,8 +95,10 @@ pub(super) struct InboxInputs {
     pub(super) history: bool,
     /// Its thread's earlier versions shown whole, not as what each changed (Changes | Whole).
     pub(super) thread_whole: bool,
-    /// The inbox-ask scene: the first ask opened once the asks are read.
+    /// The inbox-ask scene: the first ask opened once the asks are read (inbox-ask-titled:WORDS: the first whose title
+    /// says them).
     pub(super) open_first: bool,
+    pub(super) open_titled: Option<String>,
     /// An ask's page just opened: its box given the cursor as it's next drawn.
     pub(super) focus_write: bool,
     /// The search over the Inbox (what it says the view's inbox_query), made as the page's first drawn.
@@ -150,7 +152,8 @@ impl Shell {
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
         let inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
         if self.inbox_inputs.open_first {
-            if let Some(first) = inbox.asks.first() {
+            let titled = self.inbox_inputs.open_titled.clone();
+            if let Some(first) = inbox.asks.iter().find(|a| titled.as_ref().is_none_or(|t| a.title().contains(t.as_str()))) {
                 self.inbox_inputs.open_first = false;
                 self.inbox_inputs.open = Some(first.item());
                 if !self.inbox_inputs.tabs.contains(&first.item()) {

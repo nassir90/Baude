@@ -1384,6 +1384,12 @@ impl Shell {
                 self.inbox_inputs.thread_whole = arg.as_deref() == Some("history-whole");
                 self.show_inbox(cx);
             }
+            // (inbox-ask-titled:WORDS: the first ask whose title says them opened on its own page)
+            "inbox-ask-titled" => {
+                self.inbox_inputs.open_first = true;
+                self.inbox_inputs.open_titled = arg.clone();
+                self.show_inbox(cx);
+            }
             "shared" => self.show_aside(super::Aside::Shared, cx),
             // (☰ → Ongoing Feedback: fixes_page)
             "fixes" => self.open_fixes(cx),

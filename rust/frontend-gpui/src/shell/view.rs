@@ -556,7 +556,13 @@ impl Render for Shell {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &super::main_menu::ToggleMeta, window, cx| this.toggle_meta(window, cx)))
+            .on_action(cx.listener(|this, _: &super::main_menu::ToggleMeta, window, cx| {
+                if this.dialog_up(window, cx) {
+                    cx.propagate();
+                } else {
+                    this.toggle_meta(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &super::main_menu::TabBack, window, cx| {
                 if this.dialog_up(window, cx) || !this.tabs_go(-1, window, cx) {
                     cx.propagate();

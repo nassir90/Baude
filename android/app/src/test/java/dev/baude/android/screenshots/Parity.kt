@@ -1123,7 +1123,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
             Msg.Provider(id = "apple", kind = "apple", name = "Apple", http = false, models = listOf(
                 m("apple", name = "Apple Foundation Model")))))
         conn.info = Msg.Info(id = "h1", name = "workshop", home = home, init = JSONObject(init.toString())
-            .put("models", listed), models = (0 until listed.length()).map { listed.getJSONObject(it) },
+            .put("models", listed), models = (0 until listed.length()).map { Msg.ListedModel.from(listed.getJSONObject(it)) },
             providers = listOf(Msg.Provider(id = "ollama", kind = "ollama", name = "Ollama", http = true, models = own)),
             mesh = Msg.MeshView(members = listOf(Msg.Member(id = "h1", name = "workshop"), studio)))
         Mesh.tick.value++

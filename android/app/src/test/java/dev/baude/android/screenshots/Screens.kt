@@ -2484,7 +2484,7 @@ Which one leads the listing?
             init.getJSONArray("models").put(org.json.JSONObject().put("value", "codex/gpt-5.4").put("displayName", "GPT-5.4")
                 .put("supportsEffort", true).put("supportedEffortLevels", org.json.JSONArray(listOf("low", "medium", "high"))))
             conn.info = Msg.Info(id = "h1", name = "workshop", home = "/home/dev", init = init,
-                models = (0 until init.getJSONArray("models").length()).map { init.getJSONArray("models").getJSONObject(it) })
+                models = (0 until init.getJSONArray("models").length()).map { Msg.ListedModel.from(init.getJSONArray("models").getJSONObject(it)) })
             tap("Juniper", long = true)
             layOut()
             tap("New session", nth = 1)
@@ -2794,7 +2794,7 @@ Which one leads the listing?
                 "antigravity/claude-opus-5-5" to "Claude Opus 5.5"))
             listed.put(org.json.JSONObject().put("value", value).put("displayName", name))
         conn.info = Msg.Info(id = "h1", name = "workshop", home = "/home/dev", init = init,
-            models = (0 until listed.length()).map { listed.getJSONObject(it) })
+            models = (0 until listed.length()).map { Msg.ListedModel.from(listed.getJSONObject(it)) })
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.id == "a") Msg.Session.from(it.json().put("model", "antigravity/claude-opus-5-5")) else it }
         val chat = Mesh.openChat("h1", "a")
@@ -2993,7 +2993,7 @@ Which one leads the listing?
             Msg.Provider(id = "apple", kind = "apple", name = "Apple", http = false, models = listOf(
                 m("apple", name = "Apple Foundation Model")))))
         conn.info = Msg.Info(id = "h1", name = "workshop", home = "/home/dev", init = org.json.JSONObject(init.toString())
-            .put("models", listed), models = (0 until listed.length()).map { listed.getJSONObject(it) },
+            .put("models", listed), models = (0 until listed.length()).map { Msg.ListedModel.from(listed.getJSONObject(it)) },
             providers = listOf(Msg.Provider(id = "ollama", kind = "ollama", name = "Ollama", http = true, models = own)),
             mesh = Msg.MeshView(members = listOf(Msg.Member(id = "h1", name = "workshop"), studio)))
     }

@@ -57,7 +57,9 @@ object Queue {
     /** What's written, sent as the desktop's send does: at once, or, while a turn runs, queued under the chat; while
      * its host isn't reached, queued to go once it's back (resend). */
     fun submit(chat: Chat, working: Boolean, text: String, files: List<Picked>) {
-        val reached = Mesh.conn(chat.hostId)?.state == "up"
+        // (older ones kept while its host wasn't reached and not yet resent: this goes after them, as they do)
+        val behind = chat.queued.any { it.offline && it.failed == null }
+        val reached = Mesh.conn(chat.hostId)?.state == "up" && !behind
         if (chat.sender == null && (working || !reached))
             chat.queued.add(Queued(text.trim(), files, java.util.UUID.randomUUID().toString(), offline = !reached)
                 .also { if (reached) Mesh.queueAdd(chat, it) }) // (a host's chat's: kept there, and sent by it)

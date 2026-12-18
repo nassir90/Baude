@@ -71,6 +71,8 @@ if [ -n "${WEB:-}" ]; then
 fi
 # (SENDNOW=1: a chat at work on a command, a message queued for it: $steps its id)
 [ -n "${SENDNOW:-}" ] && steps=$("$seed" --steps "$BAUDE_RUNTIME_DIR/host.sock" "$HOME/projects/sessions-proj")
+# (ASKCHAT=1: a chat whose agent asked its person in the Inbox, a long ask: $askchat its id)
+[ -n "${ASKCHAT:-}" ] && askchat=$("$seed" --ask-chat "$BAUDE_RUNTIME_DIR/host.sock" "$HOME/projects/sessions-proj")
 # (ASKING=1: the Bot Juniper's task "Nightly build" run, waiting on a press in the Inbox: a run waiting for input)
 if [ -n "${ASKING:-}" ]; then "$seed" --asking "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture task"; fi
 # (PICTURES=1: Juniper's task "Launch posters" run, two asks with pictures waiting in the Inbox: its Pictures)
@@ -118,8 +120,8 @@ if [ -n "${SHOT:-}" ]; then
         inbox-reply) shot inbox-reply default light --session "$(id login)" --open inbox-reply ;;
         transcript-search) shot transcript-search default light --session "$(id login)" --open "transcript-search:files" ;;
         ask-done) shot ask-done default light --session "$(id login)" --open ask-done ;;
-        ask-in-chat) shot ask-in-chat default light --session "$(id login)" --open ask-in-chat ;;
-        ask-in-chat-dark) shot ask-in-chat default dark --session "$(id login)" --open ask-in-chat ;;
+        ask-in-chat) shot ask-in-chat default light --session "${askchat:?ASKCHAT=1 makes the chat it draws}" ;;
+        ask-in-chat-dark) shot ask-in-chat default dark --session "${askchat:?ASKCHAT=1 makes the chat it draws}" ;;
         revert) shot revert default light --session "$(id login)" --open revert ;;
         # (⌘P's picker over a split window; the same window with its terminal Alt-dragged onto the chat's middle, swapped)
         pane-picker) shot pane-picker default light --session "$(id login)" --scene split-main:terminal:right --open pane-picker ;;

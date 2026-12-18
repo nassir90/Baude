@@ -67,6 +67,27 @@ struct Shared {
     identity: Identity,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
+    /// Itself, for the saves its own thread makes.
+    me: Weak<Shared>,
+    /// servers.json's saves: at most one in flight, those asked for meanwhile made after it, as one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    saving: Mutex<Saving>,
+    /// servers.json as last read, by its stamp: parsed again only once it's changed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    disk: Mutex<Option<(Stamp, File)>>,
+}
+
+/// The saves of servers.json asked for: whether one's being made, and what's to be saved after it (a host's key:
+/// only its entry, the read-only way; None: the whole list).
+/// A file as it stands: its size, modified time and (on Unix) inode, so one written over by another process at the
+/// same size within the same tick of its clock still reads as changed.
+type Stamp = (u64, std::time::SystemTime, u64);
+
+#[derive(Default)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Saving {
+    running: bool,
+    wanted: Vec<Option<String>>,
 }
 
 /// A handle to the network. Dropping the last one stops every connection.
@@ -101,7 +122,7 @@ impl Network {
     fn with_file(file: Option<PathBuf>, options: NetworkOptions) -> Self {
         let book = HostBook::load(&read_file(file.as_ref()), &options.destinations, now());
         let (revision, _) = watch::channel(0);
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|me| Shared {
             inner: Mutex::new(Inner {
                 state: AppState {
                     hosts: book,
@@ -116,6 +137,9 @@ impl Network {
             readonly: options.readonly,
             identity: options.identity,
             app_tools: tokio::sync::broadcast::channel(256).0,
+            me: me.clone(),
+            saving: Mutex::default(),
+            disk: Mutex::default(),
         });
         {
             let mut inner = shared.lock();
@@ -362,10 +386,19 @@ impl Network {
         })
     }
 
-    /// Saves now, whole.
+    /// Saves now, whole, and waits (2 s at most) for it to be written: for an app about to quit.
     pub fn save(&self) {
-        let mut inner = self.shared.lock();
-        self.shared.save(&mut inner, true, None);
+        {
+            let mut inner = self.shared.lock();
+            self.shared.save(&mut inner, true, None);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while self.shared.saving.lock().unwrap().running && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
@@ -552,27 +585,109 @@ impl Shared {
     }
 
     /// servers.json written. A save the user asked for (force) is written at once; the rest wait for the next
-    /// change. Only one host's entry when the list is read-only here (only: its key).
+    /// change. Only one host's entry when the list is read-only here (only: its key). Written on a thread of its
+    /// own, never the caller's (the app's main thread, for a host added or renamed): at most one at a time, those
+    /// asked for meanwhile made once it's done, as one.
     fn save(&self, inner: &mut Inner, force: bool, only: Option<&str>) {
         inner.saved_at = Some(Instant::now());
-        let Some(file) = &self.file else {
-            return;
-        };
-        if self.readonly && !force {
+        if self.file.is_none() || self.readonly && !force {
             return;
         }
-        let on_disk = read_file(Some(file));
-        let data = if self.readonly {
-            inner.state.hosts.to_file_one(only, &on_disk)
-        } else {
-            Some(inner.state.hosts.to_file(&on_disk))
-        };
-        if let Some(data) = data
-            && let Ok(mut bytes) = serde_json::to_vec_pretty(&data)
+        let mut saving = self.saving.lock().unwrap();
+        let wanted = if self.readonly { only.map(str::to_owned) } else { None };
+        if !saving.wanted.contains(&wanted) {
+            saving.wanted.push(wanted);
+        }
+        if saving.running {
+            return;
+        }
+        saving.running = true;
+        drop(saving);
+        let me = self.me.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            if let Some(shared) = me.upgrade() {
+                shared.saves();
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = me;
+    }
+
+    /// (save's thread) Each save asked for made, till none's left: the file read off the lock (as cached), merged
+    /// with what's known under it, written off it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn saves(&self) {
+        /// (running let go of however the thread ends, a panic too: else no save would ever be made again)
+        struct Done<'a>(&'a Mutex<Saving>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                let mut saving = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                saving.running = false;
+            }
+        }
+        let _done = Done(&self.saving);
+        #[cfg(test)]
+        save_tests::began();
+        let Some(file) = &self.file else { return };
+        loop {
+            let wanted = {
+                let mut saving = self.saving.lock().unwrap();
+                if saving.wanted.is_empty() {
+                    saving.running = false;
+                    #[cfg(test)]
+                    save_tests::ended();
+                    return;
+                }
+                std::mem::take(&mut saving.wanted)
+            };
+            for only in wanted {
+                let on_disk = self.on_disk();
+                let data = {
+                    let mut inner = self.lock();
+                    if self.readonly {
+                        inner.state.hosts.to_file_one(only.as_deref(), &on_disk)
+                    } else {
+                        Some(inner.state.hosts.to_file(&on_disk))
+                    }
+                };
+                if let Some(data) = data
+                    && let Ok(mut bytes) = serde_json::to_vec_pretty(&data)
+                {
+                    bytes.push(b'\n');
+                    let _ = crate::files::write_atomic(file, &bytes);
+                }
+            }
+        }
+    }
+
+    /// servers.json as it is on disk: parsed again only when its stamp has changed since it was last read here. One
+    /// changed in the last 2 s isn't kept (a clock's tick may hide another write at the same size).
+    fn on_disk(&self) -> File {
+        let Some(path) = &self.file else { return File::default() };
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            bytes.push(b'\n');
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = crate::files::write_atomic(file, &bytes);
+            let Ok(meta) = std::fs::metadata(path) else { return File::default() };
+            let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+            #[cfg(not(unix))]
+            let inode = 0;
+            let stamp: Stamp = (meta.len(), at, inode);
+            if let Some((kept, file)) = &*self.disk.lock().unwrap()
+                && *kept == stamp
+            {
+                return file.clone();
+            }
+            let file = read_file(Some(path));
+            let settled = at.elapsed().is_ok_and(|age| age > Duration::from_secs(2));
+            *self.disk.lock().unwrap() = settled.then(|| (stamp, file.clone()));
+            file
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            File::default()
         }
     }
 }
@@ -617,7 +732,7 @@ async fn tick(shared: Weak<Shared>) {
         if shared.file.is_none() {
             continue;
         }
-        let on_disk = read_file(shared.file.as_ref());
+        let on_disk = shared.on_disk();
         let mut inner = shared.lock();
         let hosts = &mut inner.state.hosts;
         let changed = [
@@ -629,5 +744,62 @@ async fn tick(shared: Weak<Shared>) {
             shared.reconcile(&mut inner);
             shared.changed(&mut inner);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod save_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    static THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+
+    /// (a save's thread begun: how many at once, and on which thread)
+    pub(super) fn began() {
+        let now = AT_ONCE.fetch_add(1, Ordering::SeqCst) + 1;
+        MOST.fetch_max(now, Ordering::SeqCst);
+        THREADS.lock().unwrap().push(std::thread::current().id());
+    }
+
+    pub(super) fn ended() {
+        AT_ONCE.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
+        let home = tempfile::tempdir().unwrap();
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        let caller = std::thread::current().id();
+        let added: Vec<String> = (0..20)
+            .map(|i| {
+                let place = Where {
+                    via: WhereVia::Unix,
+                    path: Some(home.path().join(format!("gone-{i}.sock")).to_string_lossy().into_owned()),
+                    ..Where::default()
+                };
+                network.add(place, true).expect("added")
+            })
+            .collect();
+        // (each add asked for a save: made after, on a thread of its own, the last with every host)
+        let file = home.path().join("servers.json");
+        let done = || {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            added.iter().all(|key| text.contains(key.as_str())) && !network.shared.saving.lock().unwrap().running
+        };
+        let mut waited = 0;
+        while !done() {
+            assert!(waited < 200, "servers.json never held every host added");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            waited += 1;
+        }
+        assert!(network.shared.saving.lock().unwrap().wanted.is_empty());
+        let threads = THREADS.lock().unwrap().clone();
+        assert!(!threads.is_empty() && !threads.contains(&caller), "saved on the caller's thread");
+        assert_eq!(MOST.load(Ordering::SeqCst), 1, "two saves at once");
+        // (the file as it's read: what was written; parsed again since it changed)
+        let read = network.shared.on_disk();
+        assert_eq!(read.servers.len(), File::parse_bytes(&std::fs::read(&file).unwrap()).servers.len());
     }
 }

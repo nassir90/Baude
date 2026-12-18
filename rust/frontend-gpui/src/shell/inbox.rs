@@ -50,6 +50,8 @@ pub(super) struct Peeked {
 }
 /// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
 const CUT: f32 = 160.;
+/// How long a restart's Inbox waits for its hosts to say the asks it had open, before opening those that are there.
+pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
 
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
@@ -58,11 +60,17 @@ pub(super) struct InboxInputs {
     texts: BTreeMap<(String, usize), Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<(String, usize), FormValue>,
-    /// The ask opened on a page of its own (inboxview.AskPage), its place in the list then, and it as last drawn (so
-    /// it's still shown, said to be no longer waiting, once it's gone from the list).
+    /// The ask in front, in its tab (inboxview.AskPage; None: the list's tab), and its place in the list then.
     pub(super) open: Option<HostItem>,
     open_at: usize,
-    open_drawn: Option<AskRef>,
+    /// The asks opened in tabs of their own after the list's pinned one, in their order (windowsignal.open_ask: the
+    /// Inbox page's own tab bar, P614-1).
+    pub(super) tabs: Vec<HostItem>,
+    /// Each tab's ask as last drawn: its tab still titled, and it still shown (said to be no longer waiting), once it's
+    /// gone from the list.
+    drawn: BTreeMap<HostItem, AskRef>,
+    /// A restart's Inbox (baudewindow.put_inbox), put back once its hosts have said their asks, and since when.
+    pub(super) restoring: Option<(client_core::restart::InboxState, std::time::Instant)>,
     /// Its page's Show thread history unfolded.
     pub(super) history: bool,
     /// Its thread's earlier versions shown whole, not as what each changed (Changes | Whole).
@@ -119,14 +127,119 @@ impl Shell {
             if let Some(first) = inbox.asks.first() {
                 self.inbox_inputs.open_first = false;
                 self.inbox_inputs.open = Some(first.item());
+                if !self.inbox_inputs.tabs.contains(&first.item()) {
+                    self.inbox_inputs.tabs.push(first.item());
+                }
                 self.inbox_inputs.focus_write = true;
             }
         }
-        if let Some(item) = self.inbox_inputs.open.clone() {
-            if let Some(page) = self.ask_page(item, &inbox, window, cx) {
-                return page;
+        self.put_inbox(&inbox, cx);
+        let page = match self.inbox_inputs.open.clone() {
+            Some(item) => self.ask_page(item, &inbox, window, cx),
+            None => None,
+        };
+        let page = match page {
+            Some(page) => page,
+            None => self.inbox_list(&inbox, now, window, cx),
+        };
+        let bar = self.inbox_tab_bar(&inbox, cx);
+        div().flex().flex_col().flex_1().min_h_0().w_full()
+            .child(div().px(px(8.)).pt(px(6.)).child(bar))
+            .child(div().flex().flex_col().flex_1().min_h_0().w_full().child(page))
+            .into_any_element()
+    }
+
+    /// The Inbox page's own tab bar (windowsignal.open_inbox, open_ask): the list pinned first (✉, never closed), each
+    /// opened ask a tab after it titled with its subject, as its latest version says it (retitled as it's revised).
+    fn inbox_tab_bar(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) -> AnyElement {
+        let mut looks = vec![frontend_gpui::tab_strip::TabLook {
+            label: say("inbox.title", &[]),
+            icon: "adwaita/mail-unread-symbolic.svg",
+            tip: say("inbox.tip", &[]),
+            closable: false,
+        }];
+        for item in &self.inbox_inputs.tabs {
+            let title = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == *item)
+                .or_else(|| self.inbox_inputs.drawn.get(item))
+                .map_or_else(|| say("inbox.title", &[]), AskRef::tab_title);
+            looks.push(frontend_gpui::tab_strip::TabLook { label: title.clone(), icon: "adwaita/alarm-symbolic.svg", tip: title, closable: true });
+        }
+        let at = self.inbox_inputs.open.as_ref().and_then(|o| self.inbox_inputs.tabs.iter().position(|t| t == o)).map_or(0, |i| i + 1);
+        let actions = frontend_gpui::tab_strip::TabActions { pick: Self::inbox_tab_pick, close: Self::inbox_tab_close, moved: Self::inbox_tab_moved, menu: None };
+        frontend_gpui::tab_strip::strip(looks, at, cx.entity(), actions, cx)
+    }
+
+    fn inbox_tab_pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        match i.checked_sub(1).and_then(|i| self.inbox_inputs.tabs.get(i).cloned()) {
+            Some(item) => self.open_ask(item, cx),
+            None => self.ask_back(cx),
+        }
+    }
+
+    /// An ask's tab closed (its ×, the middle button): in front, the one after it shown, else the one before, else
+    /// the list (as Adw.TabView picks); what's written in its box kept for when it's opened again.
+    fn inbox_tab_close(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(at) = i.checked_sub(1).filter(|&at| at < self.inbox_inputs.tabs.len()) else { return };
+        let item = self.inbox_inputs.tabs.remove(at);
+        self.inbox_inputs.drawn.remove(&item);
+        if self.inbox_inputs.open.as_ref() == Some(&item) {
+            let tabs = &self.inbox_inputs.tabs;
+            match tabs.get(at).or_else(|| at.checked_sub(1).and_then(|b| tabs.get(b))).cloned() {
+                Some(next) => self.open_ask(next, cx),
+                None => self.ask_back(cx),
             }
         }
+        cx.notify();
+    }
+
+    fn inbox_tab_moved(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let tabs = &mut self.inbox_inputs.tabs;
+        let (Some(from), Some(to)) = (from.checked_sub(1), to.checked_sub(1)) else { return };
+        if from >= tabs.len() || to >= tabs.len() {
+            return;
+        }
+        let item = tabs.remove(from);
+        tabs.insert(to, item);
+        cx.notify();
+    }
+
+    /// What of the Inbox a restart keeps (baudewindow.inbox_state, BaudeInternal#372): its page shown, its asks' tabs
+    /// and the one in front; None if it's neither shown nor has a tab open.
+    pub(super) fn inbox_state(&self) -> Option<client_core::restart::InboxState> {
+        let tabs = &self.inbox_inputs.tabs;
+        (self.view.inbox_open || !tabs.is_empty()).then(|| client_core::restart::InboxState {
+            shown: self.view.inbox_open,
+            asks: tabs.clone(),
+            ask: self.inbox_inputs.open.clone().filter(|o| tabs.contains(o)),
+        })
+    }
+
+    /// A restart's Inbox put back (baudewindow.put_inbox): once every ask it had open is listed again, or its hosts
+    /// have had RESTORE_WAIT to say them, the tabs of those that are still there opened in their order, the one in
+    /// front shown.
+    pub(super) fn put_inbox(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) {
+        let Some((state, since)) = &self.inbox_inputs.restoring else { return };
+        let there = |item: &HostItem| inbox.asks.iter().chain(&inbox.replied).any(|a| a.item() == *item);
+        if !state.asks.iter().all(there) && since.elapsed() < RESTORE_WAIT {
+            return;
+        }
+        let Some((state, _)) = self.inbox_inputs.restoring.take() else { return };
+        for item in state.asks.iter().filter(|i| there(i)) {
+            if !self.inbox_inputs.tabs.contains(item) {
+                self.inbox_inputs.tabs.push(item.clone());
+            }
+        }
+        if self.inbox_inputs.open.is_none()
+            && let Some(ask) = state.ask.filter(|a| self.inbox_inputs.tabs.contains(a))
+        {
+            self.inbox_inputs.open = Some(ask);
+        }
+        cx.notify();
+    }
+
+    /// The Inbox's list: its search and filters, the asks, those answered and not yet taken, Dismissed, Warnings,
+    /// Pending and Running.
+    fn inbox_list(&mut self, inbox: &inbox::Inbox, now: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // (as wide as the chat's column, or the window's with Settings → Full-width text on, as the chat is)
         let full = self.area.settings.full_width();
@@ -257,15 +370,17 @@ impl Shell {
             Some(ask) => {
                 // (one of those answered and not yet taken: from the list's end, the nearest waiting above)
                 self.inbox_inputs.open_at = inbox.asks.iter().position(|a| a.item() == item).unwrap_or(inbox.asks.len());
-                self.inbox_inputs.open_drawn = Some(ask.clone());
+                self.inbox_inputs.drawn.insert(item.clone(), ask.clone());
                 (ask, false)
             }
-            None => match self.inbox_inputs.open_drawn.clone() {
+            None => match self.inbox_inputs.drawn.get(&item).cloned() {
                 Some(mut ask) => {
                     ask.ask.status = InboxAskStatus::Answered;
                     (ask, true)
                 }
+                // (never drawn, and not there: its tab closed, the list shown)
                 None => {
+                    self.inbox_inputs.tabs.retain(|t| *t != item);
                     self.inbox_inputs.open = None;
                     return None;
                 }
@@ -273,13 +388,8 @@ impl Shell {
         };
         let theme = cx.theme().clone();
         let full = self.area.settings.full_width();
-        let bar = div().flex().items_center().gap(px(8.)).px(px(12.)).pt(px(8.)).pb(px(4.))
-            .child(
-                super::view::flat("ask-page-back")
-                    .tooltip(say("inbox.title", &[]))
-                    .child(super::view::icon("adwaita/go-previous-symbolic.svg").text_color(theme.foreground))
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_back(cx))),
-            )
+        // (its title over it; back to the list is the Inbox's pinned tab)
+        let bar = div().flex().items_center().gap(px(8.)).px(px(28.)).pt(px(8.)).pb(px(4.))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(ask.title()));
         let mut col = div().flex().flex_col().gap(px(14.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(18.));
         // (answered elsewhere while it's open: a banner across the page's top, as adw::Banner)
@@ -328,20 +438,26 @@ impl Shell {
         )
     }
 
-    /// Back from an ask's page to the list.
+    /// The list's tab in front (the asks' tabs kept).
     pub(super) fn ask_back(&mut self, cx: &mut Context<Self>) {
         self.inbox_inputs.open = None;
         self.inbox_inputs.focus_write = false;
-        self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
         self.inbox_inputs.thread_whole = false;
         cx.notify();
     }
 
-    /// The opened ask answered here (a button, or words sent): the next one still waiting opened, as the Inbox is read
-    /// now (inbox::next_open: never the one just answered, nor one answered meanwhile on another head); none, the list.
+    /// An ask answered here (a button, or words sent): its tab closed (AskPage.conclude, P625-1); in front, the next
+    /// one still waiting opened in its place, as the Inbox is read now (inbox::next_open: never the one just answered,
+    /// nor one answered meanwhile on another head); none, the list.
     fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+        let at = self.inbox_inputs.tabs.iter().position(|t| t == item);
+        if let Some(at) = at {
+            self.inbox_inputs.tabs.remove(at);
+            self.inbox_inputs.drawn.remove(item);
+        }
         if self.inbox_inputs.open.as_ref() != Some(item) {
+            cx.notify();
             return;
         }
         let fresh = {
@@ -351,9 +467,12 @@ impl Shell {
         };
         match inbox::next_open(&fresh.asks, item, self.inbox_inputs.open_at) {
             Some(next) => {
+                if !self.inbox_inputs.tabs.contains(&next) {
+                    let at = at.unwrap_or(self.inbox_inputs.tabs.len()).min(self.inbox_inputs.tabs.len());
+                    self.inbox_inputs.tabs.insert(at, next.clone());
+                }
                 self.inbox_inputs.open = Some(next);
                 self.inbox_inputs.focus_write = true;
-                self.inbox_inputs.open_drawn = None;
                 self.inbox_inputs.history = false;
         self.inbox_inputs.thread_whole = false;
                 cx.notify();
@@ -1031,10 +1150,13 @@ impl Shell {
     /// An ask opened on a page of its own (inboxview.AskPage), what's selected let go of.
     fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
         self.inbox_inputs.picked.clear();
+        // (a tab of its own after the others, or its tab shown if it has one: never opened twice)
+        if !self.inbox_inputs.tabs.contains(&item) {
+            self.inbox_inputs.tabs.push(item.clone());
+        }
         self.inbox_inputs.open = Some(item);
         self.inbox_inputs.filter_open = None;
         self.inbox_inputs.focus_write = true;
-        self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
         self.inbox_inputs.thread_whole = false;
         cx.notify();

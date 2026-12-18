@@ -127,6 +127,8 @@ struct Launch {
     /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
     wells: Vec<client_core::wells::WellState>,
     active: client_core::wells::WellId,
+    /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
+    inbox: Option<client_core::restart::InboxState>,
 }
 
 impl Launch {
@@ -237,6 +239,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(first) = first {
                 launch.wells = first.wells;
                 launch.active = first.active;
+                launch.inbox = first.inbox;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -260,6 +263,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     panel: other.panel,
                     wells: other.wells.clone(),
                     active: other.active,
+                    inbox: other.inbox.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -1360,6 +1364,30 @@ impl Shell {
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
+        // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
+        // as the page is drawn and, while it isn't, every second till RESTORE_WAIT's up)
+        if let Some(state) = launch.inbox.clone() {
+            shell.view.inbox_open |= state.shown;
+            shell.inbox_inputs.restoring = Some((state, std::time::Instant::now()));
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let Ok(waiting) = weak.update(cx, |this: &mut Shell, cx| {
+                        let now = client_core::rt::now();
+                        // (every ask, whatever the Inbox's filters: one it had open is put back even if they hide it)
+                        let none = std::collections::BTreeSet::new();
+                        let filters = client_core::inbox::Filters { query: "", bots: &none, hosts: &none };
+                        let inbox = this.network.read(|app| client_core::inbox::inbox(app, &filters, now));
+                        this.put_inbox(&inbox, cx);
+                        this.inbox_inputs.restoring.is_some()
+                    }) else { break };
+                    if !waiting {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if launch.scene.iter().any(|s| s == "inbox-dismissed:open") {
             shell.view.dismissed_inbox_open = true;
         }

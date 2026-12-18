@@ -561,7 +561,9 @@ impl Shell {
                     }
                     this.open_ask(opens.clone(), cx);
                 })))
-                .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
+                .child(div().flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                    // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
+                    .when(!full, |d| d.child(super::fade_text::fade_text_found(ask.title(), self.inbox_found(cx)))))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
                 // (in its chat, waiting: Reply, answered in words from the chat's own box (BaudeInternal#499, #680))
                 .when(in_chat && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting), |d| {
@@ -1263,7 +1265,7 @@ impl Shell {
         let mut lines = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0().child(
             div().flex().items_center().gap(px(8.))
                 .child(face)
-                .child(div().flex_1().min_w_0().truncate().child(client_core::desktop::chat_title(&row.chat)))
+                .child(div().flex_1().min_w_0().flex().items_center().child(super::fade_text::fade_text_found(client_core::desktop::chat_title(&row.chat), self.inbox_found(cx))))
                 .when(!row.tag.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.tag.clone())))
                 .when_some(row.model.clone(), |d, m| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(m.label)))
                 .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.host_label.clone())))
@@ -1996,6 +1998,13 @@ impl Shell {
         row.into_any_element()
     }
 
+    /// What the Inbox's search is for and the tint its matches are shaded in (found.match, as the sidebar's), while
+    /// it's searched (chatfind.shade_found, BaudeInternal#471).
+    fn inbox_found(&self, cx: &gpui::App) -> Option<(String, gpui::Hsla)> {
+        let query = self.view.inbox_query.trim();
+        (!query.is_empty()).then(|| (query.to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx)))
+    }
+
     /// Asks or Pictures, kept for next time (inboxview.show_pictures).
     fn inbox_show_pictures(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.view.inbox_pictures == on {
@@ -2023,6 +2032,7 @@ impl Shell {
         let tile_w = ((wide - GALLERY_GAP * (per_row - 1) as f32) / per_row as f32).max(80.);
         // (the pictures here, in the gallery's order: one clicked opens large, ← → through them all)
         let mut kept_all: Vec<String> = Vec::new();
+        let found = self.inbox_found(cx);
         let mut col = div().flex().flex_col().gap(px(10.)).w_full();
         for (d, day) in days.iter().enumerate() {
             col = col.child(div().when(d > 0, |e| e.pt(px(14.))).font_weight(FontWeight::BOLD).child(day.label.clone()));
@@ -2056,7 +2066,7 @@ impl Shell {
                     let title = Some(ask.title()).filter(|t| !t.is_empty()).unwrap_or_else(|| ask.asker.clone());
                     let when = inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), now);
                     let words = div().id(gpui::SharedString::from(format!("{id}-words"))).w(px(tile_w)).flex().flex_col().gap(px(2.)).cursor_pointer()
-                        .child(div().truncate().font_weight(FontWeight::BOLD).child(title.clone()))
+                        .child(div().flex().font_weight(FontWeight::BOLD).child(super::fade_text::fade_text_found(title.clone(), found.clone())))
                         .child(div().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{} · {when}", ask.asker)))
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(title.clone()).build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_ask(opens.clone(), cx)));

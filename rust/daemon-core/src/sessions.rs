@@ -1460,7 +1460,7 @@ fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgoing> {
     let path = expand(asked.path.as_deref().unwrap_or_default());
     let path_str = path.to_string_lossy().into_owned();
-    let req = asked.req.clone();
+    let req = asked.req.clone().filter(Option::is_some); // (a req said as null: answered with none, as one not given is)
     if !path.is_absolute() {
         return Some(Outgoing::from(wire::File {
             req,
@@ -1490,7 +1490,7 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
     }
     let member = server.connections[&conn].origin.is_some();
     let (offset, limit) = (
-        int(&asked.offset).and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
+        unsigned(&asked.offset).unwrap_or(0),
         int(&asked.limit)
             .filter(|n| *n != 0)
             .unwrap_or(4 << 20)
@@ -3286,6 +3286,11 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
 /// A request's integer, as i64 (None: not given, or past i64).
 fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
     given.as_ref().and_then(baude_wire::Integer::as_i64)
+}
+
+/// A request's non-negative integer, as u64 (None: not given, negative, or past u64).
+fn unsigned(given: &Option<baude_wire::Integer>) -> Option<u64> {
+    given.as_ref().and_then(|n| n.as_number().as_u64())
 }
 
 /// A user message's uuid kept as taken (the last 64, in its saved meta): one sent again is answered and not passed on.

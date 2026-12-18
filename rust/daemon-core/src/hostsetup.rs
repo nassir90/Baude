@@ -68,7 +68,7 @@ pub(crate) fn handle(
         Request::Mcp(wire::Mcp { conn, .. }) | Request::McpClose(wire::McpClose { conn, .. }) => conn.as_ref(),
         _ => None,
     };
-    let relay = relay.and_then(baude_wire::Integer::as_i64).and_then(|n| u64::try_from(n).ok());
+    let relay = relay.and_then(|n| n.as_number().as_u64());
     if relay.is_some() && crate::apptools::owns(server, conn, relay) {
         crate::apptools::take(server, conn, msg);
         return Some(None);

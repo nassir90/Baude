@@ -610,9 +610,10 @@ impl Shell {
                             })),
                     )
                 }))
-            .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
+            // (who it's from: not in the chat that asked (AskInChat's no_sender, #397, P686-1))
+            .when(!in_chat, |d| d.child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
-                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx))));
+                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx)))));
         let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
         // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
         // their alt text till they're here)
@@ -620,8 +621,12 @@ impl Shell {
         let host = ask.host.clone();
         // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
         // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
-        let previews = if listed { inboxask::previewed(&version) } else { Vec::new() };
-        let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&id);
+        // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
+        // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
+        let cutting = listed || (in_chat && ask.ask.question.clone().flatten().is_none());
+        let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
+        let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
+        let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
         let text = inboxask::body(ask, &version, false);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
         let (body, missing) = inboxask::with_kept_pictures(&text, &version, |name| {
@@ -641,15 +646,16 @@ impl Shell {
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
         let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx);
-        if listed {
+        if cutting {
             // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
             // cut only when that hides some of it, as measured laid out)
-            let tall = self.inbox_inputs.body_heights.borrow().get(&id).copied().unwrap_or(0.);
+            let tall = self.inbox_inputs.body_heights.borrow().get(&cut_key).copied().unwrap_or(0.);
             let long = tall > CUT + 1.;
-            let whole = self.inbox_inputs.shown_whole.contains(&id);
+            let whole = self.inbox_inputs.shown_whole.contains(&cut_key);
             let cut = long && !whole;
-            let card_bg = theme.background.blend(theme.foreground.opacity(0.05));
-            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), id.clone(), item.clone());
+            // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card))
+            let card_bg = theme.background.blend(theme.foreground.opacity(if in_chat { 0.08 } else { 0.05 }));
+            let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), cut_key.clone(), item.clone());
             card = card.child(
                 div()
                     .on_children_prepainted(move |bounds, window, _| {
@@ -696,7 +702,7 @@ impl Shell {
                     }),
             );
             if long || !previews.is_empty() {
-                let key = id.clone();
+                let key = cut_key.clone();
                 let show = div()
                         .id(gpui::SharedString::from(format!("ask-more-{id}")))
                         .cursor_pointer()

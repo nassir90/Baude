@@ -675,7 +675,7 @@
 {"id": "P562-1", "pr": 562, "area": "phone-only", "feature": "Phone Bot pictures on Home keep the desktop's size against their text", "overridden_by": null, "schema_ui": "Sidebar.region"}
 {"id": "P563-1", "pr": 563, "area": "daemon", "feature": "A Python dependency installed with pip --user is found without a restart (user site-packages added, import caches dropped)", "overridden_by": null, "schema_ui": "Dependencies.dialog"}
 {"id": "P564-1", "pr": 564, "area": "phone-only", "feature": "Phone chat header's Bot picture keeps its earlier size (32dp, 8 gap)", "overridden_by": null, "schema_ui": "HeaderBar.region"}
-{"id": "P558-1", "pr": 558, "area": "daemon", "feature": "Line profiling is aimed where each process's own time goes (sys.monitoring counts), never at telemetry; developer overrides kept", "overridden_by": null, "schema_ui": "Telemetry.dialog"}
+{"id": "P558-1", "pr": 558, "area": "daemon", "feature": "Line profiling is aimed where each process's own time goes (sys.monitoring counts), never at telemetry; developer overrides kept", "overridden_by": 1000, "schema_ui": "Telemetry.dialog"}
 {"id": "P560-1", "pr": 560, "area": "daemon", "feature": "Telemetry sampler starts no subprocesses (libproc/sysctl on macOS, /proc on Linux), samples slower when nobody's there; roll-ups replace the row cap; one source per fact", "overridden_by": null, "schema_ui": "Telemetry.dialog"}
 {"id": "P565-1", "pr": 565, "area": "daemon", "feature": "Codex chats can be made Bots, with name, memory folder, Baude's chat tools and the mesh, Emission and Multiplex tools", "overridden_by": null, "schema_ui": "SessionRowMenu.menu"}
 {"id": "P566-1", "pr": 566, "area": "daemon", "feature": "Drafts: each Enter has a send id and epoch so sent text never comes back into a box (splashback)", "overridden_by": null, "schema_ui": "Composer.region"}
@@ -1008,7 +1008,7 @@
 {"id": "P883-1", "pr": 883, "area": "process", "feature": "JSON files read through atomicfile.read_json", "overridden_by": null, "schema_ui": null}
 {"id": "P887-1", "pr": 887, "area": "process", "feature": "accounts: one helper for the seen-limits file", "overridden_by": null, "schema_ui": null}
 {"id": "P880-1", "pr": 880, "area": "process", "feature": "One base view (ResourceView) for the Kubernetes and Docker views", "overridden_by": null, "schema_ui": null}
-{"id": "P889-1", "pr": 889, "area": "daemon", "feature": "A dependency installed but not loading (e.g. VTE with a broken simdutf link) counts as missing and shows its repair command (brew upgrade vte3)", "overridden_by": null, "schema_ui": "Dependencies.dialog"}
+{"id": "P889-1", "pr": 889, "area": "daemon", "feature": "A dependency installed but not loading (e.g. VTE with a broken simdutf link) counts as missing and shows its repair command (brew upgrade vte3)", "overridden_by": 1720, "schema_ui": "Dependencies.dialog"}
 {"id": "P890-1", "pr": 890, "area": "process", "feature": "Scroll extent arithmetic in one place (widgets.scroll_end, from_end, at_end)", "overridden_by": null, "schema_ui": null}
 {"id": "P888-1", "pr": 888, "area": "process", "feature": "One Copy button helper (widgets.copy_button)", "overridden_by": null, "schema_ui": null}
 {"id": "P882-1", "pr": 882, "area": "desktop", "feature": "One palette popover for the model and context pickers and Forward (search, every-word matching, arrows, Enter, Esc); Forward lights the first match", "overridden_by": null, "schema_ui": "ModelPicker.menu"}

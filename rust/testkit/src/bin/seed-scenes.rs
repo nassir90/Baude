@@ -132,14 +132,15 @@ fn seed(socket: &str, fixture_path: &str) {
         let mut start = json!({"op": "start", "cwd": folder.display().to_string(), "title": chat["title"],
                                "prompt": prompts.first().cloned().unwrap_or_default(), "attach": true,
                                "answers": true, "mode": "default"});
-        if let Some(bot) = chat["bot"].as_str() {
-            start["bot"] = json!({"name": bot});
-        }
         let started = host.request(start);
         let sid = started["session"]["id"]
             .as_str()
             .unwrap_or_else(|| die("a start answered with no chat"))
             .to_owned();
+        // (a Bot's made one once it's started: start takes no bot)
+        if let Some(bot) = chat["bot"].as_str() {
+            host.request(json!({"op": "bot", "session": sid, "bot": {"name": bot}}));
+        }
         ids.insert(
             chat["key"].as_str().unwrap_or_default().to_owned(),
             json!(sid),

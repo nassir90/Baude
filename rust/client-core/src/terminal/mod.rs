@@ -1,6 +1,6 @@
 //! Multiplex's terminals, without a toolkit: the keys a Bot types ([`keys`]), clears done as iTerm2 does them
 //! ([`clears`]), a terminal's program here or on a host ([`pty`]) and the socket a Bot's terminal tools reach this
-//! process's terminals through ([`link`]). Both frontends draw them (VTE in gtk-rs, alacritty_terminal in GPUI).
+//! process's terminals through ([`link`]). GPUI draws them (alacritty_terminal).
 
 pub mod clears;
 #[cfg(not(target_arch = "wasm32"))]

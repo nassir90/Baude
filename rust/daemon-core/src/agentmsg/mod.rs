@@ -86,6 +86,102 @@ pub(crate) struct Said {
     pub usage: Option<Value>,
 }
 
+/// What a head sends on to a chat's agent (input's msg: Claude Code's stream-json, as the head wrote it), as the
+/// host reads it: decoded once, the line itself passed on (edited where the host edits it).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct HeadSaid {
+    /// user, control_request, control_response, realtime_message.
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub uuid: Option<String>,
+    /// A realtime message's (voice): who said it, and what.
+    #[serde(deserialize_with = "given::string")]
+    pub role: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub text: Option<String>,
+    /// A control request's number (a string or a number, said back as it came).
+    pub request_id: Value,
+    #[serde(deserialize_with = "given::object")]
+    pub request: HeadRequest,
+    #[serde(deserialize_with = "given::object")]
+    pub response: HeadResponse,
+    // (its message's content isn't decoded: Claude Code's own, pictures and all, read where it lies and passed on)
+}
+
+impl HeadSaid {
+    pub(crate) fn of(msg: &Value) -> Self {
+        if !msg.is_object() {
+            return Self::default();
+        }
+        given::read_as(msg).unwrap_or_default()
+    }
+
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind.as_deref() == Some(kind)
+    }
+}
+
+/// A head's control request: what it asks of the agent (or of the host for it).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct HeadRequest {
+    #[serde(deserialize_with = "given::string")]
+    pub subtype: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub mode: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub model: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub effort: Option<String>,
+    #[serde(deserialize_with = "given::object")]
+    pub settings: FlagSettings,
+}
+
+impl HeadRequest {
+    /// One of its fields, given as a non-empty string.
+    pub fn given(&self, field: &str) -> Option<String> {
+        let value = match field {
+            "mode" => &self.mode,
+            "model" => &self.model,
+            "effort" => &self.effort,
+            _ => &None,
+        };
+        value.clone().filter(|v| !v.is_empty())
+    }
+}
+
+/// apply_flag_settings' settings: each Some(given, null too) or None (not given).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct FlagSettings {
+    #[serde(rename = "effortLevel", deserialize_with = "given::present")]
+    pub effort_level: Option<Option<Value>>,
+    #[serde(rename = "fastMode", deserialize_with = "given::present")]
+    pub fast_mode: Option<Option<Value>>,
+}
+
+/// A head's control response: its answer to a permission the agent asked.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct HeadResponse {
+    /// The ask it answers (a string or a number, as the agent gave it).
+    pub request_id: Value,
+    #[serde(deserialize_with = "given::object")]
+    pub response: Behavior,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Behavior {
+    #[serde(deserialize_with = "given::string")]
+    pub behavior: Option<String>,
+    /// Whether it says the tool's input (Some(None): as null).
+    #[serde(rename = "updatedInput", deserialize_with = "given::present")]
+    pub updated_input: Option<Option<Value>>,
+}
+
 /// A control_response's response: the request it answers and how it went.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -280,5 +376,27 @@ mod tests {
         let said = Said::of(&json!({"type": "control_response", "response": {"request_id": 5, "subtype": "success"}}));
         let response = said.response.unwrap();
         assert!(response.succeeded() && response.request_id.is_none());
+    }
+
+    #[test]
+    fn what_heads_send_on_reads_as_they_wrote_it() {
+        let said = HeadSaid::of(&json!({"type": "control_request", "request_id": 7,
+            "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": null, "fastMode": true}}}));
+        assert_eq!(said.request_id, json!(7));
+        assert_eq!(said.request.settings.effort_level, Some(None));
+        assert_eq!(said.request.settings.fast_mode, Some(Some(json!(true))));
+        let said = HeadSaid::of(&json!({"type": "control_request", "request": {"subtype": "set_model", "model": ""}}));
+        assert_eq!((said.request.given("model"), said.request.settings.effort_level), (None, None));
+        // (an answer that says its input, null too, and one that doesn't)
+        let said = HeadSaid::of(&json!({"type": "control_response",
+            "response": {"request_id": "r1", "response": {"behavior": "allow", "updatedInput": null}}}));
+        assert_eq!(said.response.response.updated_input, Some(None));
+        assert_eq!(said.response.request_id, json!("r1"));
+        let said = HeadSaid::of(&json!({"type": "control_response", "response": {"response": {"behavior": "allow"}}}));
+        assert_eq!(said.response.response.updated_input, None);
+        let said = HeadSaid::of(&json!({"type": "user", "uuid": "u1", "message": {"content": [{"type": "text", "text": "hi"}]}}));
+        assert_eq!(said.uuid.as_deref(), Some("u1"));
+        assert!(HeadSaid::of(&json!(["user"])).kind.is_none());
+        assert!(HeadSaid::of(&json!({"type": "user", "request": ["set_model", "x"]})).request.subtype.is_none());
     }
 }

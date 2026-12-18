@@ -552,6 +552,8 @@ impl Shell {
     fn ask_card(&mut self, ask: &AskRef, full: bool, in_chat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = ask.ask.id.clone();
+        // (its elements' ids: the chat's copy of an ask apart from the list's, both on screen at once)
+        let eid = if in_chat { format!("chat-{id}") } else { id.clone() };
         let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now()));
         let chat = HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
         let item = ask.item();
@@ -565,7 +567,7 @@ impl Shell {
             .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)
             .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
-            .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().items_center().gap(px(8.))
+            .child(div().id(gpui::SharedString::from(format!("ask-head-{eid}"))).flex().items_center().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     // (Shift- or ⌘-click (Ctrl elsewhere): selected or not, for Dismiss Selected; a click opens it)
                     let m = ev.modifiers();
@@ -578,7 +580,7 @@ impl Shell {
                     }
                     this.open_ask(opens.clone(), cx);
                 })))
-                .child(div().id(gpui::SharedString::from(format!("ask-title-{id}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                .child(div().id(gpui::SharedString::from(format!("ask-title-{eid}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
                     // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
                     .when(!full, |d| { let whole = ask.title(); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
                     // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
@@ -589,7 +591,7 @@ impl Shell {
                     let (chat, asked) = (chat.clone(), ask.clone());
                     d.child(
                         div()
-                            .id(gpui::SharedString::from(format!("ask-reply-{id}")))
+                            .id(gpui::SharedString::from(format!("ask-reply-{eid}")))
                             .flex()
                             .items_center()
                             .gap(px(5.))
@@ -623,7 +625,7 @@ impl Shell {
         // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
         // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
         // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
-        let cutting = listed || (in_chat && ask.ask.question.clone().flatten().is_none());
+        let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
         let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
         let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
@@ -645,7 +647,7 @@ impl Shell {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
-        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx);
+        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
         if cutting {
             // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
             // cut only when that hides some of it, as measured laid out)
@@ -669,7 +671,7 @@ impl Shell {
                             }
                         }
                     })
-                    .id(gpui::SharedString::from(format!("ask-cut-{id}")))
+                    .id(gpui::SharedString::from(format!("ask-cut-{eid}")))
                     .relative()
                     .w_full()
                     .when(cut, |d| d.max_h(px(CUT)).overflow_hidden())
@@ -704,7 +706,7 @@ impl Shell {
             if long || !previews.is_empty() {
                 let key = cut_key.clone();
                 let show = div()
-                        .id(gpui::SharedString::from(format!("ask-more-{id}")))
+                        .id(gpui::SharedString::from(format!("ask-more-{eid}")))
                         .cursor_pointer()
                         .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)

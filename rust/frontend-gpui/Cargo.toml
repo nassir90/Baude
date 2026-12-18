@@ -14,7 +14,7 @@ formats = ["app"]
 icons = ["../packaging/icons/baude-512@2x.png"]
 
 [features]
-gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:webkit2gtk","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
+gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:webkit2gtk","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:mp4", "dep:openh264", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
 # for drawing pages to compare where there's no screen capture. Only for checking builds.
@@ -36,7 +36,10 @@ gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"], optional = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"], optional = true }
+# (an ask's MP4 played as asks play them, muted and looping: its H.264 decoded once into a looping GIF beside it)
+mp4 = { version = "0.14", optional = true }
+openh264 = { version = "0.9", optional = true }
 serde_json = { workspace = true, optional = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"], optional = true }
 jiff = { version = "0.2", optional = true }

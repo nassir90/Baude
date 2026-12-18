@@ -1,0 +1,144 @@
+//! An ask's MP4, played as asks play them (BaudeInternal#640, P640-1: muted, looping, as the phone's and the web's
+//! `<video muted loop>`): GPUI draws no video, but it does play an animated picture, so the MP4's H.264 is decoded
+//! once (mp4's demuxer, OpenH264) and written beside it as a looping GIF, smaller and slower than the video (at most
+//! WIDE px wide, FPS frames a second, SECONDS long), which is then drawn where the video goes. Done off the window's
+//! thread; the GIF written whole, then put in place, so a half-written one is never drawn.
+
+use std::{
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+};
+
+/// The looping GIF drawn for a video: at most this wide, this many frames a second, this long.
+const WIDE: u32 = 480;
+const FPS: f64 = 12.;
+const SECONDS: f64 = 20.;
+
+/// Whether what's kept at path is a video this plays (by its name: the Inbox keeps a picture under its own).
+pub fn is_video(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("m4v") || e.eq_ignore_ascii_case("mov"))
+}
+
+/// Where the video at path is drawn from once it's been made into its looping GIF.
+pub fn looping_path(video: &Path) -> PathBuf {
+    let mut name = video.file_name().unwrap_or_default().to_os_string();
+    name.push(".loop.gif");
+    video.with_file_name(name)
+}
+
+/// What to draw for a picture kept at path: itself; a video, its looping GIF once it's made (None till then).
+pub fn shown(path: &Path) -> Option<PathBuf> {
+    if !is_video(path) {
+        return Some(path.to_owned());
+    }
+    let gif = looping_path(path);
+    gif.is_file().then_some(gif)
+}
+
+/// The video at path made into its looping GIF (looping_path), if it isn't yet. Slow: call it off the window's thread.
+pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
+    let out = looping_path(video);
+    if out.is_file() {
+        return Ok(out);
+    }
+    let frames = decode(video)?;
+    if frames.is_empty() {
+        return Err(format!("{}: no frames in it", video.display()));
+    }
+    let part = out.with_extension("gif.part");
+    {
+        let file = File::create(&part).map_err(|e| e.to_string())?;
+        let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(std::io::BufWriter::new(file), 20);
+        encoder.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| e.to_string())?;
+        let delay = image::Delay::from_numer_denom_ms(1000, FPS as u32);
+        encoder
+            .encode_frames(frames.into_iter().map(|f| image::Frame::from_parts(f, 0, 0, delay)))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The video's first SECONDS, FPS frames a second, each at most WIDE wide.
+fn decode(video: &Path) -> Result<Vec<image::RgbaImage>, String> {
+    use openh264::{decoder::Decoder, formats::YUVSource as _};
+    let file = File::open(video).map_err(|e| format!("{}: {e}", video.display()))?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), size).map_err(|e| format!("{}: {e}", video.display()))?;
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
+        .ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
+    let (id, samples, timescale) = (track.track_id(), track.sample_count(), f64::from(track.timescale().max(1)));
+    let start = annex_b(&[track.sequence_parameter_set().map_err(|e| e.to_string())?, track.picture_parameter_set().map_err(|e| e.to_string())?]);
+    let mut decoder = Decoder::new().map_err(|e| e.to_string())?;
+    decoder.decode(&start).map_err(|e| e.to_string())?;
+    let mut frames = Vec::new();
+    let mut next = 0.0;
+    for i in 1..=samples {
+        let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
+        let at = sample.start_time as f64 / timescale;
+        if at > SECONDS {
+            break;
+        }
+        let Some(yuv) = decoder.decode(&length_to_annex_b(&sample.bytes)).map_err(|e| e.to_string())? else { continue };
+        // (every frame decoded, each needing those before it; only those FPS apart kept)
+        if at + 1e-6 < next {
+            continue;
+        }
+        next = at + 1.0 / FPS;
+        let (w, h) = yuv.dimensions();
+        let mut rgba = vec![0u8; w * h * 4];
+        yuv.write_rgba8(&mut rgba);
+        let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) else { continue };
+        frames.push(if w as u32 > WIDE {
+            let tall = (h as u32 * WIDE / w as u32).max(1);
+            image::imageops::resize(&img, WIDE, tall, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        });
+    }
+    Ok(frames)
+}
+
+/// NAL units, each after a start code (OpenH264 reads Annex B).
+fn annex_b(nals: &[&[u8]]) -> Vec<u8> {
+    nals.iter().flat_map(|n| [0, 0, 0, 1].iter().chain(n.iter()).copied()).collect()
+}
+
+/// An MP4 sample's NAL units, each after its 4-byte length (avcC's usual), as Annex B.
+fn length_to_annex_b(sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(sample.len() + 16);
+    let mut at = 0;
+    while at + 4 <= sample.len() {
+        let len = u32::from_be_bytes([sample[at], sample[at + 1], sample[at + 2], sample[at + 3]]) as usize;
+        at += 4;
+        let end = (at + len).min(sample.len());
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&sample[at..end]);
+        at = end;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_videos_gif_sits_beside_it_and_pictures_are_drawn_as_they_are() {
+        let v = Path::new("/k/h/a/1/clip.mp4");
+        assert!(is_video(v));
+        assert_eq!(looping_path(v), Path::new("/k/h/a/1/clip.mp4.loop.gif"));
+        assert_eq!(shown(Path::new("/k/pic.png")).as_deref(), Some(Path::new("/k/pic.png")));
+        assert_eq!(shown(Path::new("/nowhere/clip.mp4")), None);
+    }
+
+    #[test]
+    fn length_prefixed_nals_become_annex_b() {
+        let sample = [0, 0, 0, 2, 0x65, 0xAA, 0, 0, 0, 1, 0x41];
+        assert_eq!(length_to_annex_b(&sample), [0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x41]);
+    }
+}

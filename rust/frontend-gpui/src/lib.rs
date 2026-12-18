@@ -85,6 +85,8 @@ pub mod palette;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
 #[cfg(feature = "gpui")]
+pub mod looping_video;
+#[cfg(feature = "gpui")]
 pub mod page_lines;
 #[cfg(feature = "gpui")]
 pub mod ui;

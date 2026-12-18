@@ -113,6 +113,8 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
+    /// The videos made into their looping GIFs this run (or being made): each once.
+    videos_made: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
@@ -631,9 +633,13 @@ impl Shell {
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
         let text = inboxask::body(ask, &version, false);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
+        // (a video kept: made into its looping GIF, drawn once that's there (looping_video))
+        for p in &version.pictures {
+            self.drawn_picture(inboxask::kept_picture(&host, &id, number, &p.name), cx);
+        }
         let (body, missing) = inboxask::with_kept_pictures(&text, &version, |name| {
             let path = inboxask::kept_picture(&host, &id, number, name);
-            path.is_file().then_some(path)
+            if path.is_file() { frontend_gpui::looping_video::shown(&path) } else { None }
         });
         for name in missing {
             self.fetch_ask_picture(&host, &id, number, name, cx);
@@ -644,6 +650,7 @@ impl Shell {
             .iter()
             .map(|p| inboxask::kept_picture(&host, &id, number, &p.name))
             .filter(|p| p.is_file())
+            .filter_map(|p| frontend_gpui::looping_video::shown(&p))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
@@ -2090,10 +2097,12 @@ impl Shell {
             let (w, h) = (p.width.unwrap_or(4).max(1) as f32, p.height.unwrap_or(3).max(1) as f32);
             let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
             let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name);
-            let here = path.is_file();
-            if !here {
+            if !path.is_file() {
                 self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
             }
+            let drawn = self.drawn_picture(path, cx);
+            let here = drawn.is_some();
+            let path = drawn.unwrap_or_default();
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
             let opens = path.to_string_lossy().into_owned();
             row = row.child(
@@ -2124,10 +2133,12 @@ impl Shell {
             .unwrap_or((4., 3.));
         let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
         let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
-        let here = path.is_file();
-        if !here {
+        if !path.is_file() {
             self.fetch_ask_picture(&ask.host, &ask.ask.id, number, name.to_owned(), cx);
         }
+        let drawn = self.drawn_picture(path, cx);
+        let here = drawn.is_some();
+        let path = drawn.unwrap_or_default();
         let opens = path.to_string_lossy().into_owned();
         div().flex().flex_col().gap(px(6.)).w(px(width))
             .child(
@@ -2140,6 +2151,31 @@ impl Shell {
             )
             .child(press)
             .into_any_element()
+    }
+
+    /// What's drawn for an ask's picture kept at path: itself; a video, its looping GIF, made off the window's thread
+    /// the first time it's asked for (once a run; one that couldn't be made said in the log, its alt text left) and
+    /// drawn once it's there. None while there's nothing to draw yet.
+    fn drawn_picture(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) -> Option<std::path::PathBuf> {
+        if !path.is_file() {
+            return None;
+        }
+        let shown = frontend_gpui::looping_video::shown(&path);
+        if shown.is_none() && self.inbox_inputs.videos_made.insert(path.clone()) {
+            let task = cx.background_executor().spawn(async move {
+                let made = frontend_gpui::looping_video::make_looping(&path);
+                (path, made)
+            });
+            cx.spawn(async move |weak, cx| {
+                let (path, made) = task.await;
+                if let Err(why) = made {
+                    eprintln!("inbox: {} not played: {why}", path.display());
+                }
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        shown
     }
 
     /// One of an ask's pictures opened large, ← → through that ask's (as a click on one in its body does).
@@ -2199,11 +2235,14 @@ impl Shell {
                 for (i, (ask, preview)) in chunk.iter().enumerate() {
                     let number = ask.ask.versions.len().max(1);
                     let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
-                    let here = path.is_file();
+                    if !path.is_file() {
+                        self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);
+                    }
+                    let drawn = self.drawn_picture(path, cx);
+                    let here = drawn.is_some();
+                    let path = drawn.unwrap_or_default();
                     if here {
                         kept_all.push(path.to_string_lossy().into_owned());
-                    } else {
-                        self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);
                     }
                     let id = format!("gallery-{d}-{r}-{i}");
                     let opens = ask.item();

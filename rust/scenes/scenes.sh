@@ -41,6 +41,7 @@ export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
 # (GPUI's own frame read back, not the screen's copy of the window: offscreen, nothing brought to the front)
 export BAUDE_SNAPSHOT_RENDER=1
+[ -n "${VIDEO:-}" ] && export SCENE_VIDEO=$(cd "$(dirname "$VIDEO")" && pwd)/$(basename "$VIDEO")
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")
@@ -75,7 +76,8 @@ fi
 [ -n "${ASKCHAT:-}" ] && askchat=$("$seed" --ask-chat "$BAUDE_RUNTIME_DIR/host.sock" "$HOME/projects/sessions-proj")
 # (ASKING=1: the Bot Juniper's task "Nightly build" run, waiting on a press in the Inbox: a run waiting for input)
 if [ -n "${ASKING:-}" ]; then "$seed" --asking "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture task"; fi
-# (PICTURES=1: Juniper's task "Launch posters" run, two asks with pictures waiting in the Inbox: its Pictures)
+# (PICTURES=1: Juniper's task "Launch posters" run, two asks with pictures waiting in the Inbox: its Pictures; with
+# VIDEO=<an .mp4> a third, which plays it: SCENE_VIDEO, set before the host starts, its tasks' env)
 if [ -n "${PICTURES:-}" ]; then "$seed" --pictures "$BAUDE_RUNTIME_DIR/host.sock" "$(id juniper)" || echo "no fixture pictures"; fi
 # (SCENE_SETUP: a script sourced here, the host up and seeded, to add what a scene needs: more hosts, their
 # servers.json; a process it starts goes in pids to be stopped)

@@ -248,6 +248,10 @@ first = baudetask.inbox("Which poster for the launch?\n\n![The blue one](blue.pn
                                   "sketch.png": png(200, 320, (120, 180, 120), (40, 90, 60))})
 baudetask.inbox("The banner for the site, as drawn:\n\n![Banner](banner.png)", ["Use it", "Redo"], title="Site banner",
                 pictures={"banner.png": png(480, 160, (180, 90, 160), (90, 40, 120))})
+import os
+if os.environ.get("SCENE_VIDEO"):  # (VIDEO=<an .mp4>: an ask that plays it)
+    baudetask.inbox("The intro animation, as cut:\n\n![Intro](intro.mp4)", ["Keep it", "Recut"], title="Intro animation",
+                    pictures={"intro.mp4": os.environ["SCENE_VIDEO"]})
 first.wait()
 "#;
     ask_with(socket, session, "posters", "Launch posters", script);

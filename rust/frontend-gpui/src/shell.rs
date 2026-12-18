@@ -1365,7 +1365,7 @@ impl Shell {
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
-        // as the page is drawn and, while it isn't, every second till RESTORE_WAIT's up)
+        // every second till RESTORE_WAIT's up (inbox.rs put_inbox))
         if let Some(state) = launch.inbox.clone() {
             shell.view.inbox_open |= state.shown;
             shell.inbox_inputs.restoring = Some((state, std::time::Instant::now()));

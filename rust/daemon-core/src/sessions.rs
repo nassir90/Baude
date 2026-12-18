@@ -849,18 +849,17 @@ fn session_request(
             Outgoing::from(wire::Stopped { req, session: sid, ..Default::default() })
         }
         Request::Input(_) => {
-            let inner = &msg["msg"];
-            let asked = &inner["request"];
-            let response = &inner["response"];
-            let going = inner["type"] == "user";
-            let command_perm = inner["type"] == "control_response"
-                && response["response"]["behavior"] != "deny"
-                && ask_key(&response["request_id"])
+            // (what the head sends on to the agent, read once: the line itself passed on)
+            let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
+            let going = said.is("user");
+            let command_perm = said.is("control_response")
+                && said.response.response.behavior.as_deref() != Some("deny")
+                && ask_key(&said.response.request_id)
                     .and_then(|id| session.asks.get(&id))
                     .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
-            let command_mode = inner["type"] == "control_request"
-                && asked["subtype"] == "set_permission_mode"
-                && !safe_mode(asked["mode"].as_str());
+            let command_mode = said.is("control_request")
+                && said.request.subtype.as_deref() == Some("set_permission_mode")
+                && !safe_mode(said.request.mode.as_deref());
             if (command_perm || command_mode || going && unsafe_session(session))
                 && !server.allowed(conn, "shell", Some(session))
             {
@@ -1732,7 +1731,9 @@ fn input(
     start: bool,
 ) -> Result<(), Failure> {
     let sid = session.session_id().to_owned();
-    match value["type"].as_str() {
+    // (what's read of it, read once: value itself is what's passed on, edited where it is)
+    let said = crate::agentmsg::HeadSaid::of(&value);
+    match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio
         // model. Append it to both histories without starting a second turn.
         Some("realtime_message") => {
@@ -1744,11 +1745,11 @@ fn input(
             {
                 return Err(invalid("Cannot record voice in this chat"));
             }
-            let role = match value["role"].as_str() {
+            let role = match said.role.as_deref() {
                 Some(role @ ("user" | "assistant")) => role,
                 _ => return Err(invalid("Invalid voice role")),
             };
-            let text = value["text"].as_str().map(str::trim)
+            let text = said.text.as_deref().map(str::trim)
                 .filter(|s| !s.is_empty() && s.len() <= 65536)
                 .ok_or_else(|| invalid("Invalid voice text"))?;
             ensure(server, session)?;
@@ -1770,7 +1771,7 @@ fn input(
         }
         Some("user") => {
             let at_turn = session.busy;
-            let given = id(&value["uuid"]).map(str::to_owned);
+            let given = said.uuid.clone().filter(|u| is_id(u));
             if given.as_ref().is_some_and(|g| session.meta.taken.contains(g)) {
                 return Ok(());
             }
@@ -1788,7 +1789,7 @@ fn input(
                 && std::mem::take(&mut meta.draft)
                 && meta.prompt.as_deref().is_none_or(str::is_empty)
             {
-                let content = &value["message"]["content"];
+                let content = &said.message.content;
                 let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
                     content
                         .as_array()
@@ -1846,11 +1847,8 @@ fn input(
             server.dirty = true;
         }
         Some("control_response") => {
-            let response = &value["response"];
-            let rid = ask_key(&response["request_id"]).unwrap_or_default();
-            if response["response"]["behavior"] == "allow"
-                && response["response"].get("updatedInput").is_none()
-            {
+            let rid = ask_key(&said.response.request_id).unwrap_or_default();
+            if said.response.response.behavior.as_deref() == Some("allow") && said.response.response.updated_input.is_none() {
                 let Some(held) = session.asks.get(&rid) else {
                     return Err(invalid("That permission is no longer waiting"));
                 };
@@ -1870,9 +1868,9 @@ fn input(
             server.dirty = true;
         }
         Some("control_request") => {
-            let rid = value["request_id"].clone();
-            let req = &value["request"];
-            let kind = req["subtype"].as_str().unwrap_or_default();
+            let rid = said.request_id.clone();
+            let req = &said.request;
+            let kind = req.subtype.as_deref().unwrap_or_default();
             if kind == "initialize" {
                 if let Some(kept) = session.meta.init.as_ref().filter(|_| {
                     session
@@ -1899,7 +1897,7 @@ fn input(
             // as rotate_to does; nothing said in it: just moved), and a chat with nothing said in it is moved onto it.
             // A chat with a conversation can't be carried on by another kind of model.
             if kind == "set_model"
-                && let Some(model) = text(&req["model"]).map(str::to_owned)
+                && let Some(model) = req.given("model")
                 && program(Some(&model)) != program(session.meta.model.as_deref())
             {
                 let moved = if session.meta.bot.is_some() {
@@ -1926,7 +1924,7 @@ fn input(
                 }
                 return Ok(());
             }
-            let set = |field: &str| text(&req[field]).map(str::to_owned);
+            let set = |field: &str| req.given(field);
             match kind {
                 "set_model" if set("model").is_some() => session.meta.model = set("model"),
                 "set_permission_mode" if set("mode").is_some() => {
@@ -1941,11 +1939,11 @@ fn input(
                 _ => {}
             }
             if kind == "apply_flag_settings" {
-                if let Some(effort) = req["settings"].get("effortLevel") {
-                    session.meta.effort = effort.as_str().map(str::to_owned);
+                if let Some(effort) = &req.settings.effort_level {
+                    session.meta.effort = effort.as_ref().and_then(Value::as_str).map(str::to_owned);
                 }
-                if let Some(fast) = req["settings"].get("fastMode") {
-                    session.meta.fast = fast == true;
+                if let Some(fast) = &req.settings.fast_mode {
+                    session.meta.fast = fast.as_ref() == Some(&Value::Bool(true));
                 }
             }
             if program(session.meta.model.as_deref()) == "codex" {
@@ -2724,8 +2722,8 @@ fn said_by(sender: &Value, content: &Value) -> Value {
 /// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
 /// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
 fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session) -> io::Result<()> {
-    let inner = &msg["msg"];
-    let content = inner["message"]["content"].clone();
+    let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
+    let content = said.message.content;
     let text = match &content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -2736,7 +2734,7 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
             .join("\n\n"),
         _ => String::new(),
     };
-    let given = inner["uuid"].as_str().filter(|u| crate::state::is_id(u));
+    let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
     // (a message sent again, its head unsure it arrived: taken once, whether it's gone to the agent or still waits
     // here; the phone resends by its uuid, P336)

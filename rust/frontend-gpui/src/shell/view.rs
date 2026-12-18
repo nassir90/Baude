@@ -1974,7 +1974,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .child(drawn)
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     }));
-                let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
+                let tip = self.frame.row_tips.get(chat).cloned();
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
                 let scene_rows = self.scene_row_menu.is_some();

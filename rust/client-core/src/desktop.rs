@@ -350,6 +350,53 @@ pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<S
     first.into_iter().chain(rest).chain([String::new()]).collect()
 }
 
+/// A chat's row's tooltip (sessionsidebar.session_row's and bot_row's): its name, its folder, the host it's on when
+/// that's another machine's (deactivated, or not reachable since when), the messages held for it, its group and the
+/// worktree it's in.
+pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
+    let chat = &row.chat;
+    let cwd = chat.cwd.as_ref().and_then(Option::as_deref).filter(|c| !c.is_empty());
+    let mut tip = vec![chat_title(chat)];
+    tip.extend(cwd.map(str::to_owned));
+    let remote = app.hosts.remotes.get(&row.host);
+    if let Some(r) = remote.filter(|r| !r.mine() && !r.is_local()) {
+        let name = r.label().unwrap_or(&r.key);
+        let host = match r.address.dest.as_deref().filter(|d| *d != name) {
+            Some(dest) => format!("{name} ({dest})"),
+            None => name.to_owned(),
+        };
+        tip.push(if r.deactivated {
+            say("sidebar.tip_on_deactivated", &[("host", host.into())])
+        } else if row.dead && r.seen > 0. {
+            say("sidebar.tip_on_unreachable", &[("host", host.into()), ("ago", crate::when::time_ago(r.seen).into())])
+        } else {
+            say("sidebar.tip_on", &[("host", host.into())])
+        });
+    }
+    let held = chat.held.as_ref().map_or(0, Vec::len);
+    if held > 0 {
+        tip.push(say("sidebar.tip_held", &[("n", (held as i64).into())]));
+    }
+    let group = group_of(view, chat);
+    if !group.is_empty() {
+        tip.push(say("sidebar.tip_group", &[("group", group.into())]));
+    }
+    if let Some((folder, rest)) = cwd.and_then(|c| c.split_once(WORKTREES)) {
+        let home = remote.and_then(|r| r.info.as_ref()).and_then(|i| i.home.as_deref());
+        let name = rest.split('/').next().unwrap_or(rest);
+        tip.push(say("sidebar.tip_worktree", &[("name", name.into()), ("folder", pretty_path(folder, home).into())]));
+    }
+    tip.join("\n")
+}
+
+/// Every row's tooltip (row_tip), by its chat.
+pub fn row_tips(app: &AppState, view: &ViewState, groups: &[SidebarGroup]) -> std::collections::HashMap<HostItem, String> {
+    groups.iter().flat_map(|g| &g.rows).map(|r| (r.item(), row_tip(app, view, r))).collect()
+}
+
+/// Where Claude Code and Claude Desktop make a chat's worktree, in its repository's folder.
+const WORKTREES: &str = "/.claude/worktrees/";
+
 /// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in.
 fn group_of<'a>(view: &'a ViewState, chat: &'a Session) -> &'a str {
     view.chat_groups.get(&chat.id).map(String::as_str).or(chat.group.as_ref().and_then(Option::as_deref)).unwrap_or("")
@@ -799,6 +846,25 @@ mod tests {
         let mut view = ViewState::default();
         put_in(&mut view, "Home");
         assert!(view.sidebar_groups.is_empty(), "none picked: all are listed already");
+    }
+
+    #[test]
+    fn a_rows_tooltip_says_its_host_group_and_worktree() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "far".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.alias = Some("Studio".into());
+        remote.deactivated = true;
+        app.hosts.remotes.insert("far".into(), remote);
+        let chat = Session {
+            id: "a".into(),
+            title: Some(Some("Fix login".into())),
+            cwd: Some(Some("/src/app/.claude/worktrees/brave-fox".into())),
+            group: Some(Some("Work".into())),
+            ..Default::default()
+        };
+        let row = SidebarRow { host: "far".into(), chat, depth: 0, dot: Dot::Inactive, dead: false, unsaved: false, asleep: false };
+        let tip = row_tip(&app, &ViewState::default(), &row);
+        assert_eq!(tip, "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio, deactivated\nGroup Work\nWorktree brave-fox of /src/app");
     }
 
     #[test]

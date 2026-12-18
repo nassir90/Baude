@@ -458,6 +458,8 @@ enum QueueChange {
 #[derive(Default)]
 struct Frame {
     groups: Vec<SidebarGroup>,
+    /// Each row's tooltip (desktop::row_tips), made with the rows, not as they're drawn.
+    row_tips: std::collections::HashMap<client_core::state::HostItem, String>,
     /// The Hosts filter's (host_filter::host_list's WithChats).
     hosts: Vec<client_core::host_filter::HostChoice>,
     /// New session's picker (host_filter::host_list's Reached).
@@ -1557,8 +1559,10 @@ impl Shell {
                 .map(|chat| chat.host.as_str())
                 .or(self.new_host.as_deref())
                 .or(local.as_deref());
+            let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
             let frame = Frame {
-                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]),
+                row_tips: desktop::row_tips(state, &self.view, &groups),
+                groups,
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
                 new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
                 host_lines,

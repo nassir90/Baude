@@ -496,6 +496,9 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     aside: Option<Aside>,
+    /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
+    /// what had the keys; closing Meta with it goes back there.
+    meta_back: Option<(bool, Option<gpui::FocusHandle>)>,
     /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop_tell).
     turn_watch: client_core::notify::Watch,
     /// The window in front, as it last said (observe_window_activation).
@@ -984,6 +987,7 @@ impl Shell {
             menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
+            meta_back: None,
             turn_watch: Default::default(),
             window_active: window.is_window_active(),
             arcs: Vec::new(),

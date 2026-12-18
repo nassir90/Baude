@@ -1087,3 +1087,25 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
             .clone()
     }))
 }
+
+impl Shell {
+    /// Ctrl+M from anywhere in the window (windowdrafts.toggle_meta, P167-1): Meta shown, the keys in its box; or, when
+    /// it's showing, closed, back to what was shown before (the chat's tabs or the Inbox) and the keys back where they
+    /// were.
+    pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aside == Some(super::Aside::Meta) {
+            let (inbox, focus) = self.meta_back.take().unwrap_or((false, None));
+            self.aside = None;
+            self.view.inbox_open = inbox;
+            match focus {
+                Some(focus) => window.focus(&focus),
+                None => self.focus_box = true,
+            }
+            cx.notify();
+            return;
+        }
+        self.meta_back = Some((self.view.inbox_open && self.aside.is_none(), window.focused(cx)));
+        self.show_aside(super::Aside::Meta, cx);
+        self.meta.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+}

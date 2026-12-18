@@ -247,6 +247,14 @@ impl Shell {
 
     /// ⌘W: the tab in front closed, unless it's the chat's. Whether one was.
     pub(super) fn close_current_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        // (the tabs shown are the ones ⌘W closes in (baudewindow.shown_tabs): Meta's or the Shared docs' page has none;
+        // the Inbox's, the ask in front (its list stays))
+        if self.aside.is_some() {
+            return false;
+        }
+        if self.view.inbox_open {
+            return self.close_inbox_tab(cx);
+        }
         let at = self.main_tabs.at;
         if at == 0 {
             return false;

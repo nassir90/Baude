@@ -19,7 +19,7 @@ impl HostPagesHost for Shell {
     }
 
     fn hp_new_host(&self) -> Option<String> {
-        self.new_host.clone()
+        self.picked_new_host()
     }
 
     fn hp_sub_dialog(&mut self, open: bool, cx: &mut Context<Self>) {

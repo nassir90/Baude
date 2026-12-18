@@ -480,7 +480,9 @@ impl Shell {
                         }))
                         .into_any_element()
                     });
-                    let row = kit::action_row(b.title, None, vec![prefix], see.into_iter().collect(), look);
+                    // (one line each, cut where it's too long, as GTK's: P489-1)
+                    let title = div().truncate().child(b.title).into_any_element();
+                    let row = kit::action_row_el("", Some(title), vec![prefix], see.into_iter().collect(), look);
                     // (what it is, as its tooltip: its name, then what the host says it is, "a task's run, waiting
                     // for input")
                     match b.tip {
@@ -544,7 +546,7 @@ impl Shell {
             None,
             Some(extra.into_any_element()),
             responses,
-            600.,
+            560.,
             look,
         )
         .into_any_element()
@@ -1460,6 +1462,12 @@ impl Shell {
                 cx.notify();
             }
             // (model-menu[:Q]: the header's model palette opened, Q typed in its search: model_palette.rs)
+            // (the left bar's All groups ▾ open: the groups, Group by, New Group…)
+            "groups-menu" => {
+                self.menu = Some(super::Menu::Groups);
+                self.list_opened(&say("sidebar.search_groups", &[]), window, cx);
+                cx.notify();
+            }
             "model-menu" => {
                 self.menu = Some(super::Menu::Model);
                 let words = arg.clone().unwrap_or_default();

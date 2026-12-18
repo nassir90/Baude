@@ -801,6 +801,11 @@ settings! {
     editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
+    /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
+    /// and while it's gone or deactivated (sidebarmenu.pick_host).
+    new_session_host: String,
+    /// Its name as it was picked, said while it isn't known.
+    new_session_host_name: String,
     /// The width the side panel was last dragged to.
     panel_width: f64,
     /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them (inboxview.fold).

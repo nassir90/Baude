@@ -332,8 +332,6 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
-/// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
-/// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
 /// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
 /// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
 /// in, those hosts' chats were started in), then No group ("").

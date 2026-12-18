@@ -607,8 +607,9 @@ struct Proposal {
 /// One of those messages: what it proposed.
 #[derive(Default, Deserialize)]
 struct Said {
-    #[serde(default)]
-    proposals: Vec<Value>,
+    /// (those that read as proposals: one that doesn't is let go of, the rest still read)
+    #[serde(default, deserialize_with = "crate::given::each")]
+    proposals: Vec<Proposal>,
 }
 
 /// Each proposal in messages (a list of them as Record keeps it) that reads as one.
@@ -618,7 +619,6 @@ fn proposals(messages: Option<&Value>) -> Vec<Proposal> {
         .iter()
         .filter_map(|m| serde_json::from_value::<Said>(m.clone()).ok())
         .flat_map(|said| said.proposals)
-        .filter_map(|p| serde_json::from_value::<Proposal>(p).ok())
         .collect()
 }
 

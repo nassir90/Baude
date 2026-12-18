@@ -17,6 +17,7 @@ use std::{
 };
 
 use base64::Engine;
+use baude_wire::types as wire;
 use baude_wire::{LineReader, constants, write_line};
 use serde_json::{Value, json};
 use tokio::{
@@ -40,6 +41,18 @@ const SESSIONS_MAX: u64 = 64 << 20;
 /// A proxied run's number, in place of a process id (it has none here): what its events are known by.
 static NUMBERS: AtomicU32 = AtomicU32::new(0x8000_0000);
 
+/// What's said to the far host's agent run, on its link: the agent's relays, its input, its end, the link's pings.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ToMesh {
+    Mcp(wire::Mcp),
+    McpClose(wire::McpClose),
+    In(wire::In),
+    Close(wire::Close),
+    Kill(wire::Kill),
+    Ping(wire::Ping),
+}
+
 /// What a proxied run is started with, taken under the lock.
 pub(crate) struct Start {
     sid: String,
@@ -48,7 +61,7 @@ pub(crate) struct Start {
     env: HashMap<String, String>,
     servers: BTreeMap<String, crate::codex::McpServerSpec>,
     host_tools: Vec<String>,
-    ask_for: Value,
+    ask_for: wire::Agent,
     pi: Option<String>,
     socket: PathBuf,
     calls_tools: bool,
@@ -101,10 +114,19 @@ pub(crate) fn start(
         .to_owned();
     let effort = session.meta.effort.clone().filter(|e| program == "pi" && !e.is_empty());
     let told = told.filter(|_| crate::sessions::program(session.meta.model.as_deref()) == "pi");
-    let ask_for = json!({"op": "agent", "req": 1, "model": inner, "mode": "default",
-        "effort": effort, "resume": sid,
-        "system_prompt": null, "persist": true, "append_system_prompt": told,
-        "servers": servers.keys().collect::<Vec<_>>(), "cwd": cwd});
+    let ask_for = wire::Agent {
+        req: Some(Some(1.into())),
+        model: Some(inner.clone()),
+        mode: Some(Some("default".into())),
+        effort: Some(effort),
+        resume: Some(Some(sid.clone())),
+        system_prompt: Some(None),
+        persist: Some(true),
+        append_system_prompt: Some(told),
+        servers: Some(servers.keys().cloned().collect()),
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     // (does its model call tools, as its host says: one that doesn't only talks, its program starting no servers)
     let view = server.mesh.view(server);
     let calls_tools = view
@@ -198,6 +220,7 @@ struct PiSession {
     cwd: PathBuf,
     path: Option<PathBuf>,
     lines: Vec<String>,
+    // (its file's header's timestamp, as pi wrote it: only compared, to see the file was begun again)
     stamp: Value,
     whole: bool,
 }
@@ -428,7 +451,7 @@ struct Run {
     opened: BTreeSet<String>,
     checked: bool,
     relays: HashMap<i64, mpsc::UnboundedSender<Option<String>>>,
-    to_mesh: Vec<Value>,
+    to_mesh: Vec<ToMesh>,
     /// (pi's session's owner) Dropped at its end: a run of the session's after it told.
     done: Option<watch::Sender<()>>,
 }
@@ -508,7 +531,7 @@ impl Run {
                 .and_then(|n| self.start.servers.get(n))
                 .cloned(),
         ) else {
-            self.to_mesh.push(json!({"op": "mcp_close", "conn": conn}));
+            self.to_mesh.push(ToMesh::McpClose(wire::McpClose { conn: conn.as_i64().map(Into::into), ..Default::default() }));
             return;
         };
         let name = name.as_str().unwrap().to_owned();
@@ -540,7 +563,7 @@ impl Run {
                     ),
                     false,
                 );
-                self.to_mesh.push(json!({"op": "mcp_close", "conn": conn}));
+                self.to_mesh.push(ToMesh::McpClose(wire::McpClose { conn: Some(conn.into()), ..Default::default() }));
                 return;
             }
         };
@@ -732,7 +755,7 @@ async fn run(
             None
         });
         match shipped {
-            Some(s) => me.start.ask_for["sessions"] = Value::Object(s),
+            Some(s) => me.start.ask_for.sessions = Some(s.into_iter().collect()),
             None => {
                 me.say(say("agent_proxy.pi_too_big", &[]), false);
                 return end(&mut me, Some(1), None).await;
@@ -899,38 +922,38 @@ async fn run(
                 }
             }
             Some((conn, line)) = backs.recv() => match line {
-                Some(line) => me.to_mesh.push(json!({"op": "mcp", "conn": conn, "line": line})),
+                Some(line) => me.to_mesh.push(ToMesh::Mcp(wire::Mcp { conn: Some(conn.into()), line: Some(line), ..Default::default() })),
                 None => {
                     if me.relays.remove(&conn).is_some() {
-                        me.to_mesh.push(json!({"op": "mcp_close", "conn": conn}));
+                        me.to_mesh.push(ToMesh::McpClose(wire::McpClose { conn: Some(conn.into()), ..Default::default() }));
                     }
                 }
             },
             // (taken till it's told to go: a kill in the grace after a stop sent on at once)
             cmd = commands.recv(), if deadline.is_none_or(|(_, kill)| kill) => match cmd {
-                Some(Input::Message(v)) => me.to_mesh.push(json!({"op": "in", "line": crate::text::json_str(&v)})),
+                Some(Input::Message(v)) => me.to_mesh.push(ToMesh::In(wire::In { line: Some(crate::text::json_str(&v)), ..Default::default() })),
                 Some(Input::Stop(true)) => {
                     if deadline.is_none() {
-                        me.to_mesh.push(json!({"op": "close"}));
+                        me.to_mesh.push(ToMesh::Close(wire::Close::default()));
                         deadline = Some((Instant::now() + Duration::from_secs(GRACE_S), true));
                     }
                 }
                 _ => {
                     // (it runs on another host: told to go there, and gone 5 s on if it says nothing)
-                    me.to_mesh.push(json!({"op": "kill"}));
+                    me.to_mesh.push(ToMesh::Kill(wire::Kill::default()));
                     deadline = Some((Instant::now() + Duration::from_secs(5), false));
                 }
             },
             _ = async { sleep_until(deadline.unwrap().0).await }, if deadline.is_some() => {
                 if deadline.unwrap().1 {
-                    me.to_mesh.push(json!({"op": "kill"}));
+                    me.to_mesh.push(ToMesh::Kill(wire::Kill::default()));
                     deadline = Some((Instant::now() + Duration::from_secs(5), false));
                 } else {
                     code = Some(-1);
                     break;
                 }
             }
-            _ = ping.tick() => me.to_mesh.push(json!({"op": "ping"})),
+            _ = ping.tick() => me.to_mesh.push(ToMesh::Ping(wire::Ping::default())),
         }
     }
     end(&mut me, code, Some(w)).await
@@ -948,4 +971,45 @@ async fn end(me: &mut Run, code: Option<i32>, w: Option<crate::platform::LocalCl
     let _ = me
         .events
         .send(Event::Exit(me.start.sid.clone(), me.key, code));
+}
+
+#[cfg(test)]
+mod to_mesh_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_goes_to_the_far_run_is_said_as_before() {
+        let said = |m: ToMesh| serde_json::to_value(m).unwrap();
+        assert_eq!(said(ToMesh::Close(wire::Close::default())), json!({"op": "close"}));
+        assert_eq!(said(ToMesh::Kill(wire::Kill::default())), json!({"op": "kill"}));
+        assert_eq!(said(ToMesh::Ping(wire::Ping::default())), json!({"op": "ping"}));
+        assert_eq!(
+            said(ToMesh::McpClose(wire::McpClose { conn: Some(3.into()), ..Default::default() })),
+            json!({"op": "mcp_close", "conn": 3})
+        );
+        assert_eq!(
+            said(ToMesh::Mcp(wire::Mcp { conn: Some(3.into()), line: Some("x".into()), ..Default::default() })),
+            json!({"op": "mcp", "conn": 3, "line": "x"})
+        );
+        assert_eq!(said(ToMesh::In(wire::In { line: Some("{}".into()), ..Default::default() })), json!({"op": "in", "line": "{}"}));
+        let agent = wire::Agent {
+            req: Some(Some(1.into())),
+            model: Some("pi/x".into()),
+            mode: Some(Some("default".into())),
+            effort: Some(None),
+            resume: Some(Some("s".into())),
+            system_prompt: Some(None),
+            persist: Some(true),
+            append_system_prompt: Some(None),
+            servers: Some(vec!["host".into()]),
+            cwd: Some("/w".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&agent).unwrap(),
+            json!({"op": "agent", "req": 1, "model": "pi/x", "mode": "default", "effort": null, "resume": "s",
+                   "system_prompt": null, "persist": true, "append_system_prompt": null, "servers": ["host"], "cwd": "/w"})
+        );
+    }
 }

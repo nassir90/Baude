@@ -227,6 +227,18 @@ pub struct WindowState {
     /// Whether it was maximized (its size then the one it has unmaximized).
     #[serde(default)]
     pub maximized: bool,
+    /// Its Inbox (None: neither shown nor with an ask open in a tab).
+    #[serde(default)]
+    pub inbox: Option<InboxState>,
+}
+
+/// The Inbox as a restart found it (baudewindow.inbox_state, BaudeInternal#372, P626-1): whether its page was shown,
+/// the asks open in its tabs in their order, and the one in front (None: its list).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InboxState {
+    pub shown: bool,
+    pub asks: Vec<HostItem>,
+    pub ask: Option<HostItem>,
 }
 
 fn state_path() -> Option<PathBuf> {

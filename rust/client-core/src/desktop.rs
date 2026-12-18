@@ -368,13 +368,136 @@ pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String>
     ))
 }
 
-/// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
-/// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
+/// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
+/// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
+/// in, those hosts' chats were started in), then No group ("").
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
-    let mut all: std::collections::BTreeSet<String> = app.hosts.groups().into_iter().collect();
+    let mut all: BTreeSet<String> = app.hosts.groups().into_iter().collect();
     all.extend(settings.group_names.clone().unwrap_or_default());
-    all.extend(settings.chat_groups.clone().unwrap_or_default().into_values().filter(|g| !g.is_empty()));
-    all.into_iter().collect()
+    all.extend(settings.chat_groups.clone().unwrap_or_default().into_values());
+    let desktop = say("sidebar.desktop_group", &[]);
+    let listed_only = app.hosts.remotes.values().flat_map(|r| &r.chats).any(|c| c.desktop == Some(true) || c.taken_up == Some(false));
+    let first = (all.remove(&desktop) || listed_only).then_some(desktop);
+    all.remove("");
+    let mut rest: Vec<String> = all.into_iter().collect();
+    rest.sort_by_key(|g| g.to_lowercase());
+    first.into_iter().chain(rest).chain([String::new()]).collect()
+}
+
+/// A chat's row's tooltip (sessionsidebar.session_row's and bot_row's): its name, its folder, the host it's on when
+/// that's another machine's (deactivated, or not reachable since when), the messages held for it, its group and the
+/// worktree it's in.
+pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
+    let chat = &row.chat;
+    let cwd = chat.cwd.as_ref().and_then(Option::as_deref).filter(|c| !c.is_empty());
+    let mut tip = vec![chat_title(chat)];
+    tip.extend(cwd.map(str::to_owned));
+    let remote = app.hosts.remotes.get(&row.host);
+    if let Some(r) = remote.filter(|r| !r.mine() && !r.is_local()) {
+        let name = r.label().unwrap_or(&r.key);
+        let host = match r.address.dest.as_deref().filter(|d| *d != name) {
+            Some(dest) => format!("{name} ({dest})"),
+            None => name.to_owned(),
+        };
+        tip.push(if r.deactivated {
+            say("sidebar.tip_on_deactivated", &[("host", host.into())])
+        } else if row.dead && r.seen > 0. {
+            say("sidebar.tip_on_unreachable", &[("host", host.into()), ("ago", crate::when::time_ago(r.seen).into())])
+        } else {
+            say("sidebar.tip_on", &[("host", host.into())])
+        });
+    }
+    let held = chat.held.as_ref().map_or(0, Vec::len);
+    if held > 0 {
+        tip.push(say("sidebar.tip_held", &[("n", (held as i64).into())]));
+    }
+    let group = group_of(app, view, &row.host, chat);
+    if !group.is_empty() {
+        tip.push(say("sidebar.tip_group", &[("group", group.into())]));
+    }
+    if let Some((folder, rest)) = cwd.and_then(|c| c.split_once(WORKTREES)) {
+        let home = remote.and_then(|r| r.info.as_ref()).and_then(|i| i.home.as_deref());
+        let name = rest.split('/').next().unwrap_or(rest);
+        tip.push(say("sidebar.tip_worktree", &[("name", name.into()), ("folder", pretty_path(folder, home).into())]));
+    }
+    tip.join("\n")
+}
+
+/// Every row's tooltip (row_tip), by its chat.
+pub fn row_tips(app: &AppState, view: &ViewState, groups: &[SidebarGroup]) -> std::collections::HashMap<HostItem, String> {
+    groups.iter().flat_map(|g| &g.rows).map(|r| (r.item(), row_tip(app, view, r))).collect()
+}
+
+/// Where Claude Code and Claude Desktop make a chat's worktree, in its repository's folder.
+const WORKTREES: &str = "/.claude/worktrees/";
+
+/// What's in the way of the host New session's on (sidebarmenu.host_state), as a chat on it says it: None while
+/// it's there; deactivated; out of reach, and why; not known yet (forgotten, or a member not listed yet), looked for.
+/// name: what it was called when it was picked, for one not known.
+pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
+    use crate::state::LinkState;
+    let Some(r) = app.hosts.remotes.get(key) else {
+        return Some(say("hosts.looking", &[("host", name.into())]));
+    };
+    let host = r.label().unwrap_or(name).to_owned();
+    match &r.link {
+        _ if r.deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
+        LinkState::Connected => None,
+        LinkState::Deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
+        LinkState::Disconnected(why) if !why.is_empty() => {
+            Some(say("hosts.down_because", &[("host", host.into()), ("why", why.as_str().into())]))
+        }
+        LinkState::Disconnected(_) => Some(say("hosts.down", &[("host", host.into())])),
+        LinkState::Connecting => Some(say("hosts.looking", &[("host", host.into())])),
+    }
+}
+
+/// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in, else its host's.
+fn group_of<'a>(app: &'a AppState, view: &'a ViewState, host: &str, chat: &'a Session) -> &'a str {
+    view.chat_groups
+        .get(&chat.id)
+        .map(String::as_str)
+        .or(chat.group.as_ref().and_then(Option::as_deref))
+        .or_else(|| app.hosts.remotes.get(host)?.info.as_ref()?.group.as_deref())
+        .unwrap_or("")
+}
+
+/// The group a new chat's put in (sessionsidebar.new_group): the one group picked in the Groups filter; else, the
+/// chats listed all in one group, that one (not counting the open one not written in yet, an archived one, nor one a
+/// Bot or another chat started); none picked, no group (""); else the open chat's, if it's one of those picked.
+pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup]) -> String {
+    let picked = &view.sidebar_groups;
+    if picked.len() == 1 {
+        return picked.iter().next().cloned().unwrap_or_default();
+    }
+    let groups: BTreeSet<&str> = listed
+        .iter()
+        .filter(|g| g.key != "archived")
+        .flat_map(|g| &g.rows)
+        .filter(|r| !r.unsaved && !r.chat.id.is_empty() && r.chat.spawned_by.as_ref().and_then(Option::as_ref).is_none())
+        .map(|r| group_of(app, view, &r.host, &r.chat))
+        .collect();
+    if groups.len() == 1 {
+        return groups.into_iter().next().unwrap_or_default().to_owned();
+    }
+    if picked.is_empty() {
+        return String::new();
+    }
+    let open = view.selected_chat.as_ref().and_then(|item| Some(group_of(app, view, &item.host, app.session(item)?))).unwrap_or("");
+    if picked.contains(open) { open.to_owned() } else { String::new() }
+}
+
+/// A new chat's group (new_chat_group) picked in the Groups filter too, if it isn't, so the chat's listed
+/// (sessionsidebar.put_in).
+pub fn put_in(view: &mut ViewState, group: &str) {
+    if !view.sidebar_groups.is_empty() {
+        view.sidebar_groups.insert(group.to_owned());
+    }
+}
+
+/// A group's name as the Groups filter shows it: No group for "".
+pub fn group_label(group: &str) -> String {
+    if group.is_empty() { say("sidebar.no_group", &[]) } else { group.to_owned() }
 }
 
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
@@ -468,9 +591,26 @@ pub fn sidebar_groups_at(
     entries.sort_by(|a, b| sort_key(b.chat).total_cmp(&sort_key(a.chat)));
 
     let listed: BTreeSet<&str> = entries.iter().map(|e| e.chat.id.as_str()).collect();
+    // (the open chat, archived, and those up its spawned_by chain that are too: listed where they'd be, greyed, till
+    // another chat's opened (sessionsidebar.open_archived, BaudeInternal#406))
+    let kept: BTreeSet<&str> = {
+        let find = |id: &str| entries.iter().find(|e| e.chat.id == id);
+        let open = view.selected_chat.as_ref().and_then(|s| entries.iter().find(|e| e.host == s.host && e.chat.id == s.id));
+        let mut out = BTreeSet::new();
+        if let Some(open) = open.filter(|e| e.chat.archived == Some(true)) {
+            let mut at = Some(open);
+            while let Some(e) = at.filter(|e| !out.contains(e.chat.id.as_str())) {
+                if e.chat.archived == Some(true) {
+                    out.insert(e.chat.id.as_str());
+                }
+                at = e.chat.spawned_by.as_ref().and_then(Option::as_deref).and_then(find);
+            }
+        }
+        out
+    };
     let archived_ids: BTreeSet<&str> = entries
         .iter()
-        .filter(|e| e.chat.archived == Some(true))
+        .filter(|e| e.chat.archived == Some(true) && !kept.contains(e.chat.id.as_str()))
         .map(|e| e.chat.id.as_str())
         .collect();
     // (an archived chat under a live one stands on its own, under Archived; forks and spawned children nest under their parent across hosts)
@@ -490,7 +630,7 @@ pub fn sidebar_groups_at(
                     .and_then(Option::as_deref)
                     .filter(|id| *id != chat.id.as_str() && listed.contains(id))
             })?;
-        (chat.archived != Some(true) || archived_ids.contains(candidate)).then_some(candidate)
+        (!archived_ids.contains(chat.id.as_str()) || archived_ids.contains(candidate)).then_some(candidate)
     }
     let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (idx, entry) in entries.iter().enumerate() {
@@ -586,7 +726,7 @@ pub fn sidebar_groups_at(
                 continue;
             }
         }
-        if chat.archived == Some(true) {
+        if archived_ids.contains(chat.id.as_str()) {
             archived.extend(tree);
             continue;
         }
@@ -741,7 +881,96 @@ mod tests {
         let mut settings = crate::state::Settings::default();
         settings.group_names = Some(vec!["Made".into(), "Both".into()]);
         settings.chat_groups = Some([("a".to_owned(), "Both".to_owned()), ("b".to_owned(), String::new()), ("c".to_owned(), "Moved".to_owned())].into());
-        assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into()]);
+        assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into(), String::new()]);
+    }
+
+    #[test]
+    fn the_groups_filter_lists_desktop_first_and_no_group_last() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![
+            Session { id: "d".into(), group: Some(Some("Desktop".into())), taken_up: Some(false), ..Default::default() },
+            Session { id: "z".into(), group: Some(Some("zeta".into())), ..Default::default() },
+        ];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut settings = crate::state::Settings::default();
+        settings.group_names = Some(vec!["Alpha".into(), "beta".into()]);
+        assert_eq!(filter_groups(&app, &settings), vec!["Desktop".to_owned(), "Alpha".into(), "beta".into(), "zeta".into(), String::new()]);
+        assert_eq!(group_label(""), "No group");
+    }
+
+    #[test]
+    fn a_new_chat_goes_into_the_one_group_picked_or_listed() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let chat = |id: &str, group: &str| Session { id: id.into(), cwd: Some(Some("/p".into())), group: Some(Some(group.into())), ..Default::default() };
+        remote.chats = vec![chat("a", "Work"), chat("b", "Work"), chat("c", "Home")];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState::default();
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "", "none picked, several listed: no group");
+        view.sidebar_groups.insert("Work".into());
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Work", "the one picked");
+        view.sidebar_groups.insert("Home".into());
+        view.selected_chat = Some(HostItem { host: "local".into(), id: "c".into() });
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Home", "several picked: the open chat's");
+        view.sidebar_groups = ["Home".to_owned(), "Gone".to_owned()].into();
+        view.selected_chat = None;
+        let listed = sidebar_groups_at(&app, &view, None, &[], 1.0);
+        assert_eq!(new_chat_group(&app, &view, &listed), "Home", "the one group listed");
+        let mut view = ViewState::default();
+        put_in(&mut view, "Home");
+        assert!(view.sidebar_groups.is_empty(), "none picked: all are listed already");
+    }
+
+    #[test]
+    fn a_rows_tooltip_says_its_host_group_and_worktree() {
+        let mut app = AppState::default();
+        let address = crate::wire::types::Where { via: crate::wire::types::WhereVia::Ssh, dest: Some("studio.lan".into()), ..Default::default() };
+        let mut remote = crate::hosts::Remote::new(0, "far".into(), address, crate::hosts::FoundBy::Hand);
+        remote.alias = Some("Studio".into());
+        remote.deactivated = true;
+        app.hosts.remotes.insert("far".into(), remote);
+        let chat = Session {
+            id: "a".into(),
+            title: Some(Some("Fix login".into())),
+            cwd: Some(Some("/src/app/.claude/worktrees/brave-fox".into())),
+            group: Some(Some("Work".into())),
+            ..Default::default()
+        };
+        let row = SidebarRow { host: "far".into(), chat, depth: 0, dot: Dot::Inactive, dead: false, unsaved: false, asleep: false };
+        let tip = row_tip(&app, &ViewState::default(), &row);
+        assert_eq!(tip, "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio (studio.lan), deactivated\nGroup Work\nWorktree brave-fox of /src/app");
+    }
+
+    #[test]
+    fn the_open_archived_chat_stays_where_it_was_with_its_archived_parents() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let chat = |id: &str, parent: Option<&str>, archived: bool| Session {
+            id: id.into(),
+            cwd: Some(Some("/p".into())),
+            said: num(100.),
+            spawned_by: parent.map(|p| Some(p.to_owned())),
+            archived: Some(archived),
+            ..Default::default()
+        };
+        remote.chats = vec![chat("bot", None, true), chat("child", Some("bot"), true), chat("other", None, true), chat("live", None, false)];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState::default();
+        let where_is = |groups: &[SidebarGroup], id: &str| -> Vec<String> {
+            groups.iter().filter(|g| g.rows.iter().any(|r| r.chat.id == id)).map(|g| g.key.clone()).collect()
+        };
+        let shut = sidebar_groups_at(&app, &view, None, &[], 200.);
+        assert_eq!(where_is(&shut, "child"), ["archived"]);
+        view.selected_chat = Some(HostItem { host: "local".into(), id: "child".into() });
+        let open = sidebar_groups_at(&app, &view, None, &[], 200.);
+        assert_eq!(where_is(&open, "child"), ["/p"], "listed once, where it was");
+        assert_eq!(where_is(&open, "bot"), ["/p"], "its archived parent with it");
+        assert_eq!(where_is(&open, "other"), ["archived"]);
     }
 
     #[test]

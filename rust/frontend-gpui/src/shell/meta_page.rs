@@ -1098,7 +1098,7 @@ impl Shell {
             self.aside = None;
             self.view.inbox_open = inbox;
             match focus {
-                Some(focus) => window.focus(&focus),
+                Some(focus) => window.focus(&focus, cx),
                 None => self.focus_box = true,
             }
             cx.notify();

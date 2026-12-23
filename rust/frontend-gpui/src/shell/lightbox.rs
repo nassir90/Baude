@@ -287,20 +287,13 @@ pub fn interactive_among(
 impl Shell {
     /// Every picture of what's drawn, in order (the large view steps through them).
     pub(super) fn pictures(&self) -> Vec<Shown> {
-        use client_core::history::{ChatBlock, ToolCall};
         let mut out = Vec::new();
-        let take = |out: &mut Vec<Shown>, tool: &ToolCall| {
-            out.extend(tool.images.iter().map(|i| shown_of(tool, i)));
-        };
-        for block in self.shown.iter() {
-            match block.as_ref() {
-                ChatBlock::Tool(tool) => take(&mut out, tool),
-                ChatBlock::Tools(run) => run.calls().for_each(|t| take(&mut out, t)),
-                // (those the person sent, where they are among the rest)
-                ChatBlock::Pictures(images) => out.extend(images.iter().map(shown_sent)),
-                _ => {}
-            }
-        }
+        client_core::pictures::visit_chat_images(&self.shown, |tool, image| {
+            out.push(match tool {
+                Some(tool) => shown_of(tool, image),
+                None => shown_sent(image),
+            });
+        });
         out
     }
 

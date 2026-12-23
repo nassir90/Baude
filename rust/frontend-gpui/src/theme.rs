@@ -13,6 +13,28 @@ pub fn apply(
     window: Option<&mut Window>,
     cx: &mut App,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    apply_inner(package, mode, window, None, cx)
+}
+
+/// Baude and Record share the code font chosen at launch. Set both
+/// palettes so a system appearance or theme change keeps that choice.
+pub fn apply_with_code_font(
+    package: &baude_theme::Theme,
+    mode: ThemeMode,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let name = crate::settings_ui::running_code_font();
+    apply_inner(package, mode, window, Some(&name), cx)
+}
+
+fn apply_inner(
+    package: &baude_theme::Theme,
+    mode: ThemeMode,
+    window: Option<&mut Window>,
+    code_font: Option<&str>,
+    cx: &mut App,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
     // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
     let (ui, mono) = desktop_fonts(cx);
@@ -27,7 +49,10 @@ pub fn apply(
         {
             config.font_family = Some(family.into());
         }
-        if config.mono_font_family.is_none()
+        if let Some(name) = code_font {
+            config.mono_font_family = Some(name.to_owned().into());
+            config.mono_font_size = Some(body_size(package) * crate::fonts::code_scale(name));
+        } else if config.mono_font_family.is_none()
             && let Some(family) = mono
         {
             config.mono_font_family = Some(family.into());
@@ -47,6 +72,19 @@ pub fn apply(
         }
         crate::fonts::register_symbols();
     });
+    if let Some(name) = code_font {
+        static CODE: std::sync::Once = std::sync::Once::new();
+        CODE.call_once(|| {
+            // Keep the startup faces for the process. GPUI can load borrowed
+            // data directly through Core Graphics, including generated faces.
+            static FACES: std::sync::OnceLock<Vec<Cow<'static, [u8]>>> = std::sync::OnceLock::new();
+            for face in FACES.get_or_init(|| crate::fonts::code_fonts(name)) {
+                if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(face.as_ref())]) {
+                    eprintln!("baude: code font {name}: {error}");
+                }
+            }
+        });
+    }
     if let Some(artwork) = package.artwork() {
         let mut fonts: Vec<_> = artwork
             .fonts

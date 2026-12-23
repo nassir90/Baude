@@ -2027,7 +2027,8 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        let db_sample = self.area.scene.as_ref().is_some_and(|(scene, _)| scene.starts_with("databases:sample"));
+        if (db_sample || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()

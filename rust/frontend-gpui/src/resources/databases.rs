@@ -102,8 +102,13 @@ impl DbView {
 pub trait DatabasesOps: ResCore {
     /// ☰ → Databases (or its host caret): shown on host (else the one picked beside New session, else this machine's).
     fn open_databases(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_databases_on(host, false, window, cx)
+    }
+
+    fn open_databases_on(&mut self, host: Option<String>, sample: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = if sample { Some("local".to_owned()) } else { host };
         let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
-        let fresh = self.views().databases.as_ref().is_none_or(|d| d.host != key);
+        let fresh = self.views().databases.as_ref().is_none_or(|d| d.host != key || d.sample != sample);
         if fresh {
             // (the reads' numbers carried on from the Shell's: a late answer from before isn't taken for this one's)
             self.views_mut().db_generation += 1;
@@ -156,7 +161,7 @@ pub trait DatabasesOps: ResCore {
                 head_h: crate::theme::number_or("schema.head-h", 34., cx) as f64,
                 row_h: crate::theme::number_or("schema.row-h", 24., cx) as f64,
                 fit_next: false,
-                sample: false,
+                sample,
             }));
         }
         self.res_close_menu();

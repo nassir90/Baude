@@ -207,6 +207,8 @@ pub fn blockers(
 pub struct RestartState {
     pub windows: Vec<WindowState>,
     pub drafts: Vec<(Option<HostItem>, String)>,
+    #[serde(default)]
+    pub pending: Vec<(HostItem, i64, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -330,6 +332,7 @@ pub fn others(state: &RestartState) -> &[WindowState] {
 #[derive(Default)]
 pub struct RestartDrafts {
     live: BTreeMap<Option<HostItem>, String>,
+    pending: Vec<(HostItem, i64, String)>,
     cached: BTreeMap<Option<HostItem>, String>,
 }
 
@@ -338,21 +341,26 @@ impl RestartDrafts {
         &mut self,
         open: Option<HostItem>,
         text: String,
+        pending: Option<(i64, String)>,
         cached: impl IntoIterator<Item = (HostItem, String)>,
     ) {
+        if let (Some(chat), Some((epoch, base))) = (&open, pending)
+            && !self.live.contains_key(&open)
+        {
+            self.pending.push((chat.clone(), epoch, base));
+        }
         if open.is_some() || !text.trim().is_empty() {
             self.live.entry(open).or_insert(text);
         }
         for (chat, text) in cached {
-            if !text.trim().is_empty() {
-                self.cached.entry(Some(chat)).or_insert(text);
-            }
+            self.cached.entry(Some(chat)).or_insert(text);
         }
     }
 
-    pub fn finish(mut self) -> Vec<(Option<HostItem>, String)> {
+    pub fn finish(mut self, windows: Vec<WindowState>) -> RestartState {
         self.cached.extend(self.live);
-        self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect()
+        let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
+        RestartState { windows, drafts, pending: self.pending }
     }
 }
 
@@ -363,13 +371,26 @@ fn live_composers_win_over_cached_drafts_in_either_window_order() {
         let mut kept = RestartDrafts::default();
         for host in if reverse { ["b", "a"] } else { ["a", "b"] } {
             let text = if host == "a" { "" } else { "fresh" };
-            kept.window(Some(chat(host)), text.into(), [
+            kept.window(Some(chat(host)), text.into(), None, [
                 (chat("a"), "cleared".into()), (chat("b"), "outdated".into()), (chat("c"), "saved".into()),
             ]);
         }
-        kept.window(Some(chat("b")), "second".into(), []);
-        assert_eq!(kept.finish(), vec![(Some(chat("b")), "fresh".into()), (Some(chat("c")), "saved".into())]);
+        kept.window(Some(chat("b")), "second".into(), None, []);
+        assert_eq!(kept.finish(vec![]).drafts, vec![(Some(chat("b")), "fresh".into()), (Some(chat("c")), "saved".into())]);
     }
+}
+
+#[test]
+fn cleared_cached_and_pending_drafts_suppress_older_windows() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let mut kept = RestartDrafts::default();
+    kept.window(None, String::new(), None, [(chat.clone(), String::new())]);
+    kept.window(None, String::new(), None, [(chat.clone(), "old".into())]);
+    assert!(kept.finish(vec![]).drafts.is_empty());
+    let mut kept = RestartDrafts::default();
+    kept.window(Some(chat.clone()), String::new(), Some((3, "old".into())), []);
+    let state = kept.finish(vec![]);
+    assert_eq!(state.pending, vec![(chat, 3, "old".into())]);
 }
 
 /// Drafts by chat, as kept.
@@ -538,7 +559,7 @@ mod rebuilt_tests {
 #[test]
 fn every_window_after_the_first_is_opened_again() {
     let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
-    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![] };
+    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![], pending: vec![] };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
     assert!(others(&RestartState::default()).is_empty());

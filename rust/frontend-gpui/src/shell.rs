@@ -1582,6 +1582,12 @@ impl Shell {
                     .find(|r| r.chats.iter().any(|c| c.id == chat.id))
                 {
                     chat.host = remote.key.clone();
+                    // A launch by id resolves in place, bypassing open_chat.
+                    if self.draft_put.is_none() && self.composer.read(cx).value().is_empty()
+                        && let Some(saved) = self.drafts.get(chat)
+                    {
+                        self.draft_put = Some(saved.to_string());
+                    }
                 }
             }
             let selected = self

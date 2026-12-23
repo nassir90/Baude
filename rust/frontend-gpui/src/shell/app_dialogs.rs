@@ -573,7 +573,7 @@ impl Shell {
     fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         drafts.window(
-            self.view.selected_chat.clone(), typed,
+            self.view.selected_chat.clone(), typed, self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
@@ -614,7 +614,7 @@ impl Shell {
             other.update(cx, |s, cx| s.leave_draft(cx));
         }
         let window = windows[0].clone();
-        let state = restart::RestartState { windows, drafts: drafts.finish() };
+        let state = drafts.finish(windows);
         if let Err(e) = restart::keep(&state) {
             self.toast(e.to_string(), cx);
             return;
@@ -1703,6 +1703,16 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
+}
+
+/// Only one window should replay a pending edit to the host.
+pub(super) fn take_pending(chat: &client_core::state::HostItem) -> Option<(i64, String)> {
+    RESTORED.with_borrow_mut(|state| {
+        let pending = &mut state.as_mut()?.pending;
+        let at = pending.iter().position(|(item, _, _)| item == chat)?;
+        let (_, epoch, base) = pending.swap_remove(at);
+        Some((epoch, base))
+    })
 }
 
 fn restored() -> Option<restart::RestartState> {

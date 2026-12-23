@@ -1,6 +1,4 @@
-/* XP on the desktop apps (Baude, Record, Emission, Multiplex): the Windows XP default style in GTK CSS, its pieces
- * 3D renders (tools/render_xp.py) put in by tools/build.py: SLICE(x) lays a widget on piece x's 3-slice art (its caps
- * as drawn, its middle stretched between), IMG(x) is piece x whole.
+/* XP on the desktop apps. The three-slice artwork is embedded in the stylesheet.
  * The window a beige face in a blue frame under a glossy blue title bar with rounded top corners; glossy caption
  * buttons, the close one red-orange; beige-white push buttons ringed navy; white fields in a blue-grey rim; the side
  * panel's pages a blue taskbar; tabs with an orange strip on the picked one; menus white, their rows lit blue; notes

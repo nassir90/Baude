@@ -25,7 +25,7 @@
   {
    "asset": "skin/mark*.png",
    "title": "Clay mark",
-   "author": "Baude (rendered in Blender: tools/render_mark.py)",
+   "author": "Baude (rendered in Blender)",
    "license": "the package's own"
   }
  ],

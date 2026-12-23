@@ -181,3 +181,24 @@ Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for on
 ## Voice
 
 See [voice setup and tests](voice/README.md) for Codex and the optional local models.
+
+## Bundled themes
+
+Cargo builds Claude (7b4d5f3), IceWM (8fe0642) and XP (94d1c87) from
+the editable package trees in `themes/`. These are the December 17
+standalone builders’ outputs before compression. The manifest versions
+use the source commit times in UTC. Edit those files directly and bump
+the version when publishing a change. Keep the font notices with them.
+The package builder sorts entries and fixes ZIP timestamps. No Python,
+Pillow, GTK, external checkout or download is required for these assets.
+
+Run `cargo test -p baude-bundled-themes` in rust/. The resulting
+`*.baudetheme files under target/debug/build/baude-bundled-themes*/` can
+also be opened individually. Desktop apps and the daemon embed them.
+They materialize on demand under the themes directory in a hidden
+`.bundled` cache by content hash. Installed packages and loose CSS or
+token themes with the same name take precedence. Removing an override
+reveals the bundled version. No theme is selected automatically.
+
+Android gets these packages from a connected host via `themes` and
+`theme_file`. The site index remains an independent update channel.

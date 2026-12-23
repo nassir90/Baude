@@ -9,6 +9,7 @@ publish.workspace = true
 meta-scenes = []
 
 [dependencies]
+baude-bundled-themes = { path = "../bundled-themes" }
 baude-toolnames.workspace = true
 baude-sitefeed.workspace = true
 # (a paste's HTML: looked at with the parser gpui-kit uses, made Markdown by htmd (owner's pick, 2026-12-13))

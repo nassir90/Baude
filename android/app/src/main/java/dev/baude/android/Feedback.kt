@@ -25,7 +25,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -195,18 +194,27 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
         }
     }
     val focus = remember { FocusRequester() }
+    val voice = rememberVoiceInput(id, null, Wording.Feedback.title, text = { text },
+        write = {
+            field = TextFieldValue(it, TextRange(it.length))
+            text = it
+            FeedbackDraft.text = it
+        }, send = {})
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column(Modifier.fillMaxSize().background(c.frame).imePadding()) {
         Bar(Wording.Feedback.title, start = { Button(Wording.Common.cancel) { FeedbackDraft.clear(); back() } },
-            end = { Button(Wording.Common.save, suggested = true, enabled = ready) { save() } })
+            end = { Button(Wording.Common.save, suggested = true, enabled = ready) {
+                val d = voice.active
+                if (d == null) save() else d.finish { if (text.isNotBlank() || FeedbackDraft.captures.isNotEmpty()) save() }
+            } })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
             if (FeedbackDraft.captures.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FeedbackDraft.captures.forEachIndexed { n, cap ->
-                    val png = remember(cap) { Base64.decode(cap.getString("png"), Base64.DEFAULT) }
-                    val bitmap = remember(png) { android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) }
+                    val png = cap.getString("png")
+                    val picture = drawnPicture(thumbnails, remember(png) { pictureKey(png) }, with(LocalDensity.current) { 160.dp.roundToPx() }, ::maxOf) { unbase64(png) }?.picture
                     Column {
-                        Image(bitmap.asImageBitmap(), Wording.Feedback.markCapture, Modifier.size(112.dp, 160.dp))
+                        Box(Modifier.size(112.dp, 160.dp)) { picture?.let { Image(it, Wording.Feedback.markCapture, Modifier.fillMaxSize()) } }
                         Button(Wording.Feedback.removeCapture) { FeedbackDraft.captures.removeAt(n) }
                     }
                 }
@@ -218,7 +226,7 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                     textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
                     visualTransformation = look, onTextLayout = { layout = it },
                     modifier = Modifier.fillMaxWidth()
-                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 58.dp)
+                        .padding(start = 12.dp, top = 12.dp, bottom = Gap.composerButton + 14.dp, end = 12.dp)
                         .heightIn(min = 116.dp)
                         .drawBehind { look.drawBlocks(this, layout, c.fg.copy(alpha = c.fg.alpha * 0.07f), Tokens.Radius.code, 2.dp,
                             c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat()), 0.dp) }
@@ -226,7 +234,11 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                         .onPreviewKeyEvent { e -> composerKey(e, field, composer)?.let {
                             field = it; text = it.text; FeedbackDraft.text = text; true
                         } ?: false })
-                Box(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 10.dp)) {
+                Row(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 10.dp)) {
+                    val d = voice.active
+                    if (d != null) DictatingChip(d, draftOnly = true)
+                    else HoldSend(voice, true, c.dim, c.dim.copy(alpha = 0.14f),
+                        label = "Dictate feedback", icon = Adwaita.AudioInputMicrophone) { voice.request(Hold.Dictate) }
                     IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
                         FeedbackDraft.text = text
                         capture()

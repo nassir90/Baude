@@ -23,6 +23,7 @@ use crate::{
     },
     codex::McpServerSpec,
     server::Server,
+    state::now,
 };
 
 const OWN_TURN_QUIET: Duration = Duration::from_secs(3);
@@ -62,12 +63,6 @@ static QUOTA_SAID: LazyLock<Regex> = LazyLock::new(|| {
 });
 static VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
 
 /// A text agy (or a head) sent, whatever JSON it came as: a string as it is, anything else as its JSON (str()'s).
 fn any_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {

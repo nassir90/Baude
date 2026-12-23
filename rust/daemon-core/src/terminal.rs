@@ -12,12 +12,12 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_clears::{Clears, HOLD};
 use baude_wire::{constants, types as wire};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    clear_relay::{Clears, HOLD_DURATION},
     server::{Host, Req, Server},
     state::{expand, home},
 };
@@ -544,7 +544,7 @@ async fn pump(
                         sizing = false;
                     }
                 }
-                () = tokio::time::sleep(HOLD_DURATION) => {
+                () = tokio::time::sleep(HOLD) => {
                     let out = clears.flush();
                     if !deliver(&host, &tid, &out) {
                         break;

@@ -38,13 +38,11 @@ pub fn picked_in(settings: &Settings) -> Option<PathBuf> {
     if !is_name(name) {
         return None;
     }
-    let dir = folder()?.join(name);
-    let package = dir.join("package.baudetheme");
-    if package.is_file() {
-        Some(package)
-    } else {
+    let root = folder()?;
+    baude_bundled_themes::package(&root, name).or_else(|| {
+        let dir = root.join(name);
         dir.is_dir().then_some(dir)
-    }
+    })
 }
 
 #[cfg(test)]

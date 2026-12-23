@@ -9,7 +9,9 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+baude-bundled-themes = { path = "../bundled-themes" }
 baude-toolnames.workspace = true
+baude-clears.workspace = true
 nucleo-matcher = "0.3"
 rayon = "1"
 baude-voice = { path = "../voice", default-features = false }

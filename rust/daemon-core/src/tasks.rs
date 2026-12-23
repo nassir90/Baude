@@ -4036,23 +4036,7 @@ pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> b
 mod kept_tests {
     use super::*;
 
-    fn said(value: &Value) -> Value {
-        match value {
-            Value::Object(o) => Value::Object(
-                o.iter()
-                    .map(|(k, v)| (k.clone(), said(v)))
-                    .filter(|(_, v)| {
-                        !matches!(v, Value::Null | Value::Bool(false))
-                            && v.as_object().is_none_or(|o| !o.is_empty())
-                            && v.as_array().is_none_or(|a| !a.is_empty())
-                    })
-                    .collect(),
-            ),
-            Value::Array(a) => Value::Array(a.iter().map(said).collect()),
-            Value::Number(n) => json!(n.as_f64()),
-            other => other.clone(),
-        }
-    }
+    use crate::given::what_it_says as said;
 
     /// Every Bot's kept tasks and runs on this machine load, and saved again say all they said (and as the wire
     /// shows them, they're Tasks and TaskRuns).

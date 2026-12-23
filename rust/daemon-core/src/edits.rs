@@ -4,8 +4,6 @@
 //! edit's accepted by whoever puts its text in the page (Record). Places in a page are counted in characters, as
 //! Python's are.
 
-use std::collections::BTreeMap;
-
 use baude_notesync::Book;
 use baude_wire::types::{self as wire, Edit, EditStatus};
 use serde::Deserialize;
@@ -48,32 +46,6 @@ fn place(start: Option<&baude_wire::Integer>) -> Option<usize> {
 
 fn integer(n: usize) -> baude_wire::Integer {
     (n as i64).into()
-}
-
-fn short_page(name: &str) -> &str {
-    match name.rsplit_once(':') {
-        Some((_, short)) if !short.is_empty() => short,
-        _ => name,
-    }
-}
-
-/// The page of pages a name means: its name, any case, or its own name past its parents'.
-fn page_named(pages: &BTreeMap<String, String>, name: &str) -> Option<String> {
-    let name = name.trim();
-    if pages.contains_key(name) {
-        return Some(name.to_owned());
-    }
-    let low = name.to_lowercase();
-    for test in [
-        &(|p: &str| p.to_lowercase() == low) as &dyn Fn(&str) -> bool,
-        &|p: &str| short_page(p).to_lowercase() == low,
-    ] {
-        let found: Vec<&String> = pages.keys().filter(|p| test(p)).collect();
-        if found.len() == 1 {
-            return Some(found[0].clone());
-        }
-    }
-    None
 }
 
 fn sorted_pages<'a>(pages: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
@@ -241,7 +213,7 @@ impl<'a> Edits<'a> {
     }
 
     fn page(&self, nb: &Book, name: &str) -> Result<String, String> {
-        page_named(nb.pages(), name).ok_or_else(|| {
+        crate::tools::notebooks::page_named(nb.pages(), name).map(str::to_owned).ok_or_else(|| {
             let listed: Vec<&str> = sorted_pages(nb.pages().keys().map(String::as_str)).into_iter().take(40).collect();
             format!(
                 "There's no page {} in {}. Its pages: {}.",

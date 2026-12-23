@@ -1,0 +1,48 @@
+{
+ "format": 3,
+ "name": "XP",
+ "title": "XP",
+ "version": "2026.12.17.1352",
+ "description": "The Windows XP default style, drawn as original 3D-rendered art: blue glossy title bars, glossy caption buttons, beige-white push buttons, a green Start-style New session, a blue taskbar, tabs with an orange strip, yellow balloon notes.",
+ "tokens": "tokens.json",
+ "colours": "colours.json",
+ "skin": "skin.json",
+ "credits": [
+  {
+   "asset": "fonts/WineTahoma-*.ttf",
+   "title": "Wine Tahoma (family renamed from Tahoma)",
+   "author": "Larry Snyder and the Wine project, based on Bitstream Vera Sans",
+   "license": "LGPL 2.1 or later (fonts/WineTahoma-LGPL-2.1.txt)",
+   "url": "https://www.winehq.org/"
+  },
+  {
+   "asset": "fonts/FiraSans-Bold.ttf",
+   "title": "Fira Sans",
+   "author": "The Mozilla Foundation, Telefonica S.A., Carrois Corporate",
+   "license": "SIL Open Font License 1.1 (fonts/Fira-OFL.txt)",
+   "url": "https://github.com/mozilla/Fira"
+  }
+ ],
+ "options": [
+  {
+   "id": "sidebar",
+   "title": "Sidebar",
+   "default": "pane",
+   "choices": [
+    {
+     "id": "pane",
+     "title": "Task pane",
+     "css": "options/sidebar-pane.css"
+    },
+    {
+     "id": "tree",
+     "title": "Folder list",
+     "css": "options/sidebar-tree.css"
+    }
+   ]
+  }
+ ],
+ "baude": {
+  "wire_min": 57
+ }
+}

@@ -1795,7 +1795,7 @@ abstract class Screens(private val theme: String) {
 
     /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
     private fun posterFor(clip: ByteArray) {
-        val path = dev.baude.android.askVideoFile(activity.cacheDir, clip).path
+        val path = dev.baude.android.mediaFile(activity.cacheDir, clip).path
         val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(b)
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -2534,6 +2534,31 @@ Which one leads the listing?
     }
 
     // (a chat open on workshop, which is up: each of its pages, as its bottom bar switches to them)
+    @Test fun voiceDraft() {
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        chat.draft.value = (1..14).joinToString("\n") { "Note $it. Keep this in the draft." }
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+        org.robolectric.Shadows.shadowOf(activity.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        org.robolectric.shadows.ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        tap(dev.baude.android.Wording.Common.send, dictate = true)
+        val listener = checkNotNull(dev.baude.android.Dictating.now)
+        listener.onPartialResults(android.os.Bundle().apply {
+            putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("Last words."))
+        })
+        laidOut()
+        check(chat.typed.endsWith("Last words."))
+        val viewport = nodes().first { n ->
+            n.config.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) &&
+                n.children.any { child -> child.config.getOrElse(
+                    androidx.compose.ui.semantics.SemanticsProperties.EditableText) { androidx.compose.ui.text.AnnotatedString("") }.text.endsWith("Last words.") }
+        }
+        val range = viewport.config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
+        check(range.maxValue() > 0 && range.reverseScrolling && range.value() == 0f)
+        activity.window.decorView.captureRoboImage("$shots/voice-draft.png")
+        dev.baude.android.Dictating.cancel()
+    }
+
     @Test fun chat() = chatAt("10-chat", "chat")
     /** The chat with the phone's text at a size whose line is taller than the box's buttons. */
     @Test fun chatLargerText() {
@@ -3516,8 +3541,7 @@ Which one leads the listing?
 
     /** The nth thing on screen (its dialogs and menus too) whose words or description are label tapped, as Compose's
      * semantics have it (its click action; long: its long-press). */
-    private fun tap(label: String, nth: Int = 0, long: Boolean = false) {
-        val act = if (long) androidx.compose.ui.semantics.SemanticsActions.OnLongClick else androidx.compose.ui.semantics.SemanticsActions.OnClick
+    private fun nodes(): List<androidx.compose.ui.semantics.SemanticsNode> {
         val wm = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
         @Suppress("UNCHECKED_CAST")
         val views = wm.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(wm) as List<android.view.View>
@@ -3528,15 +3552,22 @@ Which one leads the listing?
         }
         fun all(n: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> =
             listOf(n) + n.children.flatMap { all(it) }
-        fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots) // (this test's windows)
-            .flatMap { all(it.semanticsOwner.rootSemanticsNode) }.filter { n ->
+        return views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots)
+            .flatMap { all(it.semanticsOwner.rootSemanticsNode) }
+    }
+
+    private fun tap(label: String, nth: Int = 0, long: Boolean = false, dictate: Boolean = false) {
+        val act = if (long) androidx.compose.ui.semantics.SemanticsActions.OnLongClick else androidx.compose.ui.semantics.SemanticsActions.OnClick
+        fun hits() = nodes().filter { n ->
                 val c = n.config
                 c.contains(act) &&
                     (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == label } ||
                         c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label))
             }
         repeat(20) { if (hits().size <= nth) settle() } // (a menu that's opening: once it's up)
-        hits()[nth].config[act].action!!.invoke()
+        val node = hits()[nth]
+        if (dictate) node.config[androidx.compose.ui.semantics.SemanticsActions.CustomActions].first { it.label == "Dictate" }.action()
+        else node.config[act].action!!.invoke()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() // (what it changed: composed again)
         settle()
     }

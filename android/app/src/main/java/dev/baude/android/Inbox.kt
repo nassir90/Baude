@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -75,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,10 +83,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Calendar
@@ -145,12 +145,7 @@ internal fun mp4Size(b: ByteArray): Pair<Int, Int>? {
 /** MIME type of fetched ask media from the reply header, falling back to magic bytes (baudelib/inbox.py's mime_of). */
 internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
     mime?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.lowercase(Locale.ROOT) }
-    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
-        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return "video/mp4"
-    if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-        bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte() &&
-        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) && bytes[5] == 'a'.code.toByte()) return "image/gif"
-    return ""
+    return mediaType(bytes)?.first.orEmpty()
 }
 
 /** Height-to-width ratio for an ask picture or video (decoded bitmap or the video's own size, else host metadata, else
@@ -176,21 +171,6 @@ internal fun fitVideoScale(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pa
 internal fun coverVideoScale(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pair<Float, Float> {
     val (sx, sy) = fitVideoScale(viewW, viewH, videoW, videoH)
     return (sx / minOf(sx, sy)) to (sy / minOf(sx, sy))
-}
-
-/** Content-addressed cache file for an MP4 ask clip so MediaPlayer can stream it without rewriting on recomposition. */
-internal fun askVideoFile(cacheDir: File, bytes: ByteArray): File {
-    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
-    val dir = File(cacheDir, "ask-media").apply { mkdirs() }
-    val target = File(dir, "$hash.mp4")
-    if (target.isFile && target.length() == bytes.size.toLong()) return target
-    val tmp = File(dir, "$hash-${System.nanoTime()}.tmp")
-    tmp.writeBytes(bytes)
-    if (!tmp.renameTo(target)) {
-        target.writeBytes(bytes)
-        tmp.delete()
-    }
-    return target
 }
 
 /** The Inbox as this app has it (Inbox.page.json): every host's asks of a person (inbox, once a link's up; then
@@ -385,10 +365,8 @@ object Inbox {
      * view decodes its own; null if they aren't a picture. */
     fun decoded(bytes: ByteArray): android.graphics.Bitmap? {
         val screen = android.content.res.Resources.getSystem().displayMetrics
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0 || o.outHeight <= 0) return null
-        return decodeAt(bytes, askPictureWidth(o.outWidth, o.outHeight, screen.widthPixels, screen.heightPixels)) { w, _ -> w }
+        val (wide, high) = pictureSize(bytes) ?: return null
+        return decodeAt(bytes, askPictureWidth(wide, high, screen.widthPixels, screen.heightPixels)) { w, _ -> w }
     }
 
     // ---- what's kept of them: those on screen, whatever they come to, and of the rest the last seen, BITMAPS of
@@ -953,10 +931,10 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
     val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
     var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val across = with(LocalDensity.current) { PEEK_W.roundToPx() }
     LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
         if (got != null && jpeg == null) page = null
-        jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
-            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
+        jpeg?.let { unbase64(it) }?.let { b -> withContext(Dispatchers.Default) { pictureAt(b, across, ::minOf) } }?.let { page = it }
     }
     val term = got?.optJSONArray("terminal")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
@@ -968,7 +946,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
         }
         page?.let {
             androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier.size(72.dp, 45.dp).clip(RoundedCornerShape(6.dp)))
+                modifier = Modifier.size(PEEK_W, 45.dp).clip(RoundedCornerShape(6.dp)))
         }
         if (term.isNotEmpty())
             Text(term.takeLast(3).joinToString("\n"), style = Type.caption.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -979,6 +957,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     }
 }
 
+private val PEEK_W = 72.dp
 private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
@@ -1299,7 +1278,7 @@ private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, m
 internal fun AskVideo(bytes: ByteArray, alt: String, modifier: Modifier, crop: Boolean = false) {
     val ctx = LocalContext.current
     val file = remember(bytes) {
-        try { askVideoFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
+        try { mediaFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
     } ?: return
     val poster by androidx.compose.runtime.produceState<ImageBitmap?>(null, file) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

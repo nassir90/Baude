@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -94,10 +93,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.util.Base64
-import kotlin.coroutines.resume
 
 /** A picture the large view can show: its bytes (at once, or made when it's asked for), where it is on its host (a
  * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. */
@@ -132,9 +128,7 @@ object Viewer {
         val place = place(chat)
         for (f in chat.files) if (f.mime.startsWith("image/")) out.add(ViewItem("picked:" + System.identityHashCode(f), f.bytes, null, null, f.name, null))
         // (its bytes made when it's shown, not all the chat's at once as one's opened)
-        fun load(base64: String): suspend () -> ByteArray? = {
-            withContext(Dispatchers.Default) { try { Base64.getDecoder().decode(base64) } catch (_: Exception) { null } }
-        }
+        fun load(base64: String): suspend () -> ByteArray? = { unbase64(base64) }
         fun yours(line: Line) {
             line.files.forEachIndexed { i, f ->
                 if (f.kind == "image" && f.data != null) out.add(ViewItem("you:${line.uuid}:$i", null, null, null, f.name, null, load = load(f.data)))
@@ -228,26 +222,40 @@ fun hostHit(item: ViewItem): Hit? {
     return PathCheck.find(ChatPlace(host, null, Mesh.conn(host)?.info?.home, emptyList()), path)
 }
 
-/** Copy and open of an image: its bytes written under the cache (a name of its hash), handed on by a FileProvider. */
-object ImageFiles {
-    private fun ext(b: ByteArray) = when {
-        b.size > 4 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> ".png"
-        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> ".jpg"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> ".gif"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" -> ".webp"
-        b.size > 8 && String(b, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> ".mp4"
-        else -> ".png"
+/** What a picture's or a video's first bytes say it is: its type and its file's ending; null if none of these. */
+internal fun mediaType(b: ByteArray): Pair<String, String>? {
+    fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
+    return when {
+        at(1, "PNG") -> "image/png" to ".png"
+        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg" to ".jpg"
+        at(0, "GIF8") -> "image/gif" to ".gif"
+        at(0, "RIFF") -> "image/webp" to ".webp"
+        at(4, "ftyp") -> "video/mp4" to ".mp4"
+        else -> null
     }
+}
 
-    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> {
-        val hash = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
-        val e = ext(bytes)
-        val dir = java.io.File(ctx.cacheDir, "images").also { it.mkdirs() }
-        val f = java.io.File(dir, hash + e)
-        if (!f.exists()) f.writeBytes(bytes)
-        val mime = when (e) { ".jpg" -> "image/jpeg"; ".gif" -> "image/gif"; ".webp" -> "image/webp"; ".mp4" -> "video/mp4"; else -> "image/png" }
-        return androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", f) to mime
+/** A picture's or a video's bytes as a file under the cache, for what reads one (another app, MediaPlayer): named by
+ * their hash, so written once, and whole or not at all. */
+internal fun mediaFile(cacheDir: java.io.File, bytes: ByteArray): java.io.File {
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
+    val dir = java.io.File(cacheDir, "images").apply { mkdirs() }
+    val target = java.io.File(dir, hash + (mediaType(bytes)?.second ?: ".png"))
+    if (target.isFile && target.length() == bytes.size.toLong()) return target
+    val tmp = java.io.File(dir, "$hash-${System.nanoTime()}.tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(target)) {
+        target.writeBytes(bytes)
+        tmp.delete()
     }
+    return target
+}
+
+/** Copy and open of an image: its file (mediaFile) handed on by a FileProvider. */
+object ImageFiles {
+    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> =
+        androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", mediaFile(ctx.cacheDir, bytes)) to
+            (mediaType(bytes)?.first ?: "image/png")
 
     suspend fun copy(ctx: Context, bytes: ByteArray?) {
         try {
@@ -279,13 +287,8 @@ private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: Byt
 
 private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
     if (video) return (mp4Size(bytes) ?: (1280 to 720)).let { (w, h) -> Loaded(null, w, h, bytes) }
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    if (o.outWidth <= 0) return null
-    var n = 1
-    while (maxOf(o.outWidth, o.outHeight) / (n * 2) >= 4096) n *= 2
-    val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = n }) ?: return null
-    return Loaded(b, o.outWidth, o.outHeight, bytes)
+    val (w, h) = pictureSize(bytes) ?: return null
+    return decodeAt(bytes, 4096, ::maxOf)?.let { Loaded(it, w, h, bytes) }
 }
 
 /** Whether data scaled to a grid across it is the picture small is (imageviews.same_picture): its pixels, 24 by 24,
@@ -300,14 +303,6 @@ fun samePicture(a: Bitmap, b: Bitmap): Boolean {
         total += Math.abs((p shr 16 and 255) - (q shr 16 and 255)) + Math.abs((p shr 8 and 255) - (q shr 8 and 255)) + Math.abs((p and 255) - (q and 255))
     }
     return total / (24 * 24 * 3.0) < 14
-}
-
-private suspend fun hostFile(hostId: String, path: String): ByteArray? = suspendCancellableCoroutine { k ->
-    Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 20_000_000).json()) { r ->
-        val f = Msg.File.from(r)
-        k.resume(if (r.optString("op") == Op.FILE && f.error.isNullOrBlank() && f.truncated != true)
-            try { Base64.getDecoder().decode(f.data.orEmpty()) } catch (_: Exception) { null } else null)
-    }
 }
 
 /** A picture's bytes decoded, then swapped for its file's on its host if that's the same picture, larger. */

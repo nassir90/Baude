@@ -136,10 +136,7 @@ pub(crate) fn check_name(name: &str) -> Result<&str> {
 
 /// The themes here, by name, case-insensitively in order.
 pub(crate) fn names() -> Vec<String> {
-    let Ok(listed) = fs::read_dir(folder()) else {
-        return vec![];
-    };
-    let mut out: Vec<String> = listed
+    let mut out: Vec<String> = fs::read_dir(folder()).into_iter().flatten()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| {
             NAME.is_match(n)
@@ -148,14 +145,26 @@ pub(crate) fn names() -> Vec<String> {
                     .any(|f| folder().join(n).join(f).is_file())
         })
         .collect();
+    out.extend(baude_bundled_themes::names().map(str::to_owned));
     out.sort_by_key(|n| n.to_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     out
+}
+
+// Undo must restore the absence of an override, never unpack the fallback.
+fn local_files(name: &str) -> Result<Option<wire::ThemeFiles>> {
+    let dir = folder().join(name);
+    if [CSS_FILE, TOKENS_FILE, PACKAGE_FILE].iter().any(|file| dir.join(file).is_file()) {
+        files(name)
+    } else {
+        Ok(None)
+    }
 }
 
 /// A theme's files as written: {"css": text or null, "tokens": data or null}; None if it isn't here.
 fn files(name: &str) -> Result<Option<wire::ThemeFiles>> {
     let where_ = folder().join(name);
-    if !where_.is_dir() {
+    if !where_.is_dir() && !baude_bundled_themes::names().any(|n| n == name) {
         return Ok(None);
     }
     let mut css: Option<String> = None;
@@ -219,7 +228,7 @@ fn from_package(name: &str, file: &str) -> Option<String> {
 }
 
 fn package_path(name: &str) -> PathBuf {
-    folder().join(name).join(PACKAGE_FILE)
+    baude_bundled_themes::package(&folder(), name).unwrap_or_else(|| folder().join(name).join(PACKAGE_FILE))
 }
 
 /// name's package as the wire has it (ThemePackage): its size, SHA-256 and version; None with none.
@@ -360,6 +369,7 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
         if best.size != Some(data.len() as u64) || best.sha256.as_deref() != Some(&sha) {
             continue;
         }
+        fs::create_dir_all(folder().join(&name)).map_err(|e| os_text(&e, None))?;
         let tmp = folder().join(&name).join(format!("{PACKAGE_FILE}.site"));
         fs::write(&tmp, &data).map_err(|e| os_text(&e, Some(&tmp)))?;
         let result = install_package(&tmp);
@@ -1122,7 +1132,7 @@ pub(crate) fn save(
             ));
         }
     }
-    let before = files(name)?;
+    let before = local_files(name)?;
     let where_ = folder().join(name);
     fs::create_dir_all(&where_).map_err(|e| os_text(&e, Some(&where_)))?;
     let tokens_text = tokens_val.as_ref().map(|t| atomic::dumps(t, Some(2)));
@@ -1145,7 +1155,7 @@ pub(crate) fn save(
 
 /// A theme taken away: what it had ({css, tokens}), or None if it wasn't here.
 pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
-    let before = files(name)?;
+    let before = local_files(name)?;
     if before.is_some() {
         let path = folder().join(name);
         fs::remove_dir_all(&path).map_err(|e| os_text(&e, Some(&path)))?;
@@ -1190,6 +1200,45 @@ pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_themes_over_wire() {
+        // Isolate XDG without modifying the environment of concurrent tests.
+        if std::env::var_os("BAUDE_THEME_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("bundled_themes_over_wire")
+                .env("XDG_DATA_HOME", home.path())
+                .env("BAUDE_THEME_TEST_CHILD", home.path())
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(folder(), PathBuf::from(std::env::var_os("BAUDE_THEME_TEST_CHILD").unwrap()).join("baude/themes"));
+        assert!(!folder().exists());
+        assert_eq!(names(), ["Claude", "IceWM", "XP"]);
+        for name in names() {
+            let entry = theme(&name);
+            assert_eq!(entry.error, None);
+            assert!(!entry.light.unwrap().is_empty());
+            let info = entry.package.unwrap();
+            let part = package_part(&name, Some(0), Some(4)).unwrap();
+            assert_eq!(part.sha256, Some(info.sha256));
+            assert_eq!(part.size, Some(info.size));
+            assert_eq!(STANDARD.decode(part.data.unwrap()).unwrap(), b"PK\x03\x04");
+            assert!(remove(&name).unwrap().is_none());
+            assert!(save(&name, Some("/* mine */"), None).unwrap().is_none());
+            assert!(theme(&name).package.is_none());
+            assert_eq!(names().len(), 3);
+            remove(&name).unwrap();
+            assert!(theme(&name).package.is_some());
+            let lower = name.to_ascii_lowercase();
+            save(&lower, Some("/* mine */"), None).unwrap();
+            assert_eq!(names().len(), 3);
+            assert!(names().contains(&lower));
+            remove(&lower).unwrap();
+        }
+    }
 
     #[test]
     fn baude_own_colours_come_to_nothing() {

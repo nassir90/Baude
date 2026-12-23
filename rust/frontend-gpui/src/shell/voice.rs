@@ -54,8 +54,6 @@ pub(super) struct Voice {
     /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's scrolled
     /// to, as a call's turns do (Shell::send).
     pub(super) dictated: bool,
-    /// That send at once (Space held): queued and sent now if the chat's busy (Shell::send).
-    pub(super) dictated_now: bool,
     /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
     /// mic button is Call →.
     pub(super) manual_call: bool,
@@ -84,6 +82,14 @@ impl Voice {
             ..Default::default()
         }
     }
+    fn clear_dictation(&mut self) {
+        self.dictation = None;
+        self.draft_target = None;
+        self.dictating_meta = false;
+        self.dictation_owner = None;
+        self.floating = false;
+    }
+
     fn stop(&mut self) {
         self.lease = None;
         self.background = None;
@@ -282,7 +288,7 @@ impl Shell {
             let composer = this.composer.clone();
             composer.update(cx, |input, cx| {
                 let text = joined_words(&input.value(), &heard);
-                input.set_value(text, window, cx);
+                input.set_transcript(text, window, cx);
             });
         };
         match &owner {
@@ -393,7 +399,8 @@ impl Shell {
             // (Space in the box being dictated into: held, sent; Shift+Space held, sent now; let go too soon, nothing)
             if let Some(d) = self.voice.dictation.as_mut() { d.press_send(key.modifiers.shift); }
             self.voice.space_down = true;
-        } else if key.key == "escape" && self.voice.dictation.take().is_some() {
+        } else if key.key == "escape" && self.voice.dictation.is_some() {
+            self.voice.clear_dictation();
             cx.notify();
         } else if key.key != "space" || !plain
             // (a dictation stopped and finishing its last words isn't the box's: its Space types)
@@ -408,6 +415,47 @@ impl Shell {
         window.prevent_default();
         cx.stop_propagation();
         true
+    }
+
+    fn move_dictation(&mut self, owner: Option<HostItem>, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).value();
+        if let Some(old) = self.voice.dictation.as_mut().and_then(|d| d.retarget(&draft)) {
+            self.finish_previous(old, cx);
+            self.voice.dictation_owner = owner;
+        } else {
+            self.voice.clear_dictation();
+        }
+        cx.notify();
+    }
+
+    /// Finalize only the preview we left behind. A later edit or send wins.
+    fn finish_previous(&mut self, mut old: baude_voice::Dictation, cx: &mut Context<Self>) {
+        let Some(chat) = self.voice.dictation_owner.clone() else { return };
+        let expected = old.rendered().to_owned();
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            let result = loop {
+                if let Some(done) = old.poll() { break done; }
+                cx.background_executor().timer(Duration::from_millis(32)).await;
+            };
+            let Ok(SpaceAction::Draft(text)) = result else { return };
+            if text == expected { return; }
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    let shown = this.with_chat_well(&chat, |s| {
+                        if s.composer.read(cx).value() == expected.as_str() && s.draft_put.is_none() {
+                            s.composer.update(cx, |i, cx| i.set_transcript(text.clone(), window, cx));
+                            s.draft_typed(None, cx);
+                        }
+                    });
+                    if shown.is_none() && this.drafts.get(&chat).is_some_and(|v| v.as_ref() == expected) {
+                        this.drafts.insert(chat.clone(), text.into());
+                        this.carried_children.insert(chat);
+                    }
+                    cx.notify();
+                });
+            });
+        }).detach();
     }
 
     fn hold_space(&mut self, clicked: Option<Entity<InputState>>, hands_free: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -438,6 +486,8 @@ impl Shell {
                 || self.attachments.get(&owner).is_some_and(|a| !a.is_empty()))) {
             return false;
         }
+        self.voice.epoch += 1;
+        self.voice.floating = false;
         self.voice.dictating_meta = meta;
         let draft = composer.read(cx).value();
         self.voice.dictation_owner = owner;
@@ -457,14 +507,37 @@ impl Shell {
                     .await;
                 if !weak
                     .update_in(cx, |this, window, cx| {
-                        let owner = &this.voice.dictation_owner;
+                        let Some(active) = this.voice.dictation.as_ref().filter(|d| d.started() == started) else {
+                            return false;
+                        };
+                        let chat = !editor && !meta;
+                        let composer = if chat { this.composer.clone() } else { composer.clone() };
                         let focused = gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window);
-                        let cancel = this.voice.call.is_some() || !window.is_window_active()
-                            || (!editor && !meta && (this.box_key() != *owner || this.read_only().0
-                                || this.attachments.get(owner).is_some_and(|a| !a.is_empty())));
+                        let owner = this.box_key();
+                        let moved = chat && owner != this.voice.dictation_owner;
+                        let blocked = chat && (this.read_only().0
+                            || this.attachments.get(&owner).is_some_and(|a| !a.is_empty()));
                         let pending = if editor { false } else if meta { this.meta.starting || this.meta.resuming } else { this.pending };
-                        let moved = !editor && !meta && this.box_key() != *owner;
-                        let calling = this.voice.call.is_some();
+                        let foreground = window.is_window_active();
+                        // A pending key gesture needs its original focus. An established
+                        // recording outlives window deactivation, including input-only boxes.
+                        let cancel = blocked || this.voice.call.is_some()
+                            || (!active.recording() && (!foreground || !focused || moved))
+                            || (foreground && !focused && (editor || meta));
+                        if moved && !cancel && active.listening() {
+                            this.move_dictation(owner, cx);
+                        } else if moved || cancel {
+                            if active.recording() && chat {
+                                if let Some(mut old) = this.voice.dictation.take() {
+                                    old.release();
+                                    this.finish_previous(old, cx);
+                                }
+                            }
+                            this.voice.clear_dictation();
+                            cx.notify();
+                            return false;
+                        }
+                        this.float_voice(!foreground && this.voice.dictation.as_ref().is_some_and(|d| d.listening()), cx);
                         let wanted = this.voice.dictation.as_ref().filter(|d| d.started() == started && d.needs_input())
                             .map(|_| Settings::load(if editor { preference() } else if meta {
                                 client_core::voice_route::preference(None, true, false)
@@ -472,7 +545,7 @@ impl Shell {
                         // (a hold, its audio about to start: its local models not installed, said where to install them,
                         // nothing started to fail quietly)
                         if let Some(Err(why)) = wanted.clone().map(baude_voice::models_ready) {
-                            this.voice.dictation = None;
+                            this.voice.clear_dictation();
                             this.toast(why.to_string(), cx);
                             cx.notify();
                             return false;
@@ -487,14 +560,7 @@ impl Shell {
                         if let Some(input) = input { d.set_input(input); }
                         let showing = !d.label.is_empty();
                         let current = composer.read(cx).value();
-                        let done = if cancel || (!focused && (!d.recording() || meta || editor)) {
-                            // (stopped by focus or the window going: what's been heard kept in the box, never dropped;
-                            // not when the box is another chat's now, or typed in since (its own text stays as it is))
-                            let forced = !focused || !window.is_window_active();
-                            let heard = d.rendered();
-                            let keep = forced && !moved && !calling && heard.starts_with(current.as_ref());
-                            Some(Ok(SpaceAction::Draft(if keep { heard.to_owned() } else { String::new() })))
-                        } else if pending && d.recording() && d.receiving() {
+                        let done = if pending && d.recording() && d.receiving() {
                             return true;
                         } else {
                             d.poll_editor(&current)
@@ -508,9 +574,7 @@ impl Shell {
                             if current.as_ref() != d.rendered() {
                                 let text = d.rendered().to_owned();
                                 composer.update(cx, |i, cx| {
-                                    let end = text.len();
-                                    i.set_value(text, window, cx);
-                                    i.set_cursor(end, window, cx);
+                                    i.set_transcript(text, window, cx);
                                 });
                             }
                             return true;
@@ -518,7 +582,7 @@ impl Shell {
                         // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
                         let manual = this.voice.dictation.as_ref().is_some_and(|d| !d.is_hands_free());
                         if !matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_))) {
-                            this.voice.dictation = None;
+                            this.voice.clear_dictation();
                         }
                         let now = matches!(result, Ok(SpaceAction::SendNow(_)));
                         match result {
@@ -529,20 +593,24 @@ impl Shell {
                             }
                             Ok(SpaceAction::Configure) if editor => this.voice.draft_menu = Some(composer.entity_id()),
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
-                            Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) if !text.is_empty() => {
+                            Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) => {
                                 composer.update(cx, |i, cx| i.set_value(text, window, cx));
                                 this.voice.dictated = true;
-                                this.voice.dictated_now = now;
-                                if meta { this.meta_send(window, cx); } else { this.send(window, cx); }
+                                if meta {
+                                    if !composer.read(cx).value().trim().is_empty() {
+                                        this.meta_send(window, cx);
+                                    }
+                                } else if now {
+                                    this.queue_jump(window, cx);
+                                } else {
+                                    this.send(window, cx);
+                                }
                                 this.voice.dictated = false;
-                                this.voice.dictated_now = false;
                                 return true;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
                                 .update(cx, |i, cx| {
-                                    let end = text.len();
-                                    i.set_value(text, window, cx);
-                                    i.set_cursor(end, window, cx);
+                                    i.set_transcript(text, window, cx);
                                 }),
                             Err(e) => this.toast(e, cx),
                             _ => {}
@@ -712,13 +780,7 @@ impl Shell {
                                 .terminal
                                 .as_ref()
                                 .is_some_and(|t| t.read(cx).over_window()));
-                        if this.voice.floating != float {
-                            this.voice.floating = float;
-                            if float {
-                                this.show_voice_widget(epoch, cx)
-                            }
-                            cx.notify();
-                        }
+                        this.float_voice(float, cx);
                         this.voice_tick(cx);
                         true
                     })
@@ -1461,6 +1523,8 @@ impl super::voice_widget::Act for WidgetActs {
         let _ = self.owner.update(cx, |s, cx| {
             if let Some(call) = &s.voice.call {
                 call.set_mic_muted(!call.mic_muted());
+            } else if let Some(d) = &s.voice.dictation {
+                d.toggle_mute();
             }
             cx.notify();
         });
@@ -1477,7 +1541,14 @@ impl super::voice_widget::Act for WidgetActs {
         });
     }
     fn end(&self, cx: &mut gpui::App) {
-        let _ = self.owner.update(cx, |s, cx| s.hang_up(cx));
+        let _ = self.owner.update(cx, |s, cx| {
+            if let Some(d) = &mut s.voice.dictation {
+                d.release();
+                s.float_voice(false, cx);
+            } else {
+                s.hang_up(cx);
+            }
+        });
     }
 }
 
@@ -1485,6 +1556,20 @@ impl Shell {
     /// What the widget shows of the call going on: its chat's name, what it's doing, the microphone's level, muted.
     fn widget_look(&self) -> Option<super::voice_widget::Look> {
         use super::voice_widget::{Look, State};
+        if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening()) {
+            let name = if self.voice.dictating_meta {
+                "Meta".into()
+            } else if let Some(id) = self.voice.draft_target {
+                if self.area.feedback.note.iter().any(|e| e.entity_id() == id) { "Feedback" } else { "Inbox" }.into()
+            } else {
+                self.network.read(|app| app.session(self.voice.dictation_owner.as_ref()?).map(client_core::desktop::chat_title))
+                    .unwrap_or_else(|| "New chat".into())
+            };
+            return Some(Look {
+                name, state: State::Dictating, level: d.mic_level(), muted: d.mic_muted(),
+                caption: d.recent_caption().unwrap_or_default().into(),
+            });
+        }
         let call = self.voice.call.as_ref()?;
         let name = if self.voice.meta {
             "Meta".into()
@@ -1500,7 +1585,7 @@ impl Shell {
         } else {
             State::Listening
         };
-        Some(Look { name, state, level: call.mic_level(), muted: call.mic_muted() })
+        Some(Look { name, state, level: call.mic_level(), muted: call.mic_muted(), caption: self.voice.controls.preview.text().into() })
     }
 }
 
@@ -1509,7 +1594,7 @@ impl gpui::Render for VoiceWidget {
         let look = self
             .owner
             .update(cx, |shell, _| {
-                (shell.voice.epoch == self.epoch && shell.voice.call.is_some() && shell.voice.floating)
+                (shell.voice.epoch == self.epoch && shell.voice.floating)
                     .then(|| shell.widget_look())
                     .flatten()
             })
@@ -1530,6 +1615,16 @@ impl gpui::Render for VoiceWidget {
     }
 }
 impl Shell {
+    fn float_voice(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.voice.floating != show {
+            self.voice.floating = show;
+            if show {
+                self.show_voice_widget(self.voice.epoch, cx);
+            }
+            cx.notify();
+        }
+    }
+
     fn show_voice_widget(&self, epoch: u64, cx: &mut Context<Self>) {
         use gpui::{
             AppContext, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
@@ -1591,8 +1686,7 @@ impl Shell {
 impl Shell {
     pub(super) fn stop_draft(&mut self, input: &Entity<InputState>) {
         if self.voice.draft_target == Some(input.entity_id()) {
-            self.voice.dictation = None;
-            self.voice.draft_target = None;
+            self.voice.clear_dictation();
         }
         self.voice.draft_menu = None;
     }

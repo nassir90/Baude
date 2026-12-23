@@ -1346,6 +1346,14 @@ impl Shell {
             shell.voice.dictation = Some(gesture);
             shell.scene_busy = !meta && launch.chat.is_some();
         }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:long-draft") {
+            shell.composer.update(cx, |input, cx| {
+                let text = (1..=16).map(|i| format!("Line {i}. Please keep the notes in their original order."))
+                    .collect::<Vec<_>>().join("\n");
+                input.set_transcript(text, window, cx);
+            });
+        }
         if launch.scene.iter().any(|s| s == "voice:hold-configure") {
             shell.voice.menu = true;
             shell.scene_busy = true;
@@ -3702,7 +3710,7 @@ impl Shell {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
-            self.queue_message(chat, text.trim(), self.voice.dictated_now || self.jumping, cx);
+            self.queue_message(chat, text.trim(), self.jumping, cx);
             return;
         }
         self.telemetry_turn_sent(cx);

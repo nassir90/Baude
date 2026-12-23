@@ -958,6 +958,10 @@ impl Element for TextElement {
         self.state.update(cx, |state, cx| {
             state.text_wrapper.set_font(font, text_size, cx);
             state.text_wrapper.prepare_if_need(&state.text, cx);
+            if state.follow_transcript && state.mode.is_multi_line() {
+                let height = state.text_wrapper.len() as f32 * window.line_height();
+                state.deferred_scroll_offset = Some(point(px(0.), (bounds.size.height - height).min(px(0.))));
+            }
         });
 
         let state = self.state.read(cx);
@@ -1494,6 +1498,7 @@ impl Element for TextElement {
             state.scroll_size = prepaint.scroll_size;
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
+            state.follow_transcript = false;
 
             cx.notify();
         });

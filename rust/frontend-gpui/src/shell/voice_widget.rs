@@ -15,13 +15,15 @@ use super::prefs_kit;
 
 /// The widget's size: its rounded square and what's beside it.
 pub(super) const WIDTH: f32 = 248.;
-pub(super) const HEIGHT: f32 = 76.;
+pub(super) const HEIGHT: f32 = 132.;
+const CONTROLS: f32 = 76.;
 const SQUARE: f32 = 56.;
 
 /// What the call's doing, as the widget says it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum State {
     Listening,
+    Dictating,
     Speaking,
     Thinking,
 }
@@ -33,25 +35,29 @@ pub(super) struct Look {
     pub state: State,
     pub level: f32,
     pub muted: bool,
+    pub caption: String,
 }
 
 impl Look {
     /// A scene's: voice-widget:listening | speaking | thinking | muted.
     pub(super) fn scene(which: &str) -> Self {
         let (state, level, muted) = match which {
+            "dictating" => (State::Dictating, 0.09, false),
             "speaking" => (State::Speaking, 0., false),
             "thinking" => (State::Thinking, 0., false),
             "muted" => (State::Listening, 0., true),
             _ => (State::Listening, 0.09, false),
         };
-        Self { name: "Backstudy Optimisation".into(), state, level, muted }
+        Self { name: "Backstudy Optimisation".into(), state, level, muted,
+            caption: if state == State::Dictating { "Please mark the pause and keep the last sentence.".into() } else { String::new() },
+        }
     }
 
     fn said(&self) -> String {
         say(
             match (self.muted, self.state) {
                 (true, _) => "voice.widget_muted",
-                (false, State::Listening) => "voice.widget_listening",
+                (false, State::Listening | State::Dictating) => "voice.widget_listening",
                 (false, State::Speaking) => "voice.widget_speaking",
                 (false, State::Thinking) => "voice.widget_thinking",
             },
@@ -77,7 +83,7 @@ fn bars(look: &Look, still: bool) -> [f32; 5] {
             6.
         } else {
             match look.state {
-                State::Listening => {
+                State::Listening | State::Dictating => {
                     let amp = (look.level * 9.).clamp(0.12, 1.);
                     8. + 28. * amp * shape * (0.65 + 0.35 * (t * 9. + i * 1.3).sin())
                 }
@@ -111,7 +117,14 @@ pub(super) fn card(look: &Look, theme: &gpui_kit::Theme, still: bool, acts: Opti
         // (Baude's rounded square: its logos' corners)
         .rounded(px(SQUARE * 0.3))
         .bg(ink.opacity(0.16))
-        .children(bars(look, still).into_iter().map(|h| div().w(px(4.)).h(px(h)).rounded_full().bg(ink)));
+        .when(look.state == State::Dictating, |el| {
+            let strength = (look.level * 10.).clamp(0., 1.);
+            el.bg(ink.opacity(0.14 + strength * 0.16))
+                .child(prefs_kit::icon("adwaita/audio-input-microphone-symbolic.svg", 30.).text_color(ink))
+        })
+        .when(look.state != State::Dictating, |el| {
+            el.children(bars(look, still).into_iter().map(|h| div().w(px(4.)).h(px(h)).rounded_full().bg(ink)))
+        });
     let button = |id: &'static str, icon: &'static str, tip: String, tint: Hsla, on: bool| {
         div()
             .id(id)
@@ -143,6 +156,14 @@ pub(super) fn card(look: &Look, theme: &gpui_kit::Theme, still: bool, acts: Opti
         .id("voice-widget")
         .w(px(WIDTH))
         .h(px(HEIGHT))
+        .flex().flex_col().justify_end().gap(px(6.))
+        .when(!look.caption.is_empty(), |el| {
+            el.child(div().w_full().rounded(px(12.)).bg(theme.popover)
+                .border_1().border_color(theme.border).px(px(10.)).py(px(6.))
+                .text_color(theme.popover_foreground).text_sm().line_height(px(17.))
+                .child(caption_tail(look.caption.clone(), px(34.))))
+        })
+        .child(div().w_full().h(px(CONTROLS)).flex_none()
         .flex()
         .items_center()
         .gap(px(10.))
@@ -169,7 +190,13 @@ pub(super) fn card(look: &Look, theme: &gpui_kit::Theme, still: bool, acts: Opti
                         .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(look.said())),
                 )
                 .child(div().flex().gap(px(2.)).child(mute).child(open).child(end)),
-        )
+        ))
+}
+
+/// Keep live captions separate from editable text and always show the newest lines.
+pub(super) fn caption_tail(text: String, limit: gpui::Pixels) -> gpui::Div {
+    div().w_full().max_h(limit).overflow_hidden().flex().flex_col().justify_end()
+        .child(div().w_full().flex_none().child(text))
 }
 
 /// The card as an element (a scene's, drawn over the window's corner).

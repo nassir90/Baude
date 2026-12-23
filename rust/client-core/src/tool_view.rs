@@ -96,6 +96,8 @@ pub enum InputView {
     Fetch { url: String, web: bool, prompt: String },
     /// A Task's or Agent's prompt as Markdown, its other arguments under it.
     Prompt { prompt: String, rest: Vec<KvRow> },
+    /// The tools explicitly requested in a ToolSearch, with any other options.
+    Selection { labels: Vec<String>, rest: Vec<KvRow> },
     /// An AskUserQuestion's questions and their answers.
     Questions(Vec<Question>),
     /// A command as it is, and the MCP tools it runs as shell commands (BaudeInternal#688), each once.
@@ -162,6 +164,9 @@ pub fn lang_of(path: &str) -> String {
 // (the tool's input, free form: only the keys each kind is known to have read, as text)
 pub fn input_view(tool: &ToolCall) -> InputView {
     let input = &tool.input;
+    if let Some(labels) = crate::history::selected_tools(&tool.name, input) {
+        return InputView::Selection { labels, rest: kv_rows(input, &["query"]) };
+    }
     let get = |k: &str| str_of(input, k).unwrap_or("").to_owned();
     let is_str = |k: &str| input.get(k).is_some_and(Value::is_string);
     match tool.name.as_str() {
@@ -489,7 +494,7 @@ mod tests {
     #[test]
     fn a_search_shows_its_query_once_and_keeps_extra_options_accessible() {
         let mut tool = call("WebSearch", serde_json::json!({"query": "rust"}));
-        assert_eq!(crate::history::summarize_tool(&tool.input), "rust");
+        assert_eq!(crate::history::summarize_tool(&tool.name, &tool.input), "rust");
         assert!(input_redundant(&tool));
         tool.input["allowed_domains"] = serde_json::json!(["example.org"]);
         assert!(!input_redundant(&tool));
@@ -509,6 +514,24 @@ mod tests {
         tool.output = Some("file".into());
         assert!(!interrupted(&tool));
         assert_eq!(shown_output(&tool), Some("file"));
+    }
+
+    #[test]
+    fn tool_search_uses_card_names_only_for_explicit_selections() {
+        let query = "select: mcp__mesh__call_op, ,Read, mcp__chat__ask_user,";
+        let tool = call("ToolSearch", serde_json::json!({"query":query,"max_results":3}));
+        let InputView::Selection { labels, rest } = input_view(&tool) else { panic!("missing selection") };
+        assert_eq!(labels, ["Mesh / Call operation", "Read", "Chat / Ask user"]);
+        assert_eq!(crate::history::summarize_tool(&tool.name, &tool.input), labels.join(", "));
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].key, "max results");
+        assert_eq!(crate::history::summarize_tool("WebSearch", &tool.input), query);
+        let empty = call("ToolSearch", serde_json::json!({"query":"select: ,"}));
+        assert_eq!(crate::history::summarize_tool(&empty.name, &empty.input), "select: ,");
+        assert!(matches!(input_view(&empty), InputView::Table(_)));
+        let plain = call("ToolSearch", serde_json::json!({"query":"find a file"}));
+        assert_eq!(crate::history::summarize_tool(&plain.name, &plain.input), "find a file");
+        assert!(matches!(input_view(&plain), InputView::Table(_)));
     }
 
     #[test]

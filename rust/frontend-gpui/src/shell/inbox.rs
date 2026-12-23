@@ -1411,8 +1411,17 @@ impl Shell {
                 .child(face)
                 .child(div().flex_1().min_w_0().flex().items_center().child(super::fade_text::fade_text_found(client_core::desktop::chat_title(&row.chat), self.inbox_found(cx))))
                 .when(!row.tag.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.tag.clone())))
-                .when_some(row.model.clone(), |d, m| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(m.label)))
-                .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.host_label.clone())))
+                .when_some(row.model.as_ref(), |d, model| {
+                    let mark = client_core::models::icon(&model.value, &model.label);
+                    d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme.muted_foreground)
+                        .when_some(mark, |line, name| line.child(frontend_gpui::prefs_kit::icon(
+                            frontend_gpui::prefs_kit::icon_path(&name), 14.,
+                        ).text_color(theme.muted_foreground)))
+                        .child(model.label.clone()))
+                })
+                .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground)
+                    .rounded_full().px(px(8.)).py(px(2.)).bg(theme.foreground.opacity(0.06))
+                    .child(row.host_label.clone())))
                 .child(dot(row.dot)),
         );
         // (Running: what it's doing, its turn's latest tool calls in plain words, the newest last and the older

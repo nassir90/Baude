@@ -664,7 +664,7 @@ impl Shell {
             metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {
-            self.meta_hint(false, window, cx);
+            self.meta_hint(window, cx);
         }
         let theme = cx.theme().clone();
         let skin = Rc::clone(&self.skin);
@@ -862,8 +862,9 @@ impl Shell {
                     el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
                 })
                 // (the forms Meta brought up and still open, pinned over its box: meta_forms.rs)
-                .children(self.meta_forms_pinned(cx))
-                .when(self.voice.drawer_frame.is_none(), |el| el.child(self.meta_composer(cx)))
+                .when(self.voice.drawer_frame.is_none(), |el| {
+                    el.children(self.meta_forms_pinned(cx)).child(self.meta_composer(cx))
+                })
                 .child(status))
             .into_any_element()
     }
@@ -881,24 +882,8 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 }
 
 impl Shell{
-    fn meta_hint(&mut self, drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let spoken = self.caption(true);
-        let prompt = if !spoken.is_empty() { spoken } else if drawer { self.meta.pending.text() } else { "" };
-        let mut prompt = prompt.to_owned();
-        // (what was sent, dim in the shell's box till Meta's answered, its working dots after it: still ··· before its
-        // turn's begun; as GTK's sync_hint)
-        if spoken.is_empty() && !prompt.is_empty() {
-            let chat = self.meta.chat();
-            let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref()));
-            self.tick_dots(dots, cx);
-            let shown = match dots {
-                client_core::dots::Dots::None => "···".to_owned(),
-                client_core::dots::Dots::Asking => "●".to_owned(),
-                client_core::dots::Dots::Working(n) => "•".repeat(usize::from(n.clamp(1, 3))),
-                client_core::dots::Dots::Quiet(_) => "•••".to_owned(),
-            };
-            prompt = format!("{prompt}  {shown}");
-        }
+    fn meta_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.caption(true).to_owned();
         let clear = std::mem::take(&mut self.meta.input_clear);
         if clear || prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
@@ -914,20 +899,60 @@ impl Shell{
     }
 
     pub(super) fn meta_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.meta_hint(true, window, cx);
+        self.meta_hint(window, cx);
         let reply = self.meta.blocks.iter().rev().find_map(|block| match block.as_ref() {
             ChatBlock::Reply(text) => Some(text.clone()),
             _ => None,
         });
+        use gpui::{Animation, AnimationExt, relative};
+        let theme = cx.theme().clone();
+        let working = !self.meta.pending.text().is_empty();
+        let show_prompt = working && !(self.voice.meta && self.voice.call.is_some()) && !self.voice.dictating_meta;
+        let line = if show_prompt {
+            let session = self.meta.chat().filter(|_| !self.meta.starting);
+            row().w_full().h(px(38.)).gap(px(8.))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground)
+                    .child(self.meta.pending.text().to_owned()))
+                .child(div().id("meta-shell-stop").size(px(28.)).flex_shrink_0().flex().items_center()
+                    .justify_center().rounded(px(8.)).text_color(theme.danger)
+                    .child(super::view::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx))
+                    .when(session.is_none(), |el| el.opacity(0.4))
+                    .when_some(session, |el, chat| el.cursor_pointer().hover(|s| s.bg(theme.danger.opacity(0.15)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.interrupt_turn(chat.clone(), cx)))))
+                .into_any_element()
+        } else {
+            self.meta_composer(cx)
+        };
+        let forms = self.meta_forms_pinned(cx);
+        let echo = if !working && forms.is_empty() {
+            reply.map(|text| self.meta_echo(text, window, cx))
+        } else {
+            None
+        };
         column()
             .w_full()
             .flex_shrink_0()
+            .relative()
+            .when(working, |shell| {
+                // Animation belongs to the drawer, so hiding it cancels the pulse.
+                shell.child(div().absolute().top_0().left_0().w_full().h(px(2.)).overflow_hidden()
+                    .bg(theme.primary.opacity(0.12))
+                    .child(div().absolute().h_full().w(relative(0.25)).bg(theme.primary)
+                        .with_animation("meta-shell-progress", Animation::new(std::time::Duration::from_millis(1500)).repeat(),
+                            |bar, t| bar.left(relative(0.375 * (1. - (t * std::f32::consts::TAU).cos()))))))
+            })
             .px(px(12.))
             .pt(px(12.))
             .pb(px(12.))
             .gap(px(4.))
-            .children(reply.map(|text| self.meta_echo(text, window, cx)))
-            .child(self.meta_composer(cx))
+            .when(!forms.is_empty(), |shell| shell.child(column().id("meta-shell-forms")
+                .w_full().max_h(window.viewport_size().height * 0.4).overflow_y_scroll()
+                .children(forms.into_iter().map(|form| div().flex_shrink_0().child(form)))))
+            .children(echo)
+            .child(row().w_full().gap(px(8.))
+                .child(div().flex_shrink_0().text_color(theme.primary).child(say("meta_settings.title", &[])))
+                .child(div().flex_1().min_w_0().child(line)))
             .into_any_element()
     }
 

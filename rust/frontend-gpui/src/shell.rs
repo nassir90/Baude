@@ -1312,6 +1312,11 @@ impl Shell {
             shell.scene_busy = true;
         }
         shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        if launch.scene.iter().any(|s| s == "voice:meta-form") {
+            shell.voice.drawer = true;
+            shell.sidebar = false;
+            let _ = shell.meta_form_open("scene", "new_group", &Default::default(), window, cx);
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;
             shell.meta.pending.begin("Open a new terminal on the right", 0);

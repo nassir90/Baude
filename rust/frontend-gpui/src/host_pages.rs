@@ -1374,6 +1374,7 @@ pub trait HostPagesOps: HostPagesHost {
         let open = self.settings_drop().as_deref() == Some(id.as_str());
         let open_id: String = id.clone();
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
+            .min_h(px(34.))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
             .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                 *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
@@ -1410,7 +1411,7 @@ pub trait HostPagesOps: HostPagesHost {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(vec![self.res_host_list(&id, items, &lit, true, on_pick, cx).into_any_element()], look, 240.)),
+                    .child(crate::host_list::dropdown(&id, self.res_host_list(&id, items, &lit, true, on_pick, cx), look, 240.)),
             )
             .with_priority(2)
         });

@@ -85,7 +85,16 @@ pub fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
-/// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
+pub(crate) const BROWSER_BUTTON: f32 = 34.;
+
+/// Browser navigation in the dock, detached window and Emission. Using a
+/// child keeps the glyph independent of the theme's text size.
+pub fn browser_button(id: &'static str, path: &'static str) -> Button {
+    Button::new(id).ghost().size(px(BROWSER_BUTTON)).px_0()
+        .child(gpui_kit::Icon::empty().path(path).size(px(18.)))
+}
+
+/// A compact 28 px header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
 pub fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
 }

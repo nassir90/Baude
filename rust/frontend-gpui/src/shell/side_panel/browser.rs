@@ -34,11 +34,13 @@ pub fn render(
         })
         .clone();
     let chat = shell.view.selected_chat.clone();
+    let dock_width = shell.panel_width_now() - 2. * frontend_gpui::side_pages::PANEL_INSET;
     let scene = shell.side.scene.clone();
     let skin = skin.clone();
     pane.update(cx, |pane, cx| {
         pane.skin = Some(skin);
         pane.metrics = Some(metrics);
+        pane.dock_width = dock_width;
         pane.pane.show_chat(chat);
         pane.pane.set_shown(true);
         pane.tick(cx);

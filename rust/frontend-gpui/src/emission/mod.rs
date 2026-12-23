@@ -1436,9 +1436,7 @@ impl Render for EmissionView {
             window.set_window_title(&format!("{title} — {}", self.model.profile.borrow()));
         }
         let m = Rc::clone(&self.model);
-        let back = Button::new("back")
-            .ghost()
-            .icon(gpui_kit::Icon::empty().path("adwaita/go-previous-symbolic.svg"))
+        let back = crate::ui::browser_button("back", "adwaita/go-previous-symbolic.svg")
             .tooltip(say("browser.back", &[]))
             .disabled(!st.can_back)
             .on_click(move |_, _, _| {
@@ -1447,9 +1445,7 @@ impl Render for EmissionView {
                 }
             });
         let m = Rc::clone(&self.model);
-        let fwd = Button::new("forward")
-            .ghost()
-            .icon(gpui_kit::Icon::empty().path("adwaita/go-next-symbolic.svg"))
+        let fwd = crate::ui::browser_button("forward", "adwaita/go-next-symbolic.svg")
             .tooltip(say("browser.forward", &[]))
             .disabled(!st.can_forward)
             .on_click(move |_, _, _| {
@@ -1459,14 +1455,11 @@ impl Render for EmissionView {
             });
         let m = Rc::clone(&self.model);
         let loading = st.loading;
-        let reload = Button::new("reload")
-            .ghost()
-            // (stop while it loads, as the gtk-rs bar's)
-            .icon(if loading {
-                gpui_kit::Icon::empty().path("adwaita/process-stop-symbolic.svg")
-            } else {
-                gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
-            })
+        let reload = crate::ui::browser_button("reload", if loading {
+            "adwaita/process-stop-symbolic.svg"
+        } else {
+            "adwaita/view-refresh-symbolic.svg"
+        })
             .tooltip(if loading { say("common.stop", &[]) } else { say("browser.reload", &[]) })
             .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
@@ -1478,9 +1471,7 @@ impl Render for EmissionView {
                 }
             });
         let m = Rc::clone(&self.model);
-        let new_tab = Button::new("new-tab")
-            .ghost()
-            .icon(gpui_kit::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
+        let new_tab = crate::ui::browser_button("new-tab", "adwaita/tab-new-symbolic.svg")
             .tooltip(say("browser.new_tab_shortcut", &[]))
             .on_click(move |_, _, _| {
                 m.asked_open.lock().unwrap().push(HOME_PAGE.to_string());
@@ -1532,9 +1523,7 @@ impl Render for EmissionView {
             .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
             .on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
-        let menu = Button::new("menu")
-            .ghost()
-            .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
+        let menu = crate::ui::browser_button("menu", "adwaita/open-menu-symbolic.svg")
             .tooltip(say("chat_header.menu", &[]))
             .dropdown_menu(move |menu, _, _| {
                 let import=me.clone();
@@ -1594,7 +1583,7 @@ impl Render for EmissionView {
                 .flex()
                 .flex_row()
                 .w_full()
-                .h(px(34.))
+                .h(px(34.)).flex_shrink_0()
                 .gap(px(2.))
                 .p(px(3.));
             for (i, t) in tabs.iter().enumerate() {
@@ -1894,8 +1883,7 @@ impl Render for EmissionView {
                     .flex()
                     .flex_col()
                     .when(!self.model.agent, |el| {
-                        el.mx(px(gap))
-                            .mb(px(gap))
+                        el.m(px(gap))
                             .border_1()
                             .border_color(theme.border)
                     })

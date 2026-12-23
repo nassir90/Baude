@@ -630,11 +630,14 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
     let note = |text: String| div().text_size(px(m.caption)).text_color(theme.muted_foreground).child(text);
     let id = |part: &str| ElementId::from(SharedString::from(format!("{}:{}:{part}", c.index, tool.id)));
     match tool_view::input_view(tool) {
-        InputView::Diff { note: said, hunks } => column()
-            .gap(px(6.))
-            .children(said.map(note))
-            .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &format!("{}:in:{n}", tool.id), m, window, cx)))
-            .into_any_element(),
+        InputView::Diff { note: said, hunks } => {
+            let lang = tool_view::diff_language(tool, &hunks);
+            column()
+                .gap(px(6.))
+                .children(said.map(note))
+                .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &lang, &format!("{}:in:{n}", tool.id), m, window, cx)))
+                .into_any_element()
+        }
         InputView::Write { note: said, text, lang } => column()
             .gap(px(6.))
             .child(note(said))
@@ -839,22 +842,25 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
 
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
-fn diff_box(hunk: &tool_view::Hunk, key: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
+fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
     // (the theme's red and green at the diff.*-line alphas, light or dark, each line's the box's width: as GTK's
     // .diff-del / .diff-add rows, Python's diff_block)
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
-    let mut rows: Vec<(String, Option<gpui::Hsla>)> = Vec::new();
-    rows.extend(hunk.old.iter().map(|l| (format!("− {l}"), Some(red))));
-    rows.extend(hunk.new.iter().map(|l| (format!("+ {l}"), Some(green))));
-    if hunk.more > 0 {
-        rows.push((say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]), None));
-    }
     let theme = cx.theme().clone();
     let mut lines = column().w_full();
-    for (n, (text, bg)) in rows.into_iter().enumerate() {
-        // (each line selectable by the chat's selection, as an output's)
-        let words = gpui_kit::text::SharedText::new(SharedString::from(format!("diff-text:{key}:{n}")), text, vec![], window, cx);
+    let colours = hunk.line_colours(lang, theme.mode.is_dark());
+    let removed = hunk.old.iter().map(|line| ("− ", line.as_str(), Some(red)));
+    let added = hunk.new.iter().map(|line| ("+ ", line.as_str(), Some(green)));
+    let more = (hunk.more > 0).then(|| say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
+    let rows = removed.chain(added).chain(more.as_deref().map(|line| ("", line, None)));
+    for (n, (prefix, line, bg)) in rows.enumerate() {
+        let highlights = colours.get(n).into_iter().flatten().map(|&(a, b, rgb)| {
+            (a + prefix.len()..b + prefix.len(), HighlightStyle { color: Some(colour(rgb)), ..Default::default() })
+        }).collect();
+        let words = gpui_kit::text::SharedText::new(
+            SharedString::from(format!("diff-text:{key}:{n}")), format!("{prefix}{line}"), highlights, window, cx,
+        );
         lines = lines.child(
             div().w_full().px(px(8.)).when_some(bg, |d, bg| d.bg(bg)).when(bg.is_none(), |d| d.text_color(theme.muted_foreground)).child(words),
         );

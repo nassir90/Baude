@@ -224,7 +224,7 @@ fn seen(socket: &str, state: &str) {
 /// input, for days if it must (P516-1).
 fn asking(socket: &str, session: &str) {
     if std::env::var("ASKING").as_deref() == Ok("form") {
-        let script = r#"import baudetask
+        let script = r###"import baudetask
 baudetask.inbox("## Nightly build\n\nChoose the build settings.", ["Build", "Cancel"], title="Nightly build", form=[
     {"name":"tests", "label":"Run tests", "type":"bool", "default":True},
     {"name":"publish", "label":"Publish preview", "type":"bool"},
@@ -232,7 +232,7 @@ baudetask.inbox("## Nightly build\n\nChoose the build settings.", ["Build", "Can
     {"name":"jobs", "label":"Workers", "type":"number", "default":2},
     {"name":"notes", "label":"Notes", "type":"text"}
 ]).wait()
-"#;
+"###;
         return ask_with(socket, session, "nightly", "Nightly build", script);
     }
     let script = "import baudetask\nbaudetask.inbox(\"Ship tonight's build?\", [\"Ship\", \"Hold\"]).wait()\n";

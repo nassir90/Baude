@@ -352,7 +352,9 @@ impl Shell {
         }
         // (a selected ask that's gone (answered or dismissed elsewhere, stopped, or hidden by the search) no longer
         // selected: only what's shown is dismissed)
-        let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
+        let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter()
+            .filter(|a| !a.stopped() && a.shown_revision(self.inbox_inputs.revisions.get(&a.item()).copied()) == a.ask.versions.len())
+            .map(AskRef::item).collect();
         self.inbox_inputs.picked.retain(|i| listed.contains(i));
         if let Some(bar) = self.dismiss_bar(&inbox, cx) {
             col = col.child(bar);
@@ -628,6 +630,7 @@ impl Shell {
                             if n == total {
                                 shell.inbox_inputs.revisions.remove(&item);
                             } else {
+                                shell.inbox_inputs.picked.remove(&item);
                                 shell.inbox_inputs.revisions.insert(item.clone(), (n, total));
                             }
                             cx.notify();
@@ -659,7 +662,7 @@ impl Shell {
         let listed = !full && !in_chat;
         let picked = listed && self.inbox_inputs.picked.contains(&item);
         // (only a waiting one: an answered one whose words are yet to be taken has nothing to dismiss)
-        let pickable = listed && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting);
+        let pickable = listed && !historic && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting);
         let mut card = div().flex().flex_col().gap(px(8.))
             .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)
@@ -679,7 +682,7 @@ impl Shell {
                 })))
                 .child(div().id(gpui::SharedString::from(format!("ask-title-{eid}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
                     // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
-                    .when(!full, |d| { let whole = ask.title(); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
+                    .when(!full, |d| { let whole = inbox::title_of(&version); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
                     // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
                     .when(!full, |d| d.child(super::fade_text::fade_text_found(inbox::title_of(&version), self.inbox_found(cx)))))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
@@ -1120,7 +1123,9 @@ impl Shell {
     fn dismiss_bar(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let picked: Vec<HostItem> = self.inbox_inputs.picked.iter().cloned().collect();
-        let all: Vec<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
+        let all: Vec<HostItem> = inbox.asks.iter()
+            .filter(|a| !a.stopped() && a.shown_revision(self.inbox_inputs.revisions.get(&a.item()).copied()) == a.ask.versions.len())
+            .map(AskRef::item).collect();
         let (asks, label, tip) = if picked.is_empty() {
             (all, say("inbox.dismiss_all", &[]), format!("{}. {}", say("inbox.dismiss_all_tip", &[]), say("inbox.pick_tip", &[])))
         } else {
@@ -2426,7 +2431,7 @@ impl Shell {
             for (r, chunk) in day.pictures.chunks(per_row).enumerate() {
                 let mut row = div().flex().gap(px(GALLERY_GAP));
                 for (i, (ask, preview)) in chunk.iter().enumerate() {
-            
+                    let number = ask.ask.versions.len().max(1);
                     let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
                     if !path.is_file() {
                         self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);

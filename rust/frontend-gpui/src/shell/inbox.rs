@@ -76,6 +76,8 @@ const FADE: f32 = 48.;
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
 pub(super) struct InboxInputs {
+    /// Snapshot fixture: the ask is cached but its host is not currently reachable.
+    pub(super) scene_host_away: bool,
     texts: BTreeMap<(String, usize), Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<(String, usize), FormValue>,
@@ -157,7 +159,12 @@ impl Shell {
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
-        let inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
+        let mut inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
+        if self.scene_still && self.inbox_inputs.scene_host_away {
+            for ask in &mut inbox.asks {
+                ask.alive = false;
+            }
+        }
         if self.inbox_inputs.open_first {
             let titled = self.inbox_inputs.open_titled.clone();
             if let Some(first) = inbox.asks.iter().find(|a| titled.as_ref().is_none_or(|t| a.title().contains(t.as_str()))) {

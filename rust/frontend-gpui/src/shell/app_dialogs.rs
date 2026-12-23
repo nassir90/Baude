@@ -1377,7 +1377,10 @@ impl Shell {
                     self.find_look(&words, cx);
                 }
             }
-            "inbox" => self.show_inbox(cx),
+            "inbox" => {
+                self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");
+                self.show_inbox(cx);
+            }
             // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)
             "transcript-search" => self.open_transcript_search(arg.as_deref().unwrap_or_default(), window, cx),
             // (docker[:<page>[,select|logs|logs:<name>|remove|filter:<n>]]: ☰ → Docker on this machine's host)

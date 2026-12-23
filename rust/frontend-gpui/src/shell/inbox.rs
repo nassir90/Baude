@@ -632,9 +632,32 @@ impl Shell {
                     )
                 }))
             // (who it's from: not in the chat that asked (AskInChat's no_sender, #397, P686-1))
-            .when(!in_chat, |d| d.child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
-                .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
-                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx)))));
+            .when(!in_chat, |d| {
+                // Look up the current stamp on every refresh. A reconnect can
+                // supply a picture without changing the ask's version.
+                let face = ask.bot_face.as_ref().map(|(name, stamp)| {
+                    let picture = stamp.as_ref().and_then(|stamp| {
+                        self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp.clone())).cloned()
+                    });
+                    frontend_gpui::faces::bot_face(name, picture, FACE)
+                }).or_else(|| {
+                    let name = ask.ask.bot.as_ref()?.as_deref()?;
+                    Some(frontend_gpui::faces::bot_face(name, None, FACE))
+                });
+                let line = div().id(gpui::SharedString::from(format!("from-{eid}")))
+                    .flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme.muted_foreground)
+                    .children(face)
+                    .child(div().min_w_0().truncate().child(ask.from_line()))
+                    .when(!ask.alive, |line| line.child(
+                        div().id(gpui::SharedString::from(format!("ask-offline-{eid}"))).flex_shrink_0()
+                            .child(super::view::tinted("baude/baude-no-connection-symbolic.svg", theme.muted_foreground))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.no_connection", &[])).build(window, cx))
+                    ))
+                    .when(!chat.id.is_empty(), |line| line.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_chat(chat.clone(), window, cx)
+                    })));
+                d.child(line)
+            });
         let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
         // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
         // their alt text till they're here)

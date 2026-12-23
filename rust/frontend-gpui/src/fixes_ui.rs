@@ -120,6 +120,7 @@ pub fn watch_notes<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
             if weak.update(cx, |this, cx| {
                 let f = this.fixes();
                 f.notes_epoch = f.notes_epoch.wrapping_add(1);
+                f.images.retain(|key, _| !key.starts_with("file:"));
                 f.notes = notes;
                 merge_notes(f);
                 cx.notify();
@@ -311,6 +312,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
     }
     this.fixes().images.insert(key.clone(), Slot::Loading);
     let client = this.fixes_client();
+    let epoch = this.fixes().notes_epoch;
     let at = key.clone();
     let task = this.fixes_runtime().spawn(async move {
         if let Some(path) = at.strip_prefix("host:") {
@@ -327,6 +329,9 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
     cx.spawn(async move |weak, cx| {
         let data = task.await.ok().flatten();
         let _ = weak.update(cx, |this, cx| {
+            if key.starts_with("file:") && epoch != this.fixes().notes_epoch {
+                return;
+            }
             let slot = match data {
                 Some(data) if !data.is_empty() => {
                     let image = Arc::new(gpui::Image::from_bytes(crate::picture::format_of(&data), data.clone()));

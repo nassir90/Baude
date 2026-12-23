@@ -284,16 +284,21 @@ fn notes_follow_new_folders_and_replacements() {
     let path = folder.join("feedback.md");
     for title in ["first", "second"] {
         let temp = folder.join("new");
-        std::fs::write(&temp, title).unwrap();
+        std::fs::write(&temp, format!("# Note\n{title}")).unwrap();
         std::fs::rename(temp, &path).unwrap();
         let start = std::time::Instant::now();
         while rx.try_recv().is_err() {
             assert!(start.elapsed().as_secs() < 5, "no change delivered");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(local_notes_in(dir.path()).len(), 1);
+        assert_eq!(local_notes_in(dir.path())[0].text, title);
     }
     drop(watch);
+    let start = std::time::Instant::now();
+    while !rx.is_closed() {
+        assert!(start.elapsed().as_secs() < 5, "watcher still active");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The notes saved on this machine, newest first (feedback.feedback_items).

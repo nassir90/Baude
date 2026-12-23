@@ -661,6 +661,11 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
             .child((c.markdown)(id("prompt"), &prompt, window, cx))
             .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, window, cx)))
             .into_any_element(),
+        InputView::Selection { labels, rest } => column()
+            .gap(px(4.))
+            .children(labels.into_iter().map(|label| div().child(label)))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, window, cx)))
+            .into_any_element(),
         InputView::Questions(questions) => column()
             .gap(px(2.))
             .children(questions.into_iter().map(|q| {
@@ -1003,7 +1008,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let call = |id: &str, name: &str, input: serde_json::Value, output: Option<&str>| ToolCall {
         id: id.into(),
         name: name.into(),
-        description: client_core::history::summarize_tool(&input),
+        description: client_core::history::summarize_tool(name, &input),
         body: input
             .get("command")
             .and_then(serde_json::Value::as_str)

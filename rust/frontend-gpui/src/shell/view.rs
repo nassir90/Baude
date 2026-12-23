@@ -3160,7 +3160,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // (the accent as words are drawn in it: the theme's accent_color, not its primary buttons' fill, which a
             // theme may make ink)
             .text_color(if skin.look.status.as_deref() == Some("accent") {
-                frontend_gpui::theme::token("libadwaita.accent_color", cx).unwrap_or_else(|| frontend_gpui::theme::accent_text(cx))
+                frontend_gpui::accent::status_text(cx)
             } else {
                 theme.muted_foreground
             })

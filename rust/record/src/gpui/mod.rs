@@ -117,27 +117,13 @@ pub fn run(launch: Launch) -> ExitCode {
                     },
                     move |window, cx| {
                         window.set_window_title("Record");
-                        let follow = (!launch.dark).then(|| package.clone());
+                        if !launch.dark {
+                            gpui_theme::follow_appearance(window);
+                        }
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
-                            // (the system's light or dark changed while it's open: the theme's other half drawn)
-                            if let Some(package) = follow {
-                                cx.observe_window_appearance(window, move |_, window, cx| {
-                                    let mode = match window.appearance() {
-                                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
-                                            ThemeMode::Dark
-                                        }
-                                        _ => ThemeMode::Light,
-                                    };
-                                    if cx.theme().mode != mode {
-                                        let _ = gpui_theme::apply_with_code_font(&package, mode, Some(window), cx);
-                                        cx.notify();
-                                    }
-                                })
-                                .detach();
-                            }
                             me
                         });
                         cx.new(|cx| Root::new(view, window, cx))
@@ -302,12 +288,9 @@ pub struct Record {
     /// A name's card, the pointer over its @name in the page (where it points), and which hover it's for (a later one
     /// or a going-off taking it).
     name_card: Option<(client_core::ref_search::RefItem, gpui::Point<gpui::Pixels>)>,
-    /// Settings' shared rows (frontend_gpui::settings_ui, Baude's): the drop-down open, the theme's own accent (System's),
-    /// the themes this machine's host keeps, the accent applied, the theme Record started with.
+    /// Settings' open drop-down, installed themes and the theme Record started with.
     settings_list: Option<String>,
-    theme_primary: Option<gpui::Hsla>,
     themes: Option<client_core::wire::types::ThemesReply>,
-    applied_accent: Option<String>,
     started_theme: Option<String>,
     /// Settings → Meta's model palette's search (frontend_gpui::model_palette, Baude's).
     model_search: Entity<InputState>,
@@ -486,9 +469,7 @@ impl Record {
             issues_asked: None,
             name_card: None,
             settings_list: None,
-            theme_primary: None,
             themes: None,
-            applied_accent: None,
             started_theme: None,
             host_pages: Default::default(),
             settings_ticking: false,
@@ -561,9 +542,8 @@ impl Record {
         me.meta_connect(cx);
         // (settings.json followed, Baude's: the accent applied as it's picked (cross-faded, as Baude's), the theme
         // Record started with kept, for Theme's row to say a new one's from the next start)
-        me.theme_primary = Some(cx.theme().primary);
         me.started_theme = me.res_settings.theme().map(str::to_owned);
-        me.apply_accent(cx);
+        frontend_gpui::accent::apply(me.res_settings.accent(), cx);
         if let Some(file) = me.settings.as_ref() {
             let mut changes = file.subscribe();
             cx.spawn(async move |this, cx| {
@@ -573,7 +553,7 @@ impl Record {
                         .update(cx, |this, cx| {
                             this.res_settings = settings;
                             this.apply_sizes();
-                            this.apply_accent(cx);
+                            frontend_gpui::accent::apply(this.res_settings.accent(), cx);
                             cx.notify();
                         })
                         .is_err()
@@ -2438,19 +2418,6 @@ impl Record {
         .detach();
     }
 
-    /// The accent Settings picked, applied (cross-faded over 200 ms, as Baude's: settings_ui::fade_accent); System: the
-    /// theme's own.
-    fn apply_accent(&mut self, cx: &mut Context<Self>) {
-        let accent = self.res_settings.accent().map(str::to_owned);
-        if accent == self.applied_accent {
-            return;
-        }
-        let from = cx.theme().primary;
-        let to = frontend_gpui::settings_ui::accent_hsla(accent.as_deref()).unwrap_or(self.theme_primary.unwrap_or(from));
-        self.applied_accent = accent;
-        frontend_gpui::settings_ui::fade_accent(from, to, cx);
-    }
-
     /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
     fn open_fixes(&mut self, cx: &mut Context<Self>) {
         self.selected = match self.tabs.iter().position(|t| matches!(t, Tab::Fixes)) {
@@ -2954,7 +2921,7 @@ impl Record {
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
             // (a page Meta pointed at (highlight_pages): marked till the next message)
-            let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.accent.opacity(0.35)));
+            let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
                 .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
@@ -4910,7 +4877,7 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
 }
 
 /// Record's Settings as the host of Baude's shared rows (frontend_gpui::settings_ui): settings.json (Baude's), its
-/// drop-downs, the theme's own accent, the host's themes, its toasts and restart; a theme taken as it starts.
+/// drop-downs, the host's themes, its toasts and restart; a theme taken as it starts.
 impl frontend_gpui::settings_ui::SettingsHost for Record {
     fn settings_now(&self) -> client_core::state::Settings {
         self.res_settings.clone()
@@ -4931,10 +4898,6 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
 
     fn model_search(&self) -> &Entity<InputState> {
         &self.model_search
-    }
-
-    fn theme_primary(&self) -> Option<gpui::Hsla> {
-        self.theme_primary
     }
 
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {

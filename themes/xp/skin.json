@@ -1,0 +1,80 @@
+{
+ "fonts": {
+  "ui": "fonts/WineTahoma-Regular.ttf",
+  "heading": "fonts/FiraSans-Bold.ttf",
+  "headingWeight": 700
+ },
+ "welcome": {
+  "picture": "skin/xp/bubble.png",
+  "size": 30
+ },
+ "working": {
+  "picture": "skin/xp/spinner.png",
+  "motion": "spin",
+  "period": 1.6
+ },
+ "buttons": {
+  "primary": {
+   "fill": "#2c9a26",
+   "ink": "#ffffff",
+   "hover": "#36ad2f"
+  },
+  "send": {
+   "fill": "#2c9a26",
+   "ink": "#ffffff",
+   "hover": "#36ad2f"
+  }
+ },
+ "avatars": {
+  "colors": [
+   "#2a63d6",
+   "#2c9a26",
+   "#e2481f",
+   "#7a5bd0",
+   "#d48a12",
+   "#1c8c9c"
+  ],
+  "ink": "#ffffff"
+ },
+ "shapes": {
+  "control": 3,
+  "card": 3,
+  "composer": 4
+ },
+ "scrollbars": "classic",
+ "address": {
+  "art": "skin/xp/address.png",
+  "art2x": "skin/xp/address@2x.png",
+  "slice": [
+   7,
+   7
+  ],
+  "height": 26,
+  "padding": [
+   0,
+   8,
+   0,
+   8
+  ],
+  "ink": "#000000"
+ },
+ "tabs": {
+  "art": "skin/xp/tab.png",
+  "art2x": "skin/xp/tab@2x.png",
+  "slice": [
+   11,
+   11
+  ],
+  "height": 26,
+  "padding": [
+   3,
+   10,
+   0,
+   10
+  ],
+  "ink": "#000000",
+  "selected": "skin/xp/tab-selected.png",
+  "selected2x": "skin/xp/tab-selected@2x.png",
+  "selectedInk": "#000000"
+ }
+}

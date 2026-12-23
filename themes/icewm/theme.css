@@ -1,0 +1,592 @@
+/* IceWM on the desktop apps (Baude, Record, Emission, Multiplex): the window manager's classic look in GTK CSS.
+ * Grey faces with crisp 1px bevels (light top-left, dark bottom-right; sunken the other way round), the active
+ * title bar a blue gradient with white bold words, the inactive one grey, small square raised title buttons,
+ * sunken white fields, bevelled scrollbars on a dithered trough (skin.json's "scrollbars": "classic" keeps them
+ * shown), the bottom bars as a taskbar, notes tooltip yellow, DejaVu Sans at 9pt, nothing rounded.
+ * The colours are tokens.json's (light: the classic grey; dark: charcoal); the bevels are worked out from the face
+ * here, so one file draws both. */
+
+@define-color ice_face @window_bg_color;
+@define-color ice_hi shade(@window_bg_color, 1.5);
+@define-color ice_lo shade(@window_bg_color, 0.667);
+@define-color ice_dk #000000;
+@define-color ice_title_a #000080;
+@define-color ice_title_b #1084d0;
+@define-color ice_idle_a #808080;
+@define-color ice_idle_b #b4b4b4;
+@define-color ice_note #ffffe1;
+/* Multiplex's terminals: white (black in the dark), as an xterm's, not the grey face */
+@define-color terminal_bg_color @view_bg_color;
+@define-color terminal_fg_color @view_fg_color;
+
+/* ---- the font: DejaVu Sans (the package's), 9pt, everywhere but code */
+window, popover, tooltip, dialog, .baude-inside, entry, textview {
+  font-family: "DejaVu Sans", sans-serif;
+  font-size: 9pt;
+}
+.mono, .code-view, .code-gutter, .codeblock textview, .codeblock .mono { font-family: monospace; }
+
+/* ---- nothing rounded */
+button, entry, spinbutton, popover > contents, popover > arrow, .card, .boxed-list, .tool-card, .perm-card,
+.mesh-card, .tool-group, .codeblock, .composer-box, .user-bubble, .sender-bubble, .queued-bubble, tabbar tab,
+row, list, switch, switch > slider, progressbar trough, progressbar progress, levelbar trough, levelbar block,
+scale trough, scale highlight, scale slider, check, radio, menubutton > button, dropdown > button, .baude-inside,
+.host-tag, .row-tag, toast, .md-table, .md-table-scroll, .code-corner, .attach-chip, .ask-card, window.csd, window, .access-pill, .access-field,
+.side-panel .baude-inside, banner, infobar, .git-ref, .feedback-tag, .fix-status {
+  border-radius: 0;
+}
+
+/* ---- the window: its frame a grey border, raised */
+window.csd {
+  box-shadow: inset 1px 1px @ice_face, inset -1px -1px @ice_dk, inset 2px 2px @ice_hi, inset -2px -2px @ice_lo,
+              0 0 0 1px @ice_dk;
+  background-color: @ice_face;
+}
+.baude-frame { background-color: @ice_face; }
+
+/* ---- the title bar: IceWM's blue gradient, white bold words; grey while the window isn't the one in front */
+headerbar, .baude-frame headerbar, window.scene-on .baude-frame headerbar {
+  min-height: 24px;
+  padding: 2px 3px;
+  background-color: @ice_title_a;
+  background-image: linear-gradient(to right, @ice_title_a, @ice_title_b);
+  color: #ffffff;
+  box-shadow: none;
+  border: none;
+  border-bottom: 2px solid @ice_face;
+}
+headerbar .title, headerbar label.title, headerbar .title.baude-title, headerbar windowtitle .title {
+  color: #ffffff;
+  font-weight: bold;
+  text-shadow: none;
+}
+headerbar .subtitle { color: #dfe8ff; }
+window:backdrop headerbar, window:backdrop .baude-frame headerbar {
+  background-color: @ice_idle_a;
+  background-image: linear-gradient(to right, @ice_idle_a, @ice_idle_b);
+}
+window:backdrop headerbar .title, window:backdrop headerbar label.title { color: #d4d0c8; }
+
+/* its buttons (the app's and the window's own): small grey squares, raised, as IceWM's title buttons */
+headerbar button, headerbar menubutton > button, headerbar dropdown > button, headerbar splitbutton > button,
+headerbar windowcontrols > button {
+  min-height: 18px;
+  min-width: 18px;
+  padding: 0 4px;
+  margin: 0 1px;
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+headerbar button label, headerbar button image, headerbar menubutton label, headerbar dropdown label {
+  color: @window_fg_color;
+}
+headerbar menubutton, headerbar dropdown, headerbar .dim-label { opacity: 1; }
+button:disabled, headerbar button:disabled { opacity: 1; filter: none; }
+headerbar button:hover, headerbar menubutton > button:hover { background-color: @ice_face; background-image: none; }
+headerbar button:active, headerbar button:checked, headerbar menubutton > button:checked,
+headerbar windowcontrols > button:active {
+  border-color: @ice_dk @ice_hi @ice_hi @ice_dk;
+  box-shadow: inset 1px 1px @ice_lo;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGUlEQVR42gXBsQEAAAjDoPhw/98QDlULQw9USAnV+b5IGQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+}
+headerbar windowcontrols { border-spacing: 2px; margin-left: 4px; }
+headerbar windowcontrols > button { min-height: 14px; min-width: 16px; padding: 0; margin: 0; }
+headerbar windowcontrols > button.close { margin-left: 2px; }
+headerbar windowcontrols > button image { -gtk-icon-size: 10px; padding: 0; background: none; box-shadow: none;
+  min-width: 0; min-height: 0; border: none; }
+
+/* ---- buttons: raised grey squares; pressed sunken; the default one ringed in black */
+button:not(.flat):not(.link):not(.tab-close-button), menubutton > button:not(.flat), dropdown > button,
+splitbutton > button, splitbutton > menubutton > button, spinbutton > button, .composer-actions button:not(.flat) {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  text-shadow: none;
+  padding: 2px 8px;
+  min-height: 18px;
+}
+button:not(.flat):not(.link):hover, menubutton > button:not(.flat):hover, dropdown > button:hover {
+  background-color: @ice_face;
+  background-image: none;
+}
+button:not(.flat):not(.link):active, button:not(.flat):checked, menubutton > button:checked,
+dropdown > button:checked, button.flat:active, button.flat:checked {
+  background-color: @ice_face;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGUlEQVR42gXBsQEAAAjDoPhw/98QDlULQw9USAnV+b5IGQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+  border: 1px solid;
+  border-color: @ice_dk @ice_hi @ice_hi @ice_dk;
+  box-shadow: inset 1px 1px @ice_lo;
+  color: @window_fg_color;
+}
+button.suggested-action, button.suggested-action:not(.flat), button.default {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  font-weight: bold;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo, 0 0 0 1px @ice_dk;
+}
+button.destructive-action, button.destructive-action:not(.flat) {
+  background-color: @ice_face;
+  background-image: none;
+  color: @destructive_color;
+  font-weight: bold;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+}
+button.suggested-action label, button.destructive-action label { color: inherit; }
+/* flat ones: plain until the pointer's over them, then raised a pixel, as a toolbar's */
+button.flat, menubutton.flat > button, button.flat.circular {
+  background: none;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: inherit;
+}
+button.flat:hover, menubutton.flat > button:hover {
+  background-color: transparent;
+  background-image: none;
+  border-color: @ice_hi @ice_lo @ice_lo @ice_hi;
+}
+button.circular:not(.flat) { min-width: 20px; min-height: 20px; padding: 1px; }
+button:disabled label, button:disabled image { color: @ice_lo; text-shadow: 1px 1px @ice_hi; -gtk-icon-shadow: 1px 1px @ice_hi; }
+button:focus-visible, button:focus:focus-visible { outline: 1px dotted @window_fg_color; outline-offset: -4px; }
+
+/* ---- fields: sunken white */
+entry, spinbutton, .access-field, searchbar entry, textview.view.field, .composer-box, .card.composer-box,
+passwordentry, editablelabel.editing {
+  background-color: @view_bg_color;
+  background-image: none;
+  color: @view_fg_color;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+  outline: none;
+}
+entry:focus-within, spinbutton:focus-within, .composer-box:focus-within {
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+  outline: none;
+}
+entry text, spinbutton text { background: none; color: @view_fg_color; }
+entry text selection, textview text selection, label selection, text selection {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+entry image { color: @view_fg_color; opacity: 1; }
+.composer-box { padding: 3px; }
+.composer-box textview, .composer-box textview text { background: none; }
+
+/* ---- checks, radios, switches: square and sunken, the switch a sliding raised block */
+check, radio {
+  background-color: @view_bg_color;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+  color: @view_fg_color;
+  min-width: 11px;
+  min-height: 11px;
+}
+check:checked, radio:checked, check:indeterminate {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+  -gtk-icon-shadow: none;
+}
+radio, radio:checked { border-radius: 50%; }
+switch {
+  background-color: @view_bg_color;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk;
+  color: transparent;
+  min-height: 18px;
+}
+switch:checked { background-color: @accent_bg_color; }
+switch > slider {
+  background-color: @ice_face;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  min-width: 16px;
+  min-height: 14px;
+  margin: 1px;
+}
+
+/* ---- scrollbars: always shown (the skin's "classic"), 16px, a raised block on a dithered trough */
+scrollbar {
+  background-color: @ice_face;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGUlEQVR42gXBsQEAAAjDoPhw/98QDlULQw9USAnV+b5IGQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+  border: none;
+  padding: 0;
+  transition: none;
+}
+scrollbar.vertical { border-left: 1px solid @ice_face; }
+scrollbar.horizontal { border-top: 1px solid @ice_face; }
+scrollbar trough, scrollbar range > trough { background: none; border: none; box-shadow: none; margin: 0; padding: 0; }
+scrollbar slider, scrollbar:hover slider, scrollbar slider:hover, scrollbar slider:active,
+scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider {
+  background-color: @ice_face;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo, inset 1px 1px @ice_face;
+  border-radius: 0;
+  margin: 0;
+  outline: none;
+  opacity: 1;
+}
+scrollbar.vertical slider { min-width: 14px; min-height: 24px; }
+scrollbar.horizontal slider { min-height: 14px; min-width: 24px; }
+scrollbar.overlay-indicator:not(.dragging):not(.hovering) { opacity: 1; }
+scrollbar.overlay-indicator:not(.dragging):not(.hovering).vertical slider { min-width: 14px; }
+scrollbar.overlay-indicator:not(.dragging):not(.hovering).horizontal slider { min-height: 14px; }
+/* code blocks keep their own thin bar (theming's), on their own field */
+.codeblock .code-scroll > scrollbar.vertical { background: none; border: none; }
+
+/* ---- menus and popovers: a raised grey panel, its rows navy where the pointer is */
+popover > contents, popover.menu > contents, popover.background > contents {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_face @ice_dk @ice_dk @ice_face;
+  box-shadow: inset 1px 1px @ice_hi, inset -1px -1px @ice_lo;
+  padding: 3px;
+}
+popover > arrow { background-color: @ice_face; border: 1px solid @ice_dk; }
+popover.menu modelbutton, popover modelbutton {
+  border-radius: 0;
+  padding: 3px 18px;
+  min-height: 18px;
+  color: @window_fg_color;
+}
+popover.menu modelbutton:hover, popover modelbutton:hover, popover modelbutton:selected,
+popover list > row:hover, popover list > row:selected, popover listview > row:hover,
+popover listview > row:selected {
+  background-color: @accent_bg_color;
+  background-image: none;
+  color: @accent_fg_color;
+}
+popover list > row:hover label, popover list > row:selected label, popover listview > row:selected label,
+popover modelbutton:hover label, popover listview > row:hover label { color: @accent_fg_color; }
+popover separator { background: none; min-height: 0; border-top: 1px solid @ice_lo; border-bottom: 1px solid @ice_hi;
+  margin: 3px 2px; }
+popover list, popover listview { background: none; }
+tooltip, tooltip.background {
+  background-color: @ice_note;
+  color: #000000;
+  border: 1px solid #000000;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 2px 4px;
+}
+tooltip label { color: #000000; }
+
+/* ---- the sidebar: the grey face, its list a sunken white field, the chat open navy */
+.baude-sidebar, .session-sidebar, .baude-sidebar scrolledwindow { background-color: @ice_face; }
+.baude-sidebar > scrolledwindow, .session-sidebar > scrolledwindow {
+  margin: 0 4px 4px 4px;
+  background-color: @view_bg_color;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+  padding: 2px;
+}
+.baude-sidebar list.navigation-sidebar, .session-sidebar list.navigation-sidebar { background: none; }
+.session-sidebar list.navigation-sidebar > row, .navigation-sidebar > row {
+  border-radius: 0;
+  margin: 0;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  min-height: 20px;
+}
+.navigation-sidebar > row:hover { background-color: transparent; }
+.navigation-sidebar > row:selected, .session-sidebar list.navigation-sidebar > row:selected,
+list > row:selected {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.navigation-sidebar > row:selected label, list > row:selected label, list > row:selected image,
+.navigation-sidebar > row:selected image { color: @accent_fg_color; }
+.navigation-sidebar > row:selected:focus-visible, list > row:focus-visible { outline: 1px dotted @window_fg_color; outline-offset: -2px; }
+.session-sidebar .sidebar-folder { opacity: 1; color: @window_fg_color; font-weight: bold; }
+.session-sidebar .sidebar-folder.current { color: @accent_color; }
+/* the sidebar's top: its actions as raised buttons on the face, New session first, a Start button with the
+ * crystal */
+.sidebar-top { padding: 4px; background: none; }
+.session-sidebar .sidebar-action, .session-sidebar button.sidebar-action {
+  background-color: @ice_face;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  margin: 1px 0;
+  padding: 2px 6px;
+  min-height: 20px;
+  color: @window_fg_color;
+}
+.session-sidebar .sidebar-action:hover { background-color: @ice_face; background-image: none; }
+.session-sidebar .sidebar-action:active, .session-sidebar button.sidebar-action.current {
+  border-color: @ice_dk @ice_hi @ice_hi @ice_dk;
+  box-shadow: inset 1px 1px @ice_lo;
+  background-color: @ice_face;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGUlEQVR42gXBsQEAAAjDoPhw/98QDlULQw9USAnV+b5IGQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+  color: @window_fg_color;
+}
+.session-sidebar .sidebar-action label { color: @window_fg_color; }
+.sidebar-top > box:first-child > button.sidebar-action { font-weight: bold; }
+/* (GtkImage takes no -gtk-icon-source: its own icon hidden, the crystal drawn where it is) */
+.sidebar-top > box:first-child > button.sidebar-action,
+.sidebar-top > box:first-child > button.sidebar-action:hover {
+  background-image: -gtk-scaled(url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAdElEQVR42mNgoC1o+A/BuAETdk34DCRoAC5D8LsEQ7FAy4X/MCDQcoGQV7D5tQFuADY5mBgjLicKtAQwvK/WZ2BgYGAQbL3I8KFmA7qljDidjux8ZG9g8woTpRFNLS+QH4jUikZcpuNiE06JjMSJUSEzUQwAJRSD1cvZCVcAAAAASUVORK5CYII="), url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAArUlEQVR42mNgGOmAkXytDf/R+GSZxTTQIcBEnE/RfUtsCBHWN+AhwEJ6nBOKa9JCi2kI5QKIzwRaAhgYGBgY3lfro8gKtl5kYGBgYPhQs4GkXDGYQoDYfA1R9/9/PapBjI1E6UM3fzCmAfypmPg0gDMtMQ6VXICa6mEA3efoABYSMEAoVwyFumCYO2A0F4yWhKO1ISP5rV9SxYdBm5CRNHXEtQ2ZRntGDKNggAEA7YBQLwTkg6kAAAAASUVORK5CYII="));
+  background-repeat: no-repeat;
+  background-position: 7px 50%;
+  background-size: 16px 16px;
+}
+.sidebar-top > box:first-child > button.sidebar-action image { opacity: 0; }
+.session-sidebar .row-tag, .host-tag {
+  background-color: @ice_face;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+}
+
+/* ---- the panes inside the frame: sunken, the chat on its white */
+.baude-inside {
+  background-color: @baude_inside;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+}
+paned.main-split > separator, paned > separator {
+  background-color: @ice_face;
+  background-image: none;
+  min-width: 4px;
+  min-height: 4px;
+  box-shadow: none;
+  border: none;
+}
+
+/* ---- tabs: grey index tabs, the one shown raised up and joined to its page */
+tabbar, tabbar > revealer > box {
+  background-color: @ice_face;
+  background-image: none;
+  box-shadow: none;
+  border: none;
+}
+tabbar > revealer > box { padding: 3px 3px 0 3px; border-bottom: 1px solid @ice_hi; }
+tabbar tabbox > separator, tabbar tabbox > separator.vertical { border: none; background: none; min-width: 0; }
+tabbar tab, tabbar tab:hover, tabbar tab:selected, tabbar tab:selected:hover {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: none;
+  outline: none;
+  box-shadow: inset 1px 1px @ice_hi, inset -1px 0 @ice_dk, inset -2px 0 @ice_lo;
+  margin: 3px 0 0 0;
+  min-height: 20px;
+}
+tabbar tab:selected, tabbar tab:selected:hover {
+  margin-top: 0;
+  font-weight: bold;
+}
+tabbar tab label { color: @window_fg_color; }
+notebook > header { background-color: @ice_face; border: none; box-shadow: none; }
+notebook > header tab {
+  background-color: @ice_face;
+  border: 1px solid;
+  border-bottom: none;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px 0 @ice_lo;
+  border-radius: 0;
+  min-height: 18px;
+  padding: 2px 8px;
+  color: @window_fg_color;
+}
+notebook > header tab:checked { font-weight: bold; }
+notebook > stack:not(:only-child) {
+  background-color: @ice_face;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+}
+
+/* ---- cards and lists of settings: group boxes, an etched line round them on the face */
+.card, .boxed-list, list.boxed-list, .kube-home-card, preferencesgroup .boxed-list {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: 1px solid @ice_lo;
+  box-shadow: inset 1px 1px @ice_hi, 1px 1px @ice_hi;
+}
+.boxed-list > row, list.boxed-list > row { background-color: transparent; border-bottom: 1px solid @ice_lo;
+  box-shadow: 0 1px @ice_hi; }
+.boxed-list > row:last-child { border-bottom: none; box-shadow: none; }
+.boxed-list > row:hover { background-color: transparent; }
+preferencespage, preferencespage > scrolledwindow, .preferences, dialog.preferences, window.preferences {
+  background-color: @ice_face;
+}
+preferencesgroup .heading, preferencesgroup > box > box > .title { font-weight: bold; }
+
+/* ---- the chat: tool calls raised grey panels with a sunken head, code a sunken field, your words a tooltip-yellow
+ * note, others' a raised grey one */
+.tool-card, .perm-card, .tool-group, .mesh-card > .tool-card, .finished-row {
+  background-color: @ice_face;
+  background-image: none;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+}
+.tool-card label, .perm-card label, .tool-group label { color: @window_fg_color; }
+.tool-card button.tool-toggle, .tool-card button.flat, .tool-card .pill, .tool-card button {
+  background-color: @ice_face;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  padding: 0 6px;
+  min-height: 16px;
+  font-weight: normal;
+}
+.tool-card.error { border-color: @ice_hi @error_color @error_color @ice_hi; }
+.tool-card.asking, .perm-card {
+  background-color: @ice_face;
+  box-shadow: inset -1px -1px @ice_lo, 0 0 0 1px @ice_dk;
+}
+.codeblock, .md-table {
+  background-color: @view_bg_color;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: inset 1px 1px @ice_dk, inset -1px -1px @ice_face;
+}
+.codeblock .code-corner { background-color: @view_bg_color; background-image: none; box-shadow: none; margin: 2px; }
+.codeblock .code-copy, .codeblock .code-corner button { border-color: transparent; box-shadow: none; background: none; }
+.md-quote { border-left: 2px solid @ice_lo; box-shadow: -1px 0 @ice_hi; }
+.user-bubble {
+  background-color: @ice_note;
+  background-image: none;
+  color: #000000;
+  border: 1px solid #000000;
+  box-shadow: none;
+}
+.user-bubble label, .user-bubble textview, .user-bubble text { color: #000000; }
+.user-bubble.sender-bubble, .sender-bubble, .user-bubble.queued-bubble, .queued-bubble {
+  background-color: @ice_face;
+  color: @window_fg_color;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+}
+.user-bubble.sender-bubble label, .user-bubble.queued-bubble label { color: @window_fg_color; }
+.thinking { color: @ice_lo; font-style: italic; }
+.md-marker, code { background: none; }
+
+/* ---- the Inbox: asks as raised grey panels on the sunken white list */
+.inbox-page .ask-card, .ask-card.card {
+  background-color: @ice_face;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  color: @window_fg_color;
+}
+.inbox-page .ask-card .heading { font-weight: bold; }
+
+/* ---- the status bar: a taskbar, a raised strip, its words in a sunken tray at the right */
+.statusbar, .update-bar, .capture-bar, .kube-status-line {
+  background-color: @ice_face;
+  background-image: none;
+  opacity: 1;
+  color: @window_fg_color;
+  border-top: 1px solid @ice_hi;
+  box-shadow: inset 0 1px @ice_face;
+  padding: 3px 4px;
+}
+levelbar trough, progressbar trough {
+  background-color: @view_bg_color;
+  border: 1px solid;
+  border-color: @ice_lo @ice_hi @ice_hi @ice_lo;
+  box-shadow: none;
+  padding: 1px;
+  min-height: 12px;
+}
+levelbar block, levelbar block.filled, progressbar progress {
+  background-color: @accent_bg_color;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  min-height: 10px;
+}
+levelbar block.empty { background: none; }
+
+/* ---- the side panel's page switcher: a taskbar, each page a taskbar button, the one shown pushed in */
+.side-panel viewswitcher, viewswitcher {
+  background-color: @ice_face;
+  border-top: 1px solid @ice_hi;
+  padding: 2px;
+}
+viewswitcher button, viewswitcher button.flat, viewswitcher button.flat:hover {
+  background-color: @ice_face;
+  background-image: none;
+  border: 1px solid;
+  border-color: @ice_hi @ice_dk @ice_dk @ice_hi;
+  box-shadow: inset -1px -1px @ice_lo;
+  margin: 0 1px;
+  min-height: 20px;
+  color: @window_fg_color;
+}
+viewswitcher button:checked, viewswitcher button.flat:checked {
+  border-color: @ice_dk @ice_hi @ice_hi @ice_dk;
+  box-shadow: inset 1px 1px @ice_lo;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGUlEQVR42gXBsQEAAAjDoPhw/98QDlULQw9USAnV+b5IGQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+  font-weight: bold;
+}
+viewswitcher button label { color: @window_fg_color; }
+/* (a switcher in a title bar, Settings' pages: its buttons as the bar's own, no strip under them) */
+headerbar viewswitcher { background: none; border: none; padding: 0; }
+headerbar viewswitcher button { min-height: 18px; margin: 0 2px; }
+
+/* ---- dialogs and toasts: grey windows; a toast a tooltip-yellow note */
+dialog, dialog.background, window.dialog, messagedialog, .dialog-contents, alertdialog > contents {
+  background-color: @ice_face;
+  color: @window_fg_color;
+}
+dialog.floating > sheet, window.dialog.floating, dialog > sheet, adw-dialog > sheet, floating-sheet > sheet {
+  border-radius: 0;
+  border: 1px solid;
+  border-color: @ice_face @ice_dk @ice_dk @ice_face;
+  box-shadow: inset 1px 1px @ice_hi, inset -1px -1px @ice_lo;
+}
+toast {
+  background-color: @ice_note;
+  color: #000000;
+  border: 1px solid #000000;
+  box-shadow: none;
+}
+toast label, toast button { color: #000000; }
+banner > revealer > widget { background-color: @ice_note; color: #000000; }
+
+/* ---- separators: an etched line */
+separator, separator.horizontal {
+  background: none;
+  min-height: 0;
+  border-top: 1px solid @ice_lo;
+  border-bottom: 1px solid @ice_hi;
+}
+separator.vertical { min-width: 0; border: none; border-left: 1px solid @ice_lo; border-right: 1px solid @ice_hi; }

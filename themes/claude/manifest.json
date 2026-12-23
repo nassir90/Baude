@@ -1,0 +1,35 @@
+{
+ "format": 3,
+ "name": "Claude",
+ "title": "Claude",
+ "version": "2026.12.17.1603",
+ "description": "Calm greys (dark, after the Claude Console) or warm ivory (light, after claude.com), one clay accent kept for Send and what's live or needs you. Serif headings, edgeless cards, an off-white or ink primary button, and a clay asterisk that turns while an agent works and greets an empty chat.",
+ "tokens": "tokens.json",
+ "colours": "colours.json",
+ "skin": "skin.json",
+ "credits": [
+  {
+   "asset": "fonts/Figtree.ttf",
+   "title": "Figtree",
+   "author": "The Figtree Project Authors",
+   "license": "OFL 1.1",
+   "url": "https://github.com/erikdkennedy/figtree"
+  },
+  {
+   "asset": "fonts/SourceSerif4.ttf",
+   "title": "Source Serif 4",
+   "author": "Adobe",
+   "license": "OFL 1.1",
+   "url": "https://github.com/adobe-fonts/source-serif"
+  },
+  {
+   "asset": "skin/mark*.png",
+   "title": "Clay mark",
+   "author": "Baude (rendered in Blender: tools/render_mark.py)",
+   "license": "the package's own"
+  }
+ ],
+ "baude": {
+  "wire_min": 55
+ }
+}

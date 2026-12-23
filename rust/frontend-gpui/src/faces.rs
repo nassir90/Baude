@@ -70,9 +70,3 @@ pub fn bot_face(name: &str, picture: Option<Arc<RenderImage>>, size_px: f32) -> 
         None => initials(name, size_px),
     }
 }
-
-/// A picture's bytes (a PNG, a JPEG) as GPUI draws it, or None if they aren't one.
-pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
-    Some(crate::scene::render_image(rgba))
-}

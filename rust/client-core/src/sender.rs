@@ -65,6 +65,11 @@ pub fn said_by(text: &str) -> Option<(Sender, &str)> {
 }
 
 impl Sender {
+    /// A session id alone is ambiguous across hosts. Never infer a host from the visible chat.
+    pub fn chat(&self) -> Option<crate::state::HostItem> {
+        Some(crate::state::HostItem { host: self.host.clone()?, id: self.session.clone()? })
+    }
+
     /// Who it is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List”" (wire.sender_name).
     pub fn name(&self) -> String {
         let name = self.name.as_deref().unwrap_or("");
@@ -114,6 +119,9 @@ mod tests {
         let (sender, said) = said_by(text).expect("a sender");
         assert_eq!(said, "Your limit has reset.");
         assert_eq!(sender.kind, "bot");
+        assert_eq!(sender.chat(), Some(crate::state::HostItem { host: "6a78".into(), id: "78a4".into() }));
+        assert!(Sender { host: None, ..sender.clone() }.chat().is_none());
+        assert!(Sender { session: None, ..sender.clone() }.chat().is_none());
         assert_eq!(sender.session.as_deref(), Some("78a4"));
         assert_eq!(sender.from_line(), vec!["from Baude, a Bot on Mac"]);
         assert!(said_by("plain words <baude-sender kind=\"bot\">x</baude-sender>").is_none());

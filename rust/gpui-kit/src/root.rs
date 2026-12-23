@@ -7,7 +7,8 @@ use crate::{
     window_border,
 };
 use gpui::{
-    AnyView, App, AppContext, Context, DefiniteLength, Entity, FocusHandle, InteractiveElement,
+    AnyImageCache, AnyView, App, AppContext, Context, DefiniteLength, Entity, FocusHandle, Global,
+    ImageCacheProvider, InteractiveElement,
     IntoElement, KeyBinding, ParentElement as _, Render, Styled, Window, actions, canvas, div,
     prelude::FluentBuilder as _,
 };
@@ -235,6 +236,27 @@ pub(crate) struct ActiveDialog {
     builder: Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>,
 }
 
+type RootImages = Box<dyn ImageCacheProvider>;
+
+/// (Baude) What holds the pictures img reads itself (a path's, the web's) in every window.
+struct GivenImages(Rc<dyn Fn() -> RootImages>);
+
+impl Global for GivenImages {}
+
+struct Provided(RootImages);
+
+impl ImageCacheProvider for Provided {
+    fn provide(&mut self, window: &mut Window, cx: &mut App) -> AnyImageCache {
+        self.0.provide(window, cx)
+    }
+}
+
+/// (Baude) The pictures img reads itself held by what images gives, asked once a frame by each window's Root. Unset:
+/// gpui's own, which keeps every one till the app quits.
+pub fn set_root_images(cx: &mut App, images: impl Fn() -> RootImages + 'static) {
+    cx.set_global(GivenImages(Rc::new(images)));
+}
+
 impl Root {
     /// Create a new Root view.
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -399,8 +421,10 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(cx.theme().font_size);
 
+        let images = cx.try_global::<GivenImages>().map(|given| Provided((given.0)()));
         window_border().child(
             div()
+                .when_some(images, |el, images| el.image_cache(images))
                 .id("root")
                 .key_context(CONTEXT)
                 .on_action(cx.listener(Self::on_action_tab))

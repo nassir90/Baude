@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Base64
@@ -37,7 +36,7 @@ fun BotSettings(item: Item, done: () -> Unit) {
     var name by remember { mutableStateOf(s.bot?.name?.ifBlank { null } ?: tidy(s.title.orEmpty()).take(80)) }
     var pick by remember { mutableStateOf<ByteArray?>(null) } // (a picture chosen)
     var cleared by remember { mutableStateOf(false) } // (its picture removed)
-    val chosen = pick?.let { b -> android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }
+    val chosen = remember(pick) { pick?.let { pictureAt(it, 256, ::maxOf) } }
     val shown = if (cleared) null else if (pick != null) chosen else Mesh.pictures[contact.pictureKey]
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {

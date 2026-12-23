@@ -175,6 +175,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 Meta.pages = { emptyList() } // (no chat in front: no pages for Meta to show)
                 Meta.pageOpener = {}
                 FileLinks.showFiles = {}
+                SignalLinks.openPage = {} // (it holds the chat, all it's read with it)
                 GitPages.showPage = {}
             }
         }

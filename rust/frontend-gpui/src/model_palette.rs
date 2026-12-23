@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use client_core::{copy::say, meta_settings, prefs};
+use client_core::{copy::say, meta_settings};
 use gpui::{
     Entity, div, prelude::FluentBuilder, px, AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -46,9 +46,7 @@ pub fn palette<T: 'static>(
     // (each family once, in the order its first model comes)
     let mut families: Vec<(String, Vec<&Entry>)> = vec![];
     for e in entries {
-        let fam = client_core::models::family(&e.value, &e.label)
-            .map(prefs::accent_label)
-            .unwrap_or_else(|| say("common.other", &[]));
+        let fam = client_core::models::family_label(&e.value, &e.label);
         match families.iter_mut().find(|(f, _)| *f == fam) {
             Some((_, list)) => list.push(e),
             None => families.push((fam, vec![e])),

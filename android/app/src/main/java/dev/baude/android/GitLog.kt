@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,7 +34,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
@@ -350,6 +348,7 @@ object GitAvatars {
     var off = false
     val version = mutableIntStateOf(0)
     private const val AVATAR_ASK_MOST = 100
+    private const val MOST = 128 // (pixels across: they're asked for at 40, not always given so)
     private val pictures = HashMap<String, ImageBitmap>()
     private val asked = HashSet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -391,12 +390,11 @@ object GitAvatars {
                 } catch (_: Exception) {
                     return@launch
                 }
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outWidth > 1024 || bounds.outHeight > 1024) return@launch
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
+                val (w, h) = pictureSize(bytes) ?: return@launch
+                if (w > 1024 || h > 1024) return@launch
+                val picture = pictureAt(bytes, MOST, ::minOf) ?: return@launch
                 Mesh.post {
-                    pictures[e] = bmp.asImageBitmap()
+                    pictures[e] = picture
                     version.intValue++
                 }
             }

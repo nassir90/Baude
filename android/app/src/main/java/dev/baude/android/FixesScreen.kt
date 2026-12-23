@@ -1,8 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
-import android.util.Base64
-import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -16,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -50,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
@@ -61,9 +58,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A fix's images, decoded, by path: they never change. */
-private val shots = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(24)
-    .also { c -> MemorySnap.hold("fixes.shots") { MemorySnap.Held(c.size().toLong()) } }
+/** A fix's images, by path (they never change), and an issue's captures. */
+private val shots = PictureCache("fixes.shots", 24 * 1024 * 1024, fetched = true)
 
 private fun statusLabel(status: String): String = when (status) {
     "open" -> Wording.Common.open
@@ -223,14 +219,7 @@ private fun Detail(item: JSONObject, reply: String, setReply: (String) -> Unit) 
                 val captures = item.optJSONArray("captures")
                 for (i in 0 until (captures?.length() ?: 0)) {
                     val encoded = captures!!.optJSONObject(i)?.optString("png").orEmpty()
-                    val image = remember(encoded) {
-                        try {
-                            val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        } catch (_: Exception) { null }
-                    }
-                    if (image != null) Image(image, Wording.Feedback.capture, Modifier.fillMaxWidth(),
-                        contentScale = ContentScale.Fit)
+                    FixPicture(pictureKey(encoded), Wording.Feedback.capture) { unbase64(encoded) }
                 }
                 val thread = item.optJSONArray("thread")
                 for (i in 0 until (thread?.length() ?: 0)) {
@@ -301,29 +290,21 @@ private fun Shot(shot: JSONObject) {
     }
 }
 
-/** An image of a fix: a spinner in its place till it's read, then it fitted to the column. */
+/** An image of a fix, read from its host. */
 @Composable
-private fun ShotImage(path: String) {
-    val c = LocalBaude.current
-    var image by remember(path) { mutableStateOf(shots.get(path)) }
-    var failed by remember(path) { mutableStateOf(false) }
-    LaunchedEffect(path) {
-        if (image != null) return@LaunchedEffect
-        val h = Fixes.host() ?: run { failed = true; return@LaunchedEffect }
-        Mesh.ask(h, Msg.Fixes(what = "shot", path = path).json()) { r ->
-            val bytes = Msg.FixesReply.from(r).data?.let { try { java.util.Base64.getDecoder().decode(it) } catch (_: Exception) { null } }
-            val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
-            if (bmp == null) failed = true else {
-                shots.put(path, bmp)
-                image = bmp
-            }
-        }
-    }
-    val shown = image
-    Box(Modifier.fillMaxWidth().heightIn(min = Tokens.Fixes.imageSlot), contentAlignment = Alignment.Center) {
-        if (shown != null) Image(shown, null, Modifier.fillMaxWidth().aspectRatio(shown.width.toFloat() / shown.height).border(1.dp, c.rule),
+private fun ShotImage(path: String) = FixPicture(path, null, Modifier.border(1.dp, LocalBaude.current.rule)) {
+    Fixes.host()?.let { h -> unbase64(Msg.FixesReply.from(asked(h, Msg.Fixes(what = "shot", path = path).json())).data) }
+}
+
+/** A picture as wide as its column: a spinner in its place till it's read. */
+@Composable
+private fun FixPicture(key: String, said: String?, look: Modifier = Modifier, bytes: suspend () -> ByteArray?) {
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = Tokens.Fixes.imageSlot), contentAlignment = Alignment.Center) {
+        val got = drawnPicture(shots, key, constraints.maxWidth, { w, _ -> w }, bytes)
+        val shown = got?.picture
+        if (shown != null) Image(shown, said, Modifier.fillMaxWidth().aspectRatio(shown.width.toFloat() / shown.height).then(look),
             contentScale = ContentScale.Fit)
-        else if (failed) Text(Wording.Fixes.imageUnreadable, style = Type.caption, color = c.dim)
+        else if (got != null) Text(Wording.Fixes.imageUnreadable, style = Type.caption, color = LocalBaude.current.dim)
         else Spinner()
     }
 }

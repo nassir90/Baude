@@ -73,6 +73,7 @@ mod palette;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod cycle_probe;
 mod scroll_probe;
 mod settings_view;
 mod side_panel;
@@ -202,6 +203,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(crate::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
@@ -430,9 +432,13 @@ fn open_shell(
     bounds: WindowBounds,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
+    // (measured, not looked at: never put in front of whoever's at the screen)
+    let hidden = cycle_probe::rounds(&launch.scene).is_some();
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
+            show: !hidden,
+            focus: !hidden,
             titlebar: Some(TitleBar::title_bar_options()),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("baude".into()),
@@ -1424,7 +1430,7 @@ impl Shell {
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
         }
-        md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
+        md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -1450,6 +1456,9 @@ impl Shell {
         shell.restored_drafts();
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
+        if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
+            Self::cycle_chats(rounds, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
@@ -1542,6 +1551,19 @@ impl Shell {
             );
         }
         shell
+    }
+
+    fn link_base(&self) -> Option<md_links::Base> {
+        // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
+        // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
+        let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
+        self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
+            if self.frame.local.as_deref() == Some(c.host.as_str()) {
+                folder.clone().map(md_links::Base::Here)
+            } else {
+                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
+            }
+        })
     }
 
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
@@ -1788,17 +1810,7 @@ impl Shell {
             }
         }
         self.take_history(self.active_well(), cx);
-        // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
-        // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
-        let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
-        let base = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
-            if self.frame.local.as_deref() == Some(c.host.as_str()) {
-                folder.clone().map(md_links::Base::Here)
-            } else {
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
-            }
-        });
-        md_links::set_base(base);
+        md_links::set_base(self.link_base());
         self.forget_answered_asks();
         self.forget_reply();
         self.open_asked_runs();
@@ -1883,8 +1895,7 @@ impl Shell {
             let sid = key.1.clone();
             let task = self.runtime.spawn(async move {
                 let png = client.bot_picture(&sid).await.ok().flatten()?;
-                let rgba = image::load_from_memory(&png).ok()?.to_rgba8();
-                Some(frontend_gpui::scene::render_image(rgba))
+                frontend_gpui::skin::decode(&png)
             });
             cx.spawn(async move |weak, cx| {
                 let image = task.await.ok().flatten();

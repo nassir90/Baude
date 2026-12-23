@@ -188,12 +188,8 @@ private fun KeyMaterial() {
 
 /** A picture picked, as a Bot's is sent: a PNG, 256 across at most; or null and why not ("" if it isn't an image). */
 fun pictureOr(ctx: android.content.Context, uri: android.net.Uri): Pair<ByteArray?, String> = try {
-    val bmp = ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
-    if (bmp == null) null to "" else {
-        val k = minOf(1f, 256f / maxOf(bmp.width, bmp.height))
-        val small = android.graphics.Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * k).toInt()), maxOf(1, (bmp.height * k).toInt()), true)
-        java.io.ByteArrayOutputStream().also { o -> small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o) }.toByteArray() to ""
-    }
+    val small = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { decodeAt(it, 256, ::maxOf) } // (never whole: a photo's 50 MP)
+    if (small == null) null to "" else java.io.ByteArrayOutputStream().also { o -> small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o) }.toByteArray() to ""
 } catch (e: Exception) {
     null to (e.message ?: e.javaClass.simpleName)
 }

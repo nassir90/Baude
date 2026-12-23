@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -75,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -97,7 +99,11 @@ import java.util.Locale
  * its raw bytes (animated GIFs, MP4 videos, and the large view), and its MIME type. */
 const val TALLEST = 0.5f
 
-class AskPicture(val bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
+class AskPicture(bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
+    /** (null: a video's, or one let go while it wasn't on screen: `Inbox.trim`) */
+    var bitmap by mutableStateOf(bitmap)
+    /** Its height over its width, as it was decoded: kept when its bitmap's let go. */
+    val ratio: Float? = bitmap?.takeIf { it.width > 0 && it.height > 0 }?.let { it.height.toFloat() / it.width }
     val isVideo: Boolean get() = mime == "video/mp4"
     val isGif: Boolean get() = mime == "image/gif"
     /** A video's (width, height) as it's shown, as its bytes say (mp4Size). */
@@ -152,7 +158,7 @@ internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
 /** Height-to-width ratio for an ask picture or video (decoded bitmap or the video's own size, else host metadata, else
  * 16:9 for MP4 or fallback): a portrait video's frame portrait, no bars beside it. */
 internal fun askMediaRatio(got: AskPicture?, meta: Msg.InboxPicture?, fallback: Float): Float {
-    got?.bitmap?.let { if (it.width > 0 && it.height > 0) return it.height.toFloat() / it.width }
+    got?.ratio?.let { return it }
     got?.videoSize?.let { (w, h) -> return h.toFloat() / w }
     meta?.width?.toFloat()?.takeIf { it > 0 }?.let { w ->
         meta.height?.toFloat()?.takeIf { it > 0 }?.let { h -> return h / w }
@@ -276,7 +282,7 @@ object Inbox {
 
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
-        asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
+        asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); seen.clear(); holds.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
         boxes.clear(); hostDrafts.clear(); keeping.clear(); incomings.clear(); showing = null
     }
 
@@ -377,17 +383,67 @@ object Inbox {
         return wrong
     }
 
-    /** A picture's bytes drawn no bigger than the display needs (its sides halved while both stay over it), so a huge
-     * one can't run the app out of memory; null if they aren't a picture. */
+    /** A picture's bytes decoded as big as an ask draws it, either way the phone's turned (askPictureWidth): the large
+     * view decodes its own; null if they aren't a picture. */
     fun decoded(bytes: ByteArray): android.graphics.Bitmap? {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0 || o.outHeight <= 0) return null
         val screen = android.content.res.Resources.getSystem().displayMetrics
-        val px = maxOf(screen.widthPixels, screen.heightPixels)
-        var sample = 1
-        while (minOf(o.outWidth, o.outHeight) / (sample * 2) >= px) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val (wide, high) = pictureSize(bytes) ?: return null
+        return decodeAt(bytes, askPictureWidth(wide, high, screen.widthPixels, screen.heightPixels)) { w, _ -> w }
+    }
+
+    // ---- what's kept of them: those on screen, whatever they come to, and of the rest the last seen, BITMAPS of
+    // pixels and BYTES as they came (decoded again from those; fetched again once those are let go too)
+    private const val BITMAPS = 24L * 1024 * 1024
+    private const val BYTES = 48L * 1024 * 1024
+    private val seen = LinkedHashSet<String>() // (the pictures kept, the least lately on screen first)
+    private val holds = HashMap<String, Int>() // (those on screen: how many times)
+
+    init {
+        MemorySnap.hold("inbox.pictures") { MemorySnap.Held(pictures.size.toLong(), pictures.values.sumOf { pixels(it) + it.bytes.size }) }
+        PictureMemory.add(fetched = false) { trim(bitmaps = 0) }
+        PictureMemory.add(fetched = true) { trim(bitmaps = 0, bytes = 0) }
+    }
+
+    private fun pixels(p: AskPicture): Long = p.bitmap?.let { it.width.toLong() * it.height * 4 } ?: 0L
+
+    /** A picture's on screen (hold), or gone from it (release): kept while it's there. */
+    fun hold(k: String) {
+        holds[k] = (holds[k] ?: 0) + 1
+        if (seen.remove(k)) seen.add(k)
+    }
+
+    fun release(k: String) {
+        val n = (holds[k] ?: 0) - 1
+        if (n > 0) holds[k] = n else holds.remove(k)
+        trim()
+    }
+
+    /** What's over [bitmaps] of pixels and [bytes] let go, the least lately on screen first, never one that's on it. */
+    fun trim(bitmaps: Long = BITMAPS, bytes: Long = BYTES) {
+        var drawn = pictures.values.sumOf { pixels(it) }
+        var came = pictures.values.sumOf { it.bytes.size.toLong() }
+        for (k in seen.toList()) {
+            if (drawn <= bitmaps && came <= bytes) return
+            if (k in holds) continue
+            val p = pictures[k] ?: continue
+            if (drawn > bitmaps) {
+                drawn -= pixels(p)
+                p.bitmap = null
+            }
+            if (came > bytes) {
+                came -= p.bytes.size
+                drawn -= pixels(p)
+                pictures.remove(k)
+                seen.remove(k)
+            }
+        }
+    }
+
+    private fun keep(k: String, p: AskPicture) {
+        pictures[k] = p
+        seen.remove(k)
+        seen.add(k)
+        trim()
     }
 
     /** One of an ask's pictures, fetched once (inbox_picture) and kept. */
@@ -424,10 +480,10 @@ object Inbox {
             if (bytes == null || bytes.isEmpty()) { fetchFailed(k, again); return@ask }
             val mime = askMediaMime(reply.mime, bytes)
             if (mime == "video/mp4") {
-                pictures[k] = AskPicture(null, bytes, mime)
+                keep(k, AskPicture(null, bytes, mime))
             } else {
                 val bmp = decoded(bytes)
-                if (bmp == null) failed[k] = true else pictures[k] = AskPicture(bmp.asImageBitmap(), bytes, mime)
+                if (bmp == null) failed[k] = true else keep(k, AskPicture(bmp.asImageBitmap(), bytes, mime))
             }
         }
     }
@@ -817,8 +873,7 @@ private fun GalleryTile(host: String, a: Msg.InboxAsk, p: Triple<String, String,
     val (name, alt, _) = p
     val version = a.versions.orEmpty().size
     val k = "${Inbox.key(host, a.id)}/$version/$name"
-    LaunchedEffect(k) { Inbox.fetch(host, a.id.orEmpty(), version, name) }
-    val got = Inbox.pictures[k]
+    val got = askPicture(host, a.id.orEmpty(), version, name)
     val shape = RoundedCornerShape(10.dp)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val frame = Modifier.fillMaxWidth().aspectRatio(1.6f).clip(shape).background(c.raised)
@@ -898,10 +953,10 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
     val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
     var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val across = with(LocalDensity.current) { PEEK_W.roundToPx() }
     LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
         if (got != null && jpeg == null) page = null
-        jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
-            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
+        jpeg?.let { unbase64(it) }?.let { b -> withContext(Dispatchers.Default) { pictureAt(b, across, ::minOf) } }?.let { page = it }
     }
     val term = got?.optJSONArray("terminal")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
@@ -913,7 +968,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
         }
         page?.let {
             androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier.size(72.dp, 45.dp).clip(RoundedCornerShape(6.dp)))
+                modifier = Modifier.size(PEEK_W, 45.dp).clip(RoundedCornerShape(6.dp)))
         }
         if (term.isNotEmpty())
             Text(term.takeLast(3).joinToString("\n"), style = Type.caption.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -924,6 +979,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     }
 }
 
+private val PEEK_W = 72.dp
 private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
@@ -1105,6 +1161,32 @@ private fun AskPictures(content: @Composable () -> Unit) {
     }
 }
 
+/** How wide an ask's picture of w by h is decoded, on a screen of these sides: the widest it's drawn with the phone
+ * either way up, as wide as the text and no taller than TALLEST of the screen (its own width if that's less). */
+internal fun askPictureWidth(w: Int, h: Int, screenW: Int, screenH: Int): Int {
+    val short = minOf(screenW, screenH)
+    val long = maxOf(screenW, screenH)
+    fun at(across: Int, down: Int) = minOf(across.toFloat(), down * TALLEST * w / h)
+    return kotlin.math.ceil(maxOf(at(short, long), at(long, short), minOf(short / 2f, w.toFloat()))).toInt().coerceIn(1, w)
+}
+
+/** An ask's picture as it's drawn: fetched once it's shown (null till it's come), kept while it's on screen, its
+ * bitmap decoded again if it was let go meanwhile. */
+@Composable
+private fun askPicture(host: String, id: String, version: Int, name: String): AskPicture? {
+    val k = "${Inbox.key(host, id)}/$version/$name"
+    DisposableEffect(k) {
+        Inbox.hold(k)
+        onDispose { Inbox.release(k) }
+    }
+    LaunchedEffect(k) { Inbox.fetch(host, id, version, name) }
+    val got = Inbox.pictures[k]
+    if (got != null && !got.isVideo && got.bitmap == null) LaunchedEffect(got) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Inbox.decoded(got.bytes) }?.let { got.bitmap = it.asImageBitmap() }
+    }
+    return got
+}
+
 /** The pictures of the ask version a picture's key names ("ask:host/ask/version/name"), as the large view has them:
  * those its body shows, in its order, then its picture buttons', each named by its alt text or its button's label. */
 private fun askItems(key: String): List<ViewItem> {
@@ -1147,8 +1229,7 @@ private class VersionPictures(val host: String, val id: String, val version: Int
     @Composable fun Picture(alt: String, src: String, width: Dp, radius: Dp) {
         val c = LocalBaude.current
         val k = "${Inbox.key(host, id)}/$version/$src"
-        LaunchedEffect(k) { Inbox.fetch(host, id, version, src) }
-        val got = Inbox.pictures[k]
+        val got = askPicture(host, id, version, src)
         val m = meta(src)
         val ratio = askMediaRatio(got, m, 0.5f)
         if (Inbox.failed[k] == true || (m == null && got == null)) {
@@ -1561,8 +1642,7 @@ private fun Previews(host: String, id: String, version: Int, previews: List<Trip
         for ((i, p) in shown.withIndex()) {
             val (name, alt, m) = p
             val k = "${Inbox.key(host, id)}/$version/$name"
-            LaunchedEffect(k) { Inbox.fetch(host, id, version, name) }
-            val got = Inbox.pictures[k]
+            val got = askPicture(host, id, version, name)
             val ratio = (1f / askMediaRatio(got?.takeIf { it.isVideo }, m, 0.75f)).coerceIn(PREVIEW_LEAST, PREVIEW_MOST)
             val frame = Modifier.weight(ratio, fill = false).width(PREVIEW_TALL * ratio).height(PREVIEW_TALL).clip(shape)
                 .background(c.raised).border(1.dp, c.fg.copy(alpha = 0.12f), shape)
@@ -1628,8 +1708,7 @@ private fun PictureButton(host: String, id: String, version: Int, v: Msg.InboxVe
     val c = LocalBaude.current
     val pic = b.picture.orEmpty()
     val k = "${Inbox.key(host, id)}/$version/$pic"
-    LaunchedEffect(k) { Inbox.fetch(host, id, version, pic) }
-    val got = Inbox.pictures[k]
+    val got = askPicture(host, id, version, pic)
     val m = v.pictures.orEmpty().firstOrNull { it.name == pic }
     val ratio = askMediaRatio(got, m, 1f).coerceIn(0.2f, PICTURE_TALL)
     val frameShape = RoundedCornerShape(12.dp)

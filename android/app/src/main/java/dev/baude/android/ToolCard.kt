@@ -1,7 +1,6 @@
 package dev.baude.android
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -31,13 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -51,8 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -218,20 +212,14 @@ private fun header(call: Call, c: BaudeColors): AnnotatedString {
     }
 }
 
-/** A picture decoded (bmp null: it can't be). */
-private class Pic(val bmp: ImageBitmap?)
-
-private val pics = android.util.LruCache<String, Pic>(24)
-private val sizes = android.util.LruCache<String, IntArray>(256)
+private val pics = PictureCache("calls.pictures", 24 * 1024 * 1024)
+private val sizes = android.util.LruCache<String, IntArray>(256) // (by pictureKey)
 
 /** A picture's size from the head of its base64 (its header), [0, 0] if it isn't one. */
-private fun sizeOf(data: String): IntArray = sizes.get(data) ?: run {
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    try {
-        val head = Base64.getDecoder().decode(data.take(65536))
-        BitmapFactory.decodeByteArray(head, 0, head.size, o)
-    } catch (_: Exception) {}
-    intArrayOf(maxOf(o.outWidth, 0), maxOf(o.outHeight, 0)).also { sizes.put(data, it) }
+private fun sizeOf(key: String, data: String): IntArray = sizes.get(key) ?: run {
+    val head = try { Base64.getDecoder().decode(data.take(65536)) } catch (_: Exception) { ByteArray(0) }
+    val (w, h) = pictureSize(head) ?: (0 to 0)
+    intArrayOf(w, h).also { sizes.put(key, it) }
 }
 
 /** The pictures a call returned, right under its line (6dp below), each as it is up to 480dp on its long side: its
@@ -241,20 +229,10 @@ private fun Media(id: String, pictures: List<String>) {
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((index, data) in pictures.withIndex()) {
-            val (w, h) = sizeOf(data)
-            val got by produceState<Pic?>(pics.get(data), data) {
-                if (value != null) return@produceState
-                value = withContext(Dispatchers.Default) {
-                    val bytes = try { Base64.getDecoder().decode(data) } catch (_: Exception) { ByteArray(0) }
-                    val o = BitmapFactory.Options().apply {
-                        var n = 1
-                        while (maxOf(w, h) / (n * 2) >= 480 * density) n *= 2
-                        inSampleSize = n
-                    }
-                    Pic(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)?.asImageBitmap()).also { pics.put(data, it) }
-                }
-            }
-            val bitmap = got?.bmp
+            val key = remember(data) { pictureKey(data) }
+            val (w, h) = sizeOf(key, data)
+            val got = drawnPicture(pics, key, (480 * density).toInt(), ::maxOf) { unbase64(data) }
+            val bitmap = got?.picture
             if (w > 0 && h > 0) {
                 val k = minOf(1f, 480f / maxOf(w, h))
                 ImageTouch("call:$id:$index", Modifier.widthIn(max = (w * k).dp).aspectRatio(w / h.toFloat()).clip(RoundedCornerShape(6.dp))) {

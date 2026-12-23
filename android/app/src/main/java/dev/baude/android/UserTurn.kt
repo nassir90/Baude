@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,12 +45,10 @@ import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.roundToInt
-import java.util.Base64
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-internal val thumbnails =android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64)
+internal val thumbnails = PictureCache("chat.thumbnails", 8 * 1024 * 1024) // (by pictureKey, or a picked file's own)
 
 /** What a message's revert needs of the chat's page: whether its button's shown, its showing or hiding, and what it does. */
 class RevertOffer(val revealed: Boolean, val show: (Boolean) -> Unit, val onRevert: () -> Unit)
@@ -161,23 +157,8 @@ private fun Attachments(files: List<Sent>, uuid: String?) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((index, f) in files.withIndex()) {
             if (f.kind == "image") {
-                val bitmap = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-                    thumbnails.get(f.data.orEmpty()), f.data) {
-                    if (value != null) return@produceState
-                    value = withContext(kotlinx.coroutines.Dispatchers.Default) { try {
-                        val bytes = Base64.getDecoder().decode(f.data.orEmpty())
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        var sample = 1
-                        val want = (Tokens.Markdown.thumb.value * density.density).toInt()
-                        while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= want) sample *= 2
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                            BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-                            ?.also { thumbnails.put(f.data.orEmpty(), it) }
-                    } catch (_: Exception) {
-                        null
-                    } }
-                }.value
+                val key = androidx.compose.runtime.remember(f.data) { pictureKey(f.data.orEmpty()) }
+                val bitmap = drawnPicture(thumbnails, key, (Tokens.Markdown.thumb.value * density.density).toInt(), ::minOf) { unbase64(f.data) }?.picture
                 if (bitmap != null) ImageTouch("you:$uuid:$index") {
                     Image(bitmap, f.name, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)))

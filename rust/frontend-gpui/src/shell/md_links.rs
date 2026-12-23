@@ -122,7 +122,8 @@ fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
 }
 
 /// The hooks given to gpui-kit's Markdown; editor: settings.json's "editor" command, read as a link's opened.
-pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::WindowId) {
+pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::WindowId, cx: &mut App) {
+    start_checks(cx);
     gpui_kit::text::set_code_colours(|code, lang, dark| {
         // (a huge block left plain, as GTK's: coloured whole it held the window up)
         if code.len() > 100_000 {
@@ -174,10 +175,59 @@ thread_local! {
 /// Paths and addresses in text, as links: (byte range, address).
 /// Kept per text and folder: Markdown's drawn every frame, and finding paths looks at the disk for each candidate.
 type Found = Vec<(std::ops::Range<usize>, String)>;
+type Key = (Option<Base>, String);
+type Job = (Key, Vec<client_core::links::Found>);
 thread_local! {
-    static FOUND: RefCell<std::collections::HashMap<(Option<Base>, String), Found>> = RefCell::default();
+    static FOUND: RefCell<std::collections::HashMap<Key, Found>> = RefCell::default();
+    static CHECKS: RefCell<Option<futures::channel::mpsc::Sender<Job>>> = const { RefCell::new(None) };
+    static RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The file links find made: the only ones opened (a reply writing its own baude-file: link opens nothing).
     static MADE: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+fn address(link: &client_core::links::Found) -> (std::ops::Range<usize>, String) {
+    (link.start..link.end, link.target.href())
+}
+
+/// One bounded queue for the UI thread. Cache web links immediately so repeated
+/// draws share a pending check. Only publish file links for the original folder
+/// and text if they are still cached when the check returns.
+fn start_checks(cx: &mut App) {
+    use futures::StreamExt;
+    if CHECKS.with_borrow(|slot| slot.is_some()) {
+        return;
+    }
+    let (tx, rx) = futures::channel::mpsc::channel::<Job>(256);
+    CHECKS.with_borrow_mut(|slot| *slot = Some(tx));
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let mut results = rx.ready_chunks(16).map(move |batch| {
+            executor.spawn(async move {
+                batch.into_iter().map(|(key, links)| {
+                    (key, client_core::links::verified(links).iter().map(address).collect::<Found>())
+                }).collect::<Vec<_>>()
+            })
+        }).buffer_unordered(2);
+        while let Some(batch) = results.next().await {
+            let mut changed = RETRY.with(|retry| retry.replace(false));
+            FOUND.with_borrow_mut(|cache| {
+                for (key, links) in batch {
+                    if let Some(old) = cache.get_mut(&key) && *old != links {
+                        register(&links);
+                        *old = links;
+                        changed = true;
+                    }
+                }
+            });
+            if changed {
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    }).detach();
+}
+
+fn register(found: &Found) {
+    MADE.with_borrow_mut(|m| m.extend(found.iter().map(|(_, href)| href.clone()).filter(|h| h.starts_with("baude-file:"))));
 }
 
 pub(super) fn find(text: &str) -> Found {
@@ -187,7 +237,19 @@ pub(super) fn find(text: &str) -> Found {
         return found;
     }
     let found: Found = match &key.0 {
-        Some(Base::Here(base)) => client_core::links::find(text, base).into_iter().map(|f| (f.start..f.end, f.target.href())).collect(),
+        Some(Base::Here(base)) => {
+            use client_core::links::{Target, candidates};
+            let links = candidates(text, base);
+            let web: Found = links.iter().filter(|l| matches!(l.target, Target::Web(_))).map(address).collect();
+            if web.len() != links.len() && !CHECKS.with_borrow_mut(|slot| {
+                slot.as_mut().is_some_and(|tx| tx.try_send((key.clone(), links)).is_ok())
+            }) {
+                // Saturated during a fling. Retry visible rows after a batch completes.
+                RETRY.with(|retry| retry.set(true));
+                return web;
+            }
+            web
+        }
         // (a chat on another host: its HTML pages linked as that host's, to be served through it)
         Some(Base::Remote { host, session, folder }) => client_core::links::find_remote(text, folder.as_deref())
             .into_iter()
@@ -208,7 +270,7 @@ pub(super) fn find(text: &str) -> Found {
         }
         f.insert(key, found.clone());
     });
-    MADE.with_borrow_mut(|m| m.extend(found.iter().map(|(_, href)| href.clone()).filter(|h| h.starts_with("baude-file:"))));
+    register(&found);
     found
 }
 

@@ -1289,6 +1289,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "sha1_smol",
  "tokio",
 ]
 

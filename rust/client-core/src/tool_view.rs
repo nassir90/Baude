@@ -69,7 +69,7 @@ pub struct Hunk {
 }
 
 impl Hunk {
-    fn of(old: &str, new: &str) -> Self {
+    pub fn of(old: &str, new: &str) -> Self {
         let take = |s: &str| s.lines().take(MOST_LINES).map(str::to_owned).collect::<Vec<_>>();
         let more = old.lines().count().saturating_sub(MOST_LINES) + new.lines().count().saturating_sub(MOST_LINES);
         Self { old: take(old), new: take(new), more, whole: new.to_owned() }

@@ -63,7 +63,7 @@ class TranscriptRowsTest {
         for (l in parse(text.toByteArray())) if (l.kind != "record") took(calls, lines, l)
         val call = calls.byId["t"]!!
         assertEquals("/a.png", call.input.getString("file_path"))
-        assertEquals(listOf("QUJD"), call.images.toList())
+        assertEquals(listOf(pictureKey("QUJD")), call.images.map { it.key })
         assertEquals("done", call.state)
         assertEquals(listOf("call", "tasknote"), lines.map { it.kind })
         assertEquals("Done it", JSONObject(lines[1].text).getString("summary"))

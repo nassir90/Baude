@@ -157,8 +157,7 @@ private fun Attachments(files: List<Sent>, uuid: String?) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((index, f) in files.withIndex()) {
             if (f.kind == "image") {
-                val key = androidx.compose.runtime.remember(f.data) { pictureKey(f.data.orEmpty()) }
-                val bitmap = drawnPicture(thumbnails, key, (Tokens.Markdown.thumb.value * density.density).toInt(), ::minOf) { unbase64(f.data) }?.picture
+                val bitmap = f.picture?.let { drawnPicture(thumbnails, it.key, (Tokens.Markdown.thumb.value * density.density).toInt(), ::minOf, it::bytes) }?.picture
                 if (bitmap != null) ImageTouch("you:$uuid:$index") {
                     Image(bitmap, f.name, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)))

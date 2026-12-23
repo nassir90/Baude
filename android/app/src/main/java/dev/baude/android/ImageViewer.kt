@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -94,10 +93,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.util.Base64
-import kotlin.coroutines.resume
 
 /** A picture the large view can show: its bytes (at once, or made when it's asked for), where it is on its host (a
  * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. */
@@ -132,9 +128,7 @@ object Viewer {
         val place = place(chat)
         for (f in chat.files) if (f.mime.startsWith("image/")) out.add(ViewItem("picked:" + System.identityHashCode(f), f.bytes, null, null, f.name, null))
         // (its bytes made when it's shown, not all the chat's at once as one's opened)
-        fun load(base64: String): suspend () -> ByteArray? = {
-            withContext(Dispatchers.Default) { try { Base64.getDecoder().decode(base64) } catch (_: Exception) { null } }
-        }
+        fun load(base64: String): suspend () -> ByteArray? = { unbase64(base64) }
         fun yours(line: Line) {
             line.files.forEachIndexed { i, f ->
                 if (f.kind == "image" && f.data != null) out.add(ViewItem("you:${line.uuid}:$i", null, null, null, f.name, null, load = load(f.data)))
@@ -279,13 +273,8 @@ private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: Byt
 
 private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
     if (video) return (mp4Size(bytes) ?: (1280 to 720)).let { (w, h) -> Loaded(null, w, h, bytes) }
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    if (o.outWidth <= 0) return null
-    var n = 1
-    while (maxOf(o.outWidth, o.outHeight) / (n * 2) >= 4096) n *= 2
-    val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = n }) ?: return null
-    return Loaded(b, o.outWidth, o.outHeight, bytes)
+    val (w, h) = pictureSize(bytes) ?: return null
+    return decodeAt(bytes, 4096, ::maxOf)?.let { Loaded(it, w, h, bytes) }
 }
 
 /** Whether data scaled to a grid across it is the picture small is (imageviews.same_picture): its pixels, 24 by 24,
@@ -300,14 +289,6 @@ fun samePicture(a: Bitmap, b: Bitmap): Boolean {
         total += Math.abs((p shr 16 and 255) - (q shr 16 and 255)) + Math.abs((p shr 8 and 255) - (q shr 8 and 255)) + Math.abs((p and 255) - (q and 255))
     }
     return total / (24 * 24 * 3.0) < 14
-}
-
-private suspend fun hostFile(hostId: String, path: String): ByteArray? = suspendCancellableCoroutine { k ->
-    Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 20_000_000).json()) { r ->
-        val f = Msg.File.from(r)
-        k.resume(if (r.optString("op") == Op.FILE && f.error.isNullOrBlank() && f.truncated != true)
-            try { Base64.getDecoder().decode(f.data.orEmpty()) } catch (_: Exception) { null } else null)
-    }
 }
 
 /** A picture's bytes decoded, then swapped for its file's on its host if that's the same picture, larger. */

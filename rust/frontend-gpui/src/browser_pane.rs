@@ -36,8 +36,9 @@ use crate::{
 
 type Fields = Vec<(&'static str, Entity<InputState>)>;
 
-/// The panel's bar's height.
-const BAR_H: f32 = crate::header::HEIGHT;
+/// Vertical space above and below the browser controls.
+pub const BAR_GAP: f32 = 4.;
+const BAR_H: f32 = crate::ui::BROWSER_BUTTON;
 
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
@@ -614,11 +615,9 @@ impl Render for BrowserPane {
         let bar = if self.window_mode {
             row()
                 .w_full()
-                .h(px(metrics.bar.max(34.))).flex_shrink_0()
+                .mt(px(BAR_GAP)).h(px(BAR_H)).flex_shrink_0()
                 .px(px(6.))
                 .gap(px(2.))
-                .border_b_1()
-                .border_color(theme.border)
                 .child(back)
                 .child(fwd)
                 .child(reload)
@@ -652,8 +651,7 @@ impl Render for BrowserPane {
         {
             // At the minimum panel width even seven square controls fit
             // in one row. Give the address its own line instead of clipping.
-            column().w_full().flex_shrink_0().gap(px(4.)).py(px(6.))
-                .border_b_1().border_color(theme.border)
+            column().w_full().flex_shrink_0().gap(px(BAR_GAP))
                 .child(row().w_full().justify_between()
                     .child(back).child(fwd).child(reload).children(host_pick)
                     .child(new).children(out_toggle).child(lock))
@@ -662,7 +660,6 @@ impl Render for BrowserPane {
             row()
                 .w_full()
                 .h(px(BAR_H)).flex_shrink_0()
-                .border_b_1().border_color(theme.border)
                 .gap(px(2.))
                 .when(!out, |el| {
                     el.child(back).child(fwd).child(reload).child(address)
@@ -1034,7 +1031,7 @@ impl Render for BrowserPane {
             (self.window_mode && self.address_focused && !self.offers.is_empty()).then(|| {
                 let mut list = column()
                     .absolute()
-                    .top(px(metrics.bar))
+                    .top(px(BAR_GAP + BAR_H))
                     .left(px(120.))
                     .w(px(360.))
                     .p(px(4.))
@@ -1106,9 +1103,8 @@ impl Render for BrowserPane {
                     .w_full()
                     .flex()
                     // The dock supplies the other three edges in side_pages::panel.
-                    // A detached window owns its entire inset.
-                    .when(self.window_mode, |el| el.p(px(6.)))
-                    .when(!self.window_mode, |el| el.pt(px(crate::side_pages::PANEL_INSET)))
+                    .pt(px(BAR_GAP))
+                    .when(self.window_mode, |el| el.px(px(6.)).pb(px(6.)))
                     .child(inside),
             )
             .children(said)

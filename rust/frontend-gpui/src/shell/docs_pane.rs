@@ -894,14 +894,18 @@ impl Render for DocsPane {
             Some((edge, pane)) => inside.border_color(edge).bg(theme.list.opacity(pane)),
             None => inside.border_color(theme.border).bg(theme.list),
         };
-        if let Some((line, _)) = &self.core.offline {
+        // (what couldn't be done, plainly; what the host said, raw, in its tooltip)
+        if let Some((line, why)) = &self.core.offline {
+            let why = why.clone();
             inside = inside.child(
                 div()
+                    .id("docs-offline")
                     .px(px(12.))
                     .py(px(8.))
                     .bg(theme.foreground.opacity(0.08))
                     .text_color(theme.foreground.opacity(0.75))
-                    .child(line.clone()),
+                    .child(line.clone())
+                    .when_some(why, |el, why| el.tooltip(move |w, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(w, cx))),
             );
         }
         let sensitive = self.core.sensitive;

@@ -158,6 +158,11 @@ pub fn write_chats(
 }
 
 impl Rig {
+    /// The host's log so far (its stderr).
+    pub fn host_log(&self) -> String {
+        std::fs::read_to_string(self._folder.path().join("host.log")).unwrap_or_default()
+    }
+
     pub async fn start(web: &Path, long_turns: usize) -> Result<Self, String> {
         let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
         let runtime = tempfile::Builder::new()

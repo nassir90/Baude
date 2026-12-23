@@ -65,8 +65,9 @@ pub struct ChatHistory {
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
     live: usize,
-    /// The transcript's live frames' clear count when they were read (Transcript::cleared).
+    /// The transcript's live frames' clear and attach counts when they were read (Transcript::cleared, attaches).
     cleared: u64,
+    attaches: u64,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
@@ -95,7 +96,8 @@ impl ChatHistory {
                 .get(offset)
                 .is_none_or(|chunk| chunk.next != *next)
         }) || transcript.live.len() < self.live
-            || transcript.cleared != self.cleared;
+            || transcript.cleared != self.cleared
+            || transcript.attaches != self.attaches;
         let last = self.pages.keys().next_back().copied();
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
@@ -107,6 +109,7 @@ impl ChatHistory {
             };
         }
         self.cleared = transcript.cleared;
+        self.attaches = transcript.attaches;
         let pages: Vec<_> = transcript
             .chunks
             .values()
@@ -141,7 +144,7 @@ impl ChatHistory {
             self.partial = rest.map(<[u8]>::to_vec).unwrap_or_default();
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for row in &transcript.live[self.live..] {
+        for row in &transcript.live[self.live.max(transcript.live_from)..] {
             self.take(row, true);
         }
         self.live = transcript.live.len();
@@ -447,6 +450,22 @@ mod tests {
         history.update(&transcript);
         assert_eq!(history.blocks, ChatHistory::read(&transcript).blocks);
         assert!(matches!(history.blocks.first(), Some(ChatBlock::Reply(text)) if text == "three"));
+    }
+
+    /// Attached again: the transcript read again, then only what came since the attach (what came before is in its
+    /// pages now), and what came before the attach still there for a reader of every frame.
+    #[test]
+    fn attached_again_reads_what_came_since() {
+        let said = |id: &str, text: &str| json!({"type": "assistant", "uuid": id, "message": {"content": text}});
+        let mut transcript = Transcript::default();
+        transcript.live.push(said("a", "before"));
+        let mut history = ChatHistory::read(&transcript);
+        transcript.attached();
+        transcript.live.push(said("b", "after"));
+        assert!(history.update(&transcript));
+        assert_eq!(history.blocks, vec![ChatBlock::Reply("after".into())]);
+        assert_eq!(history.blocks, ChatHistory::read(&transcript).blocks);
+        assert_eq!(transcript.live.len(), 2);
     }
 
     #[test]

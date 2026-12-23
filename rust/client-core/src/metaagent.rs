@@ -33,8 +33,8 @@ pub const COMMAND_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "WebFetch", "WebS
 /// runs on, which a browser's Meta doesn't have (the phone's leaves them out too).
 pub fn system(app: &str, what: &str) -> String {
     format!(
-        "You are Meta, the helper inside {app}, {what} You operate the app for the user: you read its state, change \
-its settings, and organise and change what's in it, with your tools. Do what's asked; when it's ambiguous which \
+        "You are Meta, the helper inside {app}, {what} You operate the app for the user: you read its state, and \
+organise and change what's in it, with your tools. Do what's asked; when it's ambiguous which \
 things are meant, say which you'd take, or highlight them, before changing anything. You run on one of the hosts, \
 where Read, Grep and Glob read its files.
 
@@ -244,7 +244,8 @@ pub(crate) fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
-pub(crate) fn state_word(chat: &Session) -> String {
+/// A chat's state as the host says it (working, waiting, done…).
+pub fn state_word(chat: &Session) -> String {
     chat.state
         .as_ref()
         .and_then(|state| serde_json::to_value(state).ok())

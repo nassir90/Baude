@@ -66,6 +66,14 @@ pub struct Conversation {
     /// How many of its session's live frames have been read (they're read again from the start after a reload).
     #[serde(skip)]
     pub heard: usize,
+    /// The starts sent so far (a start's answer is taken only if it's the last's), and whether one's awaited.
+    #[serde(skip)]
+    pub starts: u64,
+    #[serde(skip)]
+    pub starting: bool,
+    /// What was written while a start was awaited: sent to the session once it's started.
+    #[serde(skip)]
+    pub held: Vec<String>,
     /// Its session's live frames' clear count when they were read (Transcript::cleared).
     #[serde(skip)]
     pub heard_cleared: Option<u64>,
@@ -129,7 +137,8 @@ impl Conversation {
     /// The user's message put in the conversation; what's sent with it: a new session's start (with how it's
     /// started: started_with) if there's none on host, else the input for the session there. told: what the user
     /// did to Meta's actions since its last message (Journal::turn).
-    pub fn send(&mut self, text: &str, told: String, start: &Start) -> Value {
+    /// None: a start's awaited; what's written goes to the session once it's started (Conversation::started).
+    pub fn send(&mut self, text: &str, told: String, start: &Start) -> Option<Value> {
         let since = self.since(told);
         self.lines.push(Line::You {
             text: text.to_owned(),
@@ -137,9 +146,12 @@ impl Conversation {
         self.thinking = true;
         let same =
             self.host.as_deref() == Some(start.host.as_str()) && self.started_with == start.with();
-        match self.session.clone().filter(|_| same) {
-            Some(session) => json!({"op": "input", "session": session,
-                "msg": {"type": "user", "message": {"role": "user", "content": format!("{since}{text}")}}}),
+        if same && self.starting && self.session.is_none() {
+            self.held.push(format!("{since}{text}"));
+            return None;
+        }
+        Some(match self.session.clone().filter(|_| same) {
+            Some(session) => input(&session, &format!("{since}{text}")),
             None => {
                 let earlier = self.earlier_before_last();
                 self.host = Some(start.host.clone());
@@ -147,9 +159,12 @@ impl Conversation {
                 self.heard = 0;
                 self.heard_cleared = None;
                 self.started_with = start.with();
+                self.starts += 1;
+                self.starting = true;
+                self.held.clear();
                 start.request(&format!("{}\n\n{earlier}{since}{text}", start.index))
             }
-        }
+        })
     }
 
     /// What was said before the message just put in (that one's the prompt itself).
@@ -159,21 +174,34 @@ impl Conversation {
         without.earlier()
     }
 
-    /// A host started a session for it: taken if that's the host it was started on and none's been since (a start
-    /// answered after a new conversation, or after another host's, isn't its). False: not taken, to be stopped.
-    pub fn started(&mut self, host: &str, session: String) -> bool {
-        if self.host.as_deref() != Some(host) || self.session.is_some() {
-            return false;
+    /// A host started a session for it, for start number start (Conversation::starts once it was sent): taken if
+    /// it's the last start sent, on this conversation's host (one answered after a new conversation, another start,
+    /// or another host's isn't). Some: taken, with the inputs for what was written meanwhile; None: to be stopped.
+    pub fn started(&mut self, host: &str, start: u64, session: String) -> Option<Vec<Value>> {
+        if self.host.as_deref() != Some(host) || self.session.is_some() || start != self.starts {
+            return None;
         }
+        self.starting = false;
+        let held = std::mem::take(&mut self.held);
+        let inputs = held.iter().map(|text| input(&session, text)).collect();
         self.session = Some(session);
         self.heard = 0;
         self.heard_cleared = None;
-        true
+        Some(inputs)
+    }
+
+    /// The host said where its session stands as it's attached again: not at a turn, none's going.
+    pub fn attached(&mut self, at_turn: bool) {
+        if !at_turn {
+            self.thinking = false;
+        }
     }
 
     /// Its session couldn't be started or sent to, or ended: said, and the next message starts one again.
     pub fn failed(&mut self, why: String) {
         self.thinking = false;
+        self.starting = false;
+        self.held.clear();
         self.session = None;
         self.lines.push(Line::Error { text: why });
     }
@@ -186,15 +214,15 @@ impl Conversation {
         }
     }
 
-    /// A new conversation (Rotate): its session's stop for its host to be sent, if it had one.
-    pub fn rotate(&mut self) -> Option<(String, Value)> {
-        let stop = self
+    /// A new conversation (Rotate): what its host's to be sent to let its session go, if it had one.
+    pub fn rotate(&mut self) -> Option<(String, [Value; 2])> {
+        let gone = self
             .host
             .clone()
             .zip(self.session.clone())
-            .map(|(host, session)| (host, json!({"op": "stop", "session": session})));
+            .map(|(host, session)| (host, let_go(&session)));
         *self = Self::default();
-        stop
+        gone
     }
 
     /// A message of its session's agent heard (a claude frame's msg): its text, tool calls and their answers, its
@@ -293,6 +321,21 @@ impl Conversation {
     }
 }
 
+/// A session of Meta's let go: its turn stopped, and, detached by its head, dropped at once rather than kept for its
+/// grace (Meta.kt does the same).
+pub fn let_go(session: &str) -> [Value; 2] {
+    [
+        json!({"op": "stop", "session": session}),
+        json!({"op": "detach", "session": session}),
+    ]
+}
+
+/// A message for a session.
+fn input(session: &str, text: &str) -> Value {
+    json!({"op": "input", "session": session,
+           "msg": {"type": "user", "message": {"role": "user", "content": text}}})
+}
+
 /// How Meta's session is started on a host (Meta.kt send): its model, effort, whether it runs commands, and the
 /// app's index for its first message.
 pub struct Start {
@@ -326,7 +369,9 @@ impl Start {
             "op": "start", "prompt": prompt, "cwd": "~", "model": self.model,
             "mode": if self.commands { "auto" } else { "default" },
             "ephemeral": true, "grace": metaagent::GRACE_S, "title": metaagent::NAME_SAID, "system": system,
-            "allowed_tools": metaagent::READ_TOOLS, "attach": true, "answers": true,
+            "allowed_tools": metaagent::READ_TOOLS, "attach": true, "answers": false,
+            // (no page answers its permission asks yet: one is told no at once rather than left waiting)
+            "ask_timeout": 1, "ask_default": "deny",
             "app_tools": [metaagent::NAME],
         });
         if !self.commands {
@@ -371,7 +416,13 @@ mod tests {
             for _ in 0..40 {
                 match next(7) {
                     0 | 1 => {
-                        let sent = c.send(&format!("m{}", next(100)), String::new(), &start());
+                        let was_starting = c.starting && c.session.is_none();
+                        let Some(sent) =
+                            c.send(&format!("m{}", next(100)), String::new(), &start())
+                        else {
+                            assert!(was_starting && !c.held.is_empty());
+                            continue;
+                        };
                         if c.session.is_none() {
                             assert_eq!(sent["op"], "start");
                             assert_eq!(sent["ephemeral"], true);
@@ -395,7 +446,20 @@ mod tests {
                     }
                     2 => {
                         let host = if next(4) == 0 { "other" } else { "h" };
-                        c.started(host, format!("s{}", next(5)));
+                        let start = c.starts.saturating_sub(next(2));
+                        let fresh = c.session.is_none()
+                            && start == c.starts
+                            && host == "h"
+                            && c.host.is_some();
+                        let held = c.held.len();
+                        match c.started(host, start, format!("s{}", next(5))) {
+                            Some(inputs) => {
+                                assert!(fresh);
+                                assert_eq!(inputs.len(), held);
+                                assert!(c.held.is_empty() && !c.starting);
+                            }
+                            None => assert!(!fresh),
+                        }
                     }
                     3 => {
                         ids += 1;
@@ -431,14 +495,24 @@ mod tests {
     fn another_model_starts_again() {
         let mut c = Conversation::default();
         c.send("one", String::new(), &start());
-        assert!(c.started("h", "s".into()));
+        // (written while the start's awaited: sent once it's started)
+        assert!(c.send("one more", String::new(), &start()).is_none());
+        assert_eq!(
+            c.started("h", c.starts, "s".into()).map(|i| i.len()),
+            Some(1)
+        );
         c.heard(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "two"}]}}));
-        assert_eq!(c.send("three", String::new(), &start())["op"], "input");
+        assert_eq!(
+            c.send("three", String::new(), &start()).unwrap()["op"],
+            "input"
+        );
         let other = Start {
             model: "sonnet".into(),
             ..start()
         };
-        let sent = c.send("four", "(The user undid your action a1: x.)".into(), &other);
+        let sent = c
+            .send("four", "(The user undid your action a1: x.)".into(), &other)
+            .unwrap();
         assert_eq!(sent["op"], "start");
         let prompt = sent["prompt"].as_str().unwrap();
         for said in [

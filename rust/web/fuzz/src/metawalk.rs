@@ -168,6 +168,31 @@ pub async fn walk(walk: &mut Walk<'_>, mobile: bool) {
             .await,
     )
     .await;
+    // Its tools still reach the page after the reload: attached again, the host's relay comes to the new connection.
+    let _ = chrome
+        .wait_for(
+            "document.querySelectorAll('.chat-row').length >= 4 && !document.querySelector('.chat-row [title=\"No connection\"]')",
+            "the host connected again",
+        )
+        .await;
+    let _ = chrome
+        .eval(&send(
+            r#"META TOOL highlight_chats {"chats": ["list the files"]}"#,
+        ))
+        .await;
+    let again = "[...document.querySelectorAll('.meta-page .message')].some(m => m.textContent.includes('Highlighted “list the files”'))";
+    let after = chrome
+        .wait_longer(again, "a tool call after the reload", 300)
+        .await;
+    let said = chrome
+        .eval("document.querySelector('.meta-column')?.innerText ?? ''")
+        .await
+        .unwrap_or_default();
+    walk.step(
+        "meta tools after reload",
+        after.map_err(|e| format!("{e}; Meta's page said {said}")),
+    )
+    .await;
     walk.fuzz("meta", 30).await;
     let _ = chrome
         .eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Meta'))?.click()")
@@ -210,7 +235,7 @@ pub async fn walk(walk: &mut Walk<'_>, mobile: bool) {
             "ctrl+m again",
             chrome
                 .wait_for(
-                    "!document.querySelector('.meta-page') && !!document.querySelector('.inbox-list')",
+                    "!document.querySelector('.meta-page') && !!document.querySelector('.inbox-page')",
                     "the Inbox back after Ctrl+M again",
                 )
                 .await,

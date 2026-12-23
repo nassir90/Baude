@@ -976,6 +976,7 @@ impl Shell {
                     t.chunks.len(),
                     t.chunks.values().map(|c| c.next).max(),
                     t.live.len(),
+                    t.attaches + t.cleared,
                 )
             });
             let mut history = self.history.borrow_mut();

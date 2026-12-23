@@ -274,7 +274,15 @@ impl MetaRun {
             commands: false,
             app: APP.to_owned(),
         };
-        let Some(message) = self.chat.try_update(|c| c.send(&text, told, &start)) else {
+        let Some(sent) = self
+            .chat
+            .try_update(|c| (c.send(&text, told, &start), c.starts))
+        else {
+            return Ok(());
+        };
+        let (Some(message), start_number) = sent else {
+            // (a start's awaited: what's written goes with it once it's started)
+            self.save();
             return Ok(());
         };
         if message["op"] == "start" {
@@ -285,22 +293,38 @@ impl MetaRun {
         let run = self.clone();
         let client = self.network.client(&host);
         spawn_local(async move {
-            let Some(client) = client else { return };
             let starting = message["op"] == "start";
+            let Some(client) = client else {
+                run.chat.try_update(|c| c.failed(say("meta.no_host", &[])));
+                run.save();
+                return;
+            };
             match client.ask_host(message).await {
                 Ok(reply) if starting => {
                     let session = reply["session"]["id"]
                         .as_str()
                         .unwrap_or_default()
                         .to_owned();
-                    if !run
+                    let taken = run
                         .chat
-                        .try_update(|c| c.started(&host, session.clone()))
-                        .unwrap_or(false)
-                    {
-                        let _ = client
-                            .notify(json!({"op": "stop", "session": session}))
-                            .await;
+                        .try_update(|c| c.started(&host, start_number, session.clone()))
+                        .flatten();
+                    match taken {
+                        Some(inputs) => {
+                            for input in inputs {
+                                if let Err(why) = client.ask_host(input).await {
+                                    let said =
+                                        say("meta.send_failed", &[("why", why.to_string().into())]);
+                                    run.chat.try_update(|c| c.failed(said));
+                                    break;
+                                }
+                            }
+                        }
+                        None => {
+                            for message in client_core::meta::let_go(&session) {
+                                let _ = client.notify(message).await;
+                            }
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -347,11 +371,13 @@ impl MetaRun {
             past.drain(..cut);
             let _ = storage.set_item(PAST_KEY, &Value::Array(past).to_string());
         }
-        if let Some(Some((host, stop))) = self.chat.try_update(Conversation::rotate)
+        if let Some(Some((host, gone))) = self.chat.try_update(Conversation::rotate)
             && let Some(client) = self.network.client(&host)
         {
             spawn_local(async move {
-                let _ = client.notify(stop).await;
+                for message in gone {
+                    let _ = client.notify(message).await;
+                }
             });
         }
         self.local.relays.borrow_mut().clear();
@@ -396,7 +422,8 @@ impl MetaRun {
         let up = self
             .network
             .read(|app| app.hosts.remotes.get(&host).is_some_and(|r| r.alive()));
-        let came_back = up && !self.local.was_up.replace(up);
+        let was = self.local.was_up.replace(up);
+        let came_back = up && !was;
         if came_back && let Some(session) = session.clone() {
             self.attach_again(&host, session);
         }
@@ -449,8 +476,14 @@ impl MetaRun {
         let Some(client) = self.network.client(&host) else {
             return;
         };
+        // (the host says its relays open again to the connection that attached it)
+        self.local.relays.borrow_mut().clear();
         spawn_local(async move {
-            if client.attach_chat(&session, true).await.is_err() {
+            if let Ok(attached) = client.attach_with_tools(&session).await {
+                let state = attached.session.as_ref().map(metaagent::state_word);
+                let at_turn = matches!(state.as_deref(), Some("working" | "waiting"));
+                run.chat.try_update(|c| c.attached(at_turn));
+            } else {
                 let label = run.network.read(|app| {
                     app.hosts
                         .remotes
@@ -461,8 +494,8 @@ impl MetaRun {
                 });
                 run.chat
                     .try_update(|c| c.ended(say("meta.session_ended", &[("host", label.into())])));
-                run.save();
             }
+            run.save();
         });
     }
 

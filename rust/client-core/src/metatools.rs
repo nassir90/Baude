@@ -551,8 +551,9 @@ impl<H: Head> Tools<H> {
         if to.is_empty() {
             return Called::no("A title is needed.");
         }
+        // (as the chat's named where it's listed: a host takes no empty title, so an untitled chat is undone to it)
         let before = self
-            .read(|app| session(app, &chat).and_then(|s| s.title.clone().flatten()))
+            .read(|app| session(app, &chat).map(desktop::chat_title))
             .unwrap_or_default();
         if to == before {
             return Called::ok("It's called that already.");
@@ -682,7 +683,8 @@ impl<H: Head> Tools<H> {
                 &[("old", group.into()), ("new", to.into())],
             )
         };
-        let data = json!({"keys": keys, "from": group, "to": to,
+        let picked = self.head.listed_groups().contains(group);
+        let data = json!({"keys": keys, "from": group, "to": to, "picked": picked,
                           "from_made": made_groups.iter().any(|g| g == group),
                           "to_made": !to.is_empty() && made_groups.iter().any(|g| g == to)});
         self.made(said, "group", data, Vec::new(), &|id| {
@@ -939,11 +941,12 @@ impl<H: Head> Tools<H> {
             }
             "move" => {
                 let to = text("to");
+                // (a group the move made goes with its undoing; one there already stays as it was)
+                let made: &[(&str, bool)] = if flag("made") { &[(&to, !undo)] } else { &[] };
                 if undo {
-                    self.set_groups(&keys, was, &[(&to, !flag("made"))]);
+                    self.set_groups(&keys, was, made);
                 } else {
-                    let made = flag("made");
-                    self.set_groups(&keys, |_| Some(to.clone()), &[(&to, made)]);
+                    self.set_groups(&keys, |_| Some(to.clone()), made);
                 }
                 Ok(())
             }
@@ -953,6 +956,15 @@ impl<H: Head> Tools<H> {
             }
             "group" => {
                 let (from, to) = (text("from"), text("to"));
+                // (the left bar listing the group by its old name lists it by its new one, or, deleted, its chats
+                // with no group's)
+                if flag("picked") {
+                    let (gone, put) = if undo { (&to, &from) } else { (&from, &to) };
+                    let mut listed = self.head.listed_groups();
+                    listed.remove(gone.as_str());
+                    listed.insert(put.clone());
+                    self.head.list_groups(listed);
+                }
                 if undo {
                     self.set_groups(
                         &keys,

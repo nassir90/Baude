@@ -145,6 +145,16 @@ impl Client {
         self.read_chat(session).await
     }
 
+    /// A session whose agent has this head's own tools (start's app_tools, as Meta's) attached again: its live
+    /// messages come here, and its tools' calls (they go to whichever connection attached it last). Where it stands,
+    /// as the host says.
+    pub async fn attach_with_tools(&self, session: &str) -> Result<Attached, Error> {
+        self.call(&serde_json::from_value::<Attach>(json!({
+            "op": "attach", "session": session, "live": true, "answers": false, "app_tools": true
+        }))?)
+        .await
+    }
+
     pub async fn detach_chat(&self, session: &str) -> Result<(), Error> {
         self.notify(json!({"op": "detach", "session": session}))
             .await

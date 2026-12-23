@@ -178,7 +178,7 @@ impl HostState {
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
                     self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    self.transcripts.entry(id.clone()).or_default().clear_live();
+                    self.transcripts.entry(id.clone()).or_default().attached();
                     self.attached.insert(id, frame);
                 }
             }
@@ -233,16 +233,28 @@ pub struct Transcript {
     pub size: u64,
     /// Live agent frames received since attaching. History offsets refer only to persisted bytes.
     pub live: Vec<Value>,
-    /// How many times live has been emptied (attached again, the connection lost): a reader that counts what it's
-    /// read of live starts again from its start when this changes.
+    /// How many times live has been emptied (the connection lost): a reader that counts what it's read of live
+    /// starts again from its start when this changes.
     pub cleared: u64,
+    /// Where the frames since the chat was last attached start in live, and how many times it's been attached:
+    /// those before came before the transcript was read again (a chat's history reads from live_from after a
+    /// re-attach; a session kept nowhere, as Meta's, has only live, and reads it all).
+    pub live_from: usize,
+    pub attaches: u64,
 }
 
 impl Transcript {
-    /// The live frames emptied: attached again, or the connection gone.
+    /// The live frames emptied: the connection gone.
     pub fn clear_live(&mut self) {
         self.live.clear();
+        self.live_from = 0;
         self.cleared += 1;
+    }
+
+    /// Attached again: what comes from now is read after the transcript's pages, read again.
+    pub fn attached(&mut self) {
+        self.live_from = self.live.len();
+        self.attaches += 1;
     }
 }
 

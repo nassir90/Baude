@@ -615,6 +615,19 @@ async fn main() -> ExitCode {
                     )
                     .await;
                 let took = streamed.elapsed();
+                let caught_up = match caught_up {
+                    Err(e) => {
+                        let got = chrome.eval(count).await.unwrap_or_default();
+                        let said = chrome
+                            .eval("[document.querySelector('.composer-note')?.textContent, document.querySelector('.composer textarea')?.value,
+                                [...document.querySelectorAll('.chat-row')].map(r => r.textContent + ':' + (r.querySelector('.status-dot')?.className || '')).join(' | '),
+                                [...document.querySelectorAll('.chat-column .message')].slice(-3).map(m => m.textContent.slice(0, 120))]")
+                            .await
+                            .unwrap_or_default();
+                        Err(format!("{e}: {got} drawn, {before} before; the page has {said}"))
+                    }
+                    ok => ok,
+                };
                 if profiling && let Ok(profile) = chrome.call("Profiler.stop", json!({})).await {
                     // Self time by function, the heaviest first.
                     let nodes = profile["profile"]["nodes"]
@@ -723,6 +736,8 @@ async fn main() -> ExitCode {
             failures.extend(walk.failures);
         }
     }
+    // (the host's log beside the report, to read when a walk fails)
+    std::fs::write(out.join("host.log"), rig.host_log()).ok();
     let summary = json!({"failures": failures, "measured": report});
     std::fs::write(
         out.join("report.json"),

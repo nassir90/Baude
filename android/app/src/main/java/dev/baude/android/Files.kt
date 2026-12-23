@@ -603,15 +603,16 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
             val d = data
-            val isPicture = ext in PICTURES && d != null && BitmapFactory.decodeByteArray(d, 0, d.size) != null
-            val isBinary = d != null && d.take(8192).contains(0.toByte())
+            // (decoded once, as big as the screen shows it whole)
+            val screen = ctx.resources.displayMetrics
+            val picture = remember(d, screen.widthPixels, screen.heightPixels) {
+                if (ext in PICTURES && d != null) pictureAt(d, maxOf(screen.widthPixels, screen.heightPixels), ::maxOf) else null
+            }
+            val isBinary = remember(d) { d != null && (0 until minOf(d.size, 8192)).any { d[it] == 0.toByte() } }
             when {
                 why != null -> Empty(Wording.FileView.unreadable(path = path, host = hostLabel, why = why!!))
                 d == null -> {}
-                isPicture -> {
-                    val bmp = remember(d) { BitmapFactory.decodeByteArray(d, 0, d.size) }
-                    if (bmp != null) Image(bmp.asImageBitmap(), path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
-                }
+                picture != null -> Image(picture, path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
                 isBinary -> {
                     Column(
                         Modifier.fillMaxSize().padding(24.dp),

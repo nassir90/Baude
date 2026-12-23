@@ -3,6 +3,10 @@
 //! chats opened here (not every chat on the mesh: other heads' are theirs to tell), as Python watched the ones it left
 //! mid-turn. The head posts them and takes one back once its chat's seen.
 
+#[path = "notify_picture.rs"]
+mod attachment;
+pub use attachment::picture;
+
 use std::collections::HashMap;
 
 use crate::copy::say;
@@ -67,6 +71,22 @@ impl Watch {
                 // (in front of someone on a machine of the mesh: they see it, nothing to tell)
                 && !in_front(app, item)
             {
+                let body = if now == Dot::Waiting && let Some(ask) = chat.asks.as_ref().and_then(|asks| asks.first()) {
+                    if ask.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion") {
+                        say("asks.has_question_for_you", &[("name", "Claude".into())])
+                    } else {
+                        say("asks.waiting_for_tool", &[("tool", crate::inbox::permission_title(ask).into())])
+                    }
+                } else if now != Dot::Waiting
+                    && let Some(end) = chat.ended.as_ref().and_then(Option::as_ref)
+                    && let Some(host) = app.hosts.remotes.get(&item.host)
+                {
+                    host.turn_ended.get(&item.id).and_then(|event| event_preview(event, &end.uuid))
+                        .or_else(|| reply_preview(host.transcripts.get(&item.id)?, end.size.as_number().as_u64()))
+                        .unwrap_or(body)
+                } else {
+                    body
+                };
                 told.push(Tell { item: item.clone(), title: crate::desktop::chat_title(chat), waiting: now == Dot::Waiting, body });
             }
             *was = now;
@@ -77,6 +97,37 @@ impl Watch {
     /// A notification's key: one per chat (a newer one takes the older's place).
     pub fn key(item: &HostItem) -> String {
         format!("chat-{}-{}", item.host, item.id)
+    }
+}
+
+fn event_preview(event: &baude_wire::types::TurnEnded, uuid: &str) -> Option<String> {
+    if event.uuid.as_ref()?.as_deref()? != uuid {
+        return None;
+    }
+    let text = event.result.as_ref()?.as_deref()?;
+    (!text.trim().is_empty()).then(|| body_line(text))
+}
+
+/// Freedesktop notification bodies accept a subset of markup.
+pub fn literal_body(body: &str) -> String {
+    body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Only use a cached tail that reaches this turn's end. Keep the work
+/// bounded even when the window has loaded years of history.
+fn reply_preview(transcript: &crate::state::Transcript, end: Option<u64>) -> Option<String> {
+    use crate::history::{ChatBlock, ChatHistory};
+    let chunk = transcript.chunks.values().next_back()?;
+    if Some(chunk.next) != end || chunk.next != transcript.size {
+        return None;
+    }
+    let bytes = &chunk.bytes[chunk.bytes.len().saturating_sub(16384)..];
+    let mut tail = crate::state::Transcript::default();
+    tail.seed_bytes(chunk.next - bytes.len() as u64, chunk.next, bytes.to_vec());
+    let history = ChatHistory::read(&tail);
+    match history.blocks.last()? {
+        ChatBlock::Reply(text) if !text.trim().is_empty() => Some(body_line(text)),
+        _ => None,
     }
 }
 
@@ -97,6 +148,30 @@ pub fn macos_script(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_result_can_be_displayed_and_markup_is_literal() {
+        let event = serde_json::from_str(r#"{"op":"turn_ended","session":"c","uuid":"current","result":"<b> & done"}"#).unwrap();
+        assert_eq!(event_preview(&event, "old"), None);
+        let text = event_preview(&event, "current").unwrap();
+        assert_eq!(literal_body(&text), "&lt;b&gt; &amp; done");
+    }
+
+    #[test]
+    fn only_a_current_reply_can_supply_the_preview() {
+        let mut transcript = crate::state::Transcript::default();
+        let reply = br#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"text","text":"Work done"}]}}
+"#;
+        let n = reply.len() as u64;
+        transcript.seed_bytes(0, n, reply.to_vec());
+        assert_eq!(reply_preview(&transcript, Some(n)).as_deref(), Some("Work done"));
+        assert_eq!(reply_preview(&transcript, Some(n + 1)), None);
+        let user = br#"{"type":"user","uuid":"b","message":{"content":"Next request"}}
+"#;
+        let end = n + user.len() as u64;
+        transcript.seed_bytes(n, end, user.to_vec());
+        assert_eq!(reply_preview(&transcript, Some(end)), None);
+    }
 
     #[test]
     fn a_chat_in_front_on_any_machine_isnt_told() {

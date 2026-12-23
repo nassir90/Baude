@@ -572,8 +572,8 @@ mod tests {
         use std::sync::Arc;
         let edit = serde_json::json!({"file_path":"x.rs", "old_string":"one", "new_string":"two"});
         let args = serde_json::json!({"op":"list"});
-        let running = |name, input| Arc::new(ChatBlock::Tool(ToolCall {
-            ended: false, ..call(name, input)
+        let running = |name: &str, input| Arc::new(ChatBlock::Tool(ToolCall {
+            id: name.into(), ended: false, ..call(name, input)
         }));
         let blocks = [running("Edit", edit.clone()), running("mcp__mesh__call_op", args.clone())];
         let shown = grouped(&blocks, &[]);
@@ -583,6 +583,7 @@ mod tests {
         ])).unwrap();
         let ChatBlock::Tools(run) = shown[0].as_ref() else { panic!("missing grouped calls") };
         let calls: Vec<_> = run.calls().collect();
+        assert_ne!(calls[0].id, calls[1].id);
         assert_eq!(ask_for(calls[0], &asks).unwrap().request_id, "e");
         assert!(matches!(input_view(calls[0]), InputView::Diff { .. }));
         assert_eq!(ask_for(calls[1], &asks).unwrap().request_id, "m");

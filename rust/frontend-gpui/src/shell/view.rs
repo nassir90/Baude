@@ -621,6 +621,13 @@ impl Render for Shell {
                 if this.voice_key_down(ev, window, cx) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
                 // (Esc on a revert not sent: put back as it was)
+                if key.key == "escape" && this.area.overlays.is_empty() && this.row_menu_open.is_none()
+                    && this.menu.is_none() && this.picks.clear()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
                     && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
                     cx.stop_propagation(); return;
@@ -980,38 +987,22 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let _ = self.runtime.spawn(async move { client.send(&message).await });
     }
 
+    /// Context windows are keyed by the requested model, including the
+    /// literal default, independently of the resolved catalog label.
+    pub(super) fn requested_model(&self) -> Option<String> {
+        self.current().map_or_else(|| self.draft_options.model.clone(), |chat| chat.model.clone().flatten())
+    }
+
+    fn header_options(&self) -> chat::ChatOptions {
+        self.draft_options.for_header(self.current(), self.frame.models.default.as_deref())
+    }
+
     pub(super) fn new_mode(&self) -> String {
-        let model = self.model_value();
-        if chat::permission_modes(model.as_deref()).len() == 3 {
-            "default".into()
-        } else {
-            "auto".into()
-        }
+        chat::default_mode(self.model_value().as_deref()).into()
     }
 
-    /// The chat's mode as its header shows it: its own, the draft's choice, else a new chat's.
     pub(super) fn chat_mode(&self) -> String {
-        self.current()
-            .and_then(|chat| chat.mode.clone().flatten())
-            .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| self.new_mode())
-    }
-
-    /// The effort picked for the chat (its own, else the draft's), while its model has levels; None: claude's own.
-    pub(super) fn chat_effort(&self) -> Option<String> {
-        let model = self.provider_source();
-        let levels = self
-            .frame
-            .models
-            .find(model.as_deref())
-            .is_some_and(|m| !m.efforts.is_empty());
-        levels
-            .then(|| {
-                self.current()
-                    .and_then(|chat| chat.effort.clone().flatten())
-                    .or(self.draft_options.effort.clone())
-            })
-            .flatten()
+        self.header_options().mode_or_default()
     }
 
     fn provider_source(&self) -> Option<String> {
@@ -1019,10 +1010,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     pub(super) fn model_value(&self) -> Option<String> {
-        self.current()
-            .and_then(|chat| chat.model.clone().flatten())
-            .or_else(|| self.draft_options.model.clone())
-            .or_else(|| self.frame.models.default.clone())
+        self.header_options().model
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
@@ -1070,13 +1058,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
             .unwrap_or_else(|| "baude/baude-claude-symbolic.svg".into());
-        let effort = self
-            .current()
-            .and_then(|chat| chat.effort.clone().flatten())
-            .or(self.draft_options.effort.clone())
-            .or_else(|| selected.and_then(|m| m.default_effort.clone()))
-            // (none said: the picker's first level, as the Python one shows, while the model has levels)
-            .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
+        let effort = selected.and_then(|m| m.shown_effort(self.header_options().effort.as_deref()));
         let modes = chat::permission_modes(model_value.as_deref());
         let mode = self.chat_mode();
         let mode_label = modes
@@ -1600,7 +1582,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let plus = group
             .start_in
             .clone()
-            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || std::path::Path::new(folder).is_dir())
+            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || self.sidebar_dirs.exists(folder))
             .map(|(host, folder)| {
                 let mine = self.frame.local.as_ref() == Some(&host);
                 let tip = if mine {
@@ -1945,6 +1927,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let found = searching.then(|| {
             (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
         });
+        use super::row_menu::{ChatDrag, MoveBadge};
+        let picked_rows = Rc::new(self.picks.picked.clone());
+        let target_ink = theme.primary.opacity(0.32);
         let mut first_header = true;
         // (hosts deactivated: their chats greyed, no crossed-out cloud: it's not a lost connection)
         let off_hosts: std::collections::BTreeSet<String> =
@@ -1964,7 +1949,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
             let mut plain_card = false;
+            let mut parents = Vec::new();
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
+                parents.truncate(chat_row.depth);
+                let ancestors = Rc::new(parents.clone());
+                parents.push(chat_row.item());
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
@@ -2107,11 +2096,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let tip = self.frame.row_tips.get(chat).cloned();
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
-                let scene_rows = self.scene_row_menu.is_some();
+                let scene_rows = self.scene_row_menu.is_some() || (cfg!(feature = "snapshot")
+                    && self.area.scene.as_ref().is_some_and(|(s, _)| matches!(s.as_str(), "sidebar-pick" | "sidebar-drop")));
                 let menu_item = chat.clone();
+                let down = chat.clone();
                 // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
-                let pending = chat.id.is_empty();
+                let pending = chat.id.is_empty() || chat_row.unsaved;
                 let marked = self.meta.marked.contains(chat);
+                let drag = ChatDrag { item: chat.clone(), title: title.clone(), picked: picked_rows.clone() };
+                let (over, target, name) = (chat.clone(), chat.clone(), title.clone());
+                let hover_parents = ancestors.clone();
+                let live_drag = self.chat_drag.clone();
                 let rowed = |el: gpui::Stateful<Div>| {
                     if pending {
                         return el.opacity(0.5);
@@ -2127,20 +2122,44 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(marked, |el| el.text_color(theme.primary))
                     // (its place kept only for the row-menu scene)
                     .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
+                    .on_drag(drag, move |drag: &ChatDrag, offset, _, cx| {
+                        live_drag.set(true);
+                        gpui::AppContext::new(cx, |_| MoveBadge(drag.label(), live_drag.clone(), offset))
+                    })
+                    .when(!chat_row.dead, |el| el
+                        .drag_over::<ChatDrag>(move |style, drag, _, _| {
+                            if drag.can_nest(&over, &hover_parents) { style.bg(target_ink) } else { style }
+                        })
+                        .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
+                            this.drop_chats(drag, &target, &name, &ancestors, cx);
+                        })))
                     // (its menu, Python's whole: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            if super::row_menu::control_click(ev.modifiers.control) {
+                                this.pick_click(&menu_item, true, ev.modifiers.shift, cx);
+                            } else {
+                                this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            }
                             cx.stop_propagation();
                         }),
                     )
-                    // (Ctrl/⌘ or Shift and a click picks it; a plain click lets what's picked go and opens it)
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        let m = ev.modifiers();
-                        if !this.pick_click(&item, m.secondary(cx) || m.control, m.shift, cx) {
-                            this.open_chat(item.clone(), window, cx)
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        let m = ev.modifiers;
+                        if m.secondary(cx) || m.control || m.shift {
+                            this.pick_click(&down, m.secondary(cx) || m.control, m.shift, cx);
                         }
+                    }))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        // GPUI's modifiers() reports mouse-up. Releasing Ctrl
+                        // before the button must not open the row as well.
+                        if let ClickEvent::Mouse(click) = ev {
+                            let m = click.down.modifiers;
+                            if m.control || m.secondary(cx) || m.shift { return; }
+                        }
+                        this.pick_click(&item, false, false, cx);
+                        this.open_chat(item.clone(), window, cx);
                     }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
@@ -2281,6 +2300,25 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(head)
             .children(host_note)
             .child(rows)
+            // The permanent headings are folders or dates. Offer actual
+            // saved groups as drop targets without renaming any folder.
+            .when(self.chat_drag.get() && cx.has_active_drag(), |bar| {
+                let mut targets = column().id("chat-group-drops").max_h(px(150.)).overflow_y_scroll()
+                    .flex_shrink_0().border_t_1().border_color(theme.border).py(px(4.));
+                let mut groups = self.network.read(|app| client_core::row_menu::move_groups(app, &self.area.settings));
+                groups.push(String::new());
+                for group in &groups {
+                    let key = group.clone();
+                    targets = targets.child(row().id(SharedString::from(format!("drop-group-{key}")))
+                        .h(px(tree::ROW)).flex_shrink_0().items_center().mx(px(tree::MARGIN))
+                        .px(px(tree::PAD_H)).gap(px(tree::GAP)).rounded(px(6.))
+                        .child(tinted("adwaita/folder-symbolic.svg", dim))
+                        .child(div().truncate().child(desktop::group_label(group)))
+                        .drag_over::<ChatDrag>(move |s, _, _, _| s.bg(target_ink))
+                        .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| this.drop_group(drag, &key, cx))));
+                }
+                bar.child(targets)
+            })
             .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
             .children(self.update_bar(cx))
@@ -2516,11 +2554,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }
                     Menu::Effort => {
                         if let Some(model) = self.frame.models.find(picked_model.as_deref()) {
-                            let effort = self
-                                .current()
-                                .and_then(|chat| chat.effort.clone().flatten())
-                                .or(self.draft_options.effort.clone())
-                                .or(model.default_effort.clone());
+                            let effort = model.shown_effort(self.header_options().effort.as_deref());
                             for level in &model.efforts {
                                 options.push((
                                     level.clone(),
@@ -2532,10 +2566,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         }
                     }
                     _ => {
-                        let mode = self
-                            .current()
-                            .and_then(|chat| chat.mode.clone().flatten())
-                            .or(self.draft_options.mode.clone());
+                        let mode = self.chat_mode();
                         options.extend(
                             chat::permission_modes(picked_model.as_deref())
                                 .into_iter()
@@ -2543,7 +2574,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     (
                                         value.to_string(),
                                         label,
-                                        mode.as_deref() == Some(value),
+                                        mode == value,
                                         ChatSetting::Mode(value.to_string()),
                                     )
                                 }),
@@ -2551,10 +2582,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }
                 }
                 for (id, label, picked, setting) in options {
-                    entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
-                        ));
+                    let button = menu_button(SharedString::from(id), label, picked)
+                        .when(picked, |button| button.child(
+                            icon("adwaita/object-select-symbolic.svg").text_color(theme.popover_foreground)
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)));
+                    entries = entries.child(button);
                 }
             }
         }
@@ -3085,10 +3119,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .and_then(|chat| chat.context.clone().flatten());
         // (as GTK's, from client-core: the count, the share used, and the tooltip; the model's window till the
         // session says: P239-1, P286-1)
-        let model = self
-            .current()
-            .and_then(|chat| chat.model.clone().flatten())
-            .or_else(|| self.draft_options.model.clone());
+        let model = self.requested_model();
         let meter = context_meter(context.as_ref(), model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
         let selected = self.view.selected_chat.clone();

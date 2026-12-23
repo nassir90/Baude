@@ -633,6 +633,9 @@ pub fn sidebar_groups_at(
         listed: &BTreeSet<&str>,
         archived_ids: &BTreeSet<&str>,
     ) -> Option<&'a str> {
+        if chat.spawned_by.as_ref().and_then(Option::as_deref) == Some("") {
+            return None;
+        }
         let candidate = chat
             .spawned_by
             .as_ref()

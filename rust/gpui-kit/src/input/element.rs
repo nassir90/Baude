@@ -1493,12 +1493,14 @@ impl Element for TextElement {
             state.last_layout = Some(prepaint.last_layout.clone());
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
+            // The first paint (or a resize) establishes the wrapping width.
+            // Re-evaluate the tail once with the resulting visual row count.
+            state.follow_transcript &= state.input_bounds.size.width != input_bounds.size.width;
             state.set_input_bounds(input_bounds, cx);
             state.last_selected_range = Some(selected_range);
             state.scroll_size = prepaint.scroll_size;
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
-            state.follow_transcript = false;
 
             cx.notify();
         });

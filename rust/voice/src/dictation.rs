@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub enum SpaceAction {
     Draft(String),
     Send(String),
-    /// Sent at once: queued and sent now if the chat's busy (Space held while dictating).
+    /// Shift+Space held. Empty text promotes the last queued message.
     SendNow(String),
     Call,
     Configure,
@@ -185,7 +185,7 @@ pub struct Dictation {
     /// A send asked for while listening (Space or Shift+Space held, Enter): it goes once no phrase is mid-way
     /// (the one being said lands first), and dictation goes on listening for the next message.
     asked: bool,
-    /// Sending at once (Space held), not queued behind the turn going.
+    /// Shift+Space held requests the same queue jump as the composer.
     now: bool,
     /// Space (or Shift+Space) down while dictating: let go past hold.send, it sends (Shift: now).
     pressed: SendKey,
@@ -860,7 +860,10 @@ fn transcribe(
             Err(channel::RecvTimeoutError::Disconnected) => return Ok(()),
             Err(_) => None,
         };
-        while let Ok(frame) = frames.try_recv() {
+        // Bound this batch to what had already arrived at the route boundary.
+        // Samples arriving during a slow VAD pass belong to the next batch.
+        for _ in 0..frames.len() {
+            let Ok(frame) = frames.try_recv() else { break };
             pending.extend(frame.chunks_exact(3).map(|s| (s[0] + s[1] + s[2]) / 3.));
             while pending.len() >= 512 {
                 detector.accept_waveform(&pending[..512]);
@@ -1541,4 +1544,72 @@ fn switching_drafts_isolates_delayed_finals_and_cancels_old_sends() {
     assert_eq!(d.poll_editor("new"), None);
     assert_eq!(d.rendered(), "new here");
     assert_eq!(d.recent_caption(), Some("here"));
+}
+
+#[test]
+fn configure_keeps_existing_drafts_including_trailing_spaces() {
+    for mut d in [Dictation::gesture("draft  "), Dictation::input_only("draft  ", false)] {
+        d.started -= Duration::from_millis(1800);
+        assert_eq!(d.poll_editor("draft   "), None);
+        assert_eq!(d.rendered(), "draft  ");
+        assert_eq!(d.label, "Configure");
+        d.release();
+        d.closing.as_mut().unwrap().0 -= Duration::from_millis(150);
+        assert_eq!(d.poll_editor("draft  "), Some(Ok(SpaceAction::Configure)));
+        assert!(!d.recording());
+    }
+}
+
+#[test]
+fn floating_caption_expires_without_changing_the_editor_or_exposing_typed_text() {
+    let (mut d, tx) = recording(Dictation::input_only("private", false));
+    tx.send(Event::Said("spoken".into())).unwrap();
+    assert_eq!(d.poll_editor("private"), None);
+    assert_eq!(d.recent_caption(), Some("spoken"));
+    d.caption.as_mut().unwrap().0 -= Duration::from_secs(5);
+    assert_eq!(d.recent_caption(), None);
+    assert_eq!(d.rendered(), "private spoken");
+}
+
+#[test]
+#[ignore = "requires Silero, NeMo streaming and the Whisper sample WAV"]
+fn recorded_speech_routes_through_one_decoder() {
+    let wave = sherpa_onnx::Wave::read(&local::path(local::ASR, "test_wavs/0.wav").unwrap()).unwrap();
+    let (mic, frames) = mpsc::channel(2048);
+    let (control, commands) = channel::channel();
+    let (tx, mut first) = mpsc::unbounded_channel();
+    let (errors, mut failures) = mpsc::unbounded_channel();
+    let worker = std::thread::spawn(move || {
+        transcribe(picker::Input::Streaming, commands, tx, &errors, frames).unwrap();
+    });
+    let speak = || {
+        for chunk in wave.samples().chunks(320) {
+            mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
+        }
+    };
+    let drain = |events: &mut UnboundedReceiver<Event>| {
+        let start = Instant::now();
+        let mut phrases = Vec::new();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            match events.try_recv() {
+                Ok(Event::Said(words)) => phrases.push(words),
+                Ok(_) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert_eq!(phrases.len(), 1);
+        assert!(phrases[0].to_lowercase().contains("early"), "{phrases:?}");
+    };
+    speak();
+    let (next, mut second) = mpsc::unbounded_channel();
+    control.send(Capture::Route(next)).unwrap();
+    drain(&mut first);
+    assert!(second.is_empty());
+    speak();
+    control.send(Capture::Stop).unwrap();
+    drain(&mut second);
+    worker.join().unwrap();
+    assert!(failures.try_recv().is_err());
 }

@@ -1354,6 +1354,11 @@ impl Shell {
                 input.set_transcript(text, window, cx);
             });
         }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:typed-configure") {
+            shell.composer.update(cx, |input, cx| input.set_transcript("Keep this draft when I change models.".into(), window, cx));
+            shell.voice.menu = true;
+        }
         if launch.scene.iter().any(|s| s == "voice:hold-configure") {
             shell.voice.menu = true;
             shell.scene_busy = true;

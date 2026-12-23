@@ -459,7 +459,7 @@ impl Shell {
     }
 
     fn hold_space(&mut self, clicked: Option<Entity<InputState>>, hands_free: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let meta = gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).is_focused(window);
+        let meta = clicked.is_none() && gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).is_focused(window);
         let click = clicked.is_some();
         let target = clicked.or_else(|| self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
             .find(|e| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window)).cloned());
@@ -522,16 +522,14 @@ impl Shell {
                         // A pending key gesture needs its original focus. An established
                         // recording outlives window deactivation, including input-only boxes.
                         let cancel = blocked || this.voice.call.is_some()
-                            || (!active.recording() && (!foreground || !focused || moved))
+                            || (!active.recording() && !active.needs_input() && (!foreground || !focused || moved))
                             || (foreground && !focused && (editor || meta));
                         if moved && !cancel && active.listening() {
                             this.move_dictation(owner, cx);
                         } else if moved || cancel {
-                            if active.recording() && chat {
-                                if let Some(mut old) = this.voice.dictation.take() {
-                                    old.release();
-                                    this.finish_previous(old, cx);
-                                }
+                            if active.recording() && chat && let Some(mut old) = this.voice.dictation.take() {
+                                old.release();
+                                this.finish_previous(old, cx);
                             }
                             this.voice.clear_dictation();
                             cx.notify();
@@ -1532,7 +1530,12 @@ impl super::voice_widget::Act for WidgetActs {
     /// Baude's window brought to the front on the call's chat (the widget goes as the call's shown there).
     fn open(&self, cx: &mut gpui::App) {
         let Some(shell) = self.owner.upgrade() else { return };
-        let (handle, chat) = { let s = shell.read(cx); (s.window, s.voice.owner.clone()) };
+        let (handle, chat) = {
+            let s = shell.read(cx);
+            let meta = s.voice.meta || s.voice.dictating_meta;
+            let handle = if meta { s.voice.drawer_frame.unwrap_or(s.window) } else { s.window };
+            (handle, s.voice.owner.clone())
+        };
         let _ = handle.update(cx, |_, window, cx| {
             window.activate_window();
             if let Some(chat) = chat {
@@ -1553,7 +1556,7 @@ impl super::voice_widget::Act for WidgetActs {
 }
 
 impl Shell {
-    /// What the widget shows of the call going on: its chat's name, what it's doing, the microphone's level, muted.
+    /// Render the active microphone and its destination, even while the main window is hidden.
     fn widget_look(&self) -> Option<super::voice_widget::Look> {
         use super::voice_widget::{Look, State};
         if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening()) {

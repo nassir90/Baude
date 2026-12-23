@@ -138,11 +138,11 @@ pub(crate) struct SessionMeta {
     pub seen: Option<TurnEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
-    /// Its agent's own init message (claude's stream-json system/init: any JSON the agent says). Shared, not copied,
-    /// as the meta's cloned (the host's tick snapshots every chat's meta each second: a Claude chat's init, its
-    /// commands and models, was most of every meta, deep-copied each time under the host's lock: BaudeInternal#618).
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "shared_json")]
-    pub init: Option<std::sync::Arc<Value>>,
+    /// What its agent said of itself as it started (claude's initialize answer: any JSON it says). Shared, not copied,
+    /// as the meta's cloned (the host's tick snapshots every chat's meta each second: BaudeInternal#618), and its parts
+    /// with every other chat's that said the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<crate::agentinit::AgentInit>,
     /// Its composer's text, kept across heads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer: Option<ChatDraft>,
@@ -475,22 +475,6 @@ impl Serialize for Shared {
 impl<'de> Deserialize<'de> for Shared {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         SessionMeta::deserialize(d).map(Self::new)
-    }
-}
-
-/// An agent's own JSON kept shared (Arc): read and written as the JSON it is.
-mod shared_json {
-    use std::sync::Arc;
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use serde_json::Value;
-
-    pub fn serialize<S: Serializer>(v: &Option<Arc<Value>>, s: S) -> Result<S::Ok, S::Error> {
-        v.as_deref().serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Value>>, D::Error> {
-        Option::<Value>::deserialize(d).map(|v| v.map(Arc::new))
     }
 }
 

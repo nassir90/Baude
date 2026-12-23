@@ -3,6 +3,7 @@
 mod access;
 mod accounts;
 mod agent;
+mod agentinit;
 mod agentmsg;
 mod agentproxy;
 mod apptools;

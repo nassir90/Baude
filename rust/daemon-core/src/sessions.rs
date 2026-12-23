@@ -1930,7 +1930,7 @@ fn input(
                         .as_ref()
                         .is_none_or(|proc| !proc.initializing)
                 }) {
-                    let mut result = Value::clone(kept);
+                    let mut result = kept.value();
                     if !crate::claude_models::other_account(&server.identity, &session.meta) {
                         result["models"] = json!(server.claude_models());
                     }
@@ -2137,12 +2137,12 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     proc.initializing = false;
                     if response.succeeded() {
                         let given = gave;
-                        session.meta.init = Some(std::sync::Arc::new(if given.is_object() { given.clone() } else { json!({}) }));
+                        session.meta.init = Some(crate::agentinit::AgentInit::of(given));
                         let other = crate::claude_models::other_account(&server.identity, &session.meta);
                         if !other && crate::models::model_program(session.meta.model.as_deref()) == "claude" {
                             crate::claude_models::learn(server, given);
                         }
-                        msg["response"]["response"] = session.meta.init.as_deref().cloned().unwrap_or_default();
+                        msg["response"]["response"] = if given.is_object() { given.clone() } else { json!({}) };
                         if !other {
                             msg["response"]["response"]["models"] = json!(server.all_models());
                         }

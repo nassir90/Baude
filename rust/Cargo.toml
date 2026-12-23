@@ -2,6 +2,7 @@
 members = [
     "voice",
     "accounts",
+    "clears",
     "notesync",
     "testkit",
     "pipe",
@@ -41,6 +42,7 @@ publish = false
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
+baude-clears = { path = "clears" }
 baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }

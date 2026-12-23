@@ -1041,6 +1041,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-clears"
+version = "0.1.0"
+
+[[package]]
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1877,6 +1881,7 @@ dependencies = [
  "aes-gcm",
  "backon",
  "base64 0.22.1",
+ "baude-clears",
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
@@ -2648,6 +2653,7 @@ dependencies = [
  "backtrace",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-clears",
  "baude-glossary",
  "baude-mcp",
  "baude-notesync",

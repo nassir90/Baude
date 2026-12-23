@@ -662,3 +662,51 @@ fn parakeet_audio() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Parakeet v3, Silero and Pocket TTS"]
+async fn parakeet_call_audio() {
+    use std::time::{Duration, Instant};
+    let wave = Wave::read(&path(V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let (mic, frames) = mpsc::channel(24);
+    let (send, commands) = mpsc::unbounded_channel();
+    let (events, mut results) = mpsc::unbounded_channel();
+    let settings = picker::Settings {
+        input: picker::Input::ParakeetV3,
+        output: Engine::Pocket,
+        ..Default::default()
+    };
+    let task = tokio::spawn(run(frames, Playback::default(), commands, events, settings, None));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match results.recv().await.unwrap() {
+                Event::Status(s) if s == "Listening" => break,
+                Event::Failed(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let end = wave.samples().iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
+        let mut audio = wave.samples()[..end].to_vec();
+        audio.resize(end + 32000, 0.);
+        let start = Instant::now();
+        let mut finals = 0;
+        for (i, chunk) in audio.chunks(320).enumerate() {
+            tokio::time::sleep_until((start + Duration::from_millis(i as u64 * 20)).into()).await;
+            mic.send(chunk.iter().flat_map(|&x| [x; 3]).collect()).await.unwrap();
+            while let Ok(event) = results.try_recv() {
+                match event {
+                    Event::Said(text) => {
+                        eprintln!("call {} ms from last sound: {text}", start.elapsed().as_millis() as i64 - (end / 16) as i64);
+                        assert!(i * 320 >= end && text.split_whitespace().count() > 3);
+                        finals += 1;
+                    }
+                    Event::Failed(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(finals, 1);
+    }).await.unwrap();
+    drop(send);
+    task.await.unwrap().unwrap();
+}

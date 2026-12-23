@@ -1783,8 +1783,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .child(hang(
                         {
                             let bounds = self.host_button_bounds.clone();
-                            div().id("new-host-menu")
+                            div()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+                            .id("new-host-menu")
                             .child(flat("new-host")
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
                                 .child(row().gap(px(6.)).child(host)

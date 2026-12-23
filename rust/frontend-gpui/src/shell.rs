@@ -1528,7 +1528,6 @@ impl Shell {
         shell
     }
 
-    /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn link_base(&self) -> Option<md_links::Base> {
         // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
         // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
@@ -1542,6 +1541,7 @@ impl Shell {
         })
     }
 
+    /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "snapshot")]
         if self.area.scene.as_ref().is_some_and(|(scene, _)| matches!(scene.as_str(), "menu-neon" | "menu-neon:soon"))

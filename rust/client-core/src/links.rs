@@ -264,6 +264,16 @@ mod tests {
     }
 
     #[test]
+    fn candidates_skip_paths_inside_multiple_web_addresses() {
+        let text = "a.rs https://first.example/src/b.rs c.rs https://second.example/d.rs e.rs";
+        let links = candidates(text, Path::new("/sample"));
+        let files: Vec<_> = links.iter().filter(|l| matches!(l.target, Target::File { .. }))
+            .map(|l| &text[l.start..l.end]).collect();
+        assert_eq!(files, ["a.rs", "c.rs", "e.rs"]);
+        assert_eq!(links.len(), 5);
+    }
+
+    #[test]
     fn paths_that_exist_and_addresses_are_links() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();

@@ -165,7 +165,7 @@ pub enum UsageRow {
     None,
     /// Checking… over two empty limits, as high as two.
     Placeholder,
-    /// The subscription's name, its usage lines (one to a line), greyed while it's the host's last reading.
+    /// The subscription's name, its usage lines, greyed while it's the host's last reading.
     Shown {
         name: String,
         lines: Lines,
@@ -282,15 +282,15 @@ pub fn listed(target: &UsageTarget, reply: Result<&AccountsReply, &str>) -> Usag
     UsageRow::Shown {
         name,
         lines: match last {
-            Some(limits) => subs::limit_lines(
-                Some(&Read::Limits {
+            Some(limits) => usage_lines(
+                &Read::Limits {
                     limits,
                     tracked: None,
-                }),
+                },
                 None,
-                1,
             ),
             None => Lines::Bars {
+                columns: 1,
                 groups: vec![],
                 notes: vec![],
             },
@@ -301,10 +301,20 @@ pub fn listed(target: &UsageTarget, reply: Result<&AccountsReply, &str>) -> Usag
     }
 }
 
-/// A usage answer: the row's lines, one to a line.
+/// The menu counts all windows before splitting them into provider families.
+/// Both cached and live readings use this same layout.
+pub fn usage_lines(read: &Read, as_of: Option<f64>) -> Lines {
+    let columns = match read {
+        Read::Limits { limits, .. } if limits.len() >= 4 => 2,
+        _ => 1,
+    };
+    subs::limit_lines(Some(read), as_of, columns)
+}
+
+/// A usage answer for the menu.
 pub fn read(reply: Result<&AccountsReply, &str>) -> Lines {
     let (read, as_of) = subs::read_of(reply);
-    subs::limit_lines(Some(&read), as_of, 1)
+    usage_lines(&read, as_of)
 }
 
 /// The chats kept read-only (settings.json's read_only_sessions).
@@ -328,4 +338,47 @@ pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> 
         ids.push(id.to_owned());
     }
     (!ids.is_empty()).then_some(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(keys: &[&str], expected: usize) -> Vec<(Option<String>, Vec<subs::Cell>)> {
+        let limits = keys.iter().map(|key| subs::Limit {
+            key: (*key).into(), name: (*key).into(), percent: 40., resets: None,
+        }).collect();
+        let Lines::Bars { columns, groups, .. } = usage_lines(&Read::Limits { limits, tracked: None }, None)
+            else { panic!("expected usage bars") };
+        assert_eq!(columns, expected);
+        groups
+    }
+
+    #[test]
+    fn antigravity_pairs_week_and_five_hours_in_each_family() {
+        let groups = layout(&["gemini_5_hour", "gemini_7_day", "claude_gpt_5_hour", "claude_gpt_7_day"], 2);
+        assert_eq!(groups.len(), 2);
+        for ((title, cells), expected) in groups.iter().zip(["Neon", "Claude"]) {
+            assert_eq!(title.as_deref(), Some(expected));
+            assert_eq!(cells.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Week", "5h"]);
+            assert!(cells.iter().all(|c| !c.lone));
+        }
+    }
+
+    #[test]
+    fn four_windows_in_one_group_pair_up_and_a_fifth_spans() {
+        let keys = ["seven_day", "five_hour", "monthly", "daily", "extra"];
+        let four = layout(&keys[..4], 2);
+        assert_eq!(four.len(), 1);
+        assert!(four[0].1.iter().all(|c| !c.lone));
+        let five = layout(&keys, 2);
+        assert!(five[0].1[4].lone);
+    }
+
+    #[test]
+    fn claude_two_windows_stay_in_one_column() {
+        let groups = layout(&["five_hour", "seven_day"], 1);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].1[1].lone);
+    }
 }

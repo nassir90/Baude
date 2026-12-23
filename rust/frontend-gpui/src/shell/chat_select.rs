@@ -120,7 +120,10 @@ impl Shell {
         let points = self.chat_sel_points().filter(|_| here);
         let view = self.pane_list().viewport_bounds();
         gpui_kit::text::set_shared_lane(id, points.is_some().then(|| (view.left(), view.right())));
-        gpui_kit::text::set_shared_selection(id, points);
+        match self.pane() {
+            SelPane::Chat => gpui_kit::text::set_chat_selection(id, points),
+            SelPane::Meta => gpui_kit::text::set_shared_selection(id, points),
+        }
     }
 
     /// The block under pos and where in it, among those drawn; above them the first's start, below the last's end.

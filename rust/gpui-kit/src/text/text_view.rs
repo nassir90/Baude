@@ -225,7 +225,7 @@ pub(crate) struct TextViewState {
     parsed_result: Option<Result<ParsedContent, SharedString>>,
     focus_handle: Option<FocusHandle>,
     /// The bounds of the text view
-    bounds: Bounds<Pixels>,
+    pub(super) bounds: Bounds<Pixels>,
     /// The local (in TextView) position of the selection.
     selection_positions: (Option<Point<Pixels>>, Option<Point<Pixels>>),
     /// Is current in selection.

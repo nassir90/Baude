@@ -204,7 +204,7 @@ pub fn chat_usage_target(network: &client_core::network::Network, chat: Option<&
     Some(UsageTarget { host, provider: "claude".into(), account: None })
 }
 
-/// ☰'s usage row: the subscription's name and its limits, one to a line (read again once it's USAGE_S old); a click
+/// ☰'s usage row: the subscription's name and its limits (read again once it's USAGE_S old); a click
 /// opens Settings → Subscriptions. None where there's nothing to show.
 pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> Option<AnyElement> {
     let target = this.usage_target()?;
@@ -246,7 +246,7 @@ pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> 
         Some(UsageRow::Shown { name, lines, stale, .. }) => (name, lines, stale),
         _ => (
             say("subscriptions.checking", &[]),
-            client_core::subscriptions::Lines::Bars { groups: vec![], notes: vec![] },
+            client_core::subscriptions::Lines::Bars { columns: 1, groups: vec![], notes: vec![] },
             true,
         ),
     };
@@ -266,7 +266,7 @@ pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> 
                 .when(stale, |d| d.opacity(client_core::subscriptions::stale_opacity() as f32))
                 // (four windows or more (Antigravity's): two by two, as Settings → Subscriptions has them, not four
                 // rows (BaudeInternal#703); fewer, one under another)
-                .child(crate::host_pages::limit_grid(&lines, menu_columns(&lines), look)),
+                .child(crate::host_pages::limit_grid(&lines, true, look)),
         )
         .on_click(cx.listener(|this, _, window, cx| {
             this.menu_close(cx);
@@ -274,12 +274,4 @@ pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> 
             cx.notify();
         }));
     Some(row.into_any_element())
-}
-
-/// How many usage windows ☰'s row puts side by side: two where a group has four or more, else one.
-fn menu_columns(lines: &client_core::subscriptions::Lines) -> usize {
-    match lines {
-        client_core::subscriptions::Lines::Bars { groups, .. } if groups.iter().any(|(_, cells)| cells.len() >= 4) => 2,
-        _ => 1,
-    }
 }

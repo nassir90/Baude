@@ -1015,7 +1015,14 @@ impl ChatHistory {
         }
     }
 
+    /// Apply immediately, with no intervening edits to this history. A suffix
+    /// cannot be applied after its reader has reset or already advanced.
     pub fn apply_snapshot(&mut self, update: HistoryUpdate) -> bool {
+        if update.start > 0 && (self.live != update.start || self.revision.as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &update.transcript.revision)))
+        {
+            return false;
+        }
         self.update_from(&update.transcript, update.start)
     }
 
@@ -1968,6 +1975,7 @@ mod tests {
         transcript.push_live(frame("second"));
         let pending = history.snapshot(&transcript);
         assert_eq!(pending.transcript.live.len(), 1);
+        assert!(!ChatHistory::default().apply_snapshot(history.snapshot(&transcript)));
         transcript.clear_live();
         transcript.push_live(frame("new"));
         transcript.push_live(frame("tail"));

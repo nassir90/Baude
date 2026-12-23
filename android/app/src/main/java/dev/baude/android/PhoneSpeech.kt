@@ -13,6 +13,25 @@ import java.util.Locale
 
 internal fun onDevice(ctx: Context) = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
 
+/** Calls and dictation use the same input selection. An explicit on-device choice
+ * must never silently switch to a network recognizer. */
+internal fun speechInput(ctx: Context, offline: Boolean, listener: RecognitionListener): SpeechRecognizer {
+    val input = if (offline) {
+        check(Build.VERSION.SDK_INT >= 31 && onDevice(ctx)) { "On-device speech unavailable" }
+        SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+    } else {
+        check(SpeechRecognizer.isRecognitionAvailable(ctx)) { "No Android speech recognizer installed" }
+        SpeechRecognizer.createSpeechRecognizer(ctx)
+    }
+    input.setRecognitionListener(listener)
+    return input
+}
+
+internal fun speechIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+
 /** Android owns the input and installed voices. Pause recognition while playing a reply
  * so speaker output cannot be mistaken for an instruction or approval. */
 internal class PhoneSpeech(
@@ -62,20 +81,13 @@ internal class PhoneSpeech(
 
     private fun listen() {
         if (closed || speaking) return
-        val local = offline && onDevice(context)
-        if (offline && !local) return failure("On-device speech unavailable")
-        if (!local && !SpeechRecognizer.isRecognitionAvailable(context)) return failure("No Android speech recognizer installed")
-        val recognizer = input ?: (if (local && Build.VERSION.SDK_INT >= 31)
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        else SpeechRecognizer.createSpeechRecognizer(context)).also {
-            input = it
-            it.setRecognitionListener(this)
+        try {
+            val recognizer = input ?: speechInput(context, offline, this).also { input = it }
+            status("Listening")
+            recognizer.startListening(speechIntent())
+        } catch (e: Exception) {
+            failure(e.message ?: "Android speech recognition failed")
         }
-        status("Listening")
-        recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
     }
 
     fun say(text: String) {

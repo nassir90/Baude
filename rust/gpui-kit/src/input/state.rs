@@ -702,6 +702,9 @@ impl InputState {
 
     /// Restore a byte selection after a programmatic edit, keeping its active end.
     pub fn restore_selection(&mut self, range: Range<usize>, reversed: bool, cx: &mut Context<Self>) {
+        if range.start > range.end || range.end > self.text.len() {
+            return;
+        }
         self.selected_range = range.into();
         self.selection_reversed = reversed;
         self.selected_word_range = None;

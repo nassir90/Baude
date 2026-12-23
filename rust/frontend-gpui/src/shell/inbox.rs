@@ -1929,7 +1929,7 @@ impl Shell {
                     let (input, item) = (write.clone(), item.clone());
                     cx.listener(move |this, enter: &gpui_kit::input::Enter, window, cx| {
                         if input.read(cx).is_composing() {
-                            return;
+                            return cx.stop_propagation();
                         }
                         if enter.secondary || !frontend_gpui::page_editor::enter_continues_list(&input, window, cx) {
                             this.send_reply(&input, item.clone(), window, cx);

@@ -119,7 +119,7 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
     let next = match marker.chars().next() {
         Some(c) if c.is_ascii_digit() => {
             let (number, end) = marker.split_at(marker.len() - 1);
-            format!("{}{end}", number.parse::<u64>().unwrap_or(0) + 1)
+            format!("{}{end}", number.parse::<u64>().ok()?.checked_add(1)?)
         }
         _ => marker.to_owned(),
     };
@@ -130,7 +130,7 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
 
 #[cfg(test)]
 mod continue_list_tests {
-    use super::continue_list;
+    use super::{continue_list, indent_selection};
 
     #[test]
     fn indent_retains_multibyte_selection_and_excludes_the_next_line() {

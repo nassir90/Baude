@@ -645,14 +645,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
     val key = "picked:" + System.identityHashCode(f)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (f.mime.startsWith("image/")) {
-            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(thumbnails.get(key), f) {
-                if (value != null) return@produceState
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    try {
-                        pictureAt(f.bytes, px, ::minOf)?.also { thumbnails.put(key, it) }
-                    } catch (_: Exception) { null }
-                }
-            }
+            val bmp = drawnPicture(thumbnails, key, px, ::minOf) { f.bytes }?.picture
             bmp?.let {
                 androidx.compose.foundation.Image(it, f.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(Tokens.Composer.thumb).clip(RoundedCornerShape(6.dp)).clickable { view() })
@@ -1121,9 +1114,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
  * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
 private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0) return null
+    val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
         when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
             android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
@@ -1135,21 +1126,12 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     } catch (_: Exception) {
         0f
     }
-    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(bounds.outWidth, bounds.outHeight) <= MAX_EDGE &&
+    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(wide, high) <= MAX_EDGE &&
         bytes.size <= MAX_BYTES) return mime to bytes
-    var sample = 1 // (decoded at a fraction of its size where it's far bigger: a 50 MP photo isn't held whole)
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
-    var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    var bmp = decodeAt(bytes, MAX_EDGE, ::maxOf) ?: return null // (a 50 MP photo isn't held whole)
     if (turn != 0f) {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
             android.graphics.Matrix().apply { postRotate(turn) }, true)
-    }
-    val edge = maxOf(bmp.width, bmp.height)
-    if (edge > MAX_EDGE) {
-        val k = MAX_EDGE.toFloat() / edge
-        bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt().coerceAtLeast(1),
-            (bmp.height * k).toInt().coerceAtLeast(1), true)
     }
     if (bmp.hasAlpha()) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }

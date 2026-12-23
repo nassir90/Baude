@@ -869,6 +869,7 @@ pub struct ChatHistory {
     streamed: usize,
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
+    revision: Option<std::sync::Arc<()>>,
     live: usize,
     /// The chat's own folder, as its messages' rows give it: a repository change there isn't pinned to a folder.
     cwd: Option<String>,
@@ -979,7 +980,9 @@ impl ChatHistory {
     /// transcript was replaced or an earlier page came.
     pub fn update(&mut self, transcript: &Transcript) -> bool {
         self.touched.clear();
-        let replaced = self.pages.iter().any(|(offset, next)| {
+        // A reconnect can refill the same number of frames between updates.
+        let changed = self.revision.as_ref().is_some_and(|old| !std::sync::Arc::ptr_eq(old, &transcript.revision));
+        let replaced = changed || self.pages.iter().any(|(offset, next)| {
             transcript
                 .chunks
                 .get(offset)
@@ -989,10 +992,12 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        // (live frames read before: those an attach again kept (said here) or all of them, read again from the start)
-        let read_before = if transcript.live.len() < self.live { transcript.live.len() } else { self.live };
+        // A fresh Send now can occupy a discarded frame's old slot. Only replay
+        // local sends whose UUIDs were actually seen before this rebuild.
+        let mut previously_seen = BTreeSet::new();
         if replaced || earlier {
             // (the pages decoded kept: those still there, the same bytes, read again from them)
+            previously_seen = std::mem::take(&mut self.seen);
             let decoded = std::mem::take(&mut self.decoded);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
@@ -1003,6 +1008,7 @@ impl ChatHistory {
                 transcript.chunks.get(offset).is_some_and(|chunk| std::sync::Arc::ptr_eq(&chunk.bytes, &page.bytes))
             });
         }
+        self.revision = Some(transcript.revision.clone());
         let pages: Vec<_> = transcript
             .chunks
             .values()
@@ -1067,9 +1073,10 @@ impl ChatHistory {
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for (at, raw) in transcript.live.iter().enumerate().skip(self.live) {
+        for raw in transcript.live.iter().skip(self.live) {
             if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
-                self.replaying = at < read_before;
+                self.replaying = row.local == Some(true)
+                    && row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id));
                 self.take(row, true);
             }
         }
@@ -1913,6 +1920,39 @@ mod tests {
     }
 
     #[test]
+    fn same_length_page_replacement_refreshes_text_and_images() {
+        let raw = r#"{"type":"user","uuid":"u1","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"text","text":"old"}]}}"#;
+        let mut transcript = Transcript::default();
+        let first = page(0, &[raw]);
+        transcript.seed_bytes(0, first.next, first.bytes.to_vec());
+        let mut history = ChatHistory::read(&transcript);
+        assert!(!history.update(&transcript.clone()));
+        let updated = raw.replace("old", "new").replace("iVBORw==", "R0lGOA==");
+        let replacement = page(0, &[&updated]);
+        assert_eq!(replacement.next, transcript.size);
+        transcript.seed_bytes(0, replacement.next, replacement.bytes.to_vec());
+        assert!(history.update(&transcript));
+        assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
+            if &p[0].data[..] == b"GIF8" && t == "new"));
+        assert!(!history.update(&transcript));
+    }
+
+    #[test]
+    fn same_length_live_replacement_after_reattach_drops_the_old_turn() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(r#"{"type":"user","uuid":"u1","message":{"content":"first"}}"#));
+        let mut history = ChatHistory::read(&transcript);
+        transcript.clear_live();
+        transcript.push_live(val(r#"{"type":"user","uuid":"u2","message":{"content":"next"}}"#));
+        assert!(history.update(&transcript));
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(t)] if t == "next"));
+        let rebuilds = history.rebuilds;
+        transcript.push_live(val(r#"{"type":"user","uuid":"u3","message":{"content":"last"}}"#));
+        assert!(history.update(&transcript));
+        assert_eq!(history.rebuilds, rebuilds);
+    }
+
+    #[test]
     fn history_takes_in_only_what_came_and_matches_reading_it_whole() {
         let user = r#"{"type":"user","uuid":"1","message":{"content":"hi"}}"#;
         let tool = r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#;
@@ -2512,6 +2552,8 @@ mod turn_tests {
             assert_eq!(users(&history), 1, "{:?}", history.blocks);
             assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(r)) if r == "reply 11"));
         }
+        // A fresh send can take the previous send's slot before the next refresh.
+        transcript.unsay(&["l1".to_owned()]);
         // (the same words sent with Send now again, later: shown at once, not taken for the earlier one's copy)
         transcript.push_live(v(r#"{"type":"_said","uuid":"l2","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#));
         history.update(&transcript);

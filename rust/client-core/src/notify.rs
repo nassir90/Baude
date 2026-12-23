@@ -17,6 +17,7 @@ pub struct Tell {
     pub title: String,
     /// What happened: it's finished, or it's waiting for you.
     pub body: String,
+    pub waiting: bool,
 }
 
 /// The chats watched (opened in this window), each with its dot as last seen.
@@ -66,7 +67,7 @@ impl Watch {
                 // (in front of someone on a machine of the mesh: they see it, nothing to tell)
                 && !in_front(app, item)
             {
-                told.push(Tell { item: item.clone(), title: crate::desktop::chat_title(chat), body });
+                told.push(Tell { item: item.clone(), title: crate::desktop::chat_title(chat), waiting: now == Dot::Waiting, body });
             }
             *was = now;
         }

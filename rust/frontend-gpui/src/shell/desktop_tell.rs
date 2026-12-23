@@ -13,9 +13,13 @@ impl Shell {
     /// window in front, that chat shown, no other page over it) or Settings → Notifications is off.
     pub(super) fn tell_desktop(&mut self, cx: &mut Context<Self>) {
         let open = self.view.selected_chat.clone();
+        let meta = self.meta.chat();
         let watch = &mut self.turn_watch;
         let tells = self.network.read(|app| {
             if let Some(item) = &open {
+                watch.watch(app, item);
+            }
+            if let Some(item) = &meta {
                 watch.watch(app, item);
             }
             watch.changes(app)
@@ -25,17 +29,24 @@ impl Shell {
         }
         // (as the window last said: refresh runs inside the window's own updates too, where it can't be asked)
         let active = self.window_active;
+        let meta_page = active && self.aside == Some(super::Aside::Meta);
+        // The drawer shows the last reply, but no permission cards.
+        let drawer = self.voice.drawer && self.voice.drawer_frame.map_or(active, |frame| cx.active_window() == Some(frame));
         let chat_shown = !self.view.inbox_open && self.aside.is_none();
         // (a chat shown in another of the window's wells is looked at too)
         let mut panes = self.wells_in(None);
         panes.push(super::wells::MAIN);
         let in_pane: Vec<_> = panes.into_iter().filter(|id| *id != self.active_well()).filter_map(|id| self.well_chat(id)).collect();
         for tell in tells {
+            let is_meta = meta.as_ref() == Some(&tell.item);
+            if is_meta && (meta_page || (drawer && !tell.waiting)) {
+                continue;
+            }
             if active && ((chat_shown && open.as_ref() == Some(&tell.item)) || in_pane.contains(&tell.item)) {
                 continue;
             }
             let body = notify::body_line(&tell.body);
-            let title = if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
+            let title = if is_meta { "Meta".to_owned() } else if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
             self.post_notification(title, body, tell.item, cx);
         }
     }
@@ -100,6 +111,10 @@ impl Shell {
             let _ = cx.update_window(handle, |_, window, cx| {
                 window.activate_window();
                 let _ = weak.update(cx, |this, cx| {
+                    if this.meta.chat().as_ref() == Some(&item) {
+                        this.show_aside(super::Aside::Meta, cx);
+                        return;
+                    }
                     this.view.inbox_open = false;
                     this.aside = None;
                     this.open_chat(item, window, cx);

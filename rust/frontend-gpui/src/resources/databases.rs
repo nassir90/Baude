@@ -706,11 +706,12 @@ pub trait DatabasesOps: ResCore {
         let icon = |id: &'static str, path: &'static str, tip: String| {
             Button::new(id).ghost().small().icon(gpui_kit::Icon::empty().path(path)).tooltip(tip)
         };
+        let detached = self.res_detached();
         let bar = div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .pl(px(if cfg!(target_os = "macos") { 92. } else { 12. }))
+            .pl(px(if detached { 0. } else if cfg!(target_os = "macos") { 92. } else { 12. }))
             .pr(px(10.))
             .py(px(6.))
             .child(div().font_weight(FontWeight::BOLD).child(say("window.database_schemas", &[])))
@@ -745,7 +746,22 @@ pub trait DatabasesOps: ResCore {
             .child(icon("db-out", "adwaita/zoom-out-symbolic.svg", say("databases.zoom_out_tip", &[])).on_click(cx.listener(|this, _, _, cx| this.db_zoom(-1, cx))))
             .child(icon("db-in", "adwaita/zoom-in-symbolic.svg", say("databases.zoom_in_tip", &[])).on_click(cx.listener(|this, _, _, cx| this.db_zoom(1, cx))))
             .child(icon("db-fit", "adwaita/zoom-fit-best-symbolic.svg", say("databases.fit_tip", &[])).on_click(cx.listener(|this, _, _, cx| this.db_zoom(0, cx))))
-            .child(icon("db-close", "adwaita/window-close-symbolic.svg", say("images.close", &[])).on_click(cx.listener(|this, _, _, cx| this.db_close(cx))));
+            .when(self.res_can_move_out(), |bar| bar.child(
+                icon("db-move", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(d) = this.views().databases.as_ref() else { return };
+                        let kind = super::ResourceWindow::Databases { sample: d.sample };
+                        match this.res_open_view_window(kind, d.host.clone(), window, cx) {
+                            Ok(()) => this.db_close(cx),
+                            Err(error) => this.res_toast(error, cx),
+                        }
+                    })),
+            ))
+            .when(!detached, |bar| bar.child(icon("db-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]))
+                .on_click(cx.listener(|this, _, _, cx| this.db_close(cx)))));
+        let bar = if detached {
+            crate::header::Header::new().start(bar).into_any_element()
+        } else { bar.into_any_element() };
         let stage = div()
             .id("db-stage")
             .relative()
@@ -817,6 +833,7 @@ pub trait DatabasesOps: ResCore {
                     let key = &ev.keystroke;
                     let cmd = key.modifiers.platform || key.modifiers.control;
                     match key.key.as_str() {
+                        "escape" if this.res_detached() => window.remove_window(),
                         "escape" => this.db_close(cx),
                         "f" if cmd => find.update(cx, |s, cx| s.focus(window, cx)),
                         "=" | "+" if cmd => this.db_zoom(1, cx),

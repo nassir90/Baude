@@ -421,6 +421,7 @@ mod tests {
     fn logs_and_shell_target_the_same_pod_container_and_server() {
         let log = logs("demo", "https://api", "sample", "web-1", "sidecar", false);
         assert_eq!(log.previous, Some(false));
+        assert_eq!(log.server.as_deref(), Some("https://api"));
         let argv = shell_argv("demo", "https://api", "sample", "web-1", "sidecar");
         assert_eq!(&argv[..11], ["kubectl", "--context", "demo", "--server=https://api", "exec", "-it", "-n", "sample", "web-1", "-c", "sidecar"]);
         for v in [log.context, log.namespace, log.pod, log.container] {

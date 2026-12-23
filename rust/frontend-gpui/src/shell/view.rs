@@ -177,6 +177,9 @@ impl Render for Shell {
             self.put_heard(window, cx);
         }
         if let Some(path) = self.scene_path.take() {
+            if self.scene_host_hold {
+                self.begin_host_press(gpui::point(px(207.), px(76.)), window, cx);
+            }
             self.area_ready(path, window, cx);
         }
         // (the lightbox scene: the newest picture opened large, as a click on it would)
@@ -881,6 +884,64 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             frost,
             items,
         });
+    }
+
+    // Release cancels the timer. Check the pointer against the button itself because GPUI suppresses hover while pressed.
+    fn begin_host_press(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.host_held = false;
+        if self.menu == Some(Menu::Host) { return; }
+        let key = self.host_for_new();
+        self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                let inside = window.is_window_active() && this.host_button_bounds.get()
+                    .is_some_and(|b| b.contains(&window.mouse_position()));
+                if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
+                    this.host_held = true;
+                    this.show_host_actions(at, window, cx);
+                }
+            });
+        }));
+    }
+
+    fn show_host_actions(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::menu::{PopupMenu, PopupMenuItem};
+        if self.menu == Some(Menu::Host) { return; }
+        self.menu = None;
+        self.host_list_closed(window, cx);
+        let sample = self.scene_host_hold;
+        let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
+        let before = window.focused(cx);
+        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = match before { Some(f) => menu.action_context(f), None => menu };
+            let other = if sample { Some((String::new(), false, "Studio".to_owned())) } else { key.clone().and_then(|key| {
+                network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| (key.clone(), r.deactivated, r.label().unwrap_or(&r.key).to_owned())))
+            }) };
+            let menu = match other {
+                Some((key, deactivated, name)) => {
+                    let (shell, network, runtime) = (shell.clone(), network.clone(), runtime.clone());
+                    menu.item(PopupMenuItem::new(say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])).on_click(move |_, _, cx| {
+                        if sample { return; }
+                        // Another window may have changed the host since the menu opened.
+                        if !network.read(|app| app.hosts.remotes.get(&key)
+                            .is_some_and(|r| !r.is_local() && r.deactivated == deactivated)) {
+                            return;
+                        }
+                        let _inside = runtime.enter();
+                        network.deactivate(&key, !deactivated);
+                        let said = if deactivated { "hosts.now_activated" } else { "hosts.now_deactivated" };
+                        let _ = shell.update(cx, |this, cx| this.toast(say(said, &[("host", name.as_str().into())]), cx));
+                    }))
+                    .separator()
+                }
+                None => menu,
+            };
+            let shell = shell.clone();
+            menu.item(PopupMenuItem::new(say("sidebar.add_host", &[])).on_click(move |_, window, cx| {
+                let _ = shell.update(cx, |this, cx| this.ask_add_host(window, cx));
+            }))
+        });
+        self.show_popup(popup, at, window, cx);
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -1610,12 +1671,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let dim = theme.muted_foreground;
         // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
         let new_key = self.host_for_new();
-        let host = new_key
+        let host = if self.scene_host_hold { "Studio".to_owned() } else { new_key
             .as_ref()
             .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
             .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
-            .unwrap_or_else(|| say("senders.local", &[]));
+            .unwrap_or_else(|| say("senders.local", &[])) };
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
         // (sidebarmenu.show_host_state), quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
@@ -1741,43 +1802,30 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     )
                     .child(hang(
                         {
-                            // (a right-click: Activate or Deactivate another machine's host, and Add Host…: sessionsidebar.host_menu)
-                            let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
-                            use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
-                            div().id("new-host-menu").child(flat("new-host")
-                            .tooltip(say("sidebar.host_picker_tip", &[]))
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .child(host)
-                                    .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Host, cx); if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } }),
-                            )).context_menu(move |menu, _, _| {
-                                let other = key.clone().and_then(|key| {
-                                    network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| (key.clone(), r.deactivated, r.label().unwrap_or(&r.key).to_owned())))
-                                });
-                                let menu = match other {
-                                    Some((key, deactivated, name)) => {
-                                        let (shell, network, runtime) = (shell.clone(), network.clone(), runtime.clone());
-                                        menu.item(PopupMenuItem::new(say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])).on_click(move |_, _, cx| {
-                                            // (as it is when it's picked; activating starts its connection: inside the runtime)
-                                            let deactivated = network.read(|app| app.hosts.remotes.get(&key).map(|r| r.deactivated)).unwrap_or(deactivated);
-                                            let _inside = runtime.enter();
-                                            network.deactivate(&key, !deactivated);
-                                            let said = if deactivated { "hosts.now_activated" } else { "hosts.now_deactivated" };
-                                            let _ = shell.update(cx, |this, cx| this.toast(say(said, &[("host", name.as_str().into())]), cx));
-                                        }))
-                                        .separator()
-                                    }
-                                    None => menu,
-                                };
-                                let shell = shell.clone();
-                                menu.item(PopupMenuItem::new(say("sidebar.add_host", &[])).on_click(move |_, window, cx| {
-                                    let _ = shell.update(cx, |this, cx| this.ask_add_host(window, cx));
+                            let bounds = self.host_button_bounds.clone();
+                            div()
+                            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+                            .id("new-host-menu")
+                            .child(flat("new-host")
+                                .tooltip(say("sidebar.host_picker_tip", &[]))
+                                .child(row().gap(px(6.)).child(host)
+                                    .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
+                                .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.host_press = None;
+                                    this.show_host_actions(ev.position, window, cx);
                                 }))
-                            })
+                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                    this.begin_host_press(ev.position, window, cx);
+                                }))
+                                .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
+                                .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if std::mem::take(&mut this.host_held) { return; }
+                                    this.toggle_menu(Menu::Host, cx);
+                                    if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) }
+                                    else { this.host_list_closed(window, cx) }
+                                })))
                         },
                         menu_for(Menu::Host),
                     )),

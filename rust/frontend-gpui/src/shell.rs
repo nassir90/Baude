@@ -762,6 +762,10 @@ struct Shell {
     row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
+    host_press: Option<gpui::Task<()>>,
+    host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    host_held: bool,
+    scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
@@ -952,7 +956,7 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
-        let start_draft = launch.chat.is_none();
+        let start_draft = !launch.scene.iter().any(|s| s == "host-hold") && launch.chat.is_none();
         let skin = Rc::new(skin::Skin::new(
             &package,
             &side_panel::icons(&client_core::side_panel::pages(None)),
@@ -1238,6 +1242,10 @@ impl Shell {
             trusted: Default::default(),
             picks: Default::default(),
             row_menu_open: None,
+            host_press: None,
+            host_button_bounds: Default::default(),
+            host_held: false,
+            scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
             }),
@@ -2037,7 +2045,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        if (self.scene_host_hold || self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()

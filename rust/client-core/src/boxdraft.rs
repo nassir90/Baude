@@ -137,6 +137,12 @@ impl BoxDraft {
         self.hd.dirty
     }
 
+    /// The epoch and original text needed to rebase unsaved edits if
+    /// another window sends while this process is restarting.
+    pub fn pending_restart(&self) -> Option<(i64, String)> {
+        self.hd.dirty.then(|| (self.hd.typed_in, self.hd.base.clone()))
+    }
+
     /// (the box just shown; draft: its host's, or None; dirty: what's in it was typed here, in epoch, from base,
     /// and its host hasn't taken it) Its host's draft in the box, unless what's here is dirty: that's saved to it
     /// instead. Its host with none, what's here is saved to it.
@@ -550,6 +556,22 @@ mod tests {
 
     fn remote() -> Option<Draft> {
         Some(Draft { rev: 1, text: "elsewhere".into(), ..Draft::default() })
+    }
+
+    #[test]
+    fn unsaved_restart_edits_survive_an_old_host_copy_including_a_clear() {
+        for text in ["updated", ""] {
+            let mut editor = Editor::default();
+            let mut old = BoxDraft::new("session", "chat");
+            old.open(&mut editor, remote(), false, 0, "");
+            editor.text = text.to_string();
+            old.typed(&mut editor, None);
+            let (epoch, base) = old.pending_restart().unwrap();
+            let mut new = BoxDraft::new("session", "chat");
+            new.open(&mut editor, remote(), true, epoch, &base);
+            assert_eq!(editor.text, text);
+            assert_eq!(editor.flight.unwrap().text, text);
+        }
     }
 
     #[test]

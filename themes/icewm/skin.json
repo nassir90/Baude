@@ -1,0 +1,13 @@
+{
+ "scrollbars": "classic",
+ "header": {
+  "height": 30
+ },
+ "fonts": {
+  "ui": "fonts/DejaVuSans.ttf"
+ },
+ "shapes": {
+  "control": 0,
+  "card": 0
+ }
+}

@@ -60,6 +60,22 @@ pub fn from_init(init: Option<&std::collections::BTreeMap<String, serde_json::Va
         .unwrap_or_default()
 }
 
+/// Start completion only on a directly typed slash. Once open, edits to the
+/// same word keep filtering it. A pasted first word never starts completion.
+pub fn completion(
+    text: &str,
+    caret: usize,
+    open: Option<usize>,
+    edit: Option<(usize, Option<char>)>,
+) -> Option<(usize, String)> {
+    let slash = match edit {
+        Some((at, Some('/'))) if at.checked_add(1) == Some(caret) => at,
+        Some((start, _)) => open.filter(|at| *at < start)?,
+        _ => open?,
+    };
+    word(text, caret, Some(slash)).filter(|(at, _)| *at == slash)
+}
+
 /// The /word the caret's at the end of (its byte start, what's typed after the /, lowercase), if it's one to complete:
 /// the caret's at its end (a space, a new line or the end next), it's the prompt's first word or its / was just typed
 /// (typed: that /'s byte, if one was), and it's not in code.
@@ -150,6 +166,31 @@ pub fn local(text: &str) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_requires_a_typed_slash_and_tracks_the_same_word() {
+        for prefix in ["", "hi ", "文\n", "🙂 "] {
+            let at = prefix.len();
+            let start = format!("{prefix}/");
+            assert_eq!(completion(&start, start.len(), None, None), None);
+            assert_eq!(completion(&start, start.len(), None, Some((at, Some('/')))), Some((at, String::new())));
+            let word = format!("{prefix}/ne");
+            assert_eq!(completion(&word, word.len(), None, None), None);
+            assert_eq!(completion(&word, word.len(), Some(at), Some((at + 2, Some('e')))), Some((at, "ne".into())));
+        }
+        assert_eq!(completion("x/", 2, None, Some((1, Some('/')))), None);
+        assert_eq!(completion("/n", 2, None, Some((1, Some('n')))), None);
+        assert_eq!(completion("a /", 3, None, Some((0, Some('/')))), None);
+    }
+
+    #[test]
+    fn replacing_an_open_slash_closes_it_and_ime_commit_can_open_it() {
+        assert_eq!(completion("/", 1, None, Some((0, None))), None);
+        let (at, _) = completion("/", 1, None, Some((0, Some('/')))).unwrap();
+        assert_eq!(completion("/n", 2, Some(at), Some((1, Some('n')))), Some((0, "n".into())));
+        assert_eq!(completion("/", 1, Some(at), Some((1, None))), Some((0, String::new())));
+        assert_eq!(completion("/cd", 3, Some(at), Some((0, None))), None);
+    }
 
     #[test]
     fn a_slash_word_is_one_at_the_start_or_just_typed_not_in_code_or_a_path() {

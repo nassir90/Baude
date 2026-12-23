@@ -86,9 +86,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Calendar
@@ -147,12 +145,7 @@ internal fun mp4Size(b: ByteArray): Pair<Int, Int>? {
 /** MIME type of fetched ask media from the reply header, falling back to magic bytes (baudelib/inbox.py's mime_of). */
 internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
     mime?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.lowercase(Locale.ROOT) }
-    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
-        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return "video/mp4"
-    if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-        bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte() &&
-        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) && bytes[5] == 'a'.code.toByte()) return "image/gif"
-    return ""
+    return mediaType(bytes)?.first.orEmpty()
 }
 
 /** Height-to-width ratio for an ask picture or video (decoded bitmap or the video's own size, else host metadata, else
@@ -178,21 +171,6 @@ internal fun fitVideoScale(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pa
 internal fun coverVideoScale(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pair<Float, Float> {
     val (sx, sy) = fitVideoScale(viewW, viewH, videoW, videoH)
     return (sx / minOf(sx, sy)) to (sy / minOf(sx, sy))
-}
-
-/** Content-addressed cache file for an MP4 ask clip so MediaPlayer can stream it without rewriting on recomposition. */
-internal fun askVideoFile(cacheDir: File, bytes: ByteArray): File {
-    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
-    val dir = File(cacheDir, "ask-media").apply { mkdirs() }
-    val target = File(dir, "$hash.mp4")
-    if (target.isFile && target.length() == bytes.size.toLong()) return target
-    val tmp = File(dir, "$hash-${System.nanoTime()}.tmp")
-    tmp.writeBytes(bytes)
-    if (!tmp.renameTo(target)) {
-        target.writeBytes(bytes)
-        tmp.delete()
-    }
-    return target
 }
 
 /** The Inbox as this app has it (Inbox.page.json): every host's asks of a person (inbox, once a link's up; then
@@ -1300,7 +1278,7 @@ private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, m
 internal fun AskVideo(bytes: ByteArray, alt: String, modifier: Modifier, crop: Boolean = false) {
     val ctx = LocalContext.current
     val file = remember(bytes) {
-        try { askVideoFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
+        try { mediaFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
     } ?: return
     val poster by androidx.compose.runtime.produceState<ImageBitmap?>(null, file) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

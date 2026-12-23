@@ -310,7 +310,7 @@ fn ask_chat(socket: &str, cwd: &str) {
 /// Send now's scene (P546-1). Its id said.
 fn steps(socket: &str, cwd: &str) {
     let mut host = Host::open(socket);
-    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Build the release", "prompt": "Build it in STEPS",
+    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Build the release", "prompt": "Build it in STEPS", "model": "sonnet",
                                       "attach": true, "answers": true, "mode": "default"}));
     let sid = started["session"]["id"].as_str().unwrap_or_else(|| die("a start answered with no chat")).to_owned();
     // (its first command running)

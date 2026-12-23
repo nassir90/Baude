@@ -60,6 +60,11 @@ pub(super) struct TextWrapper {
     /// The lines by split \n
     pub(super) lines: Vec<LineItem>,
 
+    // Inline controls only affect the last visual rows. Restore their normal
+    // ranges before an incremental edit moves them up the page.
+    corner: Option<(Pixels, usize, usize)>,
+    full_rows: Vec<(usize, Vec<Range<usize>>)>,
+    pub(super) footer: bool,
     _initialized: bool,
 }
 
@@ -74,6 +79,9 @@ impl TextWrapper {
             soft_lines: 0,
             longest_row: LongestRow::default(),
             lines: Vec::new(),
+            corner: None,
+            full_rows: Vec::new(),
+            footer: false,
             _initialized: false,
         }
     }
@@ -93,6 +101,67 @@ impl TextWrapper {
     #[inline]
     pub(super) fn line(&self, row: usize) -> Option<&LineItem> {
         self.lines.iter().skip(row).next()
+    }
+
+    pub(super) fn set_corner(&mut self, corner: Option<(Pixels, usize, usize)>, cx: &mut App) -> bool {
+        if self.corner == corner {
+            return false;
+        }
+        self.corner = corner;
+        self.update_all(&self.text.clone(), cx);
+        true
+    }
+
+    fn restore_rows(&mut self) {
+        for (row, ranges) in self.full_rows.drain(..) {
+            self.lines[row].wrapped_lines = ranges;
+        }
+    }
+
+    /// Keep shaping, hit testing, selection and caret movement on one set of
+    /// byte ranges. Once scrolling is necessary, any row can be at the bottom,
+    /// so the controls get their own space below the full-width viewport.
+    fn wrap_corner<F>(&mut self, wrap: &mut F)
+    where
+        F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
+    {
+        self.footer = false;
+        let (Some((width, mut rows, max)), Some(full)) = (self.corner, self.wrap_width) else {
+            return;
+        };
+        let narrow = full - width;
+        let count = self.soft_lines;
+        if count <= max && narrow >= self.font_size * 3. {
+            for (row, item) in self.lines.iter_mut().enumerate().rev() {
+                if rows == 0 { break; }
+                let lines = &mut item.wrapped_lines;
+                let start = lines.len().saturating_sub(rows);
+                let Some(tail) = lines.get(start) else { continue };
+                let offset = tail.start;
+                let text = item.line.slice(offset..).to_string();
+                let breaks = wrap(&text, narrow);
+                if !breaks.is_empty() {
+                    self.full_rows.push((row, lines.clone()));
+                    self.soft_lines -= lines.len() - start;
+                    lines.truncate(start);
+                    let mut from = offset;
+                    for boundary in breaks {
+                        let to = offset + boundary.ix;
+                        if to > from && to < item.line.len() {
+                            lines.push(from..to);
+                            from = to;
+                        }
+                    }
+                    lines.push(from..item.line.len());
+                    self.soft_lines += lines.len() - start;
+                }
+                rows = rows.saturating_sub(lines.len());
+            }
+            if self.soft_lines <= max { return; }
+        }
+        self.restore_rows();
+        self.soft_lines = count;
+        self.footer = true;
     }
 
     pub(super) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
@@ -162,6 +231,7 @@ impl TextWrapper {
     ) where
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
     {
+        self.restore_rows();
         // Remove the old changed lines.
         let start_row = self.text.offset_to_point(range.start).row;
         let start_row = start_row.min(self.lines.len().saturating_sub(1));
@@ -230,6 +300,7 @@ impl TextWrapper {
 
         self.text = changed_text.clone();
         self.soft_lines = self.lines.iter().map(|l| l.lines_len()).sum();
+        self.wrap_corner(wrap_line);
         self.longest_row = LongestRow {
             row: longest_row_ix,
             len: longest_row_len,
@@ -512,6 +583,34 @@ impl LineLayout {
 mod tests {
     use super::*;
     use gpui::{Boundary, FontFeatures, FontStyle, FontWeight, px};
+
+    #[test]
+    fn inline_controls_follow_the_tail_and_clear_the_scrolling_viewport() {
+        let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), Some(px(100.)));
+        wrapper.corner = Some((px(40.), 2, 5));
+        let mut wrap = |text: &str, width: Pixels| {
+            let count = (f32::from(width) / 10.) as usize;
+            text.char_indices().enumerate()
+                .filter(|(i, _)| *i > 0 && *i % count == 0)
+                .map(|(_, (ix, _))| Boundary { ix, next_indent: 0 })
+                .collect::<Vec<_>>()
+        };
+        let mut text = Rope::from("first line\nabcdeféghi\nend");
+        wrapper._update(&text, &(0..0), &text, &mut wrap);
+        assert_eq!(wrapper.lines[0].wrapped_lines, vec![0..10]);
+        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..6, 6..11]);
+        assert_eq!(wrapper.len(), 4);
+        assert!(!wrapper.footer);
+
+        for extra in ["\nnew", "\nmore\nrows"] {
+            let at = text.len();
+            text = Rope::from(format!("{text}{extra}"));
+            wrapper._update(&text, &(at..at), &Rope::from(extra), &mut wrap);
+            assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..11]);
+        }
+        assert!(wrapper.footer);
+        assert_eq!(wrapper.len(), 6);
+    }
 
     #[test]
     fn test_update() {

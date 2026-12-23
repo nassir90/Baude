@@ -34,6 +34,13 @@ use super::{
 };
 use baude_theme::stylesheet::Node;
 
+pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)> {
+    let query = query.trim();
+    (!query.is_empty()).then(|| {
+        (query.to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
+    })
+}
+
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
@@ -561,7 +568,7 @@ impl Render for Shell {
             .children(self.row_menu_view(cx))
             .children(self.link_menu_view(cx))
             .children(self.sel_menu_view(cx))
-            .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, &cx.theme().clone())))
+            .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
@@ -1926,9 +1933,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
         let searching = !self.view.sidebar_query.trim().is_empty();
-        let found = searching.then(|| {
-            (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
-        });
+        let found = session_highlight(&self.view.sidebar_query, cx);
         use super::row_menu::{ChatDrag, MoveBadge};
         let picked_rows = Rc::new(self.picks.picked.clone());
         let target_ink = theme.primary.opacity(0.32);
@@ -2619,6 +2624,25 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(entries)
     }
 
+    /// One layout for chat and Meta. Live call captions never enter the
+    /// editable draft. A growing hold chip stays in normal flow.
+    pub(super) fn voice_field(&self, meta: bool, buttons: usize, window: &Window, cx: &gpui::App) -> Div {
+        let field = if meta { &self.meta.input } else { &self.composer };
+        let inset = ((28. - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
+        let input = Input::new(field).appearance(false).px(px(0.)).py(px(inset));
+        let caption = self.caption(meta);
+        if !self.drawing_inactive && field.read(cx).value().is_empty() && !caption.trim().is_empty() {
+            return div().relative().w_full()
+                .child(div().py(px(inset)).text_color(cx.theme().muted_foreground)
+                    .child(super::voice_widget::caption_tail(caption.to_owned(), window.rem_size() * 12.5)))
+                .child(div().absolute().inset_0().child(input));
+        }
+        let input = if buttons == 0 { input } else {
+            input.bottom_right(px(buttons as f32 * 32.), px(28.))
+        };
+        div().w_full().child(input)
+    }
+
     pub(super) fn hold_hint(&self, meta: bool, cx: &Context<Self>) -> Option<AnyElement> {
         if let Some(d) = self.voice.dictation.as_ref() {
             if self.voice.draft_target.is_some() || self.voice.dictating_meta != meta { return None; }
@@ -3016,6 +3040,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         // (the @ list's keys caught before the box's own: palette.rs)
+        let inline = !holding && (self.drawing_inactive || self.caption(false).is_empty()
+            || !self.composer.read(cx).value().is_empty());
+        let buttons = if inline { 2 + usize::from(placement == MicPlacement::Alongside) } else { 0 };
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
@@ -3059,31 +3086,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx)),
                 }
             })
-            // (one line of text exactly the buttons' height, so line and buttons are centred on each other with the
-            // inset above and below, as GTK's box (composer.inset); more lines grow it, the buttons kept at its foot)
-            // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
-            // 2026-12-13, "I want to see the full paragraph before it enters into the model"; an interim transcript is
-            // the box's own, only the final text's sent. The box over it, empty, keeps the cursor)
-            .child({
-                let inset = ((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
-                let saying = (!self.drawing_inactive && self.composer.read(cx).value().is_empty())
-                    .then(|| self.caption(false).to_owned())
-                    .filter(|c| !c.trim().is_empty());
-                // (the text 10 px in from the box's edge (the row's own inset) as GTK's (composer.pad): none of the input's own
-                // besides, or it began twice as far in)
-                let input = Input::new(&self.composer).appearance(false).px(px(0.)).py(px(inset));
-                match saying {
-                    Some(text) => div()
-                        .flex_1()
-                        .min_w_0()
-                        .relative()
-                        .child(div().py(px(inset)).text_color(theme.muted_foreground).child(text))
-                        // (over it: empty, its caret at the start shows the box is where words go)
-                        .child(div().absolute().inset_0().child(input)),
-                    None => div().flex_1().min_w_0().child(input),
-                }
-            })
-            .child(row().gap(px(4.)).child(attach).children(hold).when(placement == MicPlacement::Alongside,|el|{
+            .relative()
+            .child(div().flex_1().min_w_0().child(self.voice_field(false, buttons, window, cx)))
+            .child(row().gap(px(4.)).when(inline, |el| el.absolute().bottom(px(4.)).right(px(4.)))
+                .child(attach).children(hold).when(placement == MicPlacement::Alongside,|el|{
                 let active=self.voice_here() || self.voice.dictation.is_some();
                 let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
@@ -3095,7 +3101,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                     .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx))))
             }).child(
-                div().relative().when(!holding || working || voice, |el| el.child(send)).when(self.voice.menu && !self.voice.pick_meta && placement != MicPlacement::Hidden, |el| {
+                div().relative().when(!holding || working || voice, |el| el.child(send)).when(self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive, |el| {
                     el.child(div().absolute().bottom(px(button_side)).right_0().child(
                         deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
                             .child(self.voice_picker(cx))).with_priority(2)

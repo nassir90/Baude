@@ -211,7 +211,7 @@ pub enum ToastAction {
     WaitingFor(String),
     /// Delete Group's Undo: the groups as they were.
     /// (and whether the Groups filter picked it)
-    RestoreGroups(client_core::row_menu::GroupsBefore, bool),
+    RestoreGroups(client_core::row_menu::GroupsBefore, bool, std::rc::Rc<std::cell::Cell<bool>>),
 }
 
 pub struct Area {

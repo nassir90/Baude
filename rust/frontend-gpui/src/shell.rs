@@ -575,6 +575,7 @@ struct Shell {
     scene_still: bool,
     /// --scene health-sample: this machine's host's health drawn as desktop::health_scene, not as it is.
     scene_health: bool,
+    opened_health: Option<(String, client_core::wire::types::Health)>,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
     /// The Shared page: the Shared notebook from the host that keeps it, the latest look for it, and its host now.
@@ -1064,6 +1065,7 @@ impl Shell {
             cards_kept: std::cell::RefCell::default(),
             ask_views: Rc::default(),
             scene_still: !launch.scene.is_empty(),
+            opened_health: None,
             scene_health: launch.scene.iter().any(|s| s == "health-sample"),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
@@ -1365,7 +1367,7 @@ impl Shell {
         // (Archived folded till it's opened, as GTK's and the Python sidebar's)
         view.folded_groups.insert("archived".to_owned());
         shell.view = view;
-        shell.area.scene = launch.open.clone().map(|o| (o, std::time::Instant::now()));
+        shell.area.scene = launch.open.clone().or_else(|| shell.scene_health.then(|| "health".into())).map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
         // (a theme given at launch stays till another's picked in Settings: the one settings.json says now taken as
         // applied, so settings_changed doesn't put it over the launch's)
@@ -1595,7 +1597,7 @@ impl Shell {
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
                         if remote.mine() {
-                            local_health = Some((label.clone(), if scene_health { desktop::health_scene() } else { health.clone() }));
+                            local_health = Some((label.clone(), health.clone()));
                         } else {
                             for item in &health.items {
                                 let text = desktop::health_item_label(item);
@@ -1615,6 +1617,9 @@ impl Shell {
                 .or(picked_new.as_deref())
                 .or(local.as_deref());
             let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
+            if scene_health {
+                local_health = Some(("Studio".into(), desktop::health_scene()));
+            }
             let frame = Frame {
                 row_tips: desktop::row_tips(state, &self.view, &groups),
                 groups,

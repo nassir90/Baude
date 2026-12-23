@@ -1223,7 +1223,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_menu(Menu::Health, cx);
                             if this.menu == Some(Menu::Health) {
-                                this.health_seen(cx);
+                                this.opened_health = this.frame.local_health.clone();
+                                if !this.scene_health {
+                                    this.health_seen(cx);
+                                }
                             }
                         })),
                 ),
@@ -2235,7 +2238,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .into_any_element()
                 };
                 let mut body = column().gap(px(8.)).p(px(10.));
-                if let Some((name, health)) = self.frame.local_health.as_ref().filter(|(_, h)| !h.items.is_empty()) {
+                if let Some((name, health)) = self.opened_health.as_ref().or(self.frame.local_health.as_ref()).filter(|(_, h)| !h.items.is_empty()) {
                     let rows = desktop::health_rows(health).into_iter().map(|r| row_of(r.icon, r.title, r.sub)).collect();
                     body = body
                         .child(super::prefs_kit::heading(say("health.title", &[("host", name.as_str().into())])))

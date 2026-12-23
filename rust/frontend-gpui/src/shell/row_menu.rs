@@ -299,7 +299,7 @@ impl Shell {
         if let Some(before) = before {
             self.toast_with(
                 say("sidebar.group_deleted", &[("name", name.into())]),
-                Some((say("common.undo", &[]), ToastAction::RestoreGroups(before, picked))),
+                Some((say("common.undo", &[]), ToastAction::RestoreGroups(before, picked, Default::default()))),
                 5,
                 cx,
             );

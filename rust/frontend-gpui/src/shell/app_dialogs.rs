@@ -152,7 +152,17 @@ impl Shell {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
-            ToastAction::RestoreGroups(before, picked) => {
+            ToastAction::RestoreGroups(before, picked, used) => {
+                if used.replace(true) {
+                    return;
+                }
+                for button in self.area.toasts.iter_mut().map(|t| &mut t.button)
+                    .chain(self.area.recent.iter_mut().map(|n| &mut n.button))
+                {
+                    if matches!(button, Some((_, ToastAction::RestoreGroups(_, _, flag))) if flag.get()) {
+                        *button = None;
+                    }
+                }
                 if picked {
                     self.view.sidebar_groups.insert(before.name().to_owned());
                 }
@@ -1453,7 +1463,7 @@ impl Shell {
             // notices in Recent)
             "health" => {
                 if self.scene_health {
-                    self.toast_with(say("sidebar.group_deleted", &[("name", "Errands".into())]), Some((say("common.undo", &[]), super::area::ToastAction::OpenUrl("https://example.com".into()))), 1, cx);
+                    self.toast_with(say("sidebar.group_deleted", &[("name", "Errands".into())]), None, 1, cx);
                     self.toast(say("hosts.now_deactivated", &[("host", "studio".into())]), cx);
                 }
                 self.menu = Some(super::Menu::Health);

@@ -529,6 +529,16 @@ pub fn call_key(tool: &str, args: &Value) -> String {
 }
 
 impl Journal {
+    #[cfg(feature = "meta-scenes")]
+    pub fn sample_turns(&self) {
+        for labels in [&["Made Planning"][..], &["Moved two chats", "Renamed Release"][..]] {
+            self.next_turn();
+            for label in labels {
+                self.record(None, label.to_string(), Change::Groups { chats: vec![], made: vec![], gone: vec![] });
+            }
+        }
+    }
+
     /// The user's next message: a new turn.
     pub fn next_turn(&self) {
         *self.turn.borrow_mut() += 1;

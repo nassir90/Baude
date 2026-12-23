@@ -51,7 +51,7 @@ pub(super) enum Shown {
 
 pub(super) struct MetaPage {
     link: Rc<Link>,
-    journal: Rc<Journal>,
+    pub(super) journal: Rc<Journal>,
     pub input: Entity<InputState>,
     list: ListState,
     /// The conversation as last drawn (the index taken off the first message: said_of).

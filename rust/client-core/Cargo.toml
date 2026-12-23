@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+meta-scenes = []
+
 [dependencies]
 baude-toolnames.workspace = true
 baude-sitefeed.workspace = true

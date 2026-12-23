@@ -119,6 +119,17 @@ impl Record {
         self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()))
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(super) fn sample_changes(&mut self) {
+        self.right_open = true;
+        self.right_page = 0;
+        for label in ["Moved Plans", "Renamed Release"] {
+            self.meta.turn.push(Done::Pages { host: self.store.host.clone(), change: PagesChange {
+                label: label.to_owned(), before: Default::default(), moved: Default::default(),
+            }});
+        }
+    }
+
     /// The meta:TEXT scene: TEXT said to Meta once this machine's host is reached (in a minute at most).
     pub(super) fn meta_scene(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {

@@ -102,6 +102,7 @@ pub enum Overlay {
     RowRename {
         item: client_core::state::HostItem,
         bot: bool,
+        original: String,
         name: Entity<InputState>,
     },
     /// Add Host…: another machine's host by where ssh goes (windowremote.ask_add_host), its entry.

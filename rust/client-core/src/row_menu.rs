@@ -326,6 +326,32 @@ pub fn new_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect::<String>()).filter(|n| !n.is_empty())
 }
 
+/// Compare before truncating so accepting a long prefilled title cannot shorten it.
+pub fn changed_name(original: &str, typed: &str) -> Option<String> {
+    if original == typed {
+        return None;
+    }
+    new_name(typed).filter(|name| name != original)
+}
+
+/// Snapshot the target before deciding whether to show the multiple-selection
+/// menu. The sidebar can be rebuilt between the press and the popup.
+pub fn sections_for(
+    app: &AppState,
+    settings: &Settings,
+    item: &HostItem,
+    depth: usize,
+    picks: &Picks,
+) -> (Vec<Vec<Entry>>, Option<RowFacts>) {
+    let Some(facts) = RowFacts::read(app, item, depth) else {
+        return (Vec::new(), None);
+    };
+    if picks.several(item) {
+        return (picked_menu(picks.picked.len()), None);
+    }
+    (menu(&facts, groups_menu(app, settings, item), picks.cut.len()), Some(facts))
+}
+
 /// The chats picked (Ctrl/⌘ or Shift and a click), in order; those cut; the last clicked (a Shift-click's run from it).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picks {
@@ -463,6 +489,59 @@ mod tests {
         // (a Bot on a host that doesn't take bot: a chat's menu, without Promote)
         let no_bots = RowFacts { bot: Some("B".into()), ops: Some(vec![]), ..facts() };
         assert_eq!(actions(&menu(&no_bots, vec![], 0))[0], vec![NewSession, Rename]);
+    }
+
+    #[test]
+    fn rename_only_sends_a_changed_nonempty_name() {
+        assert_eq!(changed_name("Project", "   "), None);
+        assert_eq!(changed_name("A B", " A   B "), None);
+        let long = "界".repeat(90);
+        assert_eq!(changed_name(&long, &long), None);
+        assert_eq!(changed_name("old", &long), Some("界".repeat(80)));
+        assert_eq!(changed_name("old", " New   name "), Some("New name".into()));
+    }
+
+    #[test]
+    fn removing_the_pressed_row_cancels_both_kinds_of_menu() {
+        use RowAction::*;
+        let mut app = AppState::default();
+        let item = facts().item;
+        let other = HostItem { host: item.host.clone(), id: "other".into() };
+        let mut remote = crate::hosts::Remote::new(
+            0, item.host.clone(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local,
+        );
+        remote.chats = [&item, &other].map(|i| crate::wire::types::Session {
+            id: i.id.clone(), ..Default::default()
+        }).to_vec();
+        app.hosts.remotes.insert(item.host.clone(), remote);
+        let settings = Settings::default();
+        let mut picks = Picks { picked: vec![item.clone(), other], ..Default::default() };
+        let (sections, _) = sections_for(&app, &settings, &item, 0, &picks);
+        assert_eq!(actions(&sections), vec![vec![ArchivePicked, TrashPicked, Cut]]);
+        app.hosts.remotes.get_mut(&item.host).unwrap().chats.remove(0);
+        assert!(sections_for(&app, &settings, &item, 0, &picks).0.is_empty());
+        picks.clear();
+        assert!(sections_for(&app, &settings, &item, 0, &picks).0.is_empty());
+    }
+
+    #[test]
+    fn busy_bot_keeps_sections_and_disables_rotation_and_archive() {
+        use RowAction::*;
+        let bot = RowFacts { busy: true, bot: Some("Build".into()), ..facts() };
+        let rows = menu(&bot, vec![], 0);
+        let Entry::Submenu { sections, .. } = &rows[0][2] else { panic!("missing Edit") };
+        assert_eq!(actions(sections), vec![vec![Rename, BotSettings]]);
+        assert_eq!(actions(&rows)[2], vec![MoveToGroup("▸".into()), Access, Stop]);
+        for wanted in [Demote, Rotate, Archive] {
+            assert!(rows.iter().flatten().any(|e| matches!(e, Entry::Item {
+                action, enabled: false, ..
+            } if action == &wanted)));
+        }
+        let child = RowFacts { bot_of: true, top: false, child_clock: true, ..facts() };
+        let rows = menu(&child, vec![], 0);
+        assert_eq!(actions(&rows)[2], vec![Persist, Archive, Trash]);
+        assert!(matches!(&rows[0][2], Entry::Item { action: BotSettings, label, .. }
+            if label == &say("bot_settings.promote", &[])));
     }
 
     #[test]

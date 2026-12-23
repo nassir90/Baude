@@ -18,7 +18,7 @@ use std::{rc::Rc, time::Instant};
 use client_core::side_panel::{self as core, Page, RunningTask};
 pub use frontend_gpui::side_pages::{Frame, files, git, widgets};
 use frontend_gpui::side_pages::{self as frame, PanelHost, Tab, files::FilesPage, git::GitPage};
-use gpui::{AnyElement, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, Window};
+use gpui::{AnyElement, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, Styled, Window, px};
 
 use super::{
     Shell,
@@ -335,6 +335,11 @@ impl Shell {
             }
             Page::Signal => signal::render(self, skin, metrics, window, cx),
         };
-        frame::panel(panel_width, switcher, body, skin, cx)
+        let panel = frame::panel(panel_width, switcher, body, skin, cx);
+        if shown == Page::Browser {
+            panel.gap(px(frontend_gpui::browser_pane::BAR_GAP))
+        } else {
+            panel
+        }
     }
 }

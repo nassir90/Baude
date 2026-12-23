@@ -261,11 +261,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     });
     let answered_in_inbox = made.is_some() && ask_view.is_none();
     let interrupted = tool_view::interrupted(tool);
-    // (a subagent's call: View, beside its Prompt where its Output was, opens its page in the side panel rather than
-    // folding open what it said; its Output kept for an Error, or one the panel doesn't list: sidepanel.link_card)
-    let agent_call = matches!(tool.name.rsplit("__").next().unwrap_or(&tool.name), "Agent" | "Task") && !tool.failed;
-    let subagent = agent_call && c.asks.agents.contains(&tool.id);
-    let output = tool_view::shown_output(tool).filter(|_| !subagent);
+    let (show_view, output) = tool_view::card_actions(tool, c.asks.agents.contains(&tool.id));
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
@@ -319,7 +315,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     }),
             )
         })
-        .when(agent_call, |el| {
+        .when(show_view, |el| {
             let (shell, id) = (c.shell.clone(), tool.id.clone());
             el.child(
                 div()

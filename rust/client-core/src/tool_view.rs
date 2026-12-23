@@ -367,6 +367,15 @@ pub fn read_lines(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// A linked subagent opens its transcript even after a failure. Keep the
+/// error inline too. Until a transcript is listed, preserve the tool result.
+pub fn card_actions(tool: &ToolCall, listed: bool) -> (bool, Option<&str>) {
+    let agent = matches!(tool.name.rsplit("__").next(), Some("Task" | "Agent"));
+    let view = agent && (listed || !tool.failed);
+    let output = shown_output(tool).filter(|_| !agent || !listed || tool.failed);
+    (view, output)
+}
+
 /// The output a card offers to open: none where it only says the edit or write went through (said_nothing).
 pub fn shown_output(tool: &ToolCall) -> Option<&str> {
     tool.output.as_deref().filter(|text| !crate::history::said_nothing(&tool.name, text, tool.failed))
@@ -627,6 +636,23 @@ mod tests {
         );
         assert!(names("echo xmcp__mesh__hosts mcp__ mcp__mesh mcp__mesh__").is_empty());
         assert_eq!(names("$(mcp__emission__tabs_context)"), ["mcp__emission__tabs_context"]);
+    }
+
+    #[test]
+    fn linked_subagents_keep_view_beside_the_error() {
+        for name in ["Agent", "Task", "mcp__tools__Agent"] {
+            let mut agent = call(name, serde_json::json!({"prompt": "check"}));
+            agent.output = Some("report".into());
+            assert_eq!(super::card_actions(&agent, true), (true, None));
+            assert_eq!(super::card_actions(&agent, false), (true, Some("report")));
+            agent.failed = true;
+            agent.output = Some("exit status 1".into());
+            assert_eq!(super::card_actions(&agent, true), (true, Some("exit status 1")));
+            assert_eq!(super::card_actions(&agent, false), (false, Some("exit status 1")));
+        }
+        let mut shell = call("Bash", serde_json::json!({"command": "ls"}));
+        shell.output = Some("out".into());
+        assert_eq!(super::card_actions(&shell, true), (false, Some("out")));
     }
 
     #[test]

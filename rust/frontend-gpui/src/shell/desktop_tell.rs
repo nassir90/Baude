@@ -71,6 +71,11 @@ impl Shell {
             }
             return;
         }
+        let stamp = self.network.read(|app| {
+            let bot = app.session(&item)?.bot.as_ref()?.as_ref()?;
+            Some(bot.picture.as_ref()?.as_ref()?.to_string())
+        });
+        let face = stamp.and_then(|stamp| self.bot_pictures.get(&(item.host.clone(), item.id.clone(), stamp)).cloned());
         // (elsewhere: notify-send, waited on for its Open; one per chat, a newer one taking its place (its hint))
         let open = say("common.open", &[]);
         let accent = self.area.settings.accent().map(str::to_owned);
@@ -79,7 +84,15 @@ impl Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let id = client_core::app_list::BAUDE_DESKTOP_ID;
-            let logo = client_core::app_list::notification_logo(accent.as_deref()).ok().flatten();
+            let logo = face.and_then(|face| {
+                // scene::render_image stores BGRA for GPUI.
+                let size = face.size(0);
+                let mut rgba = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, face.as_bytes(0)?.to_vec())?;
+                for pixel in rgba.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                notify::picture(rgba, Some(&client_core::app_list::baude_logo(accent.as_deref())))
+            }).or_else(|| client_core::app_list::notification_logo(accent.as_deref()).ok().flatten());
             let icon = logo.as_ref().and_then(|f| f.path().to_str()).unwrap_or(id);
             let clicked = Command::new("notify-send")
                 .args([format!("--icon={icon}"), format!("--hint=string:desktop-entry:{id}")])

@@ -3,6 +3,10 @@
 //! chats opened here (not every chat on the mesh: other heads' are theirs to tell), as Python watched the ones it left
 //! mid-turn. The head posts them and takes one back once its chat's seen.
 
+#[path = "notify_picture.rs"]
+mod attachment;
+pub use attachment::picture;
+
 use std::collections::HashMap;
 
 use crate::copy::say;
@@ -67,6 +71,15 @@ impl Watch {
                 // (in front of someone on a machine of the mesh: they see it, nothing to tell)
                 && !in_front(app, item)
             {
+                let body = if now == Dot::Waiting && let Some(ask) = chat.asks.as_ref().and_then(|asks| asks.first()) {
+                    if ask.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion") {
+                        say("asks.has_question_for_you", &[])
+                    } else {
+                        say("asks.waiting_for_tool", &[("tool", crate::inbox::permission_title(ask).into())])
+                    }
+                } else {
+                    body
+                };
                 told.push(Tell { item: item.clone(), title: crate::desktop::chat_title(chat), waiting: now == Dot::Waiting, body });
             }
             *was = now;

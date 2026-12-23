@@ -151,6 +151,8 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A worker can invalidate several windows between network refreshes.
+        super::md_links::set_base(self.link_base());
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
@@ -2825,7 +2827,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
             });
         }
+        let link_base = self.link_base();
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
+            // Each tiled transcript is laid out after the shell has traded
+            // its active well back. Use the folder captured for this list.
+            super::md_links::set_base(link_base.clone());
             if hidden_from.is_some_and(|from| index >= from) {
                 return div().into_any_element();
             }

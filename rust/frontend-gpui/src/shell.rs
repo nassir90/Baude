@@ -697,6 +697,8 @@ struct Shell {
     /// The chat that New session started (its draft's), once its host has it: the grey row goes when it's listed as
     /// sent or another chat's open.
     pending_chat: Option<HostItem>,
+    child_drafts: client_core::chat::ChildDrafts,
+    carried_children: std::collections::BTreeSet<HostItem>,
     /// A right-click → New session's parent, taken by start (as new_child): only a start that goes ahead shows it.
     new_parent: Option<HostItem>,
     /// The pending:ID scene: the launch's new chat started as New session under this machine's chat ID would be.
@@ -1193,6 +1195,8 @@ impl Shell {
             pending_title: String::new(),
             mesh_lines: Rc::default(),
             pending_chat: None,
+            child_drafts: Default::default(),
+            carried_children: Default::default(),
             new_parent: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
@@ -1747,6 +1751,11 @@ impl Shell {
                 self.pending_parent = None;
             } else {
                 let typed = self.composer.read(cx).value().to_string();
+                if let Some(chat) = &self.pending_chat {
+                    for group in &mut self.frame.groups {
+                        group.rows.retain(|row| !row.unsaved || row.host != chat.host || row.chat.id != chat.id);
+                    }
+                }
                 desktop::place_pending(&mut self.frame.groups, &parent, &typed);
             }
         }
@@ -2931,6 +2940,15 @@ impl Shell {
         .detach();
     }
 
+    fn save_box_before_switch(&mut self, cx: &mut Context<Self>) {
+        let text = self.draft_put.clone().map(Into::into).unwrap_or_else(|| self.composer.read(cx).value());
+        if let Some(previous) = &self.view.selected_chat {
+            self.drafts.insert(previous.clone(), text);
+        }
+        self.leave_draft(cx);
+        self.draft_put = None;
+    }
+
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         // (opened, the one open clicked again too: its box given the cursor, less travel before writing)
@@ -2952,11 +2970,7 @@ impl Shell {
                 self.reverting = None;
             }
             // (the chat left: its box saved to its host while it still holds its text)
-            self.leave_draft(cx);
-            let text = self.composer.read(cx).value();
-            if let Some(previous) = &self.view.selected_chat {
-                self.drafts.insert(previous.clone(), text);
-            }
+            self.save_box_before_switch(cx);
             let draft = self.drafts.get(&chat).cloned().unwrap_or_default();
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
@@ -3116,6 +3130,7 @@ impl Shell {
             return cx.notify();
         };
         let Some(client) = self.network.client(&item.host) else { return };
+        let folder = cwd.clone();
         let message = client_core::wire::types::SetCwd {
             op: Default::default(),
             req: None,
@@ -3128,7 +3143,15 @@ impl Shell {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
                 match reply {
-                    Ok(Ok(Ok(_))) => this.refresh(cx),
+                    Ok(Ok(Ok(_))) => {
+                        if let Some(parent) = this.child_drafts.parent(&item)
+                            && let Some(mut saved) = this.child_drafts.resume(&parent).cloned()
+                        {
+                            saved.cwd = Some(folder);
+                            this.child_drafts.remember(parent, saved);
+                        }
+                        this.refresh(cx);
+                    }
                     Ok(Ok(Err(why))) => {
                         this.failure = Some(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())]))
                     }
@@ -3161,16 +3184,16 @@ impl Shell {
         // isn't one there; a right-click → New session's (its chat's own there) kept)
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         let remote = here.as_deref() != Some(host.as_str());
-        let cwd = if remote && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(&host).cloned() } else { cwd };
-        // (the chat left saved first; a new one's box starts empty, not with the last chat's text; one started with a
-        // first message keeps it in the box till it's delivered)
-        self.leave_draft(cx);
-        if prompt.is_none() {
-            self.draft_put = Some(String::new());
-        }
+        let cwd = if parent.is_none() && remote && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(&host).cloned() } else { cwd };
         let Some(client) = self.network.client(&host) else {
             return;
         };
+        // A child is selected only after the start succeeds. Ordinary starts
+        // still allow their caller to supply replacement text via draft_put.
+        if parent.is_none() {
+            self.save_box_before_switch(cx);
+            if prompt.is_none() { self.draft_put = Some(String::new()); }
+        }
         self.pending = true;
         self.failure = None;
         if parent.is_some() {
@@ -3209,6 +3232,7 @@ impl Shell {
         if options.mode.is_none() {
             options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
         }
+        let child_context = child.clone().map(|child| (child, cwd.clone(), options.clone()));
         let task = self
             .runtime
             .spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, child.as_ref()).await });
@@ -3223,7 +3247,15 @@ impl Shell {
                             host,
                             id: session.id,
                         };
-                        if parent.is_some() && this.pending_parent == parent {
+                        if parent.is_some() && this.pending_parent != parent { return; }
+                        if let Some(parent) = parent {
+                            this.save_box_before_switch(cx);
+                            this.draft_put = Some(String::new());
+                            if let Some((child, cwd, options)) = child_context {
+                                this.child_drafts.remember(parent, client_core::chat::ChildDraft {
+                                    chat: chat.clone(), child, cwd, options,
+                                });
+                            }
                             this.pending_chat = Some(chat.clone());
                         }
                         this.voice.bind_new(&chat, voice_epoch);
@@ -3813,9 +3845,15 @@ impl Shell {
                         if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
                             this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
                         }
+                        this.child_drafts.sent(&chat);
+                        this.carried_children.remove(&chat);
+                        if this.pending_chat.as_ref() == Some(&chat) {
+                            this.pending_parent = None;
+                            this.pending_chat = None;
+                        }
                         this.attachments_sent(&source, &sent_with);
                         let now = this.composer.read(cx).value();
-                        if client_core::markdown_box::to_markdown(&now) == text.as_str() {
+                        if this.view.selected_chat.as_ref() == Some(&chat) && client_core::markdown_box::to_markdown(&now) == text.as_str() {
                             this.draft_sent = Some(now.to_string());
                             let composer = this.composer.clone();
                             let _ = window.update(cx, |_, window, cx| {
@@ -3887,16 +3925,20 @@ impl Shell {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
+        let sent = (chat.clone(), setting.clone());
         let task = self
             .runtime
             .spawn(async move { client.control_chat(&chat.id, &setting).await });
         cx.spawn(async move |weak, cx| {
-            if let Ok(Err(error)) = task.await {
-                let _ = weak.update(cx, |this, cx| {
-                    this.failure = Some(error.to_string());
-                    cx.notify();
-                });
-            }
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(_)) => this.child_drafts.setting(&sent.0, sent.1),
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

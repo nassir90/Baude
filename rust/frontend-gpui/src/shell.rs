@@ -1892,8 +1892,7 @@ impl Shell {
             let sid = key.1.clone();
             let task = self.runtime.spawn(async move {
                 let png = client.bot_picture(&sid).await.ok().flatten()?;
-                let rgba = image::load_from_memory(&png).ok()?.to_rgba8();
-                Some(frontend_gpui::scene::render_image(rgba))
+                frontend_gpui::skin::decode(&png)
             });
             cx.spawn(async move |weak, cx| {
                 let image = task.await.ok().flatten();

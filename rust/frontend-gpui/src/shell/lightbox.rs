@@ -137,17 +137,13 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 }
 
 /// Its size in pixels, read from its bytes' header.
-pub(super) fn dims(data: &[u8]) -> (f32, f32) {
+pub(super) fn dims(data: &Arc<[u8]>) -> (f32, f32) {
     // (an SVG's from its own size: it has no raster header)
     if is_svg(data) {
         return resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
             .map_or((1., 1.), |t| (t.size().width().max(1.), t.size().height().max(1.)));
     }
-    image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
+    frontend_gpui::picture::size(data).map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
 }
 
 fn size_said(n: usize) -> String {

@@ -303,12 +303,7 @@ fn url_host(url: &str) -> String {
 
 /// A page's snapshot as gpui draws it (its BGRA made RGBA).
 pub(super) fn render_picture(p: client_core::emission::control::Picture) -> Option<Arc<RenderImage>> {
-    image::RgbaImage::from_raw(p.width, p.height, p.rgba).map(|mut rgba| {
-        for pixel in rgba.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        Arc::new(RenderImage::new([image::Frame::new(rgba)]))
-    })
+    image::RgbaImage::from_raw(p.width, p.height, p.rgba).map(crate::scene::render_image)
 }
 
 /// A picture of the page while a dialog's over it, in the page's place (the page itself out of sight).

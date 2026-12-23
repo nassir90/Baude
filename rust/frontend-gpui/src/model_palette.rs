@@ -113,8 +113,18 @@ pub fn palette<T: 'static>(
             });
         }
     }
-    // (the search a tint of the text on the popover, as an entry in a popover is, not the window's darker inside;
-    // the menu it's in pads it from the popover's edges once, as GTK's palette's 6: not again here)
+    search_list(search, prefix, list, (!any).then(|| say("model_picker.none", &[])), ink.dim, cx)
+}
+
+/// A model-style palette with a caller-provided list (e.g. a session tree).
+pub fn search_list(
+    search: &Entity<InputState>,
+    prefix: &str,
+    list: impl IntoElement,
+    empty: Option<String>,
+    dim: Hsla,
+    cx: &gpui::App,
+) -> AnyElement {
     column()
         .gap(px(4.))
         .child(crate::fields::search_field(Input::new(search), cx))
@@ -125,28 +135,32 @@ pub fn palette<T: 'static>(
                 .overflow_y_scroll()
                 .child(list),
         )
-        .when(!any, |d| {
-            d.child(div().px(px(8.)).py(px(8.)).text_color(ink.dim).child(say("model_picker.none", &[])))
+        .when_some(empty, |d, message| {
+            d.child(div().px(px(8.)).py(px(8.)).text_color(dim).child(message))
         })
         .into_any_element()
 }
 
 pub fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hsla)->gpui::Stateful<gpui::Div>{
+    palette_row(id, mark, meta_settings::ellipsize(label, 40), on, fg)
+}
+
+/// The label can carry search highlighting while keeping the palette's tick and spacing.
+pub fn palette_row(
+    id: SharedString, mark: AnyElement, label: impl IntoElement, on: bool, fg: Hsla,
+) -> gpui::Stateful<gpui::Div> {
     div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    // (a menu's row height, GTK's .model-row's 30)
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_color(fg)
-                    .child(mark)
-                    .child(div().flex_1().overflow_hidden().child(meta_settings::ellipsize(label, 40)))
-                    .child(
-                        kit::icon("adwaita/object-select-symbolic.svg", 16.)
-                            .text_color(fg)
-                            .when(!on, |i| i.opacity(0.)),
-                    )
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .text_color(fg)
+        .child(mark)
+        .child(div().flex_1().overflow_hidden().child(label))
+        .child(kit::icon("adwaita/object-select-symbolic.svg", 16.)
+            .text_color(fg)
+            .when(!on, |i| i.opacity(0.)))
 }

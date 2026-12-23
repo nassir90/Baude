@@ -302,6 +302,7 @@ pub struct InputState {
     pub(crate) scroll_handle: ScrollHandle,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
+    pub(super) follow_transcript: bool,
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
 
@@ -408,6 +409,7 @@ impl InputState {
             scroll_handle: ScrollHandle::new(),
             scroll_size: gpui::size(px(0.), px(0.)),
             deferred_scroll_offset: None,
+            follow_transcript: false,
             preferred_column: None,
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
@@ -649,10 +651,20 @@ impl InputState {
             self.lsp.reset();
         }
 
+        self.follow_transcript = false;
         // Move scroll to top
         self.scroll_handle.set_offset(point(px(0.), px(0.)));
 
         cx.notify();
+    }
+
+    /// One-shot follow after reflow, including when a final replaces many lines
+    /// at once. Subsequent scrolling and selection stay under the user's control.
+    pub fn set_transcript(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
+        self.set_value(text, window, cx);
+        self.set_cursor(end, window, cx);
+        self.follow_transcript = true;
     }
 
     /// Insert text at the current cursor position.

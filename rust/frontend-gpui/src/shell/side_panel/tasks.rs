@@ -272,12 +272,15 @@ pub fn render(
         Shown::Task => task_page(shell, skin, metrics, cx),
         Shown::Run => run_page(shell, skin, metrics, window, cx),
     };
-    let said = shell.side.tasks.view.said.clone().map(|(line, _)| {
+    // (what couldn't be done, plainly; what the host said, raw, in its tooltip)
+    let said = shell.side.tasks.view.said.clone().map(|(line, why)| {
         div()
+            .id("tasks-said")
             .px(px(10.))
             .py(px(6.))
             .text_color(theme.muted_foreground)
             .child(line)
+            .when_some(why, |el, why| el.tooltip(move |w, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(w, cx)))
     });
     let dialog = dialog(shell, window, cx);
     column()

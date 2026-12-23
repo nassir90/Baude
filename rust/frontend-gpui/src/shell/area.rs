@@ -193,6 +193,17 @@ pub struct Toast {
     pub button: Option<(String, ToastAction)>,
 }
 
+/// A notice kept for the health light's Recent: when it was shown (seconds since 1970), its words, its button still
+/// working.
+pub struct Recent {
+    pub at: f64,
+    pub text: String,
+    pub button: Option<(String, ToastAction)>,
+}
+
+/// How many notices Recent keeps (healthlight.RECENT_MOST).
+pub const RECENT_MOST: usize = 30;
+
 #[derive(Clone)]
 pub enum ToastAction {
     OpenUrl(String),
@@ -200,7 +211,7 @@ pub enum ToastAction {
     WaitingFor(String),
     /// Delete Group's Undo: the groups as they were.
     /// (and whether the Groups filter picked it)
-    RestoreGroups(client_core::row_menu::GroupsBefore, bool),
+    RestoreGroups(client_core::row_menu::GroupsBefore, bool, std::rc::Rc<std::cell::Cell<bool>>),
 }
 
 pub struct Area {
@@ -210,6 +221,8 @@ pub struct Area {
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
     pub toasts: Vec<Toast>,
+    /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent (widgets.TOAST_LOG).
+    pub recent: std::collections::VecDeque<Recent>,
     pub drop: Option<String>,
     /// Settings' host pages (frontend_gpui::host_pages): the page shown and each page's state.
     pub pages: frontend_gpui::host_pages::HostPages,
@@ -237,6 +250,7 @@ impl Default for Area {
             settings,
             overlays: vec![],
             toasts: vec![],
+            recent: Default::default(),
             drop: None,
             pages: Default::default(),
             feedback: Default::default(),
@@ -408,8 +422,11 @@ impl Shell {
         secs: u64,
         cx: &mut Context<Self>,
     ) {
+        let text: String = text.into();
+        self.area.recent.push_front(Recent { at: client_core::when::now(), text: text.clone(), button: button.clone() });
+        self.area.recent.truncate(RECENT_MOST);
         self.area.toasts.push(Toast {
-            text: text.into(),
+            text,
             at: Instant::now(),
             secs,
             button,

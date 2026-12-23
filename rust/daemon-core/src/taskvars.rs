@@ -276,7 +276,7 @@ fn efforts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>
 /// The models the host's hello lists, each read for what's read of it.
 pub(crate) fn models_listed(server: &Server) -> Vec<(String, Option<String>)> {
     server
-        .models
+        .claude_models()
         .iter()
         .filter_map(|m| {
             let m = ModelListed::deserialize(serde_json::to_value(m).ok()?).ok()?;
@@ -289,7 +289,7 @@ pub(crate) fn models_listed(server: &Server) -> Vec<(String, Option<String>)> {
 fn models(server: &Server) -> Vec<Item> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for m in &server.models {
+    for m in server.claude_models() {
         let Some(m) = serde_json::to_value(m).ok().and_then(|m| ModelListed::deserialize(m).ok()) else {
             continue;
         };

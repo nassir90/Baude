@@ -14,6 +14,7 @@ mod autofix;
 mod backoff;
 mod bot;
 mod catalogue;
+mod claude_models;
 mod claudetrust;
 mod clear_relay;
 pub mod cli;

@@ -211,6 +211,7 @@ pub(crate) fn later(tx: Sender, req: Req, answer: impl FnOnce() -> Result<Outgoi
 /// BaudeInternal#603's modules' state on the server.
 #[derive(Default)]
 pub(crate) struct Setup {
+    pub claude_lookup: std::sync::Arc<tokio::sync::Notify>,
     /// The host's telemetry (telemetry.rs), made as it starts.
     pub telemetry: Option<std::sync::Arc<crate::telemetry::Telemetry>>,
     /// Sign-ins running on a connection: (kind, its connection) -> the program.
@@ -275,6 +276,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
         }
     });
     refresh_providers(host);
+    crate::claude_models::start(host);
     crate::codex::start(host);
     crate::waits::start(host);
     crate::antigravity::start(host);

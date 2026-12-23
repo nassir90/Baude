@@ -220,7 +220,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
 }
 
 fn listed(server: &Server, model: &str) -> bool {
-    server.models.iter().any(|m| m.value == model)
+    server.claude_models().iter().any(|m| m.value == model)
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
@@ -1880,7 +1880,9 @@ fn input(
                         .is_none_or(|proc| !proc.initializing)
                 }) {
                     let mut result = Value::clone(kept);
-                    result["models"] = json!(server.models);
+                    if !crate::claude_models::other_account(&server.identity, &session.meta) {
+                        result["models"] = json!(server.claude_models());
+                    }
                     result["current_permission_mode"] = json!(session.meta.mode);
                     server.send(
                         conn,
@@ -2070,34 +2072,14 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     if response.succeeded() {
                         let given = gave;
                         session.meta.init = Some(std::sync::Arc::new(if given.is_object() { given.clone() } else { json!({}) }));
-                        if program(session.meta.model.as_deref()) == "claude" {
-                            let mut init = json!({});
-                            for field in [
-                                "commands",
-                                "models",
-                                "output_style",
-                                "available_output_styles",
-                            ] {
-                                if let Some(value) = given.get(field) {
-                                    init[field] = value.clone();
-                                }
-                            }
-                            server.identity.init = init.as_object().map(|o| o.clone().into_iter().collect());
+                        let other = crate::claude_models::other_account(&server.identity, &session.meta);
+                        if !other && crate::models::model_program(session.meta.model.as_deref()) == "claude" {
+                            crate::claude_models::learn(server, given);
                         }
-                        let said: Vec<crate::server::ClaudeModel> =
-                            crate::given::read_as(&given["models"]).map(|crate::given::Each(m)| m).unwrap_or_default();
-                        if !said.is_empty() {
-                            server.identity.claude_models = Some(said.clone());
-                            let mut models = said;
-                            models.extend(
-                                server.models.iter().filter(|m| program(Some(&m.value)) != "claude").cloned(),
-                            );
-                            server.models = models;
-                        }
-                        let _ =
-                            write_json_indented(&server.dir.join("server.json"), &server.identity);
                         msg["response"]["response"] = session.meta.init.as_deref().cloned().unwrap_or_default();
-                        msg["response"]["response"]["models"] = json!(server.all_models());
+                        if !other {
+                            msg["response"]["response"]["models"] = json!(server.all_models());
+                        }
                         let _ = session.save(&server.dir);
                         server.info_dirty = true;
                         if session.meta.context_usage.is_none() {

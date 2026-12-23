@@ -1818,7 +1818,7 @@ fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Op
         return Err(say_with("host_errors.cant_run", &[("host", server.name().into()), ("model", model.into())]));
     }
     let name = server
-        .models
+        .claude_models()
         .iter()
         .find(|m| m.value == model)
         .and_then(|m| m.display_name.as_deref())

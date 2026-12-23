@@ -301,8 +301,6 @@ pub(crate) struct Server {
     restart_holds: BTreeSet<u64>,
     pub next: u64,
     pub checkout: PathBuf,
-    /// Claude's models, as claude last said them (its init's).
-    pub models: Vec<ClaudeModel>,
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
@@ -343,6 +341,8 @@ pub(crate) struct Identity {
     pub init: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::lenient")]
     pub claude_models: Option<Vec<ClaudeModel>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::string")]
+    pub claude_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::lenient")]
     pub mcp_servers: Option<Vec<String>>,
     /// What another version wrote here that this one doesn't read, passed through unread.
@@ -539,10 +539,15 @@ impl Server {
         }
     }
 
+    /// The one list shared by the picker, inbox and task variables.
+    pub fn claude_models(&self) -> &[ClaudeModel] {
+        self.identity.claude_models.as_deref().unwrap_or_default()
+    }
+
     /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
     /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
     pub fn all_models(&self) -> Vec<ModelOffer> {
-        self.models
+        self.claude_models()
             .iter()
             .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .cloned()
@@ -559,7 +564,7 @@ impl Server {
             let display = m.display_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| m.value.clone());
             wire::ListedModel { value: m.value.clone(), display_name: Some(display), ..Default::default() }
         };
-        self.models
+        self.claude_models()
             .iter()
             .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .map(pair)
@@ -1177,6 +1182,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Mesh::publish(&mut server);
             }
             if first {
+                server.setup.claude_lookup.notify_one();
                 // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
                 Mesh::changed(&mut server);
             }
@@ -1737,7 +1743,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     };
     let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
-    let models = identity.claude_models.clone().unwrap_or_default();
+    crate::claude_models::select(&mut identity, &baude_accounts::selected("claude"));
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
     let endpoints = crate::platform::endpoints_path(&options.socket);
@@ -1764,7 +1770,6 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         commit,
         made,
         connections: BTreeMap::new(),
-        models,
         agents,
         next: 0,
         dirty: false,

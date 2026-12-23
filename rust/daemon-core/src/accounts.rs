@@ -1731,6 +1731,10 @@ pub(crate) fn account_kept(server: &mut Server, program: &str, profile: &str) {
     if store::select(program, profile).is_err() {
         return;
     }
+    if program == "claude" {
+        crate::claude_models::selected(server, profile);
+        server.setup.claude_lookup.notify_one();
+    }
     let dir = server.dir.clone();
     for s in server.sessions.values_mut() {
         if s.meta.draft
@@ -2181,7 +2185,14 @@ pub(crate) fn claude_account(
     meta: &crate::meta::SessionMeta,
     command: &mut tokio::process::Command,
 ) -> std::io::Result<Option<crate::platform::TokenGuard>> {
-    let profile = meta.profiles.get("claude").map_or("", String::as_str);
+    claude_profile(meta.profiles.get("claude").map_or("", String::as_str), command)
+}
+
+/// Use the same credentials for model discovery as for an actual chat.
+pub(crate) fn claude_profile(
+    profile: &str,
+    command: &mut tokio::process::Command,
+) -> std::io::Result<Option<crate::platform::TokenGuard>> {
     if profile.is_empty() {
         return Ok(None);
     }

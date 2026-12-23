@@ -31,11 +31,15 @@ pub struct MetaModel {
     pub provider: Option<(String, String, String)>,
 }
 
-/// What Model offers: claude's models (settings.json's claude_models, in its order), then every host's providers'
+/// What Model offers: the local host's Claude models (settings.json only while offline), then every host's providers'
 /// models that take tools, this machine's first; Meta's own last if none of them has it.
 pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
-    let mut out: Vec<MetaModel> = settings
-        .claude_models()
+    let mut out: Vec<MetaModel> = app.hosts.remotes.values()
+        .find(|host| host.mine() && host.alive())
+        .and_then(|host| host.info.as_ref()?.init.as_ref()?.as_ref())
+        .map(crate::models::models_from_init)
+        .filter(|models| models.iter().any(|m| !m.value.is_empty() && m.value != "default"))
+        .or_else(|| settings.claude_models())
         .map(|listed| {
             listed
                 .into_iter()
@@ -302,5 +306,36 @@ pub fn ellipsize(text: &str, n: usize) -> String {
         text.to_owned()
     } else {
         chars[..n - 1].iter().collect::<String>() + "…"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosts::{FoundBy, Remote};
+    use crate::state::LinkState;
+    use crate::wire::types::{Info, Where, WhereVia};
+    use serde_json::json;
+
+    #[test]
+    fn local_claude_takes_precedence_over_the_saved_list() {
+        let mut app = AppState::default();
+        let mut settings = Settings::default();
+        settings.rest.insert("claude_models".into(), json!([{"value":"opus","displayName":"Opus 5.5"}]));
+        assert_eq!(models(&settings, &app)[0].label, "Opus 5.5");
+        let local = Where { via: WhereVia::Local, ..Default::default() };
+        let mut remote = Remote::new(0, "local".into(), local, FoundBy::Local);
+        remote.link = LinkState::Connected;
+        remote.info = Some(Info {
+            init: Some(Some(BTreeMap::from([("models".into(), json!([
+                {"value":"default"},
+                {"value":"opus","displayName":"Opus 5.6","supportsEffort":true,"supportedEffortLevels":["high"]}
+            ]))]))),
+            ..Default::default()
+        });
+        app.hosts.remotes.insert("local".into(), remote);
+        let got = models(&settings, &app);
+        assert_eq!(got[0].label, "Opus 5.6");
+        assert_eq!(got[0].efforts, ["high"]);
     }
 }

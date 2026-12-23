@@ -39,6 +39,9 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .stderr(Stdio::null());
     #[cfg(unix)]
     cmd.env("PATH", "/usr/bin:/bin");
+    if home.path().join("claude").exists() {
+        cmd.env("BAUDE_CLAUDE", home.path().join("claude"));
+    }
     let mut child = cmd.spawn().unwrap();
     let mut banner = String::new();
     BufReader::new(child.stdout.take().unwrap())
@@ -194,4 +197,63 @@ fn a_host_on_its_own_state_is_in_no_mesh() {
     );
     assert!(link["error"].as_str().is_some_and(|e| e.contains("--mesh")), "{link}");
     drop(daemon);
+}
+
+/// A fresh CLI can answer initialize from yesterday's cache while updating it in the background.
+/// A subscribed picker must see the second answer without a chat, a reconnect or a user prompt.
+#[cfg(unix)]
+#[test]
+fn claude_models_refresh_without_a_chat() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("claude");
+    fs::write(&cli, r#"#!/bin/sh
+set -eu
+case " $* " in *" --safe-mode "*) ;; *) exit 1 ;; esac
+case " $* " in *" --no-session-persistence "*) ;; *) exit 1 ;; esac
+read -r request
+echo "$request" >> "$HOME/requests"
+if read -r extra; then exit 1; fi
+minor=$(wc -l < "$HOME/requests")
+echo '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-5-'$((4+minor))'","supportsEffort":true}]}}}'
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let requests = home.path().join("requests");
+    let _daemon = serve(home, &socket);
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(12)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    ask(
+        &mut stream,
+        &mut reader,
+        r#"{"op":"hello","client":"test","req":1}"#,
+    );
+    stream
+        .write_all(b"{\"op\":\"subscribe\",\"req\":2}\n")
+        .unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(std::time::Instant::now() < until, "no updated Claude list");
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        let model = &event["server"]["init"]["models"][0];
+        if model["resolvedModel"] == "claude-opus-5-6" {
+            assert_eq!(model["displayName"], "Opus 5.6");
+            assert_eq!(model["supportsEffort"], true);
+            assert_eq!(event["server"]["models"][0]["value"], "opus");
+            assert_eq!(event["server"]["models"][0]["displayName"], "Opus 5.6");
+            break;
+        }
+    }
+    let lines = fs::read_to_string(requests).unwrap();
+    assert_eq!(lines.lines().count(), 2);
+    for line in lines.lines() {
+        let request: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(request["request"]["subtype"], "initialize");
+    }
 }

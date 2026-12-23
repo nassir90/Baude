@@ -640,14 +640,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
                 if (value != null) return@produceState
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     try {
-                        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        android.graphics.BitmapFactory.decodeByteArray(f.bytes, 0, f.bytes.size, o)
-                        var n = 1
-                        while (minOf(o.outWidth, o.outHeight) / (n * 2) >= px) n *= 2
-                        android.graphics.BitmapFactory.decodeByteArray(f.bytes, 0, f.bytes.size,
-                            android.graphics.BitmapFactory.Options().apply { inSampleSize = n })?.let {
-                            it.asImageBitmap()
-                        }?.also { thumbnails.put(key, it) }
+                        pictureAt(f.bytes, px, ::minOf)?.also { thumbnails.put(key, it) }
                     } catch (_: Exception) { null }
                 }
             }

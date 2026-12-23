@@ -457,11 +457,7 @@ impl Shell {
             if self.view.inbox_query.is_empty() && self.view.inbox_hosts.is_empty() && self.view.inbox_bots.is_empty() {
                 return None;
             }
-            self.network.read(|app| {
-                let all = Default::default();
-                let unfiltered = inbox::inbox(app, &Filters { query: "", hosts: &all, bots: &all }, client_core::rt::now());
-                unfiltered.asks.into_iter().chain(unfiltered.replied).find(|a| a.item() == item)
-            })
+            self.network.read(|app| inbox::open_tab(app, &item))
         });
         let (ask, gone) = match found {
             Some(ask) => {

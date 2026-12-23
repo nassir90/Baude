@@ -53,6 +53,39 @@ pub fn list_with_menu<T: 'static>(
     on_menu: Option<Menu<T>>,
     cx: &mut Context<T>,
 ) -> Div {
+    render_list(search, id, items, picked, several, on_pick, on_menu, false, |_| None, cx)
+}
+
+/// A multi-select filter with the picked rows grouped before the rest.
+pub fn filter_list<T: 'static>(
+    search: &Entity<InputState>,
+    id: &str,
+    items: Vec<Item>,
+    picked: &[String],
+    on_pick: Pick<T>,
+    face: impl Fn(&str) -> Option<gpui::AnyElement>,
+    cx: &mut Context<T>,
+) -> Div {
+    render_list(search, id, items, picked, true, on_pick, None, true, face, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_list<T: 'static>(
+    search: &Entity<InputState>,
+    id: &str,
+    mut items: Vec<Item>,
+    picked: &[String],
+    several: bool,
+    on_pick: Pick<T>,
+    on_menu: Option<Menu<T>>,
+    picked_first: bool,
+    face: impl Fn(&str) -> Option<gpui::AnyElement>,
+    cx: &mut Context<T>,
+) -> Div {
+    if picked_first {
+        items.sort_by_key(|item| !picked.contains(&item.key));
+    }
+    let mut previous_on = false;
     let theme = cx.theme().clone();
     let query = search.read(cx).value().to_lowercase();
     let mut list = div()
@@ -66,6 +99,10 @@ pub fn list_with_menu<T: 'static>(
         .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))
     {
         let on = picked.contains(&item.key);
+        if picked_first && previous_on && !on {
+            list = list.child(div().h(px(1.)).my(px(3.)).w_full().bg(theme.border));
+        }
+        previous_on = on;
         let (pick, key) = (on_pick.clone(), item.key.clone());
         let menu = on_menu.clone().map(|m| (m, item.key.clone()));
         list = list.child(
@@ -80,6 +117,7 @@ pub fn list_with_menu<T: 'static>(
                 .cursor_pointer()
                 .when(on, |d| d.bg(theme.primary.opacity(0.18)))
                 .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.08))))
+                .children(face(&item.key))
                 .children(item.icon.map(|icon| {
                     svg()
                         .path(icon)

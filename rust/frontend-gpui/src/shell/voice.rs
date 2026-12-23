@@ -1103,8 +1103,7 @@ impl Shell {
         } else {Vec::new()};
         rows.extend(self.voice.settings.rows(self.voice_codex(), &self.voice.account));
         for (i, r) in rows.into_iter().enumerate() {
-            let haystack = format!("{} {}", r.group, r.label).to_lowercase();
-            if !query.split_whitespace().all(|w| haystack.contains(w)) {
+            if !r.matches(&query) {
                 continue;
             }
             if group != r.group {

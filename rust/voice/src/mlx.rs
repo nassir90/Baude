@@ -6,6 +6,8 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+pub(super) const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
+
 pub struct Service {
     child: Child,
     pub endpoint: Endpoint,
@@ -112,8 +114,17 @@ impl Endpoint {
         }
         Ok(())
     }
-    pub fn transcribe(&self, samples: &[f32]) -> Result<String> {
-        let mut body=b"--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmlx-community/whisper-base.en-asr-8bit\r\n--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF".to_vec();
+    pub fn transcribe(&self, input: picker::Input, samples: &[f32]) -> Result<String> {
+        let model = match input {
+            picker::Input::ParakeetMlx => PARAKEET,
+            picker::Input::WhisperMlx => "whisper-base.en-asr-8bit",
+            _ => bail!("Expected an MLX input model"),
+        };
+        let mut body = format!("--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmlx-community/{model}\r\n--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n").into_bytes();
+        if input == picker::Input::WhisperMlx {
+            body.extend_from_slice(b"--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n");
+        }
+        body.extend_from_slice(b"--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF");
         let bytes = (samples.len() * 2) as u32;
         body.extend((bytes + 36).to_le_bytes());
         body.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
@@ -162,7 +173,21 @@ fn mlx_roundtrip() {
         .unwrap();
     let mut input = Vec::new();
     resample(&pcm, 24000, 16000, &mut 0, |x| input.push(x));
-    let text = service.endpoint.transcribe(&input).unwrap();
+    let text = service.endpoint.transcribe(picker::Input::WhisperMlx, &input).unwrap();
     println!("{text}");
     assert!(text.to_lowercase().contains("hello"));
+}
+
+#[test]
+#[ignore = "requires MLX Parakeet v3 and the CPU v3 reference audio"]
+fn parakeet_mlx_audio() {
+    let (events, _rx) = mpsc::unbounded_channel();
+    let service = Service::start(&events).unwrap();
+    let wave = local::parakeet_sample();
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let text = service.endpoint.transcribe(picker::Input::ParakeetMlx, &wave).unwrap();
+        eprintln!("MLX Parakeet {:?}: {text}", start.elapsed());
+        local::check_parakeet_text(&text);
+    }
 }

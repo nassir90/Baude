@@ -15,6 +15,64 @@ use allsorts::{
     tag,
 };
 
+/// Extra faces for the code font picked at launch. JetBrains Mono regular
+/// is already in client_core::fonts::BUNDLED for the terminal.
+pub(crate) fn code_faces(name: &str) -> &'static [&'static [u8]] {
+    match name {
+        "JetBrains Mono" => &[
+            include_bytes!("../../../fonts/JetBrainsMono/JetBrainsMono-Italic[wght].ttf"),
+        ],
+        "IBM Plex Mono" => &[
+            include_bytes!("../../../fonts/IBMPlexMono/IBMPlexMono-Bold.ttf"),
+            include_bytes!("../../../fonts/IBMPlexMono/IBMPlexMono-Italic.ttf"),
+            include_bytes!("../../../fonts/IBMPlexMono/IBMPlexMono-Regular.ttf"),
+        ],
+        "Fira Code" => &[
+            include_bytes!("../../../fonts/FiraCode/FiraCode[wght].ttf"),
+        ],
+        "Source Code Pro" => &[
+            include_bytes!("../../../fonts/SourceCodePro/SourceCodePro-Italic[wght].ttf"),
+            include_bytes!("../../../fonts/SourceCodePro/SourceCodePro[wght].ttf"),
+        ],
+        "Geist Mono" => &[
+            include_bytes!("../../../fonts/GeistMono/GeistMono-Italic[wght].ttf"),
+            include_bytes!("../../../fonts/GeistMono/GeistMono[wght].ttf"),
+        ],
+        "Cascadia Code" => &[
+            include_bytes!("../../../fonts/CascadiaCode/CascadiaCode-Italic[wght].ttf"),
+            include_bytes!("../../../fonts/CascadiaCode/CascadiaCode[wght].ttf"),
+        ],
+        "Inconsolata" => &[
+            include_bytes!("../../../fonts/Inconsolata/Inconsolata[wdth,wght].ttf"),
+        ],
+        "CommitMono" => &[
+            include_bytes!("../../../fonts/CommitMono/CommitMono-400-Italic.otf"),
+            include_bytes!("../../../fonts/CommitMono/CommitMono-400-Regular.otf"),
+            include_bytes!("../../../fonts/CommitMono/CommitMono-700-Italic.otf"),
+            include_bytes!("../../../fonts/CommitMono/CommitMono-700-Regular.otf"),
+        ],
+        _ => &[],
+    }
+}
+
+/// Relative sizes measured for these families against the body font
+/// (fontsetup.CODE_FONTS). Keep unknown user fonts at the old ratio.
+pub(crate) fn code_scale(name: &str) -> f32 {
+    match name {
+        "JetBrains Mono" => 0.828,
+        "IBM Plex Mono" => 0.864,
+        "Fira Code" => 0.853,
+        "Source Code Pro" => 0.899,
+        "Geist Mono" => 0.849,
+        "Cascadia Code" => 0.869,
+        "Inconsolata" => 0.996,
+        "CommitMono" => 0.838,
+        "SF Mono" => 0.841,
+        "Menlo" => 0.830,
+        _ => 0.9,
+    }
+}
+
 /// The weights asked for: medium, semibold, bold, extra bold (the regular is the font's own default).
 const WEIGHTS: [f32; 4] = [500., 600., 700., 800.];
 
@@ -133,6 +191,21 @@ pub fn system_instances(families: &[&str]) -> Vec<Cow<'static, [u8]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_offered_code_family_has_a_bundled_regular_face() {
+        for name in client_core::prefs::CODE_FONTS {
+            let mut db = fontdb::Database::new();
+            for bytes in super::code_faces(name) {
+                db.load_font_data(bytes.to_vec());
+            }
+            db.load_font_data(client_core::fonts::JETBRAINS_MONO.to_vec());
+            assert!(db.faces().any(|face| face.style == fontdb::Style::Normal
+                && face.weight == fontdb::Weight::NORMAL
+                && face.families.iter().any(|(family, _)| family == name)), "{name}");
+            assert!(super::code_scale(name) > 0. && super::code_scale(name) <= 1.);
+        }
+    }
 
     #[test]
     fn a_gtk_font_setting_names_its_family() {

@@ -475,7 +475,7 @@ pub fn render_line<T: PageHost>(
         ),
         LineKind::Code { .. } => el
             .font_family(theme.mono_font_family.clone())
-            .text_size(px(size * 0.9))
+            .text_size(px(size * crate::fonts::code_scale(&theme.mono_font_family)))
             // (on the words' colour at .07, as Python's page editor drew a ``` block)
             .bg(fg.opacity(0.07))
             .px(px(12.))

@@ -907,7 +907,7 @@ pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (Stri
 
 /// The context window each model's sessions last said they had (get_context_usage's maxTokens), by the model's value,
 /// for its next session's bar before that one's said (models.said_window): kept in the cache's windows.json.
-mod windows {
+pub(crate) mod windows {
     use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
     static KEPT: Mutex<Option<BTreeMap<String, u64>>> = Mutex::new(None);

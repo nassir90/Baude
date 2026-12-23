@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat put under a Bot (nest's answer).",
+  "description": "The result of moving a chat in the sidebar.",
   "properties": {
     "op": {
       "const": "nested",
@@ -20,7 +20,7 @@
     },
     "under": {
       "type": "string",
-      "description": "The Bot it's under now."
+      "description": "The new parent session id, empty for a top-level chat."
     }
   },
   "required": [

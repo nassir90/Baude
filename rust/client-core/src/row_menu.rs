@@ -216,6 +216,22 @@ pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<
         r.chats.iter().find(|c| c.id == item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
     });
     let now = assigned.get(&item.id).cloned().or(started).unwrap_or_default();
+    let groups = move_groups(app, settings);
+    let mut known: Vec<Entry> = groups
+        .into_iter()
+        .map(|g| Entry::Group { ticked: g == now, action: RowAction::MoveToGroup(g.clone()), label: g })
+        .collect();
+    known.push(Entry::Group {
+        label: say("sidebar.no_group_item", &[]),
+        action: RowAction::MoveToGroup(String::new()),
+        ticked: now.is_empty(),
+    });
+    vec![known, vec![Entry::Item { label: format!("{}…", say("sidebar.new_group_ellipsis", &[])), action: RowAction::NewGroup, enabled: true }]]
+}
+
+/// Writable chat groups shared by the move menu and drag targets.
+pub fn move_groups(app: &AppState, settings: &Settings) -> Vec<String> {
+    let assigned = settings.chat_groups.as_ref();
     let owns: BTreeSet<String> = app.hosts.remotes.values().filter_map(|r| r.info.as_ref().and_then(|i| i.group.clone())).collect();
     let mut groups: BTreeSet<String> = app
         .hosts
@@ -228,19 +244,10 @@ pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<
         .filter(|g| !owns.contains(g))
         .collect();
     groups.extend(settings.group_names.clone().unwrap_or_default());
-    groups.extend(assigned.values().filter(|g| !g.is_empty()).cloned());
+    groups.extend(assigned.into_iter().flat_map(|m| m.values()).filter(|g| !g.is_empty()).cloned());
     let mut groups: Vec<String> = groups.into_iter().collect();
     groups.sort_by_key(|g| g.to_lowercase());
-    let mut known: Vec<Entry> = groups
-        .into_iter()
-        .map(|g| Entry::Group { ticked: g == now, action: RowAction::MoveToGroup(g.clone()), label: g })
-        .collect();
-    known.push(Entry::Group {
-        label: say("sidebar.no_group_item", &[]),
-        action: RowAction::MoveToGroup(String::new()),
-        ticked: now.is_empty(),
-    });
-    vec![known, vec![Entry::Item { label: format!("{}…", say("sidebar.new_group_ellipsis", &[])), action: RowAction::NewGroup, enabled: true }]]
+    groups
 }
 
 /// A group's name as it's kept: its words one space apart; None if it's blank.
@@ -328,32 +335,38 @@ pub struct Picks {
 }
 
 impl Picks {
-    /// A click on a row: with Ctrl/⌘ (toggle) it's picked or let go of; with Shift (run) every row from the last
-    /// clicked to it is picked; plain, what's picked is let go of (true: it was) and the next run's from here. rows:
-    /// the list's chats in order; open: the open chat (the first picked, as a list's selection is).
-    pub fn click(&mut self, item: &HostItem, rows: &[HostItem], open: Option<&HostItem>, toggle: bool, run: bool) -> bool {
+    pub fn clear(&mut self) -> bool {
+        self.anchor = None;
+        !std::mem::take(&mut self.picked).is_empty()
+    }
+
+    /// The open chat and a multi-selection are independent. Only a
+    /// modifier click can establish an anchor for a later range.
+    pub fn click(&mut self, item: &HostItem, rows: &[HostItem], toggle: bool, run: bool) -> bool {
         if !toggle && !run {
-            self.anchor = Some(item.clone());
-            return !std::mem::take(&mut self.picked).is_empty();
+            return self.clear();
         }
-        if self.picked.is_empty()
-            && let Some(open) = open.filter(|o| *o != item)
-        {
-            self.picked.push(open.clone());
+        if item.id.is_empty() {
+            return false;
         }
-        let at = |x: &HostItem| rows.iter().position(|r| r == x);
-        match (run, self.anchor.as_ref().and_then(at), at(item)) {
-            (true, Some(a), Some(b)) => {
+        if run {
+            let at = |x: &HostItem| rows.iter().position(|r| r == x);
+            if !self.picked.is_empty()
+                && let Some(a) = self.anchor.as_ref().and_then(at)
+                && let Some(b) = at(item)
+            {
                 for r in &rows[a.min(b)..=a.max(b)] {
-                    if !self.picked.contains(r) {
+                    if !r.id.is_empty() && !self.picked.contains(r) {
                         self.picked.push(r.clone());
                     }
                 }
+            } else {
+                self.picked = vec![item.clone()];
             }
-            // (Shift with nothing to run from: nothing)
-            (true, _, _) => {}
-            _ if self.picked.contains(item) => self.picked.retain(|p| p != item),
-            _ => self.picked.push(item.clone()),
+        } else if self.picked.contains(item) {
+            self.picked.retain(|p| p != item);
+        } else {
+            self.picked.push(item.clone());
         }
         self.anchor = Some(item.clone());
         true
@@ -362,6 +375,7 @@ impl Picks {
     /// Cut: what's picked waits to be pasted under a Bot.
     pub fn cut(&mut self) {
         self.cut = std::mem::take(&mut self.picked);
+        self.anchor = None;
     }
 
     /// Whether the right-clicked row's menu is the one for several picked.
@@ -456,11 +470,25 @@ mod tests {
         let r = |id: &str| HostItem { host: "h".into(), id: id.into() };
         let rows = [r("a"), r("b"), r("c"), r("d")];
         let mut p = Picks::default();
-        assert!(!p.click(&r("b"), &rows, None, false, false));
-        p.click(&r("d"), &rows, Some(&r("b")), false, true);
-        assert_eq!(p.picked, vec![r("b"), r("c"), r("d")]);
-        p.click(&r("c"), &rows, None, true, false);
-        assert_eq!(p.picked, vec![r("b"), r("d")]);
+        assert!(!p.click(&r("a"), &rows, false, false));
+        assert_eq!(p.anchor, None);
+        p.click(&r("b"), &rows, false, true);
+        assert_eq!(p.picked, [r("b")]);
+        p.click(&r("d"), &rows, false, true);
+        assert_eq!(p.picked, [r("b"), r("c"), r("d")]);
+        p.click(&r("c"), &rows, true, false);
+        assert_eq!(p.picked, [r("b"), r("d")]);
+        assert!(p.clear());
+        assert_eq!(p.anchor, None);
+        p.click(&r("b"), &[], true, false);
+        assert_eq!(p.picked, [r("b")]);
+        p.click(&r("b"), &[], true, false);
+        p.click(&r("d"), &rows, false, true);
+        assert_eq!(p.picked, [r("d")]);
+        assert!(p.click(&r("a"), &[], false, false));
+        assert!(p.picked.is_empty() && p.anchor.is_none());
+        p.click(&r("b"), &[], true, false);
+        p.click(&r("d"), &[], true, false);
         assert!(p.several(&r("d")));
         p.cut();
         assert_eq!((p.picked.len(), p.cut.len()), (0, 2));

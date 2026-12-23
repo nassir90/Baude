@@ -355,6 +355,8 @@ fn snapshot_once_settled(
             let _ = cx.update_window(any, |_, window, _| window.resize(size));
             cx.background_executor().timer(Duration::from_millis(100)).await;
         }
+        #[cfg(feature = "snapshot")]
+        let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
@@ -768,6 +770,8 @@ struct Shell {
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
+    sidebar_dirs: row_menu::FolderChecks,
+    chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
     row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
@@ -1263,6 +1267,8 @@ impl Shell {
             questions: Default::default(),
             trusted: Default::default(),
             picks: Default::default(),
+            sidebar_dirs: Default::default(),
+            chat_drag: Default::default(),
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
@@ -1696,6 +1702,7 @@ impl Shell {
             frame
         });
         self.frame = frame;
+        self.check_sidebar_dirs(cx);
         // (a subscription's exhaustion resetting: looked at again then, at most an hour on)
         let next = self.network.read(|state| {
             client_core::chat::next_reset(state.hosts.remotes.values().flat_map(|r| r.chats.iter()))

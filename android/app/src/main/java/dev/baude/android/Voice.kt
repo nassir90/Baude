@@ -203,6 +203,17 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         schedule()
     }
 
+    fun toggleAuto() {
+        wait++
+        auto = !auto
+        if (heard.isBlank()) schedule()
+    }
+
+    private fun speechStarted() {
+        wait++
+        web?.evaluateJavascript("speaking(false)", null)
+    }
+
     /** Call →: what's waiting sent after its pause (Dictate →'s rule), unless you speak again first. */
     private fun schedule() {
         if (!auto || pending.isBlank()) return
@@ -244,8 +255,8 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
             "call" -> { id = e.call; asked = 0; follow() }
             "sdp" -> web?.evaluateJavascript("answer(${JSONObject.quote(text)})", null)
             "status" -> state = text
-            "partial" -> heard = text
-            "speech_started" -> web?.evaluateJavascript("speaking(false)", null)
+            "partial" -> { heard = text; if (text.isNotBlank()) wait++ }
+            "speech_started" -> speechStarted()
             "said" -> said(text)
             "caption" -> {}
             "closed" -> if (text.isNotBlank()) failed(text) else stop()
@@ -273,7 +284,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         fun failed(why: String) = Mesh.post { if (!stopped) this@VoiceCall.failed(Wording.Voice.noMicrophone(why = why)) }
 
         @JavascriptInterface
-        fun event(kind: String) = Mesh.post { if (!stopped && kind == "speech_started") web?.evaluateJavascript("speaking(false)", null) }
+        fun event(kind: String) = Mesh.post { if (!stopped && kind == "speech_started") speechStarted() }
     }
 
     companion object {
@@ -338,18 +349,17 @@ fun VoiceStatus(chat: Chat) {
         androidx.compose.material3.Text(turn.ifBlank { call.state.takeUnless { it == "Listening" }.orEmpty() },
             style = Type.caption, color = c.dim, modifier = androidx.compose.ui.Modifier.weight(1f)
                 .heightIn(max = line * 2).verticalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
-        if (!call.realtime) { // (Call's Send: a tap sends your turn, held sends it now; Auto: Call →)
-            if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
-                maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                    .background(c.accentBg)
-                    .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
-                    .padding(horizontal = 8.dp, vertical = 3.dp))
-            androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accentBg, maxLines = 1,
-                modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                    .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
-                    .clickable { call.auto = !call.auto; if (call.auto && call.pending.isNotBlank()) call.send(false) }
-                    .padding(horizontal = 6.dp, vertical = 3.dp))
-        }
+        // Both realtime and phone calls put manual turns in the same pending draft.
+        if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
+            maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .background(c.accentBg)
+                .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
+                .padding(horizontal = 8.dp, vertical = 3.dp))
+        androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accentBg, maxLines = 1,
+            modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
+                .clickable { call.toggleAuto() }
+                .padding(horizontal = 6.dp, vertical = 3.dp))
         IconButton(Adwaita.WindowClose, Wording.Voice.stopTip, side = Gap.composerButton) { Voice.stop() }
     }
 }

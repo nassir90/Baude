@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.content.Context
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
@@ -13,7 +12,7 @@ import androidx.compose.runtime.setValue
 internal class Dictation(val target: VoiceInput) : RecognitionListener {
     private var recognizer: SpeechRecognizer? = null
     private var closed = false
-    private var base = target.text()
+    private var base = ""
     private var partial: String? = null
     private var after: (() -> Unit)? = null
     private var wait = 0
@@ -23,6 +22,7 @@ internal class Dictation(val target: VoiceInput) : RecognitionListener {
         private set
 
     fun toggleAuto() {
+        if (closed) return
         wait++
         auto = !auto
     }

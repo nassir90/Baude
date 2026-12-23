@@ -189,4 +189,23 @@ class VoiceInputTest {
         assertTrue(sent.isEmpty())
         assertEquals("first private phrase", first.text())
     }
+
+    @Test fun manualCallAndAutoUseTheSameQueueWithoutSendingOnToggle() {
+        val chat = Chat("offline", "call")
+        val call = VoiceCall(app, chat, chat.hostId)
+        call.auto = false
+        call.pending = "First turn."
+        call.toggleAuto()
+        assertTrue(chat.queued.isEmpty())
+        call.toggleAuto()
+        advance()
+        assertTrue(chat.queued.isEmpty())
+        call.send(false)
+        call.send(false)
+        assertEquals(listOf("First turn."), chat.queued.map { it.text })
+        call.pending = "Second turn."
+        call.toggleAuto()
+        advance()
+        assertEquals(listOf("First turn.", "Second turn."), chat.queued.map { it.text })
+    }
 }

@@ -542,8 +542,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             // Anchor voice updates at the bottom even when the keyboard is hidden.
             // Scroll offsets measured from the end also survive reflow on rotation.
             val scroll = rememberScrollState()
+            var followTail by remember(chat) { mutableStateOf(false) }
             LaunchedEffect(dictation, text) {
-                if (dictation != null) scroll.scrollTo(0)
+                if (dictation != null) {
+                    followTail = true
+                    scroll.scrollTo(0)
+                } else if (text.isEmpty()) followTail = false
             }
             @Composable fun actions() {
                 Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -586,7 +590,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
                     .padding(vertical = pad)) {
-                    Column(Modifier.verticalScroll(scroll, reverseScrolling = dictation != null)) {
+                    Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)
                             val names = slash?.matches?.map { it.optString("name") }.orEmpty()
                             when {

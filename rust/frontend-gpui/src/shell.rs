@@ -719,8 +719,8 @@ struct Shell {
     scene_zoom: Option<f64>,
     /// The code blocks' height at most last drawn at (the list remeasured when it changes).
     applied_code_max: std::cell::Cell<Option<f32>>,
-    /// The chat zoom last drawn at (settings_changed remeasures the list when it changes).
-    applied_zoom: Option<f64>,
+    /// Text, icon and chat scales used for the last list measurements.
+    applied_scales: Option<(f64, f64, f64)>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
     /// change isn't typing), and what a send just took out of the box.
     host_draft: Option<host_draft::HostDraft>,
@@ -1213,7 +1213,7 @@ impl Shell {
             carried_children: Default::default(),
             new_parent: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
-            applied_zoom: None,
+            applied_scales: None,
             applied_code_max: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,

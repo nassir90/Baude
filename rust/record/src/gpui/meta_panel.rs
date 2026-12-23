@@ -445,12 +445,12 @@ impl Record {
         };
         let start = if chat.is_none() {
             let (told, brief) = self.meta_told();
-            let settings = self.network.read(|app| app.settings.clone());
+            let settings = &self.res_settings;
             // (the pages' files' folder: made if no page has been written there yet, or the host refuses it)
             let pages = client_core::record::data_dir().join("pages");
             let _ = std::fs::create_dir_all(&pages);
             let cwd = pages.to_string_lossy().into_owned();
-            match record_meta::start(&settings, &cwd, record_meta::first_message(&settings, &text, &told, &brief)) {
+            match record_meta::start(settings, &cwd, record_meta::first_message(settings, &text, &told, &brief)) {
                 Ok(start) => Some(start),
                 Err(e) => {
                     self.meta.note = Some(e);

@@ -192,8 +192,20 @@ pub fn drop_row_by<H: SettingsHost>(
 }
 
 
-pub fn spin_row<H: SettingsHost>(
-    _host: &mut H,
+/// Both apps use the same keys, bounds, and increments. Read the value
+/// back at click time so another window's last change is preserved.
+pub fn size_rows<H: SettingsHost>(host: &H, look: Look, cx: &mut Context<H>) -> Vec<AnyElement> {
+    let settings = host.settings_now();
+    [
+        ("text", "meta_settings.text_scale", Scale::Text),
+        ("icon", "meta_settings.icon_scale", Scale::Icon),
+        ("global", "meta_settings.global_scale", Scale::Zoom),
+    ].into_iter().map(|(id, title, key)| {
+        spin_row(id, say(title, &[]), settings.scale(key), key, look, cx)
+    }).collect()
+}
+
+fn spin_row<H: SettingsHost>(
     id: &'static str,
     title: String,
     value: f64,
@@ -203,11 +215,11 @@ pub fn spin_row<H: SettingsHost>(
 ) -> AnyElement {
     let (face, down, up) = kit::spin(id, value, look);
     let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
-        this.save_settings(|s| key.set(s, prefs::step_scale(key, value, false)));
+        this.save_settings(|s| key.step(s, false));
         cx.notify();
     }));
     let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
-        this.save_settings(|s| key.set(s, prefs::step_scale(key, value, true)));
+        this.save_settings(|s| key.step(s, true));
         cx.notify();
     }));
     kit::action_row(

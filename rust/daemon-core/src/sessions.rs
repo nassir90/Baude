@@ -357,7 +357,12 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             if !can_run(server, model_given.as_deref()) {
                 return Err(model_unavailable(server, model_given.as_deref()));
             }
-            let said = fs::metadata(&path)?.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            let stat = fs::metadata(&path)?;
+            let said = stat.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            let desktop = crate::plain_chats::listed(sid).is_some_and(|(l, _)| l.desktop == Some(true));
+            if desktop && crate::desktopchats::active(stat.len(), said, None, now()) {
+                return Err(invalid(crate::wording::say("host_errors.active_elsewhere", &[])));
+            }
             let meta = SessionMeta {
                 id: sid.to_owned(),
                 cwd: cwd.to_string_lossy().into_owned(),
@@ -370,6 +375,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
                 prompt: Some(String::new()),
                 created: now(),
                 path: Some(path.to_string_lossy().into_owned()),
+                desktop,
+                written: desktop.then_some(stat.len()),
                 said: Some(said),
                 ask_default: Some("deny".into()),
                 ..Default::default()
@@ -897,6 +904,7 @@ fn session_request(
                 // (its subscription disabled, or used up till it resets: kept in its queue, pictures and all, sent
                 // once it's back, as what's queued then waits; not sent to an agent that can't take it and lost:
                 // BaudeInternal#634)
+                desktop_ready(session)?;
                 keep_queued(server, conn, msg, session)?;
             } else {
                 input(server, conn, msg, session, msg["msg"].clone(), false)?;
@@ -1004,6 +1012,7 @@ fn session_request(
             if title.is_empty() {
                 return Err(invalid("a title can't be empty"));
             }
+            desktop_ready(session)?;
             // A running claude writes it in its transcript itself (rename_session); else it's written here.
             if !session.keeps_transcript()
                 && let Some(proc) = session.process.as_ref().filter(|p| !p.stopping)
@@ -1286,6 +1295,7 @@ fn session_request(
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
             }
+            if sending { desktop_ready(session)?; }
             return queue_change(server, conn, asked, msg, session).map(Some);
         }
         Request::HeldOp(held) => {
@@ -1741,6 +1751,27 @@ pub(crate) fn control(request_id: &Value, response: Value) -> Value {
     json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
 }
 
+/// Check again at delivery because the periodic listing can be stale.
+/// An idle Claude process must resume the newer transcript after Desktop
+/// stops writing. Never replace a process in the middle of its own turn.
+fn desktop_ready(session: &mut Session) -> io::Result<()> {
+    if !session.meta.desktop || session.busy || !session.asks.is_empty() {
+        return Ok(());
+    }
+    let Some(path) = session.meta.path.as_deref().or(session.scan.transcript_path.as_deref()) else {
+        return Ok(());
+    };
+    let stat = fs::metadata(path)?;
+    let modified = crate::platform::mtime_ns(&stat) as f64 / 1e9;
+    if crate::desktopchats::active(stat.len(), modified, session.meta.written, now()) {
+        return Err(io::Error::other(crate::wording::say("host_errors.active_elsewhere", &[])));
+    }
+    if session.process.is_some() && session.meta.written.is_some_and(|own| stat.len() > own) {
+        crate::rotate::let_go(session);
+    }
+    Ok(())
+}
+
 fn input(
     server: &mut Server,
     conn: u64,
@@ -1794,6 +1825,7 @@ fn input(
             if given.as_ref().is_some_and(|g| session.meta.taken.contains(g)) {
                 return Ok(());
             }
+            desktop_ready(session)?;
             ensure(server, session)?;
             if let Some(given) = &given {
                 took(&mut session.meta, given);
@@ -2392,7 +2424,10 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }})),
                 );
             }
-            note_written(&server.dir, &mut session);
+            // An idle exit must not claim another writer's growth.
+            if !session.meta.desktop || at_turn {
+                note_written(&server.dir, &mut session);
+            }
             let _ = session.rescan(&server.dir);
             let _ = session.save(&server.dir);
             if !server.stopped && !restarting {
@@ -2514,6 +2549,7 @@ fn write_title(
     if let Some(path) = &path
         && !by_claude
     {
+        desktop_ready(session)?;
         let cli = session.meta.cli_id.as_deref().filter(|s| !s.is_empty())
             .unwrap_or(session.session_id())
             .to_owned();
@@ -2526,6 +2562,9 @@ fn write_title(
         if session.process.is_none() {
             session.meta.written = Some(fs::metadata(path)?.len());
         }
+    }
+    if session.meta.desktop && session.process.is_some() {
+        note_written(&server.dir, session);
     }
     if path.is_some() {
         session.meta.title = Default::default();
@@ -3204,7 +3243,6 @@ pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
             continue;
         };
         if waits_paused(&s) {
-            s.meta.queue_paused = Default::default();
             let _ = send_queue(server, &mut s);
         }
         server.sessions.insert(id, s);
@@ -3238,6 +3276,15 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     if count == 0 {
         return Ok(());
     }
+    // Leave the entire queue intact for the next ready_back pass.
+    if let Err(error) = desktop_ready(session) {
+        if !session.meta.queue_paused {
+            session.meta.queue_paused = true;
+            session.save(&server.dir)?;
+        }
+        return Err(error);
+    }
+    session.meta.queue_paused = false;
     let (going, rest) = turns.split_at(count);
     put_queue(server, session, rest, None, None)?;
     session.queue_held = false;
@@ -3593,3 +3640,25 @@ mod context_asked {
     }
 }
 
+
+#[test]
+fn desktop_guard_checks_at_delivery_and_exempts_host_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.jsonl");
+    fs::write(&path, "abc").unwrap();
+    let mut session = Session::default();
+    session.meta.path = Some(path.to_string_lossy().into_owned());
+    assert!(desktop_ready(&mut session).is_ok());
+    session.meta.desktop = true;
+    assert!(desktop_ready(&mut session).is_err());
+    session.meta.written = Some(3);
+    assert!(desktop_ready(&mut session).is_ok());
+    fs::write(&path, "abcd").unwrap();
+    assert!(desktop_ready(&mut session).is_err());
+    session.busy = true;
+    assert!(desktop_ready(&mut session).is_ok());
+    session.busy = false;
+    session.asks.insert("question".into(), Value::Null);
+    assert!(desktop_ready(&mut session).is_ok());
+
+}

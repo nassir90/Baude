@@ -3544,6 +3544,7 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only().0 { return; }
         // (a revert waiting: made first, then what's in the box sent: revert.rs)
         if self.commit_revert(window, cx) {
             return;

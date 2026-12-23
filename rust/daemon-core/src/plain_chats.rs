@@ -298,6 +298,7 @@ fn scan(
                 transcript: Some(Some(path.to_string_lossy().into_owned())),
                 archived: Some(false),
                 desktop: Some(mine.is_some()),
+                elsewhere: Some(mine.is_some() && crate::desktopchats::active(st.len(), mtime, None, crate::state::now())),
                 taken_up: Some(false),
                 ..wire::Session::default()
             };
@@ -368,6 +369,8 @@ mod tests {
         assert_eq!(row(1).cwd, Some(Some("/moved".into())));
         assert_eq!(row(1).said, Some(Some(number(60.))));
         assert_eq!(row(5).desktop, Some(false));
+        assert_eq!(row(5).elsewhere, Some(false));
+        assert_eq!(row(1).elsewhere, Some(true));
         assert_eq!(row(6).fork_from, Some(Some(id(1))));
         assert_eq!(row(6).said, Some(Some(number(42.))));
         fs::remove_file(project.join(format!("{}.jsonl", id(1)))).unwrap();

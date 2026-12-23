@@ -240,3 +240,18 @@ mod tests {
 
     }
 }
+
+/// Desktop and the host use the same transcript. While idle, only growth
+/// beyond the host's last completed turn can be another writer's work.
+pub(crate) fn active(size: u64, modified: f64, written: Option<u64>, now: f64) -> bool {
+    written.is_none_or(|own| size > own) && now - modified < 60.
+}
+
+#[test]
+fn desktop_writes_expire_without_hiding_our_own_turns() {
+    assert!(active(100, 50., None, 109.));
+    assert!(!active(100, 50., None, 110.));
+    assert!(!active(100, 50., Some(100), 51.));
+    assert!(!active(99, 50., Some(100), 51.));
+    assert!(active(101, 50., Some(100), 51.));
+}

@@ -631,6 +631,10 @@ impl Session {
             .collect();
         ListingSnapshot {
             meta: self.meta.clone(),
+            elsewhere: self.meta.desktop && !self.busy && self.asks.is_empty()
+                && self.scan.signature.is_some_and(|(_, _, size, time)| {
+                    crate::desktopchats::active(size, time as f64 / 1e9, self.meta.written, now())
+                }),
             scan: self.scan.clone(),
             title: self.title(),
             state,
@@ -649,6 +653,7 @@ impl Session {
 
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
 pub(crate) struct ListingSnapshot {
+    elsewhere: bool,
     meta: crate::meta::Shared,
     scan: TranscriptInfo,
     title: Option<String>,
@@ -737,7 +742,7 @@ impl ListingSnapshot {
             task_run: Some(meta.task_run.as_ref().map(|t| t.run.clone())),
             desktop: Some(meta.desktop),
             taken_up: None,
-            elsewhere: Some(false),
+            elsewhere: Some(self.elsewhere),
             start_key: Some(meta.start_key.clone()),
             account: Some(account.as_ref().and_then(baude_accounts::Account::shown)),
             account_gone: Some(account_gone),

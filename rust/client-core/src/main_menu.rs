@@ -317,6 +317,24 @@ pub fn read(reply: Result<&AccountsReply, &str>) -> Lines {
     usage_lines(&read, as_of)
 }
 
+/// A terminal transcript can also appear in the Desktop group, but only
+/// Claude Desktop's own chats can be locked by its writer.
+pub fn active_elsewhere(chat: Option<&baude_wire::types::Session>) -> bool {
+    chat.is_some_and(|c| c.desktop == Some(true) && c.elsewhere == Some(true))
+}
+
+#[test]
+fn only_desktop_chats_can_be_active_elsewhere() {
+    let mut chat = baude_wire::types::Session { elsewhere: Some(true), ..Default::default() };
+    assert!(!active_elsewhere(Some(&chat)));
+    chat.desktop = Some(false);
+    assert!(!active_elsewhere(Some(&chat)));
+    chat.desktop = Some(true);
+    assert!(active_elsewhere(Some(&chat)));
+    chat.elsewhere = Some(false);
+    assert!(!active_elsewhere(Some(&chat)));
+}
+
 /// The chats kept read-only (settings.json's read_only_sessions).
 pub fn read_only(settings: &crate::state::Settings, id: &str) -> bool {
     settings

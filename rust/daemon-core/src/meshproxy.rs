@@ -109,35 +109,7 @@ pub(crate) fn namespace(key: &str, member: &str) -> String {
 }
 
 /// The id another member's provider has here as an OpenAI-compatible endpoint: the same every run,
-/// mesh-<the member's id's first 8>-<the provider's>, 31 characters at most.
-pub(crate) fn endpoint_id(member: &str, provider: &str) -> String {
-    let mut slug: String = provider
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if slug.chars().count() > 17 {
-        let hash = sha1_smol::Sha1::from(provider).digest().to_string();
-        slug = format!(
-            "{}-{}",
-            slug.chars().take(10).collect::<String>(),
-            &hash[..6]
-        );
-    }
-    let member: String = member
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .take(8)
-        .collect();
-    format!("mesh-{member}-{slug}")
-}
+pub(crate) use baude_wire::endpoint_id;
 
 /// A provider's id: a word, or two with a slash between (openai/<endpoint>).
 fn is_provider_id(value: &str) -> bool {

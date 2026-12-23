@@ -1380,6 +1380,12 @@ impl Shell {
             "inbox" => {
                 self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");
                 self.show_inbox(cx);
+                if self.scene_still && arg.as_deref() == Some("bots") {
+                    self.inbox_inputs.scene_bots = true;
+                    self.inbox_inputs.filter_open = Some("inbox-bots");
+                    self.view.inbox_bots.insert("Juniper".into());
+                    self.host_list_opened(window, cx);
+                }
             }
             // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)
             "transcript-search" => self.open_transcript_search(arg.as_deref().unwrap_or_default(), window, cx),

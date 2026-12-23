@@ -107,6 +107,7 @@ pub(super) struct InboxInputs {
     revisions: BTreeMap<HostItem, (usize, usize)>,
     /// Snapshot fixture: the ask is cached but its host is not currently reachable.
     pub(super) scene_host_away: bool,
+    pub(super) scene_bots: bool,
     texts: BTreeMap<forms::AnswerKey, Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<forms::AnswerKey, FormValue>,
@@ -2166,7 +2167,11 @@ impl Shell {
         let search = self.inbox_inputs.search.clone().expect("made above");
         let theme = cx.theme().clone();
         let dim = theme.muted_foreground;
-        let bots: Vec<String> = self.network.read(inbox::inbox_bots);
+        let bots: Vec<String> = if self.inbox_inputs.scene_bots {
+            ["Cedar", "Juniper", "Willow"].map(String::from).to_vec()
+        } else {
+            self.network.read(inbox::inbox_bots)
+        };
         let hosts: Vec<super::host_list::Item> = self
             .frame
             .hosts

@@ -99,6 +99,7 @@ pub mod meta;
 pub mod meta_forms;
 pub mod meta_settings;
 pub mod models;
+pub mod provider_picker;
 pub mod network;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod prefs;

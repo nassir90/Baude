@@ -641,7 +641,7 @@ impl Shell {
         let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
         let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
-        let text = inboxask::body(ask, &version, false);
+        let text = inboxask::body(ask, &version, cutting);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
         // (a video kept: made into its looping GIF, drawn once that's there (looping_video))
         for p in &version.pictures {
@@ -828,34 +828,21 @@ impl Shell {
         }
         for (i, field) in fields.iter().enumerate() {
             let key = (id.clone(), i);
-            let label = div().text_size(px(12.)).text_color(theme.muted_foreground).child(field.title().to_owned());
-            match field.kind.as_str() {
-                "bool" | "choice" => {
-                    let now = self.inbox_inputs.picks.entry(key.clone()).or_insert_with(|| start[i].clone()).clone();
-                    let mut line = div().flex().flex_wrap().gap(px(6.)).items_center().child(label);
-                    let choices: Vec<(String, FormValue)> = match (field.kind.as_str(), &now) {
-                        ("bool", _) => vec![("✓".into(), FormValue::Bool(true)), ("✗".into(), FormValue::Bool(false))],
-                        _ => field.choices.clone().unwrap_or_default().into_iter().map(|c| (c.clone(), FormValue::Choice(c))).collect(),
-                    };
-                    for (j, (shown, value)) in choices.into_iter().enumerate() {
-                        let on = value == now;
-                        let k = key.clone();
-                        line = line.child(div().id(gpui::SharedString::from(format!("pick-{id}-{i}-{j}"))).cursor_pointer()
-                            .px(px(8.)).py(px(2.)).rounded(px(6.))
-                            .bg(if on { theme.primary.opacity(0.25) } else { theme.foreground.opacity(0.06) })
-                            .child(shown)
-                            .on_click(cx.listener(move |this, _, _, cx| { this.inbox_inputs.picks.insert(k.clone(), value.clone()); cx.notify(); })));
-                    }
-                    card = card.child(line);
-                }
-                _ => {
-                    let input = self.inbox_inputs.texts.entry(key).or_insert_with(|| {
-                        let text = match &start[i] { FormValue::Text(t) => t.clone(), _ => String::new() };
-                        cx.new(|cx| InputState::new(window, cx).default_value(text))
-                    }).clone();
-                    card = card.child(div().flex().flex_col().gap(px(4.)).child(label).child(Input::new(&input)));
-                }
-            }
+            let input = match &start[i] {
+                FormValue::Text(text) => Some(self.inbox_inputs.texts.entry(key.clone()).or_insert_with(|| {
+                    cx.new(|cx| InputState::new(window, cx).default_value(text.clone()))
+                }).clone()),
+                _ => None,
+            };
+            let now = if let Some(editor) = &input {
+                FormValue::Text(editor.read(cx).value().to_string())
+            } else {
+                self.inbox_inputs.picks.get(&key).unwrap_or(&start[i]).clone()
+            };
+            card = card.child(super::task_field::field_row(
+                format!("ask-{id}-{i}"), field, &now, input.as_ref(), cx,
+                move |this, value| { this.inbox_inputs.picks.insert(key.clone(), value); },
+            ));
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);

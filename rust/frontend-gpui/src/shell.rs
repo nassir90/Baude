@@ -53,6 +53,7 @@ mod host_draft;
 mod host_list;
 mod host_folder;
 mod inbox;
+mod task_field;
 mod lightbox;
 mod main_tabs;
 pub(crate) mod docs_pane;

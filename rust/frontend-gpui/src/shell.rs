@@ -928,9 +928,6 @@ impl Shell {
         Self::activate_on_focus(&composer, wells::MAIN, window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
-            if !this.window_active {
-                this.cancel_jump(cx);
-            }
             // (come to the front: what's open looked at now, its dot cleared)
             cx.notify();
         })
@@ -1881,41 +1878,52 @@ impl Shell {
     /// A chat well's message box watched: Enter is a new line, ⌘↵ sends, typing kept by the chat's host.
     fn watch_composer(composer: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
-        cx.subscribe_in(composer, window, |this: &mut Shell, input, event, window, cx| {
-            // (a well's box but the active one's: its events the active one's once it's clicked)
-            if input.entity_id() != this.composer.entity_id() {
-                return;
-            }
-            if matches!(event, InputEvent::Blur) {
+        // A detached well belongs to its own window, while the Shell
+        // entity remains registered with the main one.
+        let id = composer.entity_id();
+        cx.observe_window_activation(window, move |this, window, cx| {
+            if !window.is_window_active() && this.composer.entity_id() == id {
                 this.cancel_jump(cx);
             }
-            // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
-            if matches!(event, InputEvent::PressEnter { secondary: true }) {
-                if this.jump_hold.is_some() {
-                } else if this.would_queue(cx) {
-                    this.start_jump_hold(window, cx);
-                } else {
-                    this.send(window, cx);
+        }).detach();
+        let shell = cx.weak_entity();
+        window.subscribe(composer, cx, move |input, event: &InputEvent, window, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                // (a well's box but the active one's: its events the active one's once it's clicked)
+                if input.entity_id() != this.composer.entity_id() {
+                    return;
                 }
-            }
-            // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
-            if matches!(event, InputEvent::Change) {
-                let value = input.read(cx).value().to_string();
-                // (a New session's grey row retitled as its first words change, only as they change it)
-                if this.pending_parent.is_some() {
-                    let title = desktop::pending_title(&value);
-                    if title != this.pending_title {
-                        this.pending_title = title;
-                        this.refresh(cx);
+                if matches!(event, InputEvent::Blur) {
+                    this.cancel_jump(cx);
+                }
+                // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
+                if matches!(event, InputEvent::PressEnter { secondary: true }) {
+                    if this.jump_hold.is_some() {
+                    } else if this.would_queue(cx) {
+                        this.start_jump_hold(window, cx);
+                    } else {
+                        this.send(window, cx);
                     }
                 }
-                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
-                } else {
-                    let sent = this.draft_sent.take();
-                    this.draft_typed(sent.as_deref(), cx);
+                // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    // (a New session's grey row retitled as its first words change, only as they change it)
+                    if this.pending_parent.is_some() {
+                        let title = desktop::pending_title(&value);
+                        if title != this.pending_title {
+                            this.pending_title = title;
+                            this.refresh(cx);
+                        }
+                    }
+                    if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
+                    } else {
+                        let sent = this.draft_sent.take();
+                        this.draft_typed(sent.as_deref(), cx);
+                    }
                 }
-            }
-            cx.notify();
+                cx.notify();
+            });
         })
         .detach();
     }

@@ -612,10 +612,7 @@ impl Render for Shell {
             .key_context("BaudeShell")
             // (a mouse press or a key in this window: its own page state read by what it does)
             .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
-            .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,window,cx|{
-                if matches!(ev.keystroke.key.as_str(), "enter" | "kp_enter" | "numpad_enter") {
-                    this.key_up_jump(window, cx);
-                }
+            .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
                 this.voice_key_up(ev, cx);
             }))
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
@@ -671,12 +668,6 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
-            // (⌘↵ let go, or ⌘ let go while ↵ is held, before the hold filled: queued as ⌘↵ does)
-            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
-                if !ev.modifiers.secondary(cx) {
-                    this.key_up_jump(window, cx);
-                }
-            }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
@@ -2994,6 +2985,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
+            .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "kp_enter" | "numpad_enter") {
+                    this.key_up_jump(window, cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
+                if !ev.modifiers.secondary(cx) {
+                    this.key_up_jump(window, cx);
+                }
+            }))
             .items_end()
             .gap(px(6.))
             // (files dropped on the box attached; an image or files pasted attached rather than pasted as text)

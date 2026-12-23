@@ -1408,7 +1408,7 @@ impl Shell {
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
         }
-        md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
+        md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)

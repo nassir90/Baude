@@ -114,7 +114,22 @@ pub fn find_web(text: &str) -> Vec<Found> {
 
 /// The links in text, in order, not overlapping: web addresses, and paths that exist (base: the chat's folder).
 pub fn find(text: &str, base: &Path) -> Vec<Found> {
-    find_where(text, base, |_, p| exists(p))
+    verified(candidates(text, base))
+}
+
+/// Parse without touching the filesystem. File targets must be verified before
+/// rendering or registering them as links.
+pub fn candidates(text: &str, base: &Path) -> Vec<Found> {
+    find_where(text, base, |_, _| true)
+}
+
+/// The blocking part of finding local links. Run on a worker for interactive views.
+pub fn verified(mut links: Vec<Found>) -> Vec<Found> {
+    links.retain(|link| match &link.target {
+        Target::Web(_) => true,
+        Target::File { path, .. } => exists(path),
+    });
+    links
 }
 
 /// The links in a chat on another host's text: web addresses, and the HTML pages it names (absolute, or relative to
@@ -247,7 +262,11 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/app.rs"), "").unwrap();
         let text = "See src/app.rs:42 and src/nope.rs, and https://example.com/x. Not foo.bar/src/app.rs either.";
+        let pending = candidates(text, dir.path());
+        assert!(pending.iter().any(|link| &text[link.start..link.end] == "src/nope.rs"));
+        let checked = std::thread::spawn(move || verified(pending)).join().unwrap();
         let found = find(text, dir.path());
+        assert_eq!(found, checked);
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(&text[found[0].start..found[0].end], "src/app.rs:42");
         assert_eq!(found[0].target, Target::File { path: dir.path().join("src/app.rs"), line: Some(42) });

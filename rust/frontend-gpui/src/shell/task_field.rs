@@ -3,12 +3,12 @@
 use super::{Shell, view::row};
 use client_core::side_panel::tasks::{Field, FormValue, number_valid};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
+    AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder, px,
 };
 use gpui_kit::{
     ActiveTheme,
-    button::{Button, ButtonVariants},
+    button::Button,
     checkbox::Checkbox,
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},

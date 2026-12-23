@@ -838,8 +838,11 @@ impl Shell {
         );
     }
 
-    /// Whether the open chat is read-only: chosen, or archived (☰'s item checked and greyed).
+    /// Whether read-only is on and whether the host requires it (archive or active Desktop writer).
     pub(super) fn read_only(&self) -> (bool, bool) {
+        if client_core::main_menu::active_elsewhere(self.current()) {
+            return (true, true);
+        }
         let Some(item) = self.view.selected_chat.clone() else {
             return (false, false);
         };

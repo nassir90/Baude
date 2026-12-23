@@ -3342,6 +3342,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
                     .children(self.voice_away(cx))
+                    .when(client_core::main_menu::active_elsewhere(self.current()), |c| {
+                        c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
+                            .child(say("chat_banner.active_elsewhere", &[])))
+                    })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

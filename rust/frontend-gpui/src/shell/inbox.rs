@@ -183,8 +183,6 @@ struct InboxSelection {
     anchor: Option<Position>,
     end: Option<Position>,
     dragging: bool,
-    all: bool,
-    words: Vec<String>,
 }
 
 impl InboxSelection {
@@ -192,14 +190,12 @@ impl InboxSelection {
         self.anchor = None;
         self.end = None;
         self.dragging = false;
-        self.all = false;
     }
 
     fn select_all(&mut self) {
         self.anchor = Some(gpui::point(px(-1e7), px(-1e7)));
         self.end = Some(gpui::point(px(1e7), px(1e7)));
         self.dragging = false;
-        self.all = true;
     }
 
     fn draw(&self, window: &Window) {
@@ -218,7 +214,6 @@ impl Shell {
         let pos = ev.position - sel.scroll.offset();
         if ev.modifiers.shift && sel.anchor.is_some() {
             sel.end = Some(pos);
-            sel.all = false;
             if let Some(focus) = &sel.focus { window.focus(focus, cx); }
         } else {
             sel.clear();
@@ -246,13 +241,9 @@ impl Shell {
         if !selection.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
             return false;
         }
-        let text = if selection.all {
-            selection.words.join("\n\n")
-        } else {
-            let mut pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
-            pieces.sort_by_key(|p| p.0);
-            pieces.into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n\n")
-        };
+        let mut pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
+        pieces.sort_by_key(|p| p.0);
+        let text = pieces.into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n\n");
         if text.is_empty() { return false; }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         true
@@ -441,7 +432,6 @@ impl Shell {
         let theme = cx.theme().clone();
         let selection = &mut self.inbox_inputs.selection;
         let focus = selection.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        selection.words.clear();
         if std::mem::take(&mut self.scene_inbox_select) {
             selection.select_all();
         }
@@ -906,11 +896,7 @@ impl Shell {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
-        if listed {
-            let words = &mut self.inbox_inputs.selection.words;
-            words.extend([inbox::title_of(&version), text.clone()].into_iter().filter(|s| !s.trim().is_empty()));
-        }
-        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx).shared_selection(listed);
+        let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
         if cutting {
             // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
             // cut only when that hides some of it, as measured laid out)
@@ -918,6 +904,9 @@ impl Shell {
             let long = tall > CUT + 1.;
             let whole = self.inbox_inputs.shown_whole.contains(&cut_key);
             let cut = long && !whole;
+            let body_view = if listed {
+                body_view.select_across_scroll(px(if cut { CUT } else { 1e7 }))
+            } else { body_view };
             // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card, on the chat's well))
             let card_bg = if in_chat { theme.list.blend(theme.foreground.opacity(0.08)) } else { theme.background.blend(theme.foreground.opacity(0.05)) };
             let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), cut_key.clone(), item.clone());
@@ -942,6 +931,7 @@ impl Shell {
                     // (a click on it opens it on a page of its own, as its title does (BaudeInternal#675): not a drag
                     // selecting its words, nor a link's own click)
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        if listed && this.inbox_inputs.selection.end.is_some() { return; }
                         if let gpui::ClickEvent::Mouse(m) = ev {
                             let moved = m.up.position - m.down.position;
                             if f32::from(moved.x).abs() > 4. || f32::from(moved.y).abs() > 4. || m.down.modifiers.modified() {
@@ -1001,9 +991,11 @@ impl Shell {
         let now_ids: Vec<String> = inboxask::comments_now(ask).into_iter().map(|c| c.id).collect();
         // (what you wrote to this version: the rest's in its thread (inboxview.draw_comments))
         for (k, comment) in ask.ask.comments.iter().flatten().enumerate().filter(|(_, c)| now_ids.contains(&c.id)) {
-            if listed { self.inbox_inputs.selection.words.push(comment.text.clone()); }
-            let words = div().when(listed, |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::inbox_text_down)))
-                .child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx).shared_selection(listed));
+            let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
+            let words = if listed {
+                div().on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::inbox_text_down))
+                    .child(words.select_across_scroll(px(1e7))).into_any_element()
+            } else { words.into_any_element() };
             // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once (inboxview._pending_row))
             let queued = (comment.by.is_none() && comment.pending && now_ids.contains(&comment.id)).then(|| {
                 let (host, ask_id, comment_id) = (ask.host.clone(), id.clone(), comment.id.clone());

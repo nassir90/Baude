@@ -825,6 +825,45 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
         return Click::CommitFirst;
     }
     let Some(r) = r else { return Click::Nothing };
+    click_ref(surface, &r, || signal.open_location(surface, 0))
+}
+
+/// A glossary pick uses the link rules even when the reader is switched off.
+/// Load the saved reference and check its location on a worker.
+pub enum Destination {
+    Kubernetes { resource: String, name: String },
+    Link(Click),
+}
+
+pub fn destination(folder: &str, surface: &str) -> Destination {
+    let place = super::glossary::place(folder);
+    let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
+    let live = Signal::cached(&place).and_then(|signal| {
+        let state = signal.live.lock().unwrap();
+        let entry = state.catalogue.as_ref()?.1.get(surface)?;
+        Some(super::live::catalogue_ref(surface, entry, &[]))
+    });
+    let saved = super::glossary::Glossary::new(place).load(surface).filter(|r| r.found());
+    let selected = match live {
+        Some(active) => Some(crate::ref_search::preferred_name(saved, active)),
+        None => saved,
+    };
+    let Some(r) = selected else {
+        return Destination::Link(Click::Nothing);
+    };
+    if r.kind == "k8s" && r.data.catalogue == Some(true) && r.status == "resolved"
+        && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
+        && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
+    {
+        return Destination::Kubernetes { resource: crate::kube_view::resource_of(kind), name };
+    }
+    Destination::Link(click_ref(surface, &r, || {
+        let (path, line, how) = super::locate(&root, r.locations.first()?);
+        (how != "lost").then_some((path, line))
+    }))
+}
+
+fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
     if r.status == "pending" {
         return Click::Lookup;
     }
@@ -832,7 +871,7 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
         return Click::Schema;
     }
     if r.status == "resolved" && matches!(r.kind.as_str(), "commit" | "branch") {
-        return git_of(&r);
+        return git_of(r);
     }
     if r.status == "resolved"
         && r.kind == "pr"
@@ -867,7 +906,7 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
         && r.locations.len() == 1
         && !(r.kind == "k8s" && !r.run_names().is_empty());
     if (picked || one)
-        && let Some((path, line)) = signal.open_location(surface, 0)
+        && let Some((path, line)) = location()
     {
         return Click::Open { path, line };
     }
@@ -1064,6 +1103,45 @@ pub fn runs(markup: &str) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glossary_destinations_follow_links_and_filter_running_objects() {
+        use crate::side_panel::signal::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        let path = dir.path().join("queue.rs");
+        std::fs::write(&path, "fn run() {}").unwrap();
+        let mut code = Ref::new("run", "symbol", "resolved");
+        code.locations.push(refs::Loc::new("definition", "queue.rs", Some(1)));
+        glossary.save(&code, true, None);
+        let mut config = Ref::new("config", "k8s", "resolved");
+        config.data.kind = Some("ConfigMap".into());
+        config.data.name = Some("config".into());
+        config.locations.push(refs::Loc::new("definition", "queue.rs", Some(1)));
+        glossary.save(&config, true, None);
+        let mut manifest = Ref::new("batch", "k8s", "resolved");
+        manifest.locations.push(refs::Loc::new("definition", "queue.rs", Some(1)));
+        glossary.save(&manifest, true, None);
+        drop(glossary);
+        let signal = Signal::for_folder(folder, true);
+        let entry = crate::side_panel::signal::live::Entry {
+            kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster".into())],
+            ..Default::default()
+        };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("queue-worker".into(), entry.clone()), ("batch".into(), entry)].into()));
+        let rows = crate::ref_search::palette_names(folder, "local");
+        assert!(rows.iter().any(|r| r.surface == "queue-worker"));
+        assert_eq!(rows.iter().filter(|r| r.surface == "batch").count(), 1);
+        assert!(matches!(destination(folder, "batch"), Destination::Kubernetes { .. }));
+        assert!(matches!(destination(folder, "config"), Destination::Link(Click::Open { .. })));
+        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Open { path: p, line: Some(1) })
+            if std::fs::canonicalize(&p).unwrap() == path.canonicalize().unwrap()));
+        assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name }
+            if resource == "deployments" && name == "queue-worker"));
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Popover)));
+    }
 
     #[test]
     fn markup_runs() {

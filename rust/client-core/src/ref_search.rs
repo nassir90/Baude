@@ -272,9 +272,40 @@ pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
     if !glossary.exists() {
         return Vec::new();
     }
-    glossary
-        .load_all()
-        .into_iter()
+    names_from(glossary.load_all(), host)
+}
+
+/// Include the live catalogue even when the folder doesn't have a glossary database.
+pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
+    use crate::side_panel::signal::{Signal, glossary, live};
+    let place = glossary::place(folder);
+    let signal = Signal::cached(&place);
+    let saved = glossary::Glossary::new(place).load_all();
+    let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()
+        .filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
+    if let Some(signal) = signal {
+        for (surface, entry) in signal.catalogue_now() {
+            if matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr") {
+                let active = live::catalogue_ref(&surface, &entry, &[]);
+                let saved = names.remove(&surface);
+                names.insert(surface, preferred_name(saved, active));
+            }
+        }
+    }
+    names_from(names.into_values(), host)
+}
+
+/// A running object takes precedence over its saved manifest, but not an unrelated symbol.
+pub(crate) fn preferred_name(
+    saved: Option<crate::side_panel::signal::refs::Ref>,
+    active: crate::side_panel::signal::refs::Ref,
+) -> crate::side_panel::signal::refs::Ref {
+    let running = active.kind == "k8s" && active.data.name.is_some() && active.data.kind.is_some();
+    saved.filter(|r| !running || (r.kind != "k8s" && r.status != "stale")).unwrap_or(active)
+}
+
+fn names_from(names: impl IntoIterator<Item = crate::side_panel::signal::refs::Ref>, host: &str) -> Vec<RefItem> {
+    names.into_iter()
         .filter(|r| r.found())
         .map(|r| RefItem {
             what: crate::side_panel::signal::refs::kind_word(&r.kind),

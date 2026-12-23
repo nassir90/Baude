@@ -253,6 +253,19 @@ impl Network {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
 
+    /// Snapshot fixture only. Change the displayed provider without launching a real agent.
+    #[cfg(feature = "meta-scenes")]
+    pub fn scene_neon(&self, item: &crate::state::HostItem) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host)
+            && let Some(chat) = remote.chats.iter_mut().find(|c| c.id == item.id)
+            && chat.model.as_ref().and_then(Option::as_deref) != Some("antigravity/gemini")
+        {
+            chat.model = Some(Some("antigravity/gemini".into()));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// Seed a local chat's transcript bytes read directly from disk so switching doesn't re-stream megabytes over base64.
     pub fn seed_transcript(&self, host: &str, session: &str, offset: u64, size: u64, bytes: Vec<u8>) {
         let mut inner = self.shared.lock();

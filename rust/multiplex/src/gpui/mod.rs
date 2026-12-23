@@ -43,6 +43,7 @@ pub fn run(launch: Launch) -> ExitCode {
         // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
         client_core::app_list::show_logo("multiplex");
         gpui_kit::init(cx);
+        frontend_gpui::picture::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
             client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
         if let Err(error) = cx.text_system().add_fonts(fonts) {

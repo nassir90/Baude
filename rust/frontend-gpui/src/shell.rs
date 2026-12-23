@@ -762,6 +762,10 @@ struct Shell {
     row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
+    host_press: Option<gpui::Task<()>>,
+    host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    host_held: bool,
+    scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
@@ -955,6 +959,7 @@ impl Shell {
         };
         let resource_window = launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample");
         let start_draft = launch.chat.is_none() && !resource_window
+            && !launch.scene.iter().any(|s| s == "host-hold")
             && !launch.open.as_deref().is_some_and(|s| s.starts_with("databases:sample"));
         // A native close bypasses the toolbar and Escape handlers.
         cx.on_release(|this, cx| this.res_release(cx)).detach();
@@ -1243,6 +1248,10 @@ impl Shell {
             trusted: Default::default(),
             picks: Default::default(),
             row_menu_open: None,
+            host_press: None,
+            host_button_bounds: Default::default(),
+            host_held: false,
+            scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
             }),
@@ -2044,7 +2053,7 @@ impl Shell {
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
         let db_sample = self.area.scene.as_ref().is_some_and(|(scene, _)| scene.starts_with("databases:sample"));
-        if (self.resource_window || db_sample || self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        if (self.resource_window || db_sample || self.scene_host_hold || self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()

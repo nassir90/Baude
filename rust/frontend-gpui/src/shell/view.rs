@@ -987,38 +987,22 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let _ = self.runtime.spawn(async move { client.send(&message).await });
     }
 
+    /// Context windows are keyed by the requested model, including the
+    /// literal default, independently of the resolved catalog label.
+    pub(super) fn requested_model(&self) -> Option<String> {
+        self.current().map_or_else(|| self.draft_options.model.clone(), |chat| chat.model.clone().flatten())
+    }
+
+    fn header_options(&self) -> chat::ChatOptions {
+        self.draft_options.for_header(self.current(), self.frame.models.default.as_deref())
+    }
+
     pub(super) fn new_mode(&self) -> String {
-        let model = self.model_value();
-        if chat::permission_modes(model.as_deref()).len() == 3 {
-            "default".into()
-        } else {
-            "auto".into()
-        }
+        chat::default_mode(self.model_value().as_deref()).into()
     }
 
-    /// The chat's mode as its header shows it: its own, the draft's choice, else a new chat's.
     pub(super) fn chat_mode(&self) -> String {
-        self.current()
-            .and_then(|chat| chat.mode.clone().flatten())
-            .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| self.new_mode())
-    }
-
-    /// The effort picked for the chat (its own, else the draft's), while its model has levels; None: claude's own.
-    pub(super) fn chat_effort(&self) -> Option<String> {
-        let model = self.provider_source();
-        let levels = self
-            .frame
-            .models
-            .find(model.as_deref())
-            .is_some_and(|m| !m.efforts.is_empty());
-        levels
-            .then(|| {
-                self.current()
-                    .and_then(|chat| chat.effort.clone().flatten())
-                    .or(self.draft_options.effort.clone())
-            })
-            .flatten()
+        self.header_options().mode_or_default()
     }
 
     fn provider_source(&self) -> Option<String> {
@@ -1026,10 +1010,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     pub(super) fn model_value(&self) -> Option<String> {
-        self.current()
-            .and_then(|chat| chat.model.clone().flatten())
-            .or_else(|| self.draft_options.model.clone())
-            .or_else(|| self.frame.models.default.clone())
+        self.header_options().model
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
@@ -1077,13 +1058,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
             .unwrap_or_else(|| "baude/baude-claude-symbolic.svg".into());
-        let effort = self
-            .current()
-            .and_then(|chat| chat.effort.clone().flatten())
-            .or(self.draft_options.effort.clone())
-            .or_else(|| selected.and_then(|m| m.default_effort.clone()))
-            // (none said: the picker's first level, as the Python one shows, while the model has levels)
-            .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
+        let effort = selected.and_then(|m| m.shown_effort(self.header_options().effort.as_deref()));
         let modes = chat::permission_modes(model_value.as_deref());
         let mode = self.chat_mode();
         let mode_label = modes
@@ -2585,11 +2560,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }
                     Menu::Effort => {
                         if let Some(model) = self.frame.models.find(picked_model.as_deref()) {
-                            let effort = self
-                                .current()
-                                .and_then(|chat| chat.effort.clone().flatten())
-                                .or(self.draft_options.effort.clone())
-                                .or(model.default_effort.clone());
+                            let effort = model.shown_effort(self.header_options().effort.as_deref());
                             for level in &model.efforts {
                                 options.push((
                                     level.clone(),
@@ -2601,10 +2572,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         }
                     }
                     _ => {
-                        let mode = self
-                            .current()
-                            .and_then(|chat| chat.mode.clone().flatten())
-                            .or(self.draft_options.mode.clone());
+                        let mode = self.chat_mode();
                         options.extend(
                             chat::permission_modes(picked_model.as_deref())
                                 .into_iter()
@@ -2612,7 +2580,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     (
                                         value.to_string(),
                                         label,
-                                        mode.as_deref() == Some(value),
+                                        mode == value,
                                         ChatSetting::Mode(value.to_string()),
                                     )
                                 }),
@@ -2620,10 +2588,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }
                 }
                 for (id, label, picked, setting) in options {
-                    entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
-                        ));
+                    let button = menu_button(SharedString::from(id), label, picked)
+                        .when(picked, |button| button.child(
+                            icon("adwaita/object-select-symbolic.svg").text_color(theme.popover_foreground)
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)));
+                    entries = entries.child(button);
                 }
             }
         }
@@ -3154,10 +3125,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .and_then(|chat| chat.context.clone().flatten());
         // (as GTK's, from client-core: the count, the share used, and the tooltip; the model's window till the
         // session says: P239-1, P286-1)
-        let model = self
-            .current()
-            .and_then(|chat| chat.model.clone().flatten())
-            .or_else(|| self.draft_options.model.clone());
+        let model = self.requested_model();
         let meter = context_meter(context.as_ref(), model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
         let selected = self.view.selected_chat.clone();

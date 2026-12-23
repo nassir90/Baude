@@ -3319,7 +3319,7 @@ impl Shell {
         }
         let chat = self.current();
         let usage = chat.and_then(|c| c.context.clone().flatten());
-        let model = chat.and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        let model = self.requested_model();
         client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), self.chat_busy())
     }
 
@@ -3348,7 +3348,7 @@ impl Shell {
     /// with a bigger one.
     pub(super) fn usage_follow_model(&mut self, cx: &mut Context<Self>) {
         let item = self.view.selected_chat.clone();
-        let model = self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        let model = self.requested_model();
         let now = (item, model);
         if self.usage_for.as_ref().is_some_and(|was| was.0 == now.0 && was.1 != now.1) && !self.chat_busy() {
             self.ask_usage_after(std::time::Duration::from_millis(800), cx);

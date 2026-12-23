@@ -176,6 +176,19 @@ impl ChatOptions {
         self.mode.clone().unwrap_or_else(|| default_mode(self.model.as_deref()).into())
     }
 
+    /// Only a new chat takes the draft choices. A listed chat's missing
+    /// settings refer to its own model's defaults.
+    pub fn for_header(&self, chat: Option<&Session>, default_model: Option<&str>) -> Self {
+        let mut options = chat.map(Self::from_session).unwrap_or_else(|| self.clone());
+        if chat.is_some() && options.mode.as_deref().is_none_or(str::is_empty) {
+            options.mode = Some("default".into());
+        }
+        if matches!(options.model.as_deref(), None | Some("" | "default")) {
+            options.model = default_model.map(str::to_owned);
+        }
+        options
+    }
+
     pub fn from_session(chat: &Session) -> Self {
         Self {
             model: chat.model.clone().flatten(),
@@ -1407,4 +1420,23 @@ mod child_draft_tests {
         saved.sent(&chat);
         assert!(saved.resume(&parent).is_none());
     }
+}
+
+#[test]
+fn listed_chat_defaults_ignore_unrelated_draft_choices() {
+    let draft = ChatOptions {
+        model: Some("opus".into()), mode: Some("plan".into()), effort: Some("high".into()),
+        fast: true, ..Default::default()
+    };
+    assert_eq!(draft.for_header(None, None), draft);
+    let chat = draft.for_header(Some(&Session::default()), Some("codex/test"));
+    assert_eq!(chat.model.as_deref(), Some("codex/test"));
+    assert_eq!(chat.mode_or_default(), "default");
+    assert_eq!(chat.effort, None);
+    assert!(!chat.fast);
+    let listed = Session { model: Some(Some("default".into())), mode: Some(Some(String::new())), ..Default::default() };
+    let listed = draft.for_header(Some(&listed), Some("opus"));
+    assert_eq!(listed.model.as_deref(), Some("opus"));
+    assert_eq!(listed.mode_or_default(), "default");
+    assert_eq!(ChatOptions::default().for_header(None, Some("opus")).mode_or_default(), "auto");
 }

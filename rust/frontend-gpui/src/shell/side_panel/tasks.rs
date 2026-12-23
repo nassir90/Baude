@@ -24,7 +24,6 @@ use gpui::{
 use gpui_kit::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     switch::Switch,
     text::TextView,
@@ -1461,85 +1460,16 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                 if i > 0 {
                     card = card.child(sep(&theme));
                 }
-                let row_el = match f.kind.as_str() {
-                    "bool" => {
-                        let on = matches!(now[i], FormValue::Bool(true));
-                        row()
-                            .min_h(px(50.))
-                            .px(px(12.))
-                            .gap(px(10.))
-                            .child(
-                                Checkbox::new(SharedString::from(format!("chk:{i}")))
-                                    .checked(on)
-                                    .on_click({
-                                        let w = cx.entity().downgrade();
-                                        move |on, _, cx| {
-                                            let _ = w.update(cx, |shell, cx| {
-                                                if let Some(Dialog::Run(_, values, _)) =
-                                                    &mut shell.side.tasks.dialog
-                                                {
-                                                    values[i] = FormValue::Bool(*on);
-                                                }
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            )
-                            .child(div().flex_1().child(f.title().to_owned()))
-                            .into_any_element()
-                    }
-                    "choice" => {
-                        let list = f.choices.clone().unwrap_or_default();
-                        let at = match &now[i] {
-                            FormValue::Choice(c) => list.iter().position(|x| x == c).unwrap_or(0),
-                            _ => 0,
-                        };
-                        let key = format!("choice:{i}");
-                        let open = menu.as_deref() == Some(key.as_str());
-                        let l2 = list.clone();
-                        row()
-                            .min_h(px(50.))
-                            .px(px(12.))
-                            .gap(px(10.))
-                            .child(div().flex_1().child(f.title().to_owned()))
-                            .child(dropdown(
-                                key,
-                                list,
-                                at,
-                                open,
-                                &theme,
-                                cx,
-                                move |shell, pick| {
-                                    if let Some(Dialog::Run(_, values, _)) =
-                                        &mut shell.side.tasks.dialog
-                                    {
-                                        values[i] = FormValue::Choice(
-                                            l2.get(pick).cloned().unwrap_or_default(),
-                                        );
-                                    }
-                                },
-                            ))
-                            .into_any_element()
-                    }
-                    _ => {
-                        let input = inputs[i].clone().unwrap();
-                        let bad = f.kind == "number"
-                            && !matches!(&now[i], FormValue::Text(t) if core::number_valid(f, t));
-                        row()
-                            .min_h(px(50.))
-                            .px(px(12.))
-                            .gap(px(10.))
-                            .child(div().flex_1().child(f.title().to_owned()))
-                            .child(
-                                div()
-                                    .w(px(150.))
-                                    .when(bad, |el| el.text_color(theme.danger))
-                                    .child(Input::new(&input)),
-                            )
-                            .into_any_element()
-                    }
-                };
-                card = card.child(row_el);
+                card = card.child(super::super::task_field::field_row(
+                    format!("run-{}-{i}", t.id), f, &now[i], inputs[i].as_ref(), cx,
+                    move |shell, value| {
+                        if let Some(Dialog::Run(_, values, _)) = &mut shell.side.tasks.dialog
+                            && let Some(slot) = values.get_mut(i)
+                        {
+                            *slot = value;
+                        }
+                    },
+                ));
             }
             let ok = core::form_valid(t.form(), &now);
             (

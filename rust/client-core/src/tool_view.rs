@@ -493,6 +493,8 @@ mod tests {
         assert!(input_redundant(&tool));
         tool.input["allowed_domains"] = serde_json::json!(["example.org"]);
         assert!(!input_redundant(&tool));
+        let InputView::Table(rows) = input_view(&tool) else { panic!("missing search options") };
+        assert!(rows.iter().any(|row| row.key == "allowed domains" && row.value.contains("example.org")));
     }
 
     #[test]

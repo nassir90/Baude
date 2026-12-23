@@ -295,7 +295,12 @@ impl super::Shell {
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.link_menu = None;
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(l1.path().to_string_lossy().into_owned()));
+                                let line = match &l1 {
+                                    Linked::Here { line, .. } => *line,
+                                    Linked::Remote { .. } => None,
+                                };
+                                let text = client_core::links::path_at_line(l1.path(), line);
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                                 cx.notify();
                             }),
                         ))

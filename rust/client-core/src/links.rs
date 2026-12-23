@@ -32,11 +32,16 @@ impl Target {
     pub fn href(&self) -> String {
         match self {
             Target::Web(url) => url.clone(),
-            Target::File { path, line } => {
-                let path = path.to_string_lossy();
-                format!("{FILE}{}", line.map_or_else(|| path.to_string(), |l| format!("{path}:{l}")))
-            }
+            Target::File { path, line } => format!("{FILE}{}", path_at_line(path, *line)),
         }
+    }
+}
+
+/// A file reference as copied from a reply, without the internal URL scheme.
+pub fn path_at_line(path: &Path, line: Option<u32>) -> String {
+    match line {
+        Some(n) => format!("{}:{n}", path.display()),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -62,16 +67,17 @@ const EXISTS_FOR: Duration = Duration::from_secs(2);
 
 fn exists(path: &Path) -> bool {
     static SEEN: LazyLock<Mutex<HashMap<PathBuf, (Instant, bool)>>> = LazyLock::new(Mutex::default);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((when, ok)) = seen.get(path)
+    if let Some((when, ok)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied()
         && when.elapsed() < EXISTS_FOR
     {
-        return *ok;
+        return ok;
     }
+    // A slow filesystem must not hold up cache hits in other chats.
+    let ok = path.exists();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if seen.len() > 4096 {
         seen.clear();
     }
-    let ok = path.exists();
     seen.insert(path.to_owned(), (Instant::now(), ok));
     ok
 }
@@ -223,6 +229,17 @@ fn editor_args(mut cmd: Vec<String>, path: &str, line: Option<u32>) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_links_keep_the_editor_location_without_the_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("résumé notes.rs");
+        std::fs::write(&file, "").unwrap();
+        let (path, line) = resolve_link("résumé notes.rs#L42", dir.path()).unwrap();
+        assert_eq!(path_at_line(&path, line), format!("{}:42", file.display()));
+        assert_eq!(path_at_line(&path, None), file.display().to_string());
+        assert_eq!(parse_href(&Target::File { path: path.clone(), line }.href()), Some((path, line)));
+    }
 
     #[test]
     fn paths_that_exist_and_addresses_are_links() {

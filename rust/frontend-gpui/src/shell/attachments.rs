@@ -19,6 +19,9 @@ use super::{
     view::{row, tinted},
 };
 
+/// A picture's thumbnail fits in this square.
+const THUMB: f32 = 48.;
+
 /// One thing attached, its bytes shared with the large view.
 #[derive(Clone)]
 pub(super) struct Held {
@@ -286,7 +289,7 @@ impl Shell {
             if h.picture() {
                 // (.attach-chip.image: no plate, the thumbnail fitted in 48 px, rounded)
                 let (w, h_) = super::lightbox::dims(&h.data);
-                let scale = (48. / w).min(48. / h_);
+                let scale = (THUMB / w).min(THUMB / h_);
                 let me = h.shown();
                 let thumb = div()
                     .id(SharedString::from(format!("attach-thumb-{ids}-{at}")))
@@ -294,7 +297,7 @@ impl Shell {
                     .h(px(h_ * scale))
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .child(img(frontend_gpui::picture::source(&me.data)).size_full().rounded(px(6.)));
+                    .child(img(frontend_gpui::picture::source_in(&me.data, px(THUMB))).size_full().rounded(px(6.)));
                 let key = format!("attach:{ids}:{at}");
                 chip.child(super::lightbox::interactive_among(thumb, key, me, Some(pictures.clone()), shell.clone()))
                     .child(remove)

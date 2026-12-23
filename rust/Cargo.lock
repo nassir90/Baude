@@ -1051,6 +1051,8 @@ dependencies = [
  "tempfile",
  "zip 8.6.0",
 ]
+name = "baude-clears"
+version = "0.1.0"
 
 [[package]]
 name = "baude-daemon"
@@ -1890,6 +1892,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "baude-bundled-themes",
+ "baude-clears",
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
@@ -2662,6 +2665,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-bundled-themes",
+ "baude-clears",
  "baude-glossary",
  "baude-mcp",
  "baude-notesync",

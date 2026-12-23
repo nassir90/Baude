@@ -325,6 +325,7 @@ struct FamiliesDoc {
 
 #[derive(Deserialize)]
 struct FamilySpec {
+    name: String,
     #[serde(rename = "match")]
     pattern: String,
     icon: String,
@@ -332,13 +333,14 @@ struct FamilySpec {
 
 #[derive(Deserialize)]
 struct ProgramSpec {
+    copy: String,
     program: String,
     icon: String,
 }
 
 struct Families {
-    families: Vec<(String, Regex)>,
-    programs: Vec<(String, String)>,
+    families: Vec<(String, String, Regex)>,
+    programs: Vec<ProgramSpec>,
 }
 
 fn families() -> &'static Families {
@@ -352,14 +354,10 @@ fn families() -> &'static Families {
             .into_iter()
             .filter_map(|f| {
                 let pattern = Regex::new(&format!("(?i){}", f.pattern)).ok()?;
-                Some((f.icon, pattern))
+                Some((f.icon, f.name, pattern))
             })
             .collect();
-        let programs = doc
-            .programs
-            .into_iter()
-            .map(|p| (p.program, p.icon))
-            .collect();
+        let programs = doc.programs;
         Families { families, programs }
     })
 }
@@ -417,8 +415,12 @@ pub fn program(value: &str) -> &'static str {
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.
 pub fn family(value: &str, label: &str) -> Option<&'static str> {
     let all = families();
-    if let Some((_, icon)) = all.programs.iter().find(|(p, _)| p == program(value)) {
-        return Some(icon.as_str());
+    if value.starts_with("codex/") {
+        // Codex owns this namespace even when the name is just "Default".
+        return Some("openai");
+    }
+    if let Some(spec) = all.programs.iter().find(|p| p.program == program(value)) {
+        return Some(spec.icon.as_str());
     }
     let label = label.to_lowercase();
     let last = value
@@ -429,15 +431,28 @@ pub fn family(value: &str, label: &str) -> Option<&'static str> {
         .to_owned();
     let words: Vec<&str> = label.split_whitespace().collect();
     for said in [words, vec![last.as_str()]] {
-        if let Some((icon, _)) = all
+        if let Some((icon, _, _)) = all
             .families
             .iter()
-            .find(|(_, re)| said.iter().any(|s| re.is_match(s)))
+            .find(|(_, _, re)| said.iter().any(|s| re.is_match(s)))
         {
             return Some(icon.as_str());
         }
     }
     None
+}
+
+/// Group by the displayed family, not the artwork: Antigravity and
+/// Gemini share an icon but have distinct headings and search terms.
+pub fn family_label(value: &str, label: &str) -> String {
+    let all = families();
+    if let Some(spec) = all.programs.iter().find(|p| p.program == program(value)) {
+        return crate::copy::say(&spec.copy, &[]);
+    }
+    family(value, label)
+        .and_then(|icon| all.families.iter().find(|(key, _, _)| key == icon))
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| crate::copy::say("common.other", &[]))
 }
 
 /// The icon drawn beside a model (pickers.model_icon).
@@ -559,6 +574,19 @@ mod tests {
         let values: Vec<_> = choices.models.iter().map(|m| m.value.as_str()).collect();
         assert_eq!(values, ["ollama/Qwen3:8B", "ollama/llama3"]);
         assert_eq!(choices.find(Some("OLLAMA/qwen3:8b")).unwrap().value, "ollama/Qwen3:8B");
+    }
+
+    #[test]
+    fn palette_uses_schema_names_and_keeps_program_groups_distinct() {
+        assert_eq!(family("codex/default", "Default"), Some("openai"));
+        assert_eq!(family_label("codex/default", "Default"), "GPT");
+        assert_eq!(family_label("codex/gpt-5", "GPT-5"), "GPT");
+        assert_eq!(family_label("antigravity/sonnet", "Sonnet"), "Antigravity");
+        assert_eq!(family_label("antigravity/gemini", "Gemini"), "Antigravity");
+        assert_eq!(family_label("ollama/gemini", "Gemini"), "Gemini");
+        assert_eq!(family_label("ollama/llama", "Llama"), "Llama");
+        assert_eq!(family_label("ollama/deepseek", "DeepSeek"), "DeepSeek");
+        assert_eq!(family_label("unknown", "Unlisted"), crate::copy::say("common.other", &[]));
     }
 
     #[test]

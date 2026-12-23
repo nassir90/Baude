@@ -119,7 +119,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
                 .relative()
                 .cursor_pointer()
                 .child(
-                    img(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)))
+                    img(crate::picture::source_in(&Arc::from(png), px(160.)))
                         .w(px(cap.width as f32 * scale))
                         .h(px(cap.height as f32 * scale)),
                 )
@@ -405,7 +405,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
         .w(px(w))
         .h(px(h))
         .cursor(gpui::CursorStyle::Crosshair)
-        .child(img(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, cap.png.clone()))).size_full());
+        .child(img(crate::picture::source_in(&Arc::from(cap.png.as_slice()), px(bh))).size_full());
     for (n, (x, y, rw, rh)) in cap.regions.iter().enumerate() {
         let (x, y, rw, rh) = (*x as f32 * s, *y as f32 * s, *rw as f32 * s, *rh as f32 * s);
         pic = pic

@@ -114,7 +114,22 @@ pub fn find_web(text: &str) -> Vec<Found> {
 
 /// The links in text, in order, not overlapping: web addresses, and paths that exist (base: the chat's folder).
 pub fn find(text: &str, base: &Path) -> Vec<Found> {
-    find_where(text, base, |_, p| exists(p))
+    verified(candidates(text, base))
+}
+
+/// Parse without touching the filesystem. File targets must be verified before
+/// rendering or registering them as links.
+pub fn candidates(text: &str, base: &Path) -> Vec<Found> {
+    find_where(text, base, |_, _| true)
+}
+
+/// The blocking part of finding local links. Run on a worker for interactive views.
+pub fn verified(mut links: Vec<Found>) -> Vec<Found> {
+    links.retain(|link| match &link.target {
+        Target::Web(_) => true,
+        Target::File { path, .. } => exists(path),
+    });
+    links
 }
 
 /// The links in a chat on another host's text: web addresses, and the HTML pages it names (absolute, or relative to
@@ -135,6 +150,10 @@ fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Ve
         .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_alphanumeric() || c == '/'))
         .map(|m| Found { start: m.start(), end: m.end(), target: Target::Web(m.as_str().to_owned()) })
         .collect();
+    // Regex matches are ordered and disjoint within each iterator. Only
+    // URLs can overlap a path, so advance through those once.
+    let urls = found.len();
+    let mut url = 0;
     for caps in PATH.captures_iter(text) {
         let (Some(whole), Some(raw)) = (caps.get(0), caps.get(1)) else { continue };
         let before = text[..whole.start()].chars().next_back();
@@ -142,7 +161,10 @@ fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Ve
         // (not inside a word, an address or another path; nor running on into one)
         let bounded = !before.is_some_and(|c| c.is_alphanumeric() || "_/.:~@-".contains(c))
             && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '/');
-        if !bounded || raw.as_str().len() < 3 || found.iter().any(|f| f.start < whole.end() && whole.start() < f.end) {
+        while url < urls && found[url].end <= whole.start() {
+            url += 1;
+        }
+        if !bounded || raw.as_str().len() < 3 || (url < urls && found[url].start < whole.end()) {
             continue;
         }
         let path = absolute(raw.as_str(), base);
@@ -242,12 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn candidates_skip_paths_inside_multiple_web_addresses() {
+        let text = "a.rs https://first.example/src/b.rs c.rs https://second.example/d.rs e.rs";
+        let links = candidates(text, Path::new("/sample"));
+        let files: Vec<_> = links.iter().filter(|l| matches!(l.target, Target::File { .. }))
+            .map(|l| &text[l.start..l.end]).collect();
+        assert_eq!(files, ["a.rs", "c.rs", "e.rs"]);
+        assert_eq!(links.len(), 5);
+    }
+
+    #[test]
     fn paths_that_exist_and_addresses_are_links() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/app.rs"), "").unwrap();
         let text = "See src/app.rs:42 and src/nope.rs, and https://example.com/x. Not foo.bar/src/app.rs either.";
+        let pending = candidates(text, dir.path());
+        assert!(pending.iter().any(|link| &text[link.start..link.end] == "src/nope.rs"));
+        let checked = std::thread::spawn(move || verified(pending)).join().unwrap();
         let found = find(text, dir.path());
+        assert_eq!(found, checked);
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(&text[found[0].start..found[0].end], "src/app.rs:42");
         assert_eq!(found[0].target, Target::File { path: dir.path().join("src/app.rs"), line: Some(42) });

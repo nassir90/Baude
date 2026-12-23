@@ -291,11 +291,6 @@ fn unsaid(text: &str) -> &str {
     }
 }
 
-fn epoch(iso: Option<&str>) -> f64 {
-    iso.and_then(|s| s.replace('Z', "+00:00").parse::<jiff::Timestamp>().ok())
-        .map_or(0.0, |t| t.as_millisecond() as f64 / 1000.0)
-}
-
 /// (id, name) of each member, link and gone member a host knows of.
 fn known(view: &wire::MeshView) -> Vec<(Option<&str>, Option<&str>)> {
     let members = view
@@ -1989,7 +1984,7 @@ impl Mesh {
         }
         let mut hits = std::mem::take(&mut *hits.lock().unwrap());
         hits.sort_by(|x, y| {
-            let at = |h: &Hit| epoch(h.hit.at.clone().flatten().as_deref());
+            let at = |h: &Hit| crate::search::ref_epoch_str(h.hit.at.clone().flatten().as_deref()).unwrap_or(0.0);
             at(y)
                 .partial_cmp(&at(x))
                 .unwrap_or(std::cmp::Ordering::Equal)

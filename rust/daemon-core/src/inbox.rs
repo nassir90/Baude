@@ -2433,24 +2433,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
 mod tests {
     use super::*;
 
-    /// What a JSON value says, nulls, falses and empties left out (what reads as none either way).
-    fn said(value: &Value) -> Value {
-        match value {
-            Value::Object(o) => Value::Object(
-                o.iter()
-                    .map(|(k, v)| (k.clone(), said(v)))
-                    .filter(|(_, v)| {
-                        !matches!(v, Value::Null | Value::Bool(false))
-                            && v.as_object().is_none_or(|o| !o.is_empty())
-                            && v.as_array().is_none_or(|a| !a.is_empty())
-                    })
-                    .collect(),
-            ),
-            Value::Array(a) => Value::Array(a.iter().map(said).collect()),
-            Value::Number(n) => json!(n.as_f64()),
-            other => other.clone(),
-        }
-    }
+    use crate::given::what_it_says as said;
 
     /// An AskUserQuestion's input is read as the Inbox takes it, kept, read back the same, and answered by question.
     #[test]

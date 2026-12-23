@@ -1,0 +1,22 @@
+{
+ "format": 1,
+ "name": "IceWM",
+ "title": "IceWM",
+ "version": "2026.12.17.1443",
+ "description": "The IceWM window manager's classic look: grey bevelled frames, a blue gradient title bar with white bold words, square raised buttons and sunken white fields, bevelled scrollbars, a taskbar with a Start-style button, DejaVu Sans at 9pt. Light grey, or a charcoal dark.",
+ "tokens": "tokens.json",
+ "colours": "colours.json",
+ "skin": "skin.json",
+ "credits": [
+  {
+   "asset": "fonts/DejaVuSans*.ttf",
+   "title": "DejaVu Sans",
+   "author": "DejaVu fonts team (Bitstream Vera, Arev)",
+   "license": "Bitstream Vera Fonts License / public domain (fonts/DejaVu-LICENSE.txt)",
+   "url": "https://dejavu-fonts.github.io/"
+  }
+ ],
+ "baude": {
+  "wire_min": 57
+ }
+}

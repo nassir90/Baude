@@ -712,6 +712,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_launch_width_respects_saved_record_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let store = Store::at(path.clone());
+        assert!(store.full_width);
+        fs::write(&path, store.serialize_bytes().unwrap()).unwrap();
+        let mut saved = Store::at(path.clone());
+        assert!(saved.full_width);
+        saved.full_width = false;
+        fs::write(&path, saved.serialize_bytes().unwrap()).unwrap();
+        assert!(!Store::at(path.clone()).full_width);
+        fs::write(&path, r#"{"records":[]}"#).unwrap();
+        assert!(!Store::at(path).full_width);
+    }
+
+    #[test]
     fn keeps_what_it_doesnt_know() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records.json");

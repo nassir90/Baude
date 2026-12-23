@@ -327,7 +327,7 @@ mod tests {
         }
         use crate::desktopchats::Entry;
         let mut index = HashMap::new();
-        let list = |index| scan(root.path(), &HashSet::new(), "Desktop", index, &HashMap::new()).listed;
+        let list = |index: &HashMap<String, Entry>| scan(root.path(), &HashSet::new(), "Desktop", index, &HashMap::new()).listed;
         assert_eq!(list(&index).len(), 6);
         index.insert(id(1), Entry { title: Some("Top".into()), prior: vec![id(2)], ..Default::default() });
         index.insert(id(3), Entry { archived: true, ..Default::default() });

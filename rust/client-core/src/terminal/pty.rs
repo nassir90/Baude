@@ -8,16 +8,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
 };
 
+use baude_clears::{Clears, HOLD};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::UnboundedSender;
-
-use super::clears::Clears;
-
-/// The start of a sequence, held for the rest of it: sent as it is if no more comes this soon.
-const HOLD: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub enum PtyEvent {
@@ -137,12 +132,12 @@ impl LocalPty {
         thread::Builder::new()
             .name("terminal-clears".into())
             .spawn(move || {
-                let mut clears = Clears::new(rows, columns);
+                let mut clears = Clears::new(rows.into(), columns.into());
                 loop {
                     while let Ok((c, r)) = size_rx.try_recv() {
-                        clears.size(r, c);
+                        clears.size(r.into(), c.into());
                     }
-                    let got = if clears.holding() {
+                    let got = if clears.has_held() {
                         match raw_rx.recv_timeout(HOLD) {
                             Ok(got) => got,
                             Err(mpsc::RecvTimeoutError::Timeout) => {

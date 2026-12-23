@@ -1,21 +1,24 @@
-//! Clean screen-clear rewriting for host terminals (replacing `baudelib/clearrelay.py`).
-//!
-//! Tracks the cursor row/column and lowest row written since the last clear, and rewrites
-//! full-screen clears (`ESC[H ESC[2J`, `ESC[1;1H ESC[2J`, or `ESC[2J ESC[H` / `ESC[2J ESC[1;1H`)
-//! so only populated rows scroll into scrollback instead of a full blank screen. Left untouched
-//! on the alternate screen buffer or while a scroll region is active.
+//! A terminal's clears of the screen done as iTerm2 does them, for the terminals the daemon runs and those the apps run
+//! themselves: Ctrl+L's and clear's `ESC[H ESC[2J` (either way round, the home as `ESC[1;1H` too) rewritten in what the
+//! program writes, before anything draws it. The rows down to the lowest one written go into the scrollback with no
+//! blank screen of rows after them: the cursor sent to that row, a newline for each of the screen's rows, then home and
+//! erase. Left as they are on the alternate screen and while a scroll region is set. Where the cursor is, and the lowest
+//! row written, are followed well enough for that: rows written, wrapped and moved to; erased, inserted and scrolled.
 
 use std::time::Duration;
 
 /// How long an incomplete escape sequence or the first half of a clear is held waiting for the rest.
-pub(crate) const HOLD_DURATION: Duration = Duration::from_millis(50);
+pub const HOLD: Duration = Duration::from_millis(50);
 
 /// Maximum length of an unended escape sequence to hold across reads.
 const HOLD_MOST: usize = 4096;
 
+/// No screen has as many rows or columns: a larger number moves as far.
+const MOST: isize = 1 << 20;
+
 /// Tracks terminal cursor position and rewrites full-screen clears into scroll-populated-only clears.
 #[derive(Debug)]
-pub(crate) struct Clears {
+pub struct Clears {
     held: Vec<u8>,
     alt: bool,
     region: bool,
@@ -30,7 +33,8 @@ pub(crate) struct Clears {
 }
 
 impl Clears {
-    pub(crate) fn new(rows: usize, columns: usize) -> Self {
+    /// A terminal of this size, nothing written on it yet.
+    pub fn new(rows: usize, columns: usize) -> Self {
         let mut s = Self {
             held: Vec::new(),
             alt: false,
@@ -48,13 +52,15 @@ impl Clears {
         s
     }
 
-    pub(crate) fn has_held(&self) -> bool {
+    /// Something is held (an unended sequence or a clear's first half): flush it if no more comes within HOLD.
+    pub fn has_held(&self) -> bool {
         !self.held.is_empty()
     }
 
-    pub(crate) fn size(&mut self, rows: usize, columns: usize) {
-        self.rows = (rows as isize).max(1);
-        self.columns = (columns as isize).max(1);
+    /// The screen's size (0: not known, taken as 24 rows of 80).
+    pub fn size(&mut self, rows: usize, columns: usize) {
+        self.rows = if rows == 0 { 24 } else { rows as isize };
+        self.columns = if columns == 0 { 80 } else { columns as isize };
         self.moved(0);
     }
 
@@ -66,7 +72,7 @@ impl Clears {
 
     /// Process incoming PTY output bytes, optionally holding a trailing incomplete escape sequence
     /// or the first half of a clear sequence (`ESC[H`, `ESC[1;1H`, `ESC[2J`).
-    pub(crate) fn take(&mut self, input: &[u8], hold: bool) -> Vec<u8> {
+    pub fn take(&mut self, input: &[u8], hold: bool) -> Vec<u8> {
         let data: Vec<u8> = if self.held.is_empty() {
             input.to_vec()
         } else {
@@ -123,7 +129,7 @@ impl Clears {
     }
 
     /// Flush any held trailing sequence bytes unchanged.
-    pub(crate) fn flush(&mut self) -> Vec<u8> {
+    pub fn flush(&mut self) -> Vec<u8> {
         if self.held.is_empty() {
             Vec::new()
         } else {
@@ -497,6 +503,7 @@ fn is_unended_escape(tail: &[u8]) -> bool {
     }
 }
 
+/// A sequence's first two numbers, each at most MOST (a program may send any).
 fn parse_csi_params(params: &[u8]) -> Option<(isize, isize)> {
     let mut vals = [0isize; 2];
     let mut idx = 0usize;
@@ -509,7 +516,7 @@ fn parse_csi_params(params: &[u8]) -> Option<(isize, isize)> {
             idx += 1;
             cur = 0;
         } else if b.is_ascii_digit() {
-            cur = cur.checked_mul(10)?.checked_add((b - b'0') as isize)?;
+            cur = (cur * 10 + isize::from(b - b'0')).min(MOST);
         } else {
             return None;
         }
@@ -563,5 +570,43 @@ mod tests {
             c.take(b"\x1b[H\x1b[2J", true),
             b"\x1b[1;1H\n\n\n\n\n\x1b[H\x1b[J"
         );
+    }
+
+    #[test]
+    fn a_clear_scrolls_only_the_written_rows_either_way_round() {
+        let mut c = Clears::new(24, 80);
+        let newlines = "\n".repeat(24);
+        let out = c.take(b"$ ls\r\na b\r\n$ \x1b[H\x1b[2J", true);
+        assert_eq!(out, format!("$ ls\r\na b\r\n$ \x1b[3;1H{newlines}\x1b[H\x1b[J").into_bytes());
+        // (cleared again at once: only the prompt's row)
+        let mut out = c.take(b"$ \x1b[2J\x1b[H", true);
+        out.extend(c.flush());
+        assert_eq!(out, format!("$ \x1b[1;1H{newlines}\x1b[H\x1b[J").into_bytes());
+    }
+
+    #[test]
+    fn nothing_written_clears_without_newlines() {
+        let mut c = Clears::new(24, 80);
+        assert_eq!(c.take(b"\x1b[H\x1b[2J", true), b"\x1b[H\x1b[J");
+    }
+
+    #[test]
+    fn a_number_past_any_screen_moves_to_its_edge() {
+        let mut c = Clears::new(4, 10);
+        for f in "HfdGABEFCDLMST".chars() {
+            for _ in 0..3 {
+                let said = format!("\x1b[{0};{0}{f}", "9".repeat(40)).into_bytes();
+                assert_eq!(c.take(&said, true), said);
+            }
+        }
+        c.take(b"\x1b[999999999999999999999Bx", true);
+        assert_eq!(c.take(b"\x1b[H\x1b[2J", true), b"\x1b[4;1H\n\n\n\n\x1b[H\x1b[J");
+    }
+
+    #[test]
+    fn a_size_not_known_is_a_terminals_usual() {
+        let mut c = Clears::new(0, 0);
+        c.take(b"x", true);
+        assert_eq!(c.take(b"\x1b[H\x1b[2J", true), format!("\x1b[1;1H{}\x1b[H\x1b[J", "\n".repeat(24)).into_bytes());
     }
 }

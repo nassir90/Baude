@@ -783,10 +783,10 @@ pub(crate) fn from_json<T: serde::de::DeserializeOwned + Default>(value: impl se
 
 /// An ask's input as a listing shows it: long strings cut short, deep or long things summed up.
 fn shown(value: &Value, depth: usize) -> Value {
-    const ASK_SHOWN: usize = 400;
+    use baude_wire::ASK_PREVIEW_CHARS;
     match value {
-        Value::String(s) if s.chars().count() > ASK_SHOWN => {
-            json!(s.chars().take(ASK_SHOWN).chain(['…']).collect::<String>())
+        Value::String(s) if s.chars().count() > ASK_PREVIEW_CHARS => {
+            json!(s.chars().take(ASK_PREVIEW_CHARS).chain(['…']).collect::<String>())
         }
         Value::Object(o) if depth < 3 => Value::Object(
             o.iter()

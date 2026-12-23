@@ -420,7 +420,8 @@ fn waiting_ask<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Opti
                 // Only the host's approval preview is shortened. A complete
                 // command must not match another command with extra arguments.
                 a == t || a.strip_suffix('…').is_some_and(|prefix| {
-                    !prefix.is_empty() && prefix.len() < t.len() && t.starts_with(prefix)
+                    prefix.chars().count() == baude_wire::ASK_PREVIEW_CHARS
+                        && prefix.len() < t.len() && t.starts_with(prefix)
                 })
             }
             (a, Some(t)) => a == t,
@@ -622,7 +623,9 @@ mod tests {
         assert_eq!(ask_for(&long, &asks).unwrap().request_id, "cargo test --release");
         assert!(ask_for(&long, &asks[..1]).is_none());
         assert!(ask_for(&short, &asks[1..]).is_none());
-        assert!(ask_for(&long, &[request("cargo test --r…")]).is_some());
+        assert!(ask_for(&long, &[request("cargo test --r…")]).is_none());
+        assert!(ask_for(&running("echo …"), &[request("echo …")]).is_some());
+        assert!(ask_for(&running("echo hello"), &[request("echo …")]).is_none());
         assert!(ask_for(&short, &[request("cargo test --r…")]).is_none());
         assert!(ask_for(&long, &[request("…")]).is_none());
         let shown = [std::sync::Arc::new(crate::history::ChatBlock::Tool(short))];
@@ -633,12 +636,13 @@ mod tests {
 
     #[test]
     fn a_running_call_finds_the_ask_it_waits_on() {
-        let mut bash = call("Bash", serde_json::json!({"command": "rm -rf build/and/a/long/path"}));
+        let prefix = format!("echo {}", "é".repeat(395));
+        let mut bash = call("Bash", serde_json::json!({"command": format!("{prefix}tail")}));
         bash.ended = false;
         let ask = |tool: &str, input: Value| -> crate::wire::types::Ask {
             serde_json::from_value(serde_json::json!({"request_id": "r", "tool": tool, "input": input})).unwrap()
         };
-        let asks = [ask("Bash", serde_json::json!({"command": "rm -rf build/and…"}))];
+        let asks = [ask("Bash", serde_json::json!({"command": format!("{prefix}…")}))];
         assert!(ask_for(&bash, &asks).is_some());
         assert!(ask_for(&bash, &[ask("Bash", serde_json::json!({"command": "ls"}))]).is_none());
         assert!(ask_for(&bash, &[ask("Edit", serde_json::json!({}))]).is_none());

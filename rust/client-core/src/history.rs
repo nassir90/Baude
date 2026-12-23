@@ -948,7 +948,7 @@ impl ChatHistory {
     /// Queue replies and live frames arrive independently. Match only
     /// the very same ID, never merely a repeated message.
     pub fn shows_turn(&self, id: &str) -> bool {
-        !id.is_empty() && (self.said_at.contains_key(id) || self.user_marks.values().any(|u| u == id))
+        !id.is_empty() && self.seen.contains(id) && (self.said_at.contains_key(id) || self.user_marks.values().any(|u| u == id))
     }
 
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
@@ -1290,6 +1290,29 @@ impl ChatHistory {
         true
     }
 
+    fn mark_turn(&mut self, at: usize, uuid: &str) {
+        if !uuid.is_empty() && matches!(self.blocks.get(at), Some(ChatBlock::User(_))) {
+            self.user_marks.entry(at).or_insert_with(|| uuid.to_owned());
+            self.ends.entry(uuid.to_owned()).or_insert(at + 1);
+            self.touched.insert(at);
+        }
+    }
+
+    /// A queued_command is itself the committed turn. Its source UUID
+    /// identifies the same row as the earlier live echo.
+    fn commit_echo(&mut self, uuid: &str) -> bool {
+        if uuid.is_empty() { return false; }
+        let pending = self.said.iter().position(|u| u == uuid);
+        if let Some(at) = pending {
+            self.said.remove(at);
+        }
+        if let Some(block) = self.said_at.remove(uuid) {
+            self.mark_turn(block, uuid);
+            return true;
+        }
+        pending.is_some()
+    }
+
     /// A message sent while a turn ran (an attachment, queued_command): drawn as what was said, once (its echo, shown
     /// as it was sent, is it); not one of Claude Code's own, a command's, or a task's ending.
     fn queued(&mut self, row: &TranscriptRow) {
@@ -1300,9 +1323,8 @@ impl ChatHistory {
         {
             return;
         }
-        let uuid = a.source_uuid.clone().or_else(|| row.uuid.clone()).unwrap_or_default();
-        if let Some(at) = self.said.iter().position(|u| !uuid.is_empty() && *u == uuid) {
-            self.said.remove(at);
+        let uuid = a.source_uuid.clone().filter(|u| !u.is_empty()).or_else(|| row.uuid.clone()).unwrap_or_default();
+        if self.commit_echo(&uuid) {
             return;
         }
         if !uuid.is_empty() && !self.seen.insert(uuid.clone()) {
@@ -1315,7 +1337,7 @@ impl ChatHistory {
         } {
             if let Some(at) = self.local_copy(&text) {
                 if let Some(at) = at.filter(|_| !uuid.is_empty()) {
-                    self.said_at.insert(uuid, at);
+                    self.mark_turn(at, &uuid);
                 }
                 return;
             }
@@ -1357,7 +1379,7 @@ impl ChatHistory {
         if !uuid.is_empty()
             && let Some(at) = (start..self.blocks.len()).find(|&at| matches!(self.blocks[at], ChatBlock::User(_)))
         {
-            self.said_at.insert(uuid, at);
+            self.mark_turn(at, &uuid);
         }
     }
 
@@ -1543,23 +1565,8 @@ impl ChatHistory {
             .uuid
             .as_deref()
             .or_else(|| row.message.as_ref().and_then(|m| m.id.as_deref()));
-        // A queue attachment or host echo may already have consumed the
-        // pending ID. Only a user record can supply the actual rewind target.
-        if row.kind == "user" && let Some(uuid) = &row.uuid {
-            let at = self.said.iter().position(|u| u == uuid);
-            if let Some(at) = at {
-                self.said.remove(at);
-            }
-            if let Some(block) = self.said_at.remove(uuid)
-                && matches!(self.blocks.get(block), Some(ChatBlock::User(_)))
-            {
-                self.user_marks.entry(block).or_insert_with(|| uuid.clone());
-                self.touched.insert(block);
-                return;
-            }
-            if at.is_some() {
-                return;
-            }
+        if row.kind == "user" && row.uuid.as_deref().is_some_and(|id| self.commit_echo(id)) {
+            return;
         }
         // (the transcript's copy of a Send now's run said here: by its text, its uuid the host's own)
         if row.kind == "user"
@@ -2725,12 +2732,16 @@ mod turn_tests {
             }
             assert!(h.shows_turn("real"));
             assert!(!h.shows_turn("other"));
-            assert_eq!(h.user_uuids(), [None]);
+            let committed = t.live.iter().any(|frame| frame["type"] == "attachment");
+            assert_eq!(h.user_uuids(), [committed.then(|| "real".to_owned())]);
+            assert_eq!(ChatHistory::read(&t).user_uuids(), h.user_uuids());
             for id in ["real", "real", "other"] {
                 t.push_live(serde_json::json!({"type":"user","uuid":id,"message":{"role":"user","content":"joined"}}));
                 h.update(&t);
             }
             assert_eq!(h.user_uuids(), [Some("real".into()), Some("other".into())]);
+            h.rewind(Some("real"));
+            assert_eq!(h.user_uuids(), [Some("real".into())]);
         }
     }
 

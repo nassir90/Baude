@@ -36,7 +36,7 @@ pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<
         return Vec::new();
     }
     going
-        .chunk_by(|a, b| a.sender == b.sender)
+        .chunk_by(|a, b| a.sender.as_ref().and_then(Option::as_ref) == b.sender.as_ref().and_then(Option::as_ref))
         .filter(|run| run.len() == 1)
         .map(|run| (run[0].id.clone(), run[0].text.clone()))
         .collect()
@@ -112,6 +112,9 @@ mod tests {
         assert!(sent_now(&before, &b.id, &left(vec![c.clone()])).is_empty());
         assert!(sent_now(&before, &b.id, &left(before.clone())).is_empty());
         assert!(sent_now(&before, "gone", &left(vec![])).is_empty());
+        let mut nullable = before;
+        nullable[1].sender = Some(None);
+        assert!(sent_now(&nullable, &b.id, &left(vec![c])).is_empty());
     }
 
     #[test]

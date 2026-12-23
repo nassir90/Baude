@@ -77,12 +77,16 @@ impl ResourcesHost for Shell {
         self.host_list_closed(window, cx);
     }
 
-    fn res_open_view_window(&mut self, kind: &str, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    fn res_open_view_window(&mut self, kind: frontend_gpui::resources::ResourceWindow, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         self.open_view_window(kind, host, window, cx)
     }
 
+    fn res_detached(&self) -> bool {
+        self.resource_window
+    }
+
     fn res_can_move_out(&self) -> bool {
-        true
+        !self.resource_window
     }
 
     fn res_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {

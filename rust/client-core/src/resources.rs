@@ -503,4 +503,28 @@ mod tests {
         assert_eq!(docker_pick_context(&names, None, None, Some("colima")).as_deref(), Some("colima"));
         assert_eq!(docker_pick_context(&names, None, None, None).as_deref(), Some("default"));
     }
+
+    #[test]
+    fn status_and_saved_resource_filters_survive_reordering() {
+        let state = Column { title: "State".into(), kind: None };
+        let mut f = Filters::new(vec![Column::default(), state.clone()], None);
+        f.pick(1, "Running", false);
+        let reopened = Filters::new(vec![state, Column::default()], Some(&f.saved()));
+        assert!(reopened.keeps(&row(&["Running", "one"]), None));
+        assert!(!reopened.keeps(&row(&["Exited", "two"]), None));
+        let count = status(None, 3, 3, "pods", "");
+        assert_eq!(status(None, 3, 3, "pods", "No metrics"), format!("{count} · No metrics"));
+    }
+
+    #[test]
+    fn docker_remove_names_the_target_and_warns_when_running() {
+        let (title, body) = docker_remove_ask("containers", "web-1", "demo", true);
+        assert!(title.contains("web-1") && body.contains("demo"));
+        assert_ne!(body, docker_remove_ask("containers", "web-1", "demo", false).1);
+        for page in ["images", "volumes", "networks", "compose"] {
+            let (other, detail) = docker_remove_ask(page, "sample", "demo", false);
+            assert!(other.contains("sample") && detail.contains("demo"));
+        }
+    }
+
 }

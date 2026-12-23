@@ -397,4 +397,45 @@ mod tests {
         assert_eq!(spark_top(30., Some(100.), false).1, true);
         assert_eq!(spark_top(22., Some(100.), true).1, true, "once full, till under a fifth");
     }
+
+    #[test]
+    fn pod_confirmation_and_request_agree_on_target_and_force() {
+        for force in [false, true] {
+            let (heading, body, button) = delete_ask("web-1", "demo", "east", false, force, Some(("Deployment", "web-owner")));
+            assert!(heading.contains("web-1"));
+            assert_eq!(button, if force { "Force Delete" } else { "Delete" });
+            for part in ["demo", "east", "remote cluster", "Deployment", "web-owner"] {
+                assert!(body.contains(part), "{part} missing in {body}");
+            }
+            let req = delete("east", "https://east", "demo", "web-1", force);
+            assert_eq!(req.force, Some(force));
+            assert_eq!(req.server.as_deref(), Some("https://east"));
+            assert_eq!(req.namespace.as_deref(), Some("demo"));
+            assert_eq!(req.name.as_deref(), Some("web-1"));
+        }
+        let (_, local, _) = delete_ask("web-1", "demo", "local", true, false, None);
+        assert!(!local.contains("remote cluster"));
+    }
+
+    #[test]
+    fn logs_and_shell_target_the_same_pod_container_and_server() {
+        let log = logs("demo", "https://api", "sample", "web-1", "sidecar", false);
+        assert_eq!(log.previous, Some(false));
+        assert_eq!(log.server.as_deref(), Some("https://api"));
+        let argv = shell_argv("demo", "https://api", "sample", "web-1", "sidecar");
+        assert_eq!(&argv[..11], ["kubectl", "--context", "demo", "--server=https://api", "exec", "-it", "-n", "sample", "web-1", "-c", "sidecar"]);
+        for v in [log.context, log.namespace, log.pod, log.container] {
+            assert!(argv.contains(&v.unwrap()));
+        }
+    }
+
+    #[test]
+    fn home_scale_stays_stable_near_threshold_and_fits_overcommit() {
+        assert!(!spark_top(24., Some(100.), false).1);
+        assert!(spark_top(25., Some(100.), false).1);
+        assert!(spark_top(21., Some(100.), true).1);
+        assert!(!spark_top(19., Some(100.), true).1);
+        assert!(spark_top(140., Some(100.), true).0 > 140.);
+    }
+
 }

@@ -160,6 +160,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
     });
     use crate::wire::types::SessionState;
     let chat_state = listed.as_ref().and_then(|(_, _, c)| c.state);
+    let lost_answer = reply.lost == Some(true) && reply.sent != Some(true);
     let failed = matches!(reply.error, Some(Failed::Why(_)) | Some(Failed::Ended(true)))
         || reply.exited.is_some()
         || reply.lost == Some(true)
@@ -175,7 +176,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         })
         .flatten()
         .map(|why| why.split_whitespace().collect::<Vec<_>>().join(" "));
-    let mark = if call.failed || failure.is_some() || reply.lost == Some(true) {
+    let mark = if call.failed || failure.is_some() || lost_answer {
         Mark::Error
     } else if call.interrupted && call.output.is_none() {
         Mark::Interrupted
@@ -224,7 +225,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         bits.push(say("meta.interrupted", &[]));
     } else if reply.expired == Some(true) {
         bits.push(say("mesh_card.expired", &[]));
-    } else if reply.lost == Some(true) {
+    } else if lost_answer {
         bits.push(say("mesh_card.lost", &[]));
     } else if chat_state == Some(SessionState::Waiting) {
         bits.push(say("mesh_card.waiting", &[]));
@@ -322,6 +323,11 @@ mod tests {
         assert!(l.sub.ends_with("lost the connection to its host before it answered"));
         assert!(l.failure.is_none());
         assert_eq!(l.answer, Some(("Started".into(), false)));
+        let sent = call("mcp__mesh__message_chat", serde_json::json!({"session":"other","text":"Check","wait":false}),
+            Some(r#"{"session":"other","sent":true,"lost":true}"#));
+        let sent = line(&sent, None, &app).unwrap();
+        assert!(!sent.sub.contains("before it answered"));
+        assert!(sent.failure.is_none());
         let refused = call("mcp__mesh__message_chat", serde_json::json!({"session":"s","text":"Check"}),
             Some(r#"{"error":"Access denied"}"#));
         assert_eq!(line(&refused, None, &app).unwrap().failure.as_deref(), Some("Access denied"));

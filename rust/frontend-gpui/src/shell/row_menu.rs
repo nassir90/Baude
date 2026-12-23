@@ -556,6 +556,33 @@ impl Shell {
         cx.notify();
     }
 
+    /// Snapshot a real modifier selection and a drag, without dropping or
+    /// writing any group changes. The session fixture has one top-level Bot.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn sidebar_pick_scene(&mut self, drag: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent};
+        let rows = self.frame.groups.iter().flat_map(|g| &g.rows);
+        let Some(bot) = rows.clone().find(|r| r.bot_row()).map(|r| r.item()) else { return };
+        let chosen: Vec<_> = rows.filter(|r| !r.bot_row() && !r.unsaved)
+            .map(|r| r.item()).filter(|r| Some(r) != self.view.selected_chat.as_ref()).take(2).collect();
+        for row in &chosen {
+            self.pick_click(row, true, false, cx);
+        }
+        let Some(first) = chosen.into_iter().next().filter(|_| drag) else { return };
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let position = |item: &HostItem| ROWS.with_borrow(|r| r.get(item).map(|b| b.center()));
+                let (Some(from), Some(to)) = (position(&first), position(&bot)) else { return };
+                let button = MouseButton::Left;
+                window.dispatch_event(MouseMoveEvent { position: from, ..Default::default() }.to_platform_input(), cx);
+                window.dispatch_event(MouseDownEvent { position: from, button, ..Default::default() }.to_platform_input(), cx);
+                for position in [from + gpui::point(px(10.), px(0.)), to] {
+                    window.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }.to_platform_input(), cx);
+                }
+            });
+        });
+    }
+
     /// The row-menu scene: the open chat's row's menu (the nth row's), opened once the row's been drawn.
     pub(super) fn scene_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(nth) = self.scene_row_menu else { return };

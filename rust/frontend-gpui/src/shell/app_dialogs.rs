@@ -1487,6 +1487,8 @@ impl Shell {
                     cx.notify();
                 }
             }
+            #[cfg(feature = "snapshot")]
+            "sidebar-pick" | "sidebar-drop" => self.sidebar_pick_scene(what == "sidebar-drop", window, cx),
             "menu" => {
                 self.menu = Some(super::Menu::Main);
                 // (menu:ACTION: that view's row's host caret opened too, its host list, e.g. menu:terminal)

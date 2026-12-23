@@ -2118,7 +2118,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let tip = self.frame.row_tips.get(chat).cloned();
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
-                let scene_rows = self.scene_row_menu.is_some();
+                let scene_rows = self.scene_row_menu.is_some() || (cfg!(feature = "snapshot")
+                    && self.area.scene.as_ref().is_some_and(|(s, _)| matches!(s.as_str(), "sidebar-pick" | "sidebar-drop")));
                 let menu_item = chat.clone();
                 // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
                 let pending = chat.id.is_empty();

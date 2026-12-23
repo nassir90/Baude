@@ -365,4 +365,21 @@ mod tests {
         assert_eq!(server_label(&s), "db (Postgres 17)");
         assert_eq!(first_database(&["postgres".into(), "app".into()]).as_deref(), Some("app"));
     }
+
+    #[test]
+    fn diagram_links_follow_sorted_tables_without_crossing_schemas() {
+        let table = |schema: &str, name: &str| DbTable { schema: schema.into(), name: name.into(), ..Default::default() };
+        let tables = [table("public", "orders"), table("public", "accounts"), table("audit", "accounts")];
+        let link = DbLink {
+            from_table: "orders".into(), from_column: Some("buyer".into()),
+            to_table: "accounts".into(), to_column: Some("id".into()), ..Default::default()
+        };
+        let external = DbLink { to_schema: Some("audit".into()), ..link.clone() };
+        let (shown, edges) = in_schema(&tables, &[link, external], "public");
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].name, "accounts");
+        assert_eq!(edges, vec![(1, "buyer".to_owned(), 0, "id".to_owned())]);
+        assert_eq!(say("window.database_schemas", &[]), "Databases");
+    }
+
 }

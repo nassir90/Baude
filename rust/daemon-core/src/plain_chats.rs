@@ -48,7 +48,7 @@ struct Seen {
     /// What's listed now: each chat's listing, and its transcript.
     listed: Vec<(wire::Session, PathBuf)>,
     /// Desktop's titles of its chats, and when they were read.
-    desktop: Option<(Instant, HashMap<String, Option<String>>)>,
+    desktop: Option<(Instant, HashMap<String, crate::desktopchats::Entry>)>,
 }
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
@@ -198,8 +198,10 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
     // (Desktop's own list: read again every DESKTOP_LOOK, not each look: hundreds of files)
     let desktop = match kept_desktop {
         Some((at, titles)) if at.elapsed() < DESKTOP_LOOK => (at, titles),
-        _ => (Instant::now(), crate::desktopchats::titles()),
+        _ => (Instant::now(), crate::desktopchats::entries()),
     };
+    // (earlier transcripts of a Desktop chat, copies of it: not listed apart (sessionlist's copies))
+    let copies: HashSet<&str> = desktop.1.values().flat_map(|e| e.prior.iter().map(String::as_str)).collect();
     let mut ids = HashSet::new();
     let mut heads = HashMap::new();
     let mut listed = Vec::new();
@@ -230,21 +232,27 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
                 }
                 _ => read_head(&path, st.len(), mtime),
             };
-            let desktop_title = desktop.1.get(&sid);
-            let title = desktop_title.cloned().flatten().or_else(|| head.title.clone());
+            // (Desktop's own: hidden while it's archived there; its title, when it was last used, what it's under)
+            let mine = desktop.1.get(&sid);
+            if copies.contains(sid.as_str()) || mine.is_some_and(|e| e.archived) {
+                continue;
+            }
+            let title = mine.and_then(|e| e.title.clone()).or_else(|| head.title.clone());
+            let used = mine.and_then(|e| e.used).unwrap_or(mtime);
             let session = wire::Session {
                 id: sid.clone(),
                 title: Some(title),
                 cwd: Some(head.cwd.clone()),
                 group: Some(Some(group.to_owned())),
-                created: Some(head.created.map(number)),
-                said: Some(Some(number(mtime))),
-                updated: Some(Some(number(mtime))),
+                created: Some(mine.and_then(|e| e.created).or(head.created).map(number)),
+                said: Some(Some(number(used))),
+                updated: Some(Some(number(used))),
+                fork_from: mine.and_then(|e| e.parent.clone()).map(Some),
                 size: Some((st.len() as i64).into()),
                 state: Some(wire::SessionState::Stopped),
                 transcript: Some(Some(path.to_string_lossy().into_owned())),
                 archived: Some(false),
-                desktop: Some(desktop_title.is_some()),
+                desktop: Some(mine.is_some()),
                 taken_up: Some(false),
                 ..wire::Session::default()
             };

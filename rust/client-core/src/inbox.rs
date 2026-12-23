@@ -897,6 +897,19 @@ mod next_tests {
     }
 
     #[test]
+    fn repeated_heading_is_removed_only_from_the_card() {
+        let ask = ask("a", "waiting");
+        let mut version: InboxVersion = serde_json::from_str(r###"{
+            "at":1.0,"title":"Nightly build","body":"## Nightly build\n\nChoose settings",
+            "pictures":[],"buttons":[],"form":[]
+        }"###).unwrap();
+        assert_eq!(crate::inboxask::body(&ask, &version, true), "Choose settings");
+        assert_eq!(crate::inboxask::body(&ask, &version, false), version.body);
+        version.body = "# Something else".to_owned();
+        assert_eq!(crate::inboxask::body(&ask, &version, true), version.body);
+    }
+
+    #[test]
     fn the_next_open_one_never_a_stale_one() {
         let item = |id: &str| HostItem { host: "h".into(), id: id.into() };
         // (b answered, the list read again: c, its next, answered meanwhile on another head; d's next)

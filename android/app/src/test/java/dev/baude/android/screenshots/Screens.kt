@@ -1795,7 +1795,7 @@ abstract class Screens(private val theme: String) {
 
     /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
     private fun posterFor(clip: ByteArray) {
-        val path = dev.baude.android.askVideoFile(activity.cacheDir, clip).path
+        val path = dev.baude.android.mediaFile(activity.cacheDir, clip).path
         val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(b)
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)

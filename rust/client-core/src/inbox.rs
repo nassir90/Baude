@@ -45,6 +45,16 @@ impl AskRef {
         }
     }
 
+    /// One-based, matching the version number used when fetching pictures.
+    /// A new revision always takes precedence over an old selection.
+    pub fn shown_revision(&self, picked: Option<(usize, usize)>) -> usize {
+        let total = self.ask.versions.len();
+        match picked {
+            Some((n, count)) if count == total && (1..=total).contains(&n) => n,
+            _ => total,
+        }
+    }
+
     pub fn latest(&self) -> Option<&InboxVersion> {
         self.ask.versions.last()
     }
@@ -907,6 +917,17 @@ mod next_tests {
         assert_eq!(crate::inboxask::body(&ask, &version, false), version.body);
         version.body = "# Something else".to_owned();
         assert_eq!(crate::inboxask::body(&ask, &version, true), version.body);
+    }
+
+    #[test]
+    fn history_returns_to_latest_on_revision() {
+        let mut a = ask("a", "waiting");
+        let v: InboxVersion = serde_json::from_str(r#"{"at":1,"body":"First","pictures":[],"buttons":[],"form":[]}"#).unwrap();
+        a.ask.versions = vec![v.clone(), v.clone()];
+        assert_eq!(a.shown_revision(None), 2);
+        assert_eq!(a.shown_revision(Some((1, 2))), 1);
+        a.ask.versions.push(v);
+        assert_eq!(a.shown_revision(Some((1, 2))), 3);
     }
 
     #[test]

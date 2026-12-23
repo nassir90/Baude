@@ -210,12 +210,12 @@ pub fn picked_menu(n: usize) -> Vec<Vec<Entry>> {
 /// Move to Group ▸'s sections: each group, the chat's ticked, then No Group; and New Group…. The groups: those chats
 /// were started in (not a host's own: that's no group), those made, those chats were put in.
 pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<Vec<Entry>> {
-    let assigned = settings.chat_groups.clone().unwrap_or_default();
+    let assigned = settings.chat_groups.as_ref();
     let started = app.hosts.remotes.get(&item.host).and_then(|r| {
         let own = r.info.as_ref().and_then(|i| i.group.clone());
         r.chats.iter().find(|c| c.id == item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
     });
-    let now = assigned.get(&item.id).cloned().or(started).unwrap_or_default();
+    let now = assigned.and_then(|m| m.get(&item.id)).cloned().or(started).unwrap_or_default();
     let groups = move_groups(app, settings);
     let mut known: Vec<Entry> = groups
         .into_iter()
@@ -328,28 +328,27 @@ pub fn new_name(typed: &str) -> Option<String> {
 
 /// Compare before truncating so accepting a long prefilled title cannot shorten it.
 pub fn changed_name(original: &str, typed: &str) -> Option<String> {
-    if original == typed {
+    if original.split_whitespace().eq(typed.split_whitespace()) {
         return None;
     }
     new_name(typed).filter(|name| name != original)
 }
 
-/// Snapshot the target before deciding whether to show the multiple-selection
-/// menu. The sidebar can be rebuilt between the press and the popup.
-pub fn sections_for(
-    app: &AppState,
-    settings: &Settings,
-    item: &HostItem,
-    depth: usize,
-    picks: &Picks,
-) -> (Vec<Vec<Entry>>, Option<RowFacts>) {
-    let Some(facts) = RowFacts::read(app, item, depth) else {
-        return (Vec::new(), None);
-    };
-    if picks.several(item) {
-        return (picked_menu(picks.picked.len()), None);
+/// Only a row still in the listing can open its menu. An attached chat
+/// alone may survive a refresh after its row has gone.
+pub fn listed(app: &AppState, item: &HostItem) -> bool {
+    app.hosts.remotes.get(&item.host).is_some_and(|r| r.chats.iter().any(|c| c.id == item.id))
+}
+
+/// Save the new group and the optional move in the same settings update.
+pub fn create_group(settings: &mut Settings, name: String, chat: Option<String>) {
+    let made = settings.group_names.get_or_insert_with(Vec::new);
+    if !made.contains(&name) {
+        made.push(name.clone());
     }
-    (menu(&facts, groups_menu(app, settings, item), picks.cut.len()), Some(facts))
+    if let Some(id) = chat {
+        settings.chat_groups.get_or_insert_with(Default::default).insert(id, name);
+    }
 }
 
 /// The chats picked (Ctrl/⌘ or Shift and a click), in order; those cut; the last clicked (a Shift-click's run from it).
@@ -497,6 +496,7 @@ mod tests {
         assert_eq!(changed_name("A B", " A   B "), None);
         let long = "界".repeat(90);
         assert_eq!(changed_name(&long, &long), None);
+        assert_eq!(changed_name(&long, &format!("  {long}  ")), None);
         assert_eq!(changed_name("old", &long), Some("界".repeat(80)));
         assert_eq!(changed_name("old", " New   name "), Some("New name".into()));
     }
@@ -514,14 +514,29 @@ mod tests {
             id: i.id.clone(), ..Default::default()
         }).to_vec();
         app.hosts.remotes.insert(item.host.clone(), remote);
-        let settings = Settings::default();
-        let mut picks = Picks { picked: vec![item.clone(), other], ..Default::default() };
-        let (sections, _) = sections_for(&app, &settings, &item, 0, &picks);
-        assert_eq!(actions(&sections), vec![vec![ArchivePicked, TrashPicked, Cut]]);
+        let picks = Picks { picked: vec![item.clone(), other], ..Default::default() };
+        assert!(picks.several(&item));
+        assert!(listed(&app, &item));
+        assert_eq!(actions(&picked_menu(picks.picked.len())), vec![vec![ArchivePicked, TrashPicked, Cut]]);
         app.hosts.remotes.get_mut(&item.host).unwrap().chats.remove(0);
-        assert!(sections_for(&app, &settings, &item, 0, &picks).0.is_empty());
-        picks.clear();
-        assert!(sections_for(&app, &settings, &item, 0, &picks).0.is_empty());
+        assert!(!listed(&app, &item));
+        assert!(RowFacts::read(&app, &item, 0).is_none());
+    }
+
+    #[test]
+    fn new_group_joins_existing_names_and_moves_only_the_requested_chat() {
+        let mut settings = Settings::default();
+        assert_eq!(group_name("  "), None);
+        let name = group_name("  Release   team ").unwrap();
+        create_group(&mut settings, name.clone(), None);
+        create_group(&mut settings, "Other".into(), Some("old".into()));
+        create_group(&mut settings, name.clone(), Some("new".into()));
+        assert_eq!(settings.group_names.as_ref().unwrap(), &["Release team", "Other"]);
+        assert_eq!(settings.chat_groups.as_ref().unwrap()["new"], "Release team");
+        assert_eq!(settings.chat_groups.as_ref().unwrap()["old"], "Other");
+        rename_group(&mut settings, &name, "Other");
+        assert_eq!(settings.group_names.unwrap(), ["Other"]);
+        assert_eq!(settings.chat_groups.unwrap()["new"], "Other");
     }
 
     #[test]

@@ -55,7 +55,21 @@ pub(super) fn fill(
 
 /// The menu for the row of item (depth: how far it's nested), as it is now: several picked's, or its own.
 pub(super) fn sections(shell: &Shell, item: &HostItem, depth: usize) -> (Vec<Vec<Entry>>, Option<RowFacts>) {
-    shell.network.read(|app| row_menu::sections_for(app, &shell.area.settings, item, depth, &shell.picks))
+    if shell.picks.several(item) {
+        if !shell.network.read(|app| row_menu::listed(app, item)) {
+            return (Vec::new(), None);
+        }
+        return (row_menu::picked_menu(shell.picks.picked.len()), None);
+    }
+    let settings = &shell.area.settings;
+    let read = shell.network.read(|app| {
+        let facts = RowFacts::read(app, item, depth)?;
+        Some((row_menu::groups_menu(app, settings, item), facts))
+    });
+    match read {
+        Some((groups, facts)) => (row_menu::menu(&facts, groups, shell.picks.cut.len()), Some(facts)),
+        None => (Vec::new(), None),
+    }
 }
 
 fn act(shell: &gpui::WeakEntity<Shell>, facts: Option<RowFacts>, action: RowAction, window: &mut Window, cx: &mut App) {
@@ -323,15 +337,7 @@ impl Shell {
     pub(super) fn new_group(&mut self, chat: Option<String>, typed: &str) {
         let Some(name) = row_menu::group_name(typed) else { return };
         if let Some(file) = &self.area.file {
-            let _ = file.update(|s| {
-                let made = s.group_names.get_or_insert_with(Vec::new);
-                if !made.contains(&name) {
-                    made.push(name.clone());
-                }
-            });
-        }
-        if let Some(id) = chat {
-            self.move_to_group(&[id], &name);
+            let _ = file.update(|s| row_menu::create_group(s, name, chat));
         }
     }
 

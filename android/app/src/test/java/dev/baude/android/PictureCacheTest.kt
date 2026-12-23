@@ -49,4 +49,21 @@ class PictureCacheTest {
         assertNotEquals(pictureKey(a), pictureKey(a.dropLast(1) + "B"))
         assertEquals("0:0:1125899906842597", pictureKey(""))
     }
+
+    @Test fun letGoAsAndroidAsks() {
+        val gone = ArrayList<String>()
+        PictureMemory.add(fetched = false) { gone.add("quick") }
+        PictureMemory.add(fetched = true) { gone.add("fetched") }
+        val c = PictureCache("test.trimmed", 1 shl 20)
+        c.put("a", Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888).asImageBitmap())
+        PictureMemory.trim(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertNotNull(c.get("a"))
+        assertTrue(gone.isEmpty())
+        PictureMemory.trim(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertNull(c.get("a"))
+        assertEquals(listOf("quick"), gone)
+        gone.clear()
+        PictureMemory.trim(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        assertEquals(listOf("quick", "fetched"), gone)
+    }
 }

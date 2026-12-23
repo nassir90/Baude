@@ -1,11 +1,30 @@
 package dev.baude.android
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+
+/** The caches of pictures, let go of as Android asks: what's drawn is its page's own, and stays. */
+object PictureMemory {
+    private val quick = ArrayList<() -> Unit>() // (made again from what the app has)
+    private val asked = ArrayList<() -> Unit>() // (asked of a host or the web again)
+
+    @Synchronized
+    fun add(fetched: Boolean, letGo: () -> Unit) { (if (fetched) asked else quick).add(letGo) }
+
+    /** (onTrimMemory) The app's left the screen: what's made again from what it has goes. It has a service in front, so
+     * it's rarely told it's in the background; told that, or that memory's nearly out: what's fetched again goes too. */
+    @Synchronized
+    fun trim(level: Int) {
+        val short = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (short || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) quick.forEach { it() }
+        if (short) asked.forEach { it() }
+    }
+}
 
 /** Pictures decoded to be drawn, kept to be drawn again: at most [most] bytes of pixels, the least lately drawn let go
  * first, counted in a memory snapshot as [name]. One on screen is its page's own as long as it's drawn. */
@@ -16,6 +35,7 @@ class PictureCache(name: String, most: Int) {
 
     init {
         MemorySnap.hold(name) { MemorySnap.Held(kept.snapshot().size.toLong(), kept.size().toLong()) }
+        PictureMemory.add(fetched = false) { kept.evictAll() }
     }
 
     fun get(key: String): ImageBitmap? = kept.get(key)

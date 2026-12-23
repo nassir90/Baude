@@ -597,7 +597,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     }
     if program == "codex" && meta.fast {
         let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&meta)));
-        meta.fast = crate::codex::fast_support(&catalog, meta.model.as_deref().unwrap_or_default()) == Some(true);
+        meta.fast = crate::codex::fast_support(&catalog, meta.model.as_deref().unwrap_or_default()) != Some(false);
     }
     for tool in spawner_tools {
         if !meta.options.allowed_tools.contains(&tool) {
@@ -1972,7 +1972,7 @@ fn input(
                 let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
                 let model = session.meta.model.as_deref().filter(|s| !s.is_empty()).unwrap_or_default().to_owned();
                 if kind == "set_model" || req.settings.fast_mode.is_some() {
-                    session.meta.fast &= crate::codex::fast_support(&catalog, &model) == Some(true);
+                    session.meta.fast &= crate::codex::fast_support(&catalog, &model) != Some(false);
                 }
                 session.meta.effort = crate::codex::effort_of(
                     &catalog,

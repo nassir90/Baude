@@ -936,17 +936,21 @@ impl Settings {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    /// Reads the default settings file. An absent file means default settings.
+    /// Reads the default settings file. A first launch uses full-width text.
     pub fn load_default() -> io::Result<Self> {
         Self::load(&Self::default_path()?)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    /// Reads a settings file. An absent file means default settings.
+    /// Reads a settings file. A first launch uses full-width text.
     pub fn load(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Only a missing file is a new installation. Older files without
+                // this key keep their original, constrained text column.
+                Ok(Self { full_width: Some(true), ..Self::default() })
+            }
             Err(error) => Err(error),
         }
     }
@@ -1032,9 +1036,6 @@ impl SettingsFile {
     /// memory take the changes even if the disk can't be written.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let mut settings = Settings::load(&self.path)?;
-        if !self.path.exists() {
-            settings.full_width = Some(true);
-        }
         change(&mut settings);
         self.current.send_replace(settings.clone());
         settings.save(&self.path)
@@ -1142,6 +1143,39 @@ impl ViewState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn first_launch_width_is_visible_before_the_first_save() {
+        use crate::prefs::{Flag, GeneralSettings};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings::load(&path).unwrap();
+        assert!(settings.full_width() && settings.flag(Flag::FullWidth));
+        assert!(!path.exists());
+        settings.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().full_width());
+
+        for (contents, expected) in [(r#"{}"#, None), (r#"{"full_width":false}"#, Some(false))] {
+            fs::write(&path, contents).unwrap();
+            let legacy = Settings::load(&path).unwrap();
+            assert_eq!(legacy.full_width, expected);
+            legacy.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().full_width, expected);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn first_launch_width_can_be_disabled_on_first_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let file = SettingsFile::open(path.clone()).unwrap();
+        assert!(file.current().full_width());
+        file.update(|settings| settings.full_width = Some(false)).unwrap();
+        assert_eq!(file.current().full_width, Some(false));
+        assert_eq!(Settings::load(&path).unwrap().full_width, Some(false));
+    }
 
     #[test]
     fn settings_keep_other_apps_keys_and_shapes_they_dont_read() {

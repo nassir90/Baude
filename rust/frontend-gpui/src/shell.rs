@@ -53,6 +53,7 @@ mod host_draft;
 mod host_list;
 mod host_folder;
 mod inbox;
+mod jump;
 mod task_field;
 mod lightbox;
 mod main_tabs;
@@ -1215,7 +1216,7 @@ impl Shell {
                 .iter()
                 .find_map(|s| s.strip_prefix("jump-hold:"))
                 .and_then(|f| f.parse::<f32>().ok())
-                .map(|f| JumpHold { at: std::time::Instant::now(), frozen: Some(f.clamp(0., 1.)) }),
+                .map(|f| JumpHold { at: std::time::Instant::now(), owner: None, fired: false, frozen: Some(f.clamp(0., 1.)) }),
             jumping: false,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
@@ -1891,38 +1892,52 @@ impl Shell {
     /// A chat well's message box watched: Enter is a new line, ⌘↵ sends, typing kept by the chat's host.
     fn watch_composer(composer: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
-        cx.subscribe_in(composer, window, |this: &mut Shell, input, event, window, cx| {
-            // (a well's box but the active one's: its events the active one's once it's clicked)
-            if input.entity_id() != this.composer.entity_id() {
-                return;
+        // A detached well belongs to its own window, while the Shell
+        // entity remains registered with the main one.
+        let id = composer.entity_id();
+        cx.observe_window_activation(window, move |this, window, cx| {
+            if !window.is_window_active() && this.composer.entity_id() == id {
+                this.cancel_jump(cx);
             }
-            // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
-            if matches!(event, InputEvent::PressEnter { secondary: true }) {
-                if this.jump_hold.is_some() {
-                } else if this.would_queue(cx) {
-                    this.start_jump_hold(window, cx);
-                } else {
-                    this.send(window, cx);
+        }).detach();
+        let shell = cx.weak_entity();
+        window.subscribe(composer, cx, move |input, event: &InputEvent, window, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                // (a well's box but the active one's: its events the active one's once it's clicked)
+                if input.entity_id() != this.composer.entity_id() {
+                    return;
                 }
-            }
-            // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
-            if matches!(event, InputEvent::Change) {
-                let value = input.read(cx).value().to_string();
-                // (a New session's grey row retitled as its first words change, only as they change it)
-                if this.pending_parent.is_some() {
-                    let title = desktop::pending_title(&value);
-                    if title != this.pending_title {
-                        this.pending_title = title;
-                        this.refresh(cx);
+                if matches!(event, InputEvent::Blur) {
+                    this.cancel_jump(cx);
+                }
+                // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
+                if matches!(event, InputEvent::PressEnter { secondary: true }) {
+                    if this.jump_hold.is_some() {
+                    } else if this.would_queue(cx) {
+                        this.start_jump_hold(window, cx);
+                    } else {
+                        this.send(window, cx);
                     }
                 }
-                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
-                } else {
-                    let sent = this.draft_sent.take();
-                    this.draft_typed(sent.as_deref(), cx);
+                // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    // (a New session's grey row retitled as its first words change, only as they change it)
+                    if this.pending_parent.is_some() {
+                        let title = desktop::pending_title(&value);
+                        if title != this.pending_title {
+                            this.pending_title = title;
+                            this.refresh(cx);
+                        }
+                    }
+                    if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
+                    } else {
+                        let sent = this.draft_sent.take();
+                        this.draft_typed(sent.as_deref(), cx);
+                    }
                 }
-            }
-            cx.notify();
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -3451,8 +3466,10 @@ impl Shell {
     /// enough (queue_jump).
     fn start_jump_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = std::time::Instant::now();
-        self.jump_hold = Some(JumpHold { at, frozen: None });
-        let hold = std::time::Duration::from_millis(client_core::review::HOLD_MS);
+        self.jump_hold = Some(JumpHold { at, owner: self.box_key(), frozen: None, fired: false });
+        if !self.advance_jump(window, cx) {
+            return;
+        }
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
@@ -3462,13 +3479,7 @@ impl Shell {
                         if this.jump_hold.as_ref().is_none_or(|h| h.at != at) {
                             return false;
                         }
-                        if at.elapsed() >= hold {
-                            this.jump_hold = None;
-                            this.queue_jump(window, cx);
-                            return false;
-                        }
-                        cx.notify();
-                        true
+                        this.advance_jump(window, cx)
                     })
                     .unwrap_or(false);
                 if !go_on {
@@ -3482,9 +3493,12 @@ impl Shell {
 
     /// ⌘↵ (or ⌘) let go before the hold filled: what's in the box queued, as ⌘↵ does.
     pub(super) fn key_up_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.jump_hold.as_ref().is_some_and(|h| h.frozen.is_none()) {
+        if let Some(h) = self.jump_hold.as_ref().filter(|h| h.frozen.is_none()) {
+            let queue = !h.fired && self.jump_focused(window, cx);
             self.jump_hold = None;
-            self.send(window, cx);
+            if queue {
+                self.send(window, cx);
+            }
             cx.notify();
         }
     }
@@ -3505,10 +3519,14 @@ impl Shell {
     }
 
     /// The ⌘↵ hold's chip's fill, and how far it's grown out (as Space's does).
-    pub(super) fn jump_fill(&self) -> Option<(f32, f32)> {
+    pub(super) fn jump_fill(&self, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
+        if self.drawing_inactive { return None; }
         let h = self.jump_hold.as_ref()?;
         if let Some(f) = h.frozen {
             return Some((f, 1.));
+        }
+        if h.fired || !self.jump_focused(window, cx) || !jump::chord(window, cx).down() {
+            return None;
         }
         let held = h.at.elapsed().as_secs_f32();
         let grown = (held / 0.17).min(1.);
@@ -4295,6 +4313,8 @@ impl Shell {
 
 /// ⌘↵ held in a busy chat's box (Shell::start_jump_hold): since when; frozen, the scene's fill.
 pub(crate) struct JumpHold {
+    owner: Option<HostItem>,
+    fired: bool,
     at: std::time::Instant,
     frozen: Option<f32>,
 }

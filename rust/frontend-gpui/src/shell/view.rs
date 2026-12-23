@@ -1035,10 +1035,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             header_css.color.map(hsla).unwrap_or(theme.foreground)
         };
-        let title = self
-            .current()
-            .map(desktop::chat_title)
-            .unwrap_or_else(|| say("sidebar.new_session", &[]));
+        let title = if self.aside == Some(super::Aside::Meta) {
+            say("meta_settings.title", &[])
+        } else {
+            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+        };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
         } else {

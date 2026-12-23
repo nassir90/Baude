@@ -1187,6 +1187,11 @@ impl Shell {
     }
 
     pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // A temporary Meta page takes the header too. Keep the active pane
+        // intact so closing Meta restores its terminal or browser controls.
+        if self.aside == Some(super::Aside::Meta) {
+            return None;
+        }
         let q = self.quad.as_ref()?;
         match q.active {
             // (a chat split in: its title's its own, in its pane)

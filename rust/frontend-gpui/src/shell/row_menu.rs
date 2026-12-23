@@ -89,6 +89,21 @@ impl Shell {
         let item = f.item.clone();
         match action {
             RowAction::NewSession => {
+                if let Some(saved) = self.child_drafts.resume(&item).cloned() {
+                    let chat = saved.chat.clone();
+                    let listed = self.network.read(|app| app.hosts.remotes.get(&chat.host)
+                        .and_then(|r| r.chats.iter().find(|c| c.id == chat.id))
+                        .map(|c| c.draft == Some(true)));
+                    if listed == Some(false) {
+                        self.child_drafts.sent(&chat);
+                    } else if listed == Some(true) || self.view.selected_chat.as_ref() == Some(&chat) {
+                        self.pending_parent = Some(item);
+                        self.pending_chat = Some(chat.clone());
+                        return self.open_chat(chat, window, cx);
+                    } else {
+                        return self.replace_child(item, saved, chat.host, cx);
+                    }
+                }
                 // (in its folder on its host; one here only if the folder's still there)
                 let mine = self.frame.local.as_deref() == Some(item.host.as_str());
                 let folder = f.cwd.clone().filter(|d| !mine || std::path::Path::new(d).is_dir());

@@ -355,7 +355,7 @@ fun VoiceStatus(chat: Chat) {
                 .background(c.accentBg)
                 .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
                 .padding(horizontal = 8.dp, vertical = 3.dp))
-        androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accentBg, maxLines = 1,
+        androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accent, maxLines = 1,
             modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                 .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
                 .clickable { call.toggleAuto() }

@@ -16,23 +16,26 @@ class VoiceService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            if (intent.getIntExtra("session", -1) == session) {
-                Dictating.cancel()
-                Voice.stop()
-                stopSelf()
-            }
+        // The system can deliver an earlier start or Stop after a handoff.
+        if (intent?.getIntExtra("session", -1) != session) {
+            if (Voice.call == null && Dictating.now == null) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        if (intent.action == STOP) {
+            Dictating.cancel()
+            Voice.stop()
+            stopSelf()
             return START_NOT_STICKY
         }
         val show = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         val stop = Intent(this, VoiceService::class.java).setAction(STOP).putExtra("session", session)
-        val chat = intent?.getStringExtra("chat").orEmpty()
-        val host = intent?.getStringExtra("host")
+        val chat = intent.getStringExtra("chat").orEmpty()
+        val host = intent.getStringExtra("host")
         val n = NotificationCompat.Builder(this, channel())
             .setSmallIcon(R.drawable.ic_baude)
             .setContentTitle(if (host == null) chat else Wording.Voice.onTitle(chat = chat))
             .setContentText(if (host != null) Wording.Voice.onBody(host = host)
-                else if (intent?.getBooleanExtra("paused", false) == true) "Dictation paused" else "Dictating")
+                else if (intent.getBooleanExtra("paused", false)) "Dictation paused" else "Dictating")
             .setContentIntent(PendingIntent.getActivity(this, 4, show, PendingIntent.FLAG_IMMUTABLE))
             .addAction(0, if (host == null) "Stop dictating" else Wording.Voice.stopTip,
                 PendingIntent.getService(this, session, stop, PendingIntent.FLAG_IMMUTABLE))
@@ -71,7 +74,7 @@ class VoiceService : Service() {
             session++
             try {
                 ctx.startForegroundService(Intent(ctx, VoiceService::class.java)
-                    .putExtra("chat", chat).putExtra("host", host).putExtra("paused", paused))
+                    .putExtra("session", session).putExtra("chat", chat).putExtra("host", host).putExtra("paused", paused))
             } catch (_: Exception) { // Android may only allow foreground use here.
             }
         }

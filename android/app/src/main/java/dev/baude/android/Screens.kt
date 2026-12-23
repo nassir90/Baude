@@ -561,7 +561,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     val own = LocalSkin.current?.send
                     val ink = when {
                         stopping -> c.destructive
-                        mic -> if (calling) c.accentBg else c.dim
+                        mic -> if (calling) c.accent else c.dim
                         else -> own?.ink ?: c.fg
                     }
                     HoldSend(voice, enabled = stopping || mic || (sendable && !empty),

@@ -161,11 +161,11 @@ internal fun DictatingChip(d: Dictation, draftOnly: Boolean = false) {
         }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Icon(if (d.paused) Adwaita.MediaPlaybackStart else Adwaita.AudioInputMicrophone,
-                null, tint = c.accentBg, modifier = Modifier.size(18.dp.icon))
-            Text(if (d.paused) "Resume" else "Pause", style = Type.caption, color = c.accentBg, maxLines = 1)
+                null, tint = c.accent, modifier = Modifier.size(18.dp.icon))
+            Text(if (d.paused) "Resume" else "Pause", style = Type.caption, color = c.accent, maxLines = 1)
         }
         if (!draftOnly) {
-            Text("Auto", style = Type.caption, color = if (d.auto) c.accentFg else c.accentBg, maxLines = 1,
+            Text("Auto", style = Type.caption, color = if (d.auto) c.accentFg else c.accent, maxLines = 1,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (d.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
                     .clickable { d.toggleAuto() }.padding(horizontal = 6.dp, vertical = 3.dp))
             Box(Modifier.size(Gap.composerButton)
@@ -176,11 +176,11 @@ internal fun DictatingChip(d: Dictation, draftOnly: Boolean = false) {
                 }
                 .pointerInput(d) { detectTapGestures(onTap = { d.submit() }, onLongPress = { d.submit(true) }) },
                 contentAlignment = Alignment.Center) {
-                Icon(Adwaita.Return, null, tint = c.accentBg, modifier = Modifier.size(18.dp.icon))
+                Icon(Adwaita.Return, null, tint = c.accent, modifier = Modifier.size(18.dp.icon))
             }
         }
         Box(Modifier.size(Gap.composerButton).clickable { d.cancel() }, contentAlignment = Alignment.Center) {
-            Icon(Adwaita.WindowClose, "Stop dictating", tint = c.accentBg, modifier = Modifier.size(14.dp.icon))
+            Icon(Adwaita.WindowClose, "Stop dictating", tint = c.accent, modifier = Modifier.size(14.dp.icon))
         }
     }
 }

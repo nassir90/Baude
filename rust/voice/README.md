@@ -3,7 +3,7 @@
 With the composer empty, click the gray microphone to start listening.
 Hold it to search and change the defaults for Output Model, Input Model
 and Voice. Choose an output first to see the compatible voices. Both
-Pocket outputs support NeMo streaming, CPU Whisper and MLX Whisper.
+Pocket outputs support NeMo streaming, Parakeet TDT and Whisper.
 Codex Realtime handles input and output together. Selecting a Codex
 voice updates the signed-in Codex account across sessions.
 

@@ -52,7 +52,7 @@ const val GIT_CARD_FRESH = 120_000L
 object GitCards {
     class Card(val card: Msg.GitReply, var github: Msg.GitReply?, val at: Long)
 
-    private val kept = HashMap<String, Card>()
+    private val kept = Recent<Card>("git.cards", 30)
     fun key(hostId: String, top: String, sha: String) = "$hostId\u0000$top\u0000$sha"
     fun get(key: String): Card? = kept[key]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < GIT_CARD_FRESH }
     fun put(key: String, c: Card) {

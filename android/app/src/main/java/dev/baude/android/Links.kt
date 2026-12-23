@@ -22,7 +22,7 @@ object PathCheck {
 
     private const val KEPT_MS = 30_000L
     private val main = Handler(Looper.getMainLooper())
-    private val cache = HashMap<String, Listing>()
+    private val cache = Recent<Listing>("path_check", 300)
     private val asking = HashSet<String>()
 
     /** raw as an absolute path on the place's host (~ is its home, a relative one is from the chat's folder). */

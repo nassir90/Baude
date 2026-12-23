@@ -1431,7 +1431,15 @@ impl ChatHistory {
         }
         let id = row.uuid.clone();
         let (before, user) = (self.blocks.len(), row.kind == "user");
+        let sent = matches!(row.kind.as_str(), "_said" | "attachment");
         self.take_row(row, live);
+        // Local sends and queued commands bypass regular prompt handling.
+        // Only a new message starts another turn, never its duplicate echo.
+        if sent && self.stopped && self.blocks.iter().skip(before)
+            .any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::Pictures(_)))
+        {
+            self.stopped = false;
+        }
         // (the user record's own blocks: theirs, by index, what a revert of one names)
         if user && let Some(id) = &id {
             for at in before..self.blocks.len() {
@@ -2528,6 +2536,7 @@ mod turn_tests {
 
     #[test]
     fn a_cancel_reported_several_ways_appears_once_and_does_not_hide_the_next_failure() {
+        let val = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
         let abort = r#"{"type":"assistant","uuid":"a","isApiErrorMessage":true,"message":{"content":"API Error: Request was aborted."}}"#;
         let marker = r#"{"type":"user","uuid":"s","message":{"content":[{"type":"text","text":"[Request interrupted by user]"},{"type":"text","text":"[Request interrupted by user]"}]}}"#;
         for pair in [[abort, marker], [marker, abort]] {
@@ -2545,6 +2554,21 @@ mod turn_tests {
             h.update(&t);
             assert!(matches!(h.blocks.last(), Some(ChatBlock::Note(n)) if n.text.contains("connection failed")));
         }
+    }
+
+    #[test]
+    fn a_local_send_after_a_stop_without_result_can_fail() {
+        let mut t = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"stop","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"_said","uuid":"next","message":{"content":"retry"}}"#,
+            r#"{"type":"user","uuid":"next","message":{"content":"retry"}}"#,
+            r#"{"type":"result","is_error":true,"result":"connection failed"}"#,
+        ] {
+            t.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&t);
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::Note(n)) if n.text.contains("connection failed")));
     }
 
     #[test]

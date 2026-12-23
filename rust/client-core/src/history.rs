@@ -1022,6 +1022,32 @@ impl ChatHistory {
         }
     }
 
+    /// Cold reads and earlier pages can be decoded independently. Carry only
+    /// replay metadata and shared page rows, never clone the displayed blocks.
+    pub fn page_reader(&self, update: &HistoryUpdate) -> Option<Self> {
+        if update.start != 0 || update.transcript.chunks.is_empty() {
+            return None;
+        }
+        if self.revision.is_none() {
+            return Some(Self::default());
+        }
+        // An attach can first deliver an empty transcript, setting revision
+        // before any persisted page arrives.
+        ((self.pages.is_empty() && self.live == 0) || self.needs_rebuild(&update.transcript)).then(|| Self {
+            revision: self.revision.clone(),
+            live: self.live,
+            pages: self.pages.clone(),
+            decoded: self.decoded.clone(),
+            seen: self.seen.clone(),
+            rebuilds: self.rebuilds,
+            ..Self::default()
+        })
+    }
+
+    pub fn current_revision(&self, transcript: &Transcript) -> bool {
+        self.revision.as_ref().is_some_and(|r| std::sync::Arc::ptr_eq(r, &transcript.revision))
+    }
+
     /// Apply immediately, with no intervening edits to this history. A suffix
     /// cannot be applied after its reader has reset or already advanced.
     pub fn apply_snapshot(&mut self, update: HistoryUpdate) -> bool {
@@ -2084,6 +2110,53 @@ mod tests {
         transcript.push_live(val(r#"{"type":"user","uuid":"u3","message":{"content":"last"}}"#));
         assert!(history.update(&transcript));
         assert_eq!(history.rebuilds, rebuilds);
+    }
+
+    #[test]
+    fn first_page_after_empty_attach_is_read_off_thread() {
+        let mut transcript = Transcript::default();
+        let mut shown = ChatHistory::read(&transcript);
+        let chunk = page(0, &[r#"{"type":"user","uuid":"first","message":{"content":"hi"}}"#]);
+        transcript.size = chunk.next;
+        transcript.chunks.insert(0, chunk);
+        let update = shown.snapshot(&transcript);
+        let mut reader = shown.page_reader(&update).unwrap();
+        reader.apply_snapshot(update);
+        shown.update(&transcript);
+        assert_eq!(reader.blocks, shown.blocks);
+        assert_eq!(reader.blocks.len(), 1);
+    }
+
+    #[test]
+    fn background_pages_keep_replay_state_and_accept_later_live_frames() {
+        let mut transcript = Transcript::default();
+        for offset in [500, 0] {
+            let chunk = page(offset, &[r#"{"type":"user","uuid":"a","message":{"content":"hi"}}"#]);
+            transcript.size = transcript.size.max(chunk.next);
+            transcript.chunks.insert(offset, chunk);
+            let mut shown = ChatHistory::default();
+            if offset == 0 {
+                let mut tail = transcript.clone();
+                tail.chunks.remove(&0);
+                shown.update(&tail);
+            }
+            let update = shown.snapshot(&transcript);
+            let mut reader = shown.page_reader(&update).unwrap();
+            let mut reader = std::thread::spawn(move || {
+                reader.apply_snapshot(update);
+                reader
+            }).join().unwrap();
+            shown.update(&transcript);
+            assert_eq!(reader.blocks, shown.blocks);
+            assert_eq!(reader.rebuilds, shown.rebuilds);
+            assert!(reader.current_revision(&transcript));
+            assert!(!reader.current_revision(&Transcript::default()));
+            assert!(reader.page_reader(&reader.snapshot(&transcript)).is_none());
+            transcript.push_live(val(r#"{"type":"user","uuid":"b","message":{"content":"later"}}"#));
+            reader.apply_snapshot(reader.snapshot(&transcript));
+            shown.update(&transcript);
+            assert_eq!(reader.blocks, shown.blocks);
+        }
     }
 
     #[test]

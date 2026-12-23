@@ -558,7 +558,7 @@ pub fn switcher<T: PanelHost>(
 }
 
 /// The side panel already insets the page at both sides and its foot.
-pub(crate) const PANEL_INSET: f32 = 8.;
+pub const PANEL_INSET: f32 = 8.;
 
 /// The panel itself, panel_width wide: its switcher at the top, the page shown under it. Over a theme's scene the
 /// pages are frosted as the chat is, its tint and fine edge; the switcher stands on the scene, not on glass (P801,

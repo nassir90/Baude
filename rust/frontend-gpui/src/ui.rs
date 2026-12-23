@@ -85,10 +85,12 @@ pub fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
+pub(crate) const BROWSER_BUTTON: f32 = 34.;
+
 /// Browser navigation in the dock, detached window and Emission. Using a
 /// child keeps the glyph independent of the theme's text size.
 pub fn browser_button(id: &'static str, path: &'static str) -> Button {
-    Button::new(id).ghost().size(px(34.)).px_0()
+    Button::new(id).ghost().size(px(BROWSER_BUTTON)).px_0()
         .child(gpui_kit::Icon::empty().path(path).size(px(18.)))
 }
 

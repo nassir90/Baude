@@ -1827,7 +1827,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .id("new-host-menu")
                             .child(flat("new-host").selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).child(host)
+                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();

@@ -159,6 +159,14 @@ pub fn search<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Entity<In
     input
 }
 
+/// Keep long menus scrollable wherever a searchable host list is used.
+pub fn dropdown(id: &str, list: Div, look: crate::prefs_kit::Look, width: f32) -> gpui::Stateful<Div> {
+    use gpui::IntoElement;
+    crate::prefs_kit::drop_list(vec![list.into_any_element()], look, width)
+        .id(SharedString::from(format!("host-options-{id}")))
+        .max_h(px(420.)).overflow_y_scroll()
+}
+
 pub fn picker(
     id: &'static str,
     trigger: Button,

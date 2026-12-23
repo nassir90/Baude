@@ -2383,7 +2383,7 @@ impl Shell {
                                         cx.notify();
                                     }
                                 }))
-                                .child(super::prefs_kit::drop_list(vec![list.into_any_element()], super::prefs_kit::Look::of(cx), 240.).id("inbox-filter-list").max_h(px(420.)).overflow_y_scroll()),
+                                .child(frontend_gpui::host_list::dropdown(which, list, super::prefs_kit::Look::of(cx), 240.)),
                         ),
                 )
                 .with_priority(2)

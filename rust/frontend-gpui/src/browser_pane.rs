@@ -63,6 +63,8 @@ pub struct BrowserPane {
     offer_at: Option<usize>,
     pub skin: Option<Rc<Skin>>,
     pub metrics: Option<Metrics>,
+    /// Usable width between the dock’s side insets.
+    pub dock_width: f32,
     pub scened: bool,
     /// A window's: the panel's page it came out of.
     panel: Option<gpui::WeakEntity<BrowserPane>>,
@@ -188,6 +190,7 @@ impl BrowserPane {
             offer_at: None,
             skin: None,
             metrics: Some(metrics),
+            dock_width: 0.,
             scened: false,
             panel: None,
             out_window: None,
@@ -644,6 +647,17 @@ impl Render for BrowserPane {
                             }))
                         })
                 })
+        } else if !out && self.dock_width < core::ADDRESS_PX as f32
+            + (5 + usize::from(host_pick.is_some()) + usize::from(out_toggle.is_some())) as f32 * (crate::ui::BROWSER_BUTTON + 2.)
+        {
+            // At the minimum panel width even seven square controls fit
+            // in one row. Give the address its own line instead of clipping.
+            column().w_full().flex_shrink_0().gap(px(4.)).py(px(6.))
+                .border_b_1().border_color(theme.border)
+                .child(row().w_full().justify_between()
+                    .child(back).child(fwd).child(reload).children(host_pick)
+                    .child(new).children(out_toggle).child(lock))
+                .child(address.flex_none().w_full())
         } else {
             row()
                 .w_full()

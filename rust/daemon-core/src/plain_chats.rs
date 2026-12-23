@@ -11,7 +11,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -35,6 +35,7 @@ const DESKTOP_LOOK: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, Default)]
 struct Head {
     from_desktop: bool,
+    last_prompt: Option<f64>,
     size: u64,
     mtime: f64,
     cwd: Option<String>,
@@ -140,6 +141,24 @@ fn title_of(content: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Check the tail of changed Desktop transcripts for a terminal continuation.
+/// A touch or an assistant response alone must not reorder the sidebar.
+fn last_prompt(path: &std::path::Path, size: u64) -> Option<f64> {
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(size.saturating_sub(HEAD as u64))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(HEAD as u64).read_to_end(&mut bytes).ok()?;
+    bytes.rsplit(|b| *b == b'\n').find_map(|raw| {
+        // External Claude Code transcript records use the same prompt rules as session history.
+        let record = serde_json::from_slice::<serde_json::Value>(raw).ok()?;
+        if !crate::state::is_prompt(&record) {
+            return None;
+        }
+        let time = record["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok()?;
+        Some(time.as_millisecond() as f64 / 1000.)
+    })
+}
+
 /// A transcript's start read: its folder, its first prompt's words, its first line's time.
 fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
     let mut head = Head { size, mtime, ..Head::default() };
@@ -238,7 +257,7 @@ fn scan(
                 continue;
             }
             let mtime = st.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
-            let head = match old.get(&path) {
+            let mut head = match old.get(&path) {
                 // (its start doesn't change as it grows: read once (untitled or not); again only if it's been
                 // rewritten smaller, or read before its start was all there)
                 Some(kept) if st.len() >= kept.size && (kept.size >= HEAD as u64 || kept.size == st.len()) => {
@@ -257,11 +276,18 @@ fn scan(
                 continue;
             }
             let title = mine.and_then(|e| e.title.clone()).or_else(|| head.title.clone());
-            let used = mine.and_then(|e| e.used).unwrap_or(mtime);
+            let used = if let Some(at) = mine.and_then(|e| e.used) {
+                if old.get(&path).is_none_or(|h| h.mtime != mtime || h.size != st.len() || h.last_prompt.is_none()) {
+                    head.last_prompt = Some(last_prompt(&path, st.len()).unwrap_or_default());
+                }
+                at.max(head.last_prompt.unwrap_or_default())
+            } else {
+                mtime
+            };
             let session = wire::Session {
                 id: sid.clone(),
                 title: Some(title),
-                cwd: Some(head.cwd.clone()),
+                cwd: Some(mine.and_then(|e| e.cwd.clone()).or_else(|| head.cwd.clone())),
                 group: Some(Some(group.to_owned())),
                 created: Some(mine.and_then(|e| e.created).or(head.created).map(number)),
                 said: Some(Some(number(used))),
@@ -329,13 +355,18 @@ mod tests {
         let mut index = HashMap::new();
         let list = |index: &HashMap<String, Entry>| scan(root.path(), &HashSet::new(), "Desktop", index, &HashMap::new()).listed;
         assert_eq!(list(&index).len(), 6);
-        index.insert(id(1), Entry { title: Some("Top".into()), prior: vec![id(2)], ..Default::default() });
+        index.insert(id(1), Entry { cwd: Some("/moved".into()), used: Some(5.), title: Some("Top".into()), prior: vec![id(2)], ..Default::default() });
         index.insert(id(3), Entry { archived: true, ..Default::default() });
         index.insert(id(6), Entry { parent: Some(id(1)), used: Some(42.), ..Default::default() });
+        fs::write(project.join(format!("{}.jsonl", id(1))),
+            r#"{"type":"user","cwd":"/original","timestamp":"1970-01-01T00:01:00Z","message":{"content":"continue"}}
+{"type":"assistant","timestamp":"1970-01-01T00:02:00Z"}"#).unwrap();
         let rows = list(&index);
         assert_eq!(rows.len(), 3);
         let row = |n| &rows.iter().find(|(s, _)| s.id == id(n)).unwrap().0;
         assert_eq!(row(1).title, Some(Some("Top".into())));
+        assert_eq!(row(1).cwd, Some(Some("/moved".into())));
+        assert_eq!(row(1).said, Some(Some(number(60.))));
         assert_eq!(row(5).desktop, Some(false));
         assert_eq!(row(6).fork_from, Some(Some(id(1))));
         assert_eq!(row(6).said, Some(Some(number(42.))));

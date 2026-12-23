@@ -60,6 +60,7 @@ fn index() -> Vec<(String, Option<String>)> {
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct DesktopFile {
+    cwd: Option<String>,
     session_id: Option<String>,
     cli_session_id: Option<String>,
     title: Option<String>,
@@ -100,6 +101,7 @@ struct ArchivedIdx {
 /// A chat of Desktop's, as its own list says it (desktopchats.desktop_index).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Entry {
+    pub cwd: Option<String>,
     /// Its title, else its worktree's name.
     pub title: Option<String>,
     /// Archived in Desktop (its own flag, or archived-sessions.idx): not listed.
@@ -177,6 +179,7 @@ fn entries_in(base: &std::path::Path) -> std::collections::HashMap<String, Entry
         .filter_map(|f| {
             let cli = f.cli_session_id.clone()?;
             let entry = Entry {
+                cwd: f.cwd.clone().filter(|s| !s.is_empty()),
                 title: f.title.clone().filter(|t| !t.is_empty()).or_else(|| f.worktree_name.clone().filter(|t| !t.is_empty())),
                 archived: f.is_archived == Some(true) || f.session_id.as_ref().is_some_and(|id| archived.contains(id)),
                 parent: f.link().and_then(|id| local.get(id)).map(|c| (*c).to_owned()).filter(|c| *c != cli),

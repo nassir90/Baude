@@ -2022,7 +2022,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+        if (self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()

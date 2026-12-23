@@ -106,8 +106,8 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> String {
 }
 
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
-pub fn first_message(said: &str, told: &str) -> String {
-    format!("{said}\n\n{told}")
+pub fn first_message(settings: &Settings, said: &str, told: &str) -> String {
+    crate::meta::fresh_prompt(settings, said, told)
 }
 
 // ---- the pages: changed at once, each change saying what it was before

@@ -447,7 +447,7 @@ impl Record {
             let pages = client_core::record::data_dir().join("pages");
             let _ = std::fs::create_dir_all(&pages);
             let cwd = pages.to_string_lossy().into_owned();
-            match record_meta::start(&settings, &cwd, record_meta::first_message(&text, &told)) {
+            match record_meta::start(&settings, &cwd, record_meta::first_message(&settings, &text, &told)) {
                 Ok(start) => Some(start),
                 Err(e) => {
                     self.meta.note = Some(e);

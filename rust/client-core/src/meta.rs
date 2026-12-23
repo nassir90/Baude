@@ -108,7 +108,28 @@ pub fn start_error(error: String) -> String {
 /// The user's first message to a new conversation: what they said, then the index (after it: a message that starts
 /// with a tag is read as the host's, not theirs, and not shown as said).
 pub fn first_message(settings: &Settings, app: &AppState, said: &str) -> String {
-    format!("{said}\n\n<app_index>\n{}\n</app_index>", index_text(settings, app))
+    let index = format!("<app_index>\n{}\n</app_index>", index_text(settings, app));
+    fresh_prompt(settings, said, &index)
+}
+
+/// A fresh conversation has no carried history. The daemon owns the actual
+/// usage count. Use the last known window only to decide whether to append
+/// optional app context, never to reject or truncate the user's first turn.
+pub(crate) fn fresh_prompt(settings: &Settings, said: &str, extra: &str) -> String {
+    let model = crate::meta_settings::model(settings);
+    with_room(said, extra, crate::chat::windows::said(&model))
+}
+
+fn with_room(said: &str, extra: &str, window: Option<u64>) -> String {
+    if let Some(limit) = window.filter(|n| *n > 0) {
+        // Meta's weight estimate counts three ASCII characters or one
+        // non-ASCII character per token. Include the separating newlines.
+        let weight = |s: &str| s.chars().map(|c| if c.is_ascii() { 1 } else { 3 }).sum::<u64>();
+        if (weight(said) + 2 + weight(extra)).div_ceil(3) > limit {
+            return said.to_owned();
+        }
+    }
+    format!("{said}\n\n{extra}")
 }
 
 /// What the user said, of a message Meta was sent (its index taken off the first's end).
@@ -1058,6 +1079,15 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fresh_turn_keeps_user_text_even_when_the_index_wont_fit() {
+        assert_eq!(super::with_room("你好", "index", Some(3)), "你好");
+        assert_eq!(super::with_room("abcd", "xyz", Some(3)), "abcd\n\nxyz");
+        assert_eq!(super::with_room("abcd", "xyzz", Some(3)), "abcd");
+        assert_eq!(super::with_room("abcd", "notes", Some(1)), "abcd");
+        assert_eq!(super::with_room("abcd", "notes", None), "abcd\n\nnotes");
+    }
+
     use super::*;
 
     #[test]

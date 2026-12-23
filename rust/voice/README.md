@@ -3,7 +3,7 @@
 With the composer empty, click the gray microphone to start listening.
 Hold it to search and change the defaults for Output Model, Input Model
 and Voice. Choose an output first to see the compatible voices. Both
-Pocket outputs support NeMo streaming, CPU Whisper and MLX Whisper.
+Pocket outputs support NeMo streaming, Parakeet TDT and Whisper.
 Codex Realtime handles input and output together. Selecting a Codex
 voice updates the signed-in Codex account across sessions.
 
@@ -125,3 +125,30 @@ in real time and measure the delay between the last sound above the amplitude
 threshold and a finalized transcript. They also measure time from submitting
 a reply to the first buffered samples after warmup. These measurements exclude
 the microphone, desktop UI, chat model and physical speaker.
+
+## NVIDIA Parakeet TDT
+
+Hold the microphone, select a Pocket output for local calls, then choose
+**CPU / Parakeet TDT v3** for multilingual speech or **CPU / Parakeet TDT v2**
+for English. On Apple Silicon, **MLX / Parakeet TDT v3** uses MLX Audio.
+Dictation uses the selected input for final text. NeMo streaming can supply
+live captions if installed. Codex Realtime still handles both directions.
+
+Install the desired input in Settings → Dependencies → Voice, or from the
+Rust directory run one of these commands.
+
+```sh
+voice/models.sh --parakeet-v3
+voice/models.sh --parakeet-v2
+voice/models.sh --parakeet-mlx
+```
+
+Each command includes Silero for detecting speech. The CPU options use
+checksum-verified 0.6B int8 Sherpa ONNX models. The MLX option requires
+Apple Silicon and uv. It downloads mlx-community/parakeet-tdt-0.6b-v3 to the
+Hugging Face cache. Recognition runs locally. The original Pocket installers
+remain separate for calls. Existing selections are preserved.
+
+To run the offline audio checks after installing both CPU models, run
+`cargo test -p baude-voice parakeet_audio -- --ignored --nocapture`.
+The dictation and call checks use the v3 English sample without a microphone.

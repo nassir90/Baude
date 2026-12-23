@@ -14,6 +14,30 @@ fetch() {
 }
 release=https://github.com/k2-fsa/sherpa-onnx/releases/download
 fetch silero_vad.onnx 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 "$release/asr-models/silero_vad.onnx"
+# Optional offline inputs are independent of Pocket TTS and streaming captions.
+case "${1:-}" in
+  --parakeet-v2|--parakeet-v3)
+    model=sherpa-onnx-nemo-parakeet-tdt-0.6b-${1##*-}-int8
+    hash=a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1
+    if [[ $1 == --parakeet-v2 ]]; then
+      hash=6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714
+    fi
+    fetch "$model.tar.bz2" "$hash" "$release/asr-models/$model.tar.bz2"
+    tar -xjf "$model.tar.bz2"
+    exit
+    ;;
+esac
+install_mlx() {
+  command -v uv >/dev/null || { echo "Install uv first with brew install uv" >&2; exit 1; }
+  uv venv --allow-existing --python 3.12 mlx
+  uv pip install --python mlx/bin/python 'mlx-audio[server]==0.6.10'
+  export HF_HUB_DISABLE_XET=1
+}
+if [[ ${1:-} == --parakeet-mlx ]]; then
+  install_mlx
+  mlx/bin/hf download mlx-community/parakeet-tdt-0.6b-v3
+  exit
+fi
 live=sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8
 fetch "$live.tar.bz2" da93061cbf7b708b6b65976f70b29f519be29df750d8cdcabf98c65645930f13 "$release/asr-models/$live.tar.bz2"
 if [[ ! -f $live/.ready || -n ${BAUDE_VOICE_REPAIR:-} ]]; then
@@ -21,10 +45,7 @@ if [[ ! -f $live/.ready || -n ${BAUDE_VOICE_REPAIR:-} ]]; then
   touch "$live/.ready"
 fi
 if [[ ${1:-} == --mlx ]]; then
-  command -v uv >/dev/null || { echo "Install uv first with brew install uv" >&2; exit 1; }
-  uv venv --allow-existing --python 3.12 mlx
-  uv pip install --python mlx/bin/python 'mlx-audio[server]==0.6.10'
-  export HF_HUB_DISABLE_XET=1
+  install_mlx
   mlx/bin/hf download mlx-community/pocket-tts-8bit
   mlx/bin/hf download mlx-community/whisper-base.en-asr-8bit
   mlx/bin/hf download kyutai/pocket-tts-without-voice-cloning --include 'embeddings/*.safetensors' --revision d4fdd22ae8c8e1cb3634e150ebeff1dab2d16df3

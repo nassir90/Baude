@@ -1,6 +1,8 @@
 use super::*;
 use sherpa_onnx::*;
 use std::path::PathBuf;
+pub(super) const V2: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
+pub(super) const V3: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 pub(super) const TTS: &str = "sherpa-onnx-pocket-tts-int8-2026-01-26";
 pub(super) const ASR: &str = "sherpa-onnx-whisper-base.en";
 pub(super) fn root() -> PathBuf {
@@ -18,6 +20,8 @@ pub fn check_input(settings: picker::Settings) -> Result<()> {
     if !dir.join("silero_vad.onnx").is_file()
         || (settings.input == picker::Input::Streaming && !streaming::installed())
         || (settings.input == picker::Input::Whisper && !dependencies::whisper(&dir))
+        || settings.input.transducer().is_some_and(|model| !dependencies::transducer(&dir, model))
+        || (settings.input == picker::Input::ParakeetMlx && dependencies::mlx_parakeet(&dir).is_none())
     {
         bail!(MISSING)
     }
@@ -46,7 +50,67 @@ pub(super) fn path(folder: &str, name: &str) -> Option<String> {
             .into_owned(),
     )
 }
-pub(super) fn asr() -> Result<OfflineRecognizer> {
+pub(super) struct Offline {
+    decoder: OfflineRecognizer,
+    whisper: bool,
+}
+
+/// Reuse one CPU Parakeet between nearby mic holds. Expire the idle
+/// reference to avoid retaining hundreds of MB for the lifetime of the app.
+fn parakeet(model: &str) -> Result<Arc<Offline>> {
+    use std::time::{Duration, Instant};
+    struct Cached {
+        path: PathBuf,
+        decoder: Arc<Offline>,
+        used: Instant,
+    }
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    let path_key = root().join(model);
+    if !dependencies::transducer(&root(), model) {
+        bail!(MISSING);
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = cache.as_mut().filter(|c| c.path == path_key) {
+        old.used = Instant::now();
+        return Ok(old.decoder.clone());
+    }
+    let mut cfg = OfflineRecognizerConfig::default();
+    let m = &mut cfg.model_config;
+    m.transducer = OfflineTransducerModelConfig {
+        encoder: path(model, "encoder.int8.onnx"),
+        decoder: path(model, "decoder.int8.onnx"),
+        joiner: path(model, "joiner.int8.onnx"),
+    };
+    m.model_type = Some("nemo_transducer".into());
+    m.tokens = path(model, "tokens.txt");
+    m.num_threads = 4;
+    let decoder = Arc::new(Offline {
+        decoder: OfflineRecognizer::create(&cfg).context("Could not load Parakeet TDT")?,
+        whisper: false,
+    });
+    if cache.is_none() {
+        std::thread::Builder::new().name("parakeet-idle".into()).spawn(|| loop {
+            let wait = {
+                let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(item) = slot.as_ref() else { return };
+                let wait = Duration::from_secs(90).saturating_sub(item.used.elapsed());
+                if wait.is_zero() {
+                    *slot = None;
+                    return;
+                }
+                wait
+            };
+            std::thread::sleep(wait);
+        })?;
+    }
+    *cache = Some(Cached { path: path_key, decoder: decoder.clone(), used: Instant::now() });
+    Ok(decoder)
+}
+
+pub(super) fn asr(input: picker::Input) -> Result<Arc<Offline>> {
+    if let Some(model) = input.transducer() {
+        return parakeet(model);
+    }
     if !dependencies::whisper(&root()) {
         bail!(MISSING);
     }
@@ -58,7 +122,10 @@ pub(super) fn asr() -> Result<OfflineRecognizer> {
     m.whisper.task = Some("transcribe".into());
     m.tokens = path(ASR, "base.en-tokens.txt");
     m.num_threads = 4;
-    OfflineRecognizer::create(&cfg).context("Could not load Whisper")
+    Ok(Arc::new(Offline {
+        decoder: OfflineRecognizer::create(&cfg).context("Could not load Whisper")?,
+        whisper: true,
+    }))
 }
 /// Silence that ends a phrase: a call on the streaming recognizer answers sooner; dictation, and calls on
 /// Whisper, wait dictation.pause.
@@ -115,15 +182,21 @@ fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
     };
     Ok(prompt)
 }
-pub(super) fn recognize(model: &OfflineRecognizer, samples: &[f32]) -> String {
-    let stream = model.create_stream();
-    stream.set_option("max_tokens_per_second", "12");
-    // Whisper also needs context before a tightly cropped initial consonant.
-    let mut padded = Vec::with_capacity(samples.len() + 4000);
-    padded.resize(4000, 0.);
-    padded.extend_from_slice(samples);
-    stream.accept_waveform(16000, &padded);
-    model.decode(&stream);
+pub(super) fn recognize(model: &Offline, samples: &[f32]) -> String {
+    if samples.is_empty() {
+        return String::new();
+    }
+    let stream = model.decoder.create_stream();
+    if model.whisper {
+        stream.set_option("max_tokens_per_second", "12");
+        // Whisper needs context before a tightly cropped initial consonant.
+        let mut padded = vec![0.; 4000];
+        padded.extend_from_slice(samples);
+        stream.accept_waveform(16000, &padded);
+    } else {
+        stream.accept_waveform(16000, samples);
+    }
+    model.decoder.decode(&stream);
     stream
         .get_result()
         .map(|r| r.text.trim().to_owned())
@@ -142,7 +215,7 @@ pub async fn run(
 ) -> Result<()> {
     let _ = events.send(Event::Status("Loading Pocket…".into()));
     let fast = settings.input == picker::Input::Streaming;
-    let detector = vad(fast)?;
+    let detector = vad(fast || settings.input.transducer().is_some() || settings.input == picker::Input::ParakeetMlx)?;
     let (live, live_rx) = mpsc::unbounded_channel();
     // Give each fresh encoder a little quiet context, even when a command
     // starts immediately on mic activation or after a short phrase boundary.
@@ -238,7 +311,7 @@ pub async fn run(
                 }
                 return;
             }
-            let model = match mlx.as_ref().map_or_else(|| asr().map(Some), |_| Ok(None)) {
+            let model = match mlx.as_ref().map_or_else(|| asr(settings.input).map(Some), |_| Ok(None)) {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = out.send(Event::Failed(e.to_string()));
@@ -251,7 +324,7 @@ pub async fn run(
                     return;
                 }
                 let text = if let Some(engine) = &mlx {
-                    match engine.transcribe(&samples) {
+                    match engine.transcribe(settings.input, &samples) {
                         Ok(text) => text,
                         Err(e) => {
                             let _ = out.send(Event::Failed(format!("MLX recognition: {e}")));
@@ -356,7 +429,7 @@ fn roundtrip() {
     }
     detector.flush();
     assert!(!detector.is_empty());
-    let text = recognize(&asr().unwrap(), &pcm);
+    let text = recognize(&asr(picker::Input::Whisper).unwrap(), &pcm);
     println!("{text}");
     assert!(text.to_lowercase().contains("hello"));
 }
@@ -567,4 +640,87 @@ async fn speak_over_reply_and_continue() {
     assert!(output.push(output.ticket(), &[0.2; 960], 48000));
     drop(call);
     worker.await.unwrap().unwrap();
+}
+
+#[cfg(test)]
+pub(super) fn parakeet_sample() -> Vec<f32> {
+    let wave = Wave::read(&path(V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let mut pcm = Vec::new();
+    resample(wave.samples(), wave.sample_rate() as u32, 16000, &mut 0, |x| pcm.push(x));
+    pcm
+}
+
+#[cfg(test)]
+pub(super) fn check_parakeet_text(text: &str) {
+    let words = text.to_lowercase().chars().filter(|c| c.is_alphabetic()).collect::<String>();
+    assert_eq!(words, "asknotwhatyourcountrycandoforyouaskwhatyoucandoforyourcountry");
+}
+
+#[test]
+#[ignore = "requires downloaded Parakeet TDT test audio"]
+fn parakeet_audio() {
+    use std::time::Instant;
+    let wave = parakeet_sample();
+    let secs = wave.len() as f64 / 16000.;
+    for input in [picker::Input::ParakeetV3, picker::Input::ParakeetV2] {
+        let start = Instant::now();
+        let model = asr(input).unwrap();
+        eprintln!("{input:?} load {:?}", start.elapsed());
+        for _ in 0..3 {
+            let start = Instant::now();
+            let text = recognize(&model, &wave);
+            eprintln!("{input:?} {secs:.3}s audio in {:?}: {text}", start.elapsed());
+            check_parakeet_text(&text);
+            assert!(Arc::ptr_eq(&model, &asr(input).unwrap()));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Parakeet v3, Silero and Pocket TTS"]
+async fn parakeet_call_audio() {
+    use std::time::{Duration, Instant};
+    let wave = parakeet_sample();
+    let (mic, frames) = mpsc::channel(24);
+    let (send, commands) = mpsc::unbounded_channel();
+    let (events, mut results) = mpsc::unbounded_channel();
+    let settings = picker::Settings {
+        input: picker::Input::ParakeetV3,
+        output: Engine::Pocket,
+        ..Default::default()
+    };
+    let task = tokio::spawn(run(frames, Playback::default(), commands, events, settings, None));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match results.recv().await.unwrap() {
+                Event::Status(s) if s == "Listening" => break,
+                Event::Failed(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let end = wave.iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
+        let mut audio = wave[..end].to_vec();
+        audio.resize(end + 32000, 0.);
+        let start = Instant::now();
+        let mut finals = 0;
+        for (i, chunk) in audio.chunks(320).enumerate() {
+            tokio::time::sleep_until((start + Duration::from_millis(i as u64 * 20)).into()).await;
+            mic.send(chunk.iter().flat_map(|&x| [x; 3]).collect()).await.unwrap();
+            while let Ok(event) = results.try_recv() {
+                match event {
+                    Event::Said(text) => {
+                        eprintln!("call {} ms from last sound: {text}", start.elapsed().as_millis() as i64 - (end / 16) as i64);
+                        assert!(i * 320 >= end);
+                        check_parakeet_text(&text);
+                        finals += 1;
+                    }
+                    Event::Failed(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(finals, 1);
+    }).await.unwrap();
+    drop(send);
+    task.await.unwrap().unwrap();
 }

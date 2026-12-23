@@ -209,7 +209,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::text::set_local_image_filter(client_core::inboxask::is_kept_picture);
             main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
-            if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
+            if let Err(error) = frontend_gpui::theme::apply_with_code_font(&package, mode, None, cx) {
                 eprintln!("baude: the theme {}: {error}", package.name);
             }
             let (width, height) = launch.size.unwrap_or((1250., 760.));
@@ -4097,7 +4097,7 @@ impl Shell {
         // (the Markdown parses kept were coloured for the theme that's going)
         gpui_kit::text::forget_parses();
         let mode = cx.theme().mode;
-        match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
+        match frontend_gpui::theme::apply_with_code_font(&package, mode, Some(window), cx) {
             Ok(()) => {
                 self.skin = Rc::new(skin::Skin::new(
                     &package,

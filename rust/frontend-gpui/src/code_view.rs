@@ -22,9 +22,6 @@ use gpui_kit::{
     input::{Input, InputEvent, InputState},
 };
 
-/// The code's text size at a zoom of 1 (the chat's code blocks' size).
-const SIZE: f32 = 13.;
-
 /// What the code view says to its host.
 pub enum CodeEvent {
     /// Wrap turned on or off (kept as code_wrap, shared with the chat's code blocks).
@@ -419,7 +416,7 @@ impl Render for CodeView {
         let dark = theme.mode.is_dark();
         self.colour(dark, cx);
         let mono: SharedString = theme.mono_font_family.clone();
-        let size = SIZE * self.zoom as f32;
+        let size = f32::from(theme.mono_font_size) * self.zoom as f32;
         let line_h = (size * 1.45).round();
         // (the marked line and the shaded range: codeview's paragraph backgrounds)
         let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {

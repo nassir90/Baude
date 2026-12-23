@@ -289,9 +289,6 @@ impl Shell {
             }
         })
         .detach();
-        // (the code font Settings has, set up as the app starts: a change is the next start's)
-        let font = frontend_gpui::settings_ui::running_code_font();
-        gpui_kit::Theme::global_mut(cx).mono_font_family = font.into();
         feedback::keep_filing();
         self.tick_area(cx);
     }

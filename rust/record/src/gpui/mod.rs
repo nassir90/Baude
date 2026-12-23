@@ -79,6 +79,7 @@ pub fn run(launch: Launch) -> ExitCode {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo("record");
             gpui_kit::init(cx);
+            frontend_gpui::picture::init(cx);
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
@@ -432,7 +433,7 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let icons: Vec<&'static str> = std::iter::once(meta_panel::tab().icon)
+        let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
             .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
             .collect();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
@@ -1098,7 +1099,7 @@ impl Record {
         self.hosted_error = None;
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
-            if let Some(face) = frontend_gpui::faces::decode(&png) {
+            if let Some(face) = frontend_gpui::skin::decode(&png) {
                 self.bot_faces.insert((session, stamp), face);
             }
         }

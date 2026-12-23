@@ -175,7 +175,7 @@ impl Line {
                 }
             }
         };
-        let mut transport = Transport::open(&place).await.map_err(|e| {
+        let mut transport = Transport::open(&place, false).await.map_err(|e| {
             if host.is_none() {
                 Error::other(format!("no host process is running here ({e})"))
             } else {

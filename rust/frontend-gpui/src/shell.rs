@@ -73,6 +73,7 @@ mod palette;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod cycle_probe;
 mod scroll_probe;
 mod settings_view;
 mod side_panel;
@@ -202,6 +203,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(crate::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
@@ -430,9 +432,13 @@ fn open_shell(
     bounds: WindowBounds,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
+    // (measured, not looked at: never put in front of whoever's at the screen)
+    let hidden = cycle_probe::rounds(&launch.scene).is_some();
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
+            show: !hidden,
+            focus: !hidden,
             titlebar: Some(TitleBar::title_bar_options()),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("baude".into()),
@@ -1450,6 +1456,9 @@ impl Shell {
         shell.restored_drafts();
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
+        if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
+            Self::cycle_chats(rounds, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
@@ -1886,8 +1895,7 @@ impl Shell {
             let sid = key.1.clone();
             let task = self.runtime.spawn(async move {
                 let png = client.bot_picture(&sid).await.ok().flatten()?;
-                let rgba = image::load_from_memory(&png).ok()?.to_rgba8();
-                Some(frontend_gpui::scene::render_image(rgba))
+                frontend_gpui::skin::decode(&png)
             });
             cx.spawn(async move |weak, cx| {
                 let image = task.await.ok().flatten();

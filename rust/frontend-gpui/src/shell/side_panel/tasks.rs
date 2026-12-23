@@ -135,14 +135,11 @@ fn status_icon(status: Option<&str>, theme: &gpui_kit::Theme) -> AnyElement {
                 Some("warning") => theme.warning,
                 _ => theme.foreground,
             };
-            let path: &'static str = Box::leak(
-                if name.starts_with("baude-") {
-                    format!("baude/{name}.svg")
-                } else {
-                    format!("adwaita/{name}.svg")
-                }
-                .into_boxed_str(),
-            );
+            let path = if name.starts_with("baude-") {
+                format!("baude/{name}.svg")
+            } else {
+                format!("adwaita/{name}.svg")
+            };
             let said = core::status_said(status);
             div()
                 .id(SharedString::from(format!("status:{status}")))

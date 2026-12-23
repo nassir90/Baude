@@ -7,14 +7,15 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.clip
@@ -39,12 +40,17 @@ object Voice {
         if (id == null) remove("host") else putString("host", id) }.apply()
 
     fun codex(chat: Chat) = program(Mesh.session(chat.hostId, chat.sid)?.model) == "codex"
-    fun prefs(ctx: Context, chat: Chat) = ctx.getSharedPreferences("speech-" + android.net.Uri.encode(chat.hostId + ":" + chat.sid), Context.MODE_PRIVATE)
+    fun prefs(ctx: Context, chat: Chat?) = ctx.getSharedPreferences(
+        if (chat == null) "speech-feedback" else "speech-" + android.net.Uri.encode(chat.hostId + ":" + chat.sid),
+        Context.MODE_PRIVATE)
     fun realtime(ctx: Context, chat: Chat) = codex(chat) && prefs(ctx, chat).getBoolean("realtime", true)
 
     /** Voice on chat (another's running: ended first), its calls through host. */
     fun start(ctx: Context, chat: Chat, host: String, auto: Boolean = true) {
+        Dictating.cancel()
         call?.stop()
+        // A call follows the original chat even when its last screen goes away.
+        chat.holds++
         val next = VoiceCall(ctx.applicationContext, chat, host).also { it.auto = auto }
         call = next
         VoiceService.keep(ctx, Mesh.session(chat.hostId, chat.sid)?.let { chatName(it) } ?: Wording.Common.untitled, if (realtime(ctx, chat)) Mesh.label(host) else "Android")
@@ -60,6 +66,7 @@ object Voice {
         if (call === c) {
             call = null
             VoiceService.drop(Mesh.app)
+            Mesh.release(c.chat)
         }
     }
 
@@ -93,6 +100,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     /** Your turn so far, not yet sent. */
     var pending by mutableStateOf("")
     private var wait = 0 // (Call →'s wait numbered: speaking again, or sending, makes an older one void)
+    val realtime = Voice.realtime(ctx, chat)
     private var phone: PhoneSpeech? = null
     private var web: WebView? = null
     private var conn: Connection? = null
@@ -110,7 +118,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
-        if (!Voice.realtime(ctx, chat)) {
+        if (!realtime) {
             val prefs = Voice.prefs(ctx, chat)
             phone = PhoneSpeech(ctx, prefs.getBoolean("offline", onDevice(ctx)), prefs.getString("voice", null),
                 { state = it }, { heard = it; if (it.isNotBlank()) wait++ }, ::said, ::failed)
@@ -195,6 +203,17 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         schedule()
     }
 
+    fun toggleAuto() {
+        wait++
+        auto = !auto
+        if (heard.isBlank()) schedule()
+    }
+
+    private fun speechStarted() {
+        wait++
+        web?.evaluateJavascript("speaking(false)", null)
+    }
+
     /** Call →: what's waiting sent after its pause (Dictate →'s rule), unless you speak again first. */
     private fun schedule() {
         if (!auto || pending.isBlank()) return
@@ -209,9 +228,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         wait++
         pending = ""
         if (text.isEmpty()) return
-        val working = isWorking(chat)
-        Queue.submit(chat, working, text, emptyList())
-        if (now && working) chat.queued.lastOrNull()?.takeIf { it.text == text }?.let { Queue.sendNow(chat, it) }
+        Queue.submit(chat, isWorking(chat), text, emptyList(), now)
     }
 
     private fun failed(why: String) {
@@ -238,8 +255,8 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
             "call" -> { id = e.call; asked = 0; follow() }
             "sdp" -> web?.evaluateJavascript("answer(${JSONObject.quote(text)})", null)
             "status" -> state = text
-            "partial" -> heard = text
-            "speech_started" -> web?.evaluateJavascript("speaking(false)", null)
+            "partial" -> { heard = text; if (text.isNotBlank()) wait++ }
+            "speech_started" -> speechStarted()
             "said" -> said(text)
             "caption" -> {}
             "closed" -> if (text.isNotBlank()) failed(text) else stop()
@@ -267,7 +284,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         fun failed(why: String) = Mesh.post { if (!stopped) this@VoiceCall.failed(Wording.Voice.noMicrophone(why = why)) }
 
         @JavascriptInterface
-        fun event(kind: String) = Mesh.post { if (!stopped && kind == "speech_started") web?.evaluateJavascript("speaking(false)", null) }
+        fun event(kind: String) = Mesh.post { if (!stopped && kind == "speech_started") speechStarted() }
     }
 
     companion object {
@@ -303,50 +320,6 @@ start();
     }
 }
 
-/** The box's voice button (the desktop's voice button): a tap starts voice on chat (the microphone asked for first),
- * or ends it. Hold to choose the provider, models, voice and Codex host.
- * While a call's on: its page drawn, unseen, and the chat's replies followed. */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@androidx.compose.runtime.Composable
-fun VoiceButton(chat: Chat) {
-    val c = LocalBaude.current
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val call = Voice.call?.takeIf { it.chat === chat }
-    var options by androidx.compose.runtime.remember(chat) { mutableStateOf(false) }
-    // (GPUI's: a tint of the muted ink, the accent's while a call's on, beating while it hears you)
-    val ink = if (call != null) c.accentBg else c.dim
-    val hearing = call != null && (call.state == "Listening" || call.heard.isNotBlank())
-    // (an infinite animation only while it beats: one left running keeps the app from ever being idle)
-    val beat = if (hearing) androidx.compose.animation.core.rememberInfiniteTransition(label = "mic").animateFloat(1f, 0.45f,
-        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(Tokens.Motion.pulseMs),
-            androidx.compose.animation.core.RepeatMode.Reverse), label = "beat").value else 1f
-    val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
-    val mic = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) Voice.start(ctx, chat, through()) else toast(Wording.Voice.microphoneDenied)
-    }
-    androidx.compose.foundation.layout.Box {
-        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(Gap.composerButton)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-            .background(ink.copy(alpha = ink.alpha * 0.14f * beat))
-            .combinedClickable(onClickLabel = if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
-                onLongClick = { options = true }) {
-                when {
-                    call != null -> Voice.stop()
-                    androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
-                        android.content.pm.PackageManager.PERMISSION_GRANTED -> Voice.start(ctx, chat, through())
-                    else -> mic.launch(android.Manifest.permission.RECORD_AUDIO)
-                }
-            }, contentAlignment = androidx.compose.ui.Alignment.Center) {
-            androidx.compose.material3.Icon(Adwaita.AudioInputMicrophone, if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
-                tint = ink.copy(alpha = ink.alpha * beat), modifier = androidx.compose.ui.Modifier.size(18.dp.icon))
-        }
-        Popover(options, { options = false }) {
-            SpeechOptions(chat, through()) { options = false }
-        }
-    }
-}
-
 /** The app's (over every screen): a voice call's page, attached and unseen (media in a detached WebView isn't
  * reliable), and its chat followed (replies said) whichever screen is up. */
 @androidx.compose.runtime.Composable
@@ -368,24 +341,25 @@ fun VoiceHost() {
 fun VoiceStatus(chat: Chat) {
     val c = LocalBaude.current
     val call = Voice.call?.takeIf { it.chat === chat } ?: return
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val turn = listOf(call.pending, call.heard).filter { it.isNotBlank() }.joinToString(" ")
     androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-        androidx.compose.material3.Text(turn.ifBlank { call.state }, style = Type.caption, color = c.dim, maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = androidx.compose.ui.Modifier.weight(1f))
-        if (!Voice.realtime(ctx, chat)) { // (Call's Send: a tap sends your turn, held sends it now; Auto: Call →)
-            if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
-                maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                    .background(c.accentBg)
-                    .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
-                    .padding(horizontal = 8.dp, vertical = 3.dp))
-            androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accentBg, maxLines = 1,
-                modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                    .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
-                    .clickable { call.auto = !call.auto; if (call.auto && call.pending.isNotBlank()) call.send(false) }
-                    .padding(horizontal = 6.dp, vertical = 3.dp))
-        }
+        val line = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.captionLine.toDp() }
+        androidx.compose.material3.Text(turn.ifBlank { call.state.takeUnless { it == "Listening" }.orEmpty() },
+            style = Type.caption, color = c.dim, modifier = androidx.compose.ui.Modifier.weight(1f)
+                .heightIn(max = line * 2).verticalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
+        // Both realtime and phone calls put manual turns in the same pending draft.
+        if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
+            maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .background(c.accentBg)
+                .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
+                .padding(horizontal = 8.dp, vertical = 3.dp))
+        androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accent, maxLines = 1,
+            modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
+                .clickable { call.toggleAuto() }
+                .padding(horizontal = 6.dp, vertical = 3.dp))
+        IconButton(Adwaita.WindowClose, Wording.Voice.stopTip, side = Gap.composerButton) { Voice.stop() }
     }
 }

@@ -674,9 +674,10 @@ pub(crate) async fn reach(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let reply = next_frame(&mut r, Duration::from_secs(10)).await;
+    let reply = next_frame(&mut r, crate::tools::client::HELLO).await;
+    let silent = reply.is_none();
     let Some(reply) = reply.filter(|r| r["op"] == "hello") else {
-        return Err(format!("{member} isn't a Baude host"));
+        return Err(if silent { format!("{member} didn't answer") } else { format!("{member} isn't a Baude host") });
     };
     let info = if reply["server"].is_object() {
         reply["server"].clone()

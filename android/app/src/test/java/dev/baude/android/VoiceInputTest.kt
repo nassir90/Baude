@@ -1,0 +1,211 @@
+package dev.baude.android
+
+import android.Manifest
+import android.app.Application
+import android.os.Bundle
+import android.os.Looper
+import android.speech.SpeechRecognizer
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSpeechRecognizer
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class VoiceInputTest {
+    private val app get() = ApplicationProvider.getApplicationContext<Application>()
+    private val sent = mutableListOf<Pair<String, Boolean>>()
+
+    @Before fun setup() {
+        Mesh.app = app
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+    }
+
+    @After fun close() = Dictating.cancel()
+
+    private fun input(name: String, follows: Boolean = true): VoiceInput {
+        var draft = name
+        return VoiceInput(app, Chat("test", name), name, follows, { draft }, { draft = it },
+            { now -> sent.add(draft to now) })
+    }
+
+    private fun words(value: String) = Bundle().apply {
+        putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(value))
+    }
+
+    private fun advance(ms: Long = 12000) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    @Test fun changingChatsKeepsDraftAndRejectsLateWordsAndAutoSend() {
+        val first = input("first")
+        val second = input("second")
+        val old = Dictation(first)
+        old.start()
+        old.toggleAuto()
+        old.onResults(words("draft."))
+        Dictating.leave(first)
+        assertNull(Dictating.now)
+        assertTrue(Dictating.pending!!.auto)
+        Dictating.enter(second)
+        old.onResults(words("too late"))
+        advance()
+        assertTrue(sent.isEmpty())
+        assertNull(first.active)
+        assertTrue(second.active!!.auto)
+        second.active!!.onPartialResults(words("new speech"))
+        assertEquals("first draft.", first.text())
+        assertEquals("second new speech", second.text())
+    }
+
+    @Test fun scopedEditorsDoNotInheritOrTransferSpeech() {
+        val chat = input("chat")
+        val feedback = input("feedback", false)
+        Dictation(chat).start()
+        Dictating.leave(chat)
+        Dictating.enter(feedback)
+        assertNull(Dictating.now)
+        assertNull(Dictating.pending)
+        Dictation(feedback).start()
+        feedback.active!!.onPartialResults(words("one"))
+        Dictating.leave(feedback)
+        Dictating.enter(chat)
+        assertNull(Dictating.now)
+        assertEquals("feedback one", feedback.text())
+        assertEquals("chat", chat.text())
+    }
+
+    @Test fun pauseAndTurningOffAutoInvalidateThePendingSend() {
+        val input = input("notes")
+        Dictation(input).start()
+        val first = input.active!!
+        first.toggleAuto()
+        first.onResults(words("a sentence."))
+        first.toggleAuto()
+        advance()
+        assertTrue(sent.isEmpty())
+        first.toggleAuto()
+        first.onResults(words("another."))
+        first.togglePause()
+        assertTrue(input.active!!.paused)
+        first.onPartialResults(words("stale"))
+        advance()
+        assertTrue(sent.isEmpty())
+        input.active!!.togglePause()
+        assertFalse(input.active!!.paused)
+        assertTrue(input.active!!.auto)
+        assertEquals("notes a sentence. another.", input.text())
+    }
+
+    @Test fun finalPhraseWinsOnceAndKeepsTyping() {
+        val input = input("before")
+        val listener = Dictation(input)
+        listener.start()
+        input.write("typed before first callback")
+        listener.onPartialResults(words("hel"))
+        input.write(input.text() + "!")
+        listener.submit(true)
+        listener.submit(false)
+        listener.onResults(words("hello"))
+        listener.onResults(words("duplicate"))
+        advance()
+        assertEquals(listOf("typed before first callback hello!" to true), sent)
+        assertNull(Dictating.now)
+    }
+
+    @Test fun editedDraftAndSlashCommandsAreNeverSentByTimer() {
+        val input = input("notes")
+        val d = Dictation(input)
+        d.start()
+        d.toggleAuto()
+        d.onResults(words("done."))
+        input.write("/help")
+        advance()
+        d.onResults(words("please."))
+        advance()
+        assertTrue(sent.isEmpty())
+        assertSame(d, input.active)
+    }
+
+    @Test fun timeoutSendsOnlyOnceAndCancelSendsNothing() {
+        val input = input("hello")
+        val first = Dictation(input)
+        first.start()
+        first.submit()
+        first.cancel()
+        advance()
+        assertTrue(sent.isEmpty())
+        val second = Dictation(input)
+        second.start()
+        second.submit()
+        advance()
+        second.onResults(words("late"))
+        assertEquals(listOf("hello" to false), sent)
+    }
+
+    @Test fun physicalShiftSpaceOnlyJumpsOnAHold() {
+        val chat = input("text")
+        fun key(action: Int, elapsed: Long) = chat.sendShortcut(android.view.KeyEvent(
+            1, elapsed + 1, action, android.view.KeyEvent.KEYCODE_SPACE, 0, android.view.KeyEvent.META_SHIFT_ON))
+        assertFalse(key(android.view.KeyEvent.ACTION_DOWN, 0))
+        val d = Dictation(chat)
+        d.start()
+        assertTrue(key(android.view.KeyEvent.ACTION_DOWN, 0))
+        assertTrue(key(android.view.KeyEvent.ACTION_UP, 90))
+        assertTrue(sent.isEmpty())
+        assertSame(d, chat.active)
+        assertTrue(key(android.view.KeyEvent.ACTION_DOWN, 0))
+        assertTrue(key(android.view.KeyEvent.ACTION_UP, Tokens.Dictation.Hold.sendMs.toLong()))
+        advance()
+        assertEquals(listOf("text" to true), sent)
+    }
+
+    @Test fun notificationStopsOnlyItsOwnRecordingAndNeverShowsDraftText() {
+        val service = org.robolectric.Robolectric.buildService(VoiceService::class.java).create().get()
+        fun stopAction(): android.content.Intent {
+            val request = checkNotNull(shadowOf(app).nextStartedService)
+            service.onStartCommand(request, 0, 1)
+            val note = checkNotNull(shadowOf(service).lastForegroundNotification)
+            assertFalse(note.extras.toString().contains("private phrase"))
+            return shadowOf(note.actions.single().actionIntent).savedIntent
+        }
+        val first = input("first")
+        Dictation(first).start()
+        first.active!!.onPartialResults(words("private phrase"))
+        val stale = stopAction()
+        val second = input("second")
+        Dictating.enter(second)
+        val current = stopAction()
+        service.onStartCommand(stale, 0, 2)
+        assertNotNull(second.active)
+        service.onStartCommand(current, 0, 3)
+        assertNull(Dictating.now)
+        assertTrue(sent.isEmpty())
+        assertEquals("first private phrase", first.text())
+    }
+
+    @Test fun manualCallAndAutoUseTheSameQueueWithoutSendingOnToggle() {
+        val chat = Chat("offline", "call")
+        val call = VoiceCall(app, chat, chat.hostId)
+        call.auto = false
+        call.pending = "First turn."
+        call.toggleAuto()
+        assertTrue(chat.queued.isEmpty())
+        call.toggleAuto()
+        advance()
+        assertTrue(chat.queued.isEmpty())
+        call.send(false)
+        call.send(false)
+        assertEquals(listOf("First turn."), chat.queued.map { it.text })
+        call.pending = "Second turn."
+        call.toggleAuto()
+        advance()
+        assertEquals(listOf("First turn.", "Second turn."), chat.queued.map { it.text })
+    }
+}

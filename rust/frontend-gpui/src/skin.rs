@@ -13,7 +13,7 @@ use gpui::{
     ParentElement, RenderImage, Rgba, StatefulInteractiveElement, Styled, StyledImage, canvas, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
 };
-use image::{Frame, ImageReader, RgbaImage};
+use image::{ImageReader, RgbaImage};
 
 pub fn hsla(color: Color) -> Hsla {
     let [r, g, b, a] = color.0;
@@ -58,14 +58,14 @@ const WIDEN_UNDER: i32 = 8;
 const WIDEN_TO: u32 = 256;
 
 impl Skin {
-    pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
+    pub fn new(theme: &baude_theme::Theme, pages: &[gpui::SharedString]) -> Self {
         Self::new_picked(theme, pages, options_picked(theme))
     }
 
     /// new, the theme's options' choices as given (settings.json's theme_options for it, as the window holds it).
     pub fn new_picked(
         theme: &baude_theme::Theme,
-        pages: &[&str],
+        pages: &[gpui::SharedString],
         options_picked: std::collections::BTreeMap<String, String>,
     ) -> Self {
         let look = theme.look();
@@ -1070,16 +1070,12 @@ fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
     Some(image.into_rgba8())
 }
 
+/// A picture's bytes (a PNG, a JPEG) as GPUI draws it, or None if they aren't one.
 pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_rgba(bytes).map(render_image)
 }
 
-pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([Frame::new(rgba)]))
-}
+pub use crate::scene::render_image;
 
 /// A picture layer sized and placed in its box as CSS's background-size and -position say (a part of the box
 /// less px: inset from both sides, as `calc(100% - 40px)` at `20px` is). The box placed holds the picture

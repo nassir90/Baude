@@ -1,7 +1,10 @@
 //! What Signal's names are made of (refkinds, signalrefs.ref_candidates, lookup.catalogue_hits): the names in a reply
 //! worth looking up, a name's kind by its shape, and what's never a link (a cloud provider's name).
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{LazyLock, RwLock},
+};
 
 use fancy_regex::Regex;
 
@@ -15,19 +18,18 @@ fn compile(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a Signal pattern")
 }
 
-/// A pattern compiled once on this thread and kept: they're a fixed few, and compiling one each time a name was
-/// looked at took half the time a long chat took to draw.
-fn re(pattern: &str) -> std::rc::Rc<Regex> {
-    thread_local! {
-        static COMPILED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Regex>>> =
-            std::cell::RefCell::default();
+/// A pattern compiled once in this process and kept, whichever thread asks (the window's, each Signal's own): they're
+/// a fixed few, compiling one each time a name was looked at took half the time a long chat took to draw, and a set
+/// for each thread took 7 MB a thread.
+fn re(pattern: &str) -> &'static Regex {
+    static KEPT: LazyLock<RwLock<HashMap<String, &'static Regex>>> = LazyLock::new(RwLock::default);
+    if let Some(kept) = KEPT.read().unwrap().get(pattern) {
+        return kept;
     }
-    COMPILED.with(|c| {
-        c.borrow_mut()
-            .entry(pattern.to_owned())
-            .or_insert_with(|| std::rc::Rc::new(compile(pattern)))
-            .clone()
-    })
+    KEPT.write()
+        .unwrap()
+        .entry(pattern.to_owned())
+        .or_insert_with(|| Box::leak(Box::new(compile(pattern))))
 }
 
 macro_rules! pattern {
@@ -44,7 +46,7 @@ fn full(r: &Regex, t: &str) -> bool {
 }
 
 fn full_re(pattern: &str, t: &str) -> bool {
-    full(&re(&format!("^(?:{pattern})$")), t)
+    full(re(&format!("^(?:{pattern})$")), t)
 }
 
 pattern!(
@@ -799,5 +801,71 @@ mod tests {
                 ("d".into(), false)
             ]
         );
+    }
+
+    #[test]
+    fn a_pattern_is_compiled_once_for_every_thread() {
+        let here = std::ptr::from_ref(re(r"^shared \d+$")) as usize;
+        let there = std::thread::spawn(|| std::ptr::from_ref(re(r"^shared \d+$")) as usize).join().unwrap();
+        assert_eq!(here, there);
+        assert!(re(r"^shared \d+$").is_match("shared 1").unwrap());
+    }
+
+    /// Bytes this process has allocated and not freed (macOS's own count, every zone).
+    #[cfg(target_os = "macos")]
+    fn held() -> usize {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Stats {
+            blocks: u32,
+            in_use: usize,
+            max_in_use: usize,
+            allocated: usize,
+        }
+        unsafe extern "C" {
+            fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Stats);
+        }
+        let mut stats = Stats::default();
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+        stats.in_use
+    }
+
+    /// What the compiled patterns take with several threads looking at names, as the window's and each Signal's do:
+    /// `cargo test -p client-core --lib -- --ignored --nocapture what_the_patterns_take`, by itself. BAUDE_TEXTS: a
+    /// folder of Markdown to read the names of.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_the_patterns_take() {
+        let folder = std::env::var("BAUDE_TEXTS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs").into());
+        let texts: std::sync::Arc<Vec<String>> = std::sync::Arc::new(
+            std::fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect(),
+        );
+        let look = |texts: &[String]| -> usize {
+            texts.iter().map(|t| candidates(t, &[], &[], &mut BTreeMap::new()).len()).sum()
+        };
+        let start = held();
+        let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+        for n in 1..=4 {
+            let (texts, done) = (texts.clone(), go.clone());
+            let begun = std::time::Instant::now();
+            std::thread::spawn(move || {
+                let names = look(&texts);
+                let first = begun.elapsed();
+                let again = std::time::Instant::now();
+                look(&texts);
+                println!("thread {n}: {names} names, first read {first:.0?}, again {:.0?}", again.elapsed());
+                done.wait();
+                // (the thread lives on, as Signal's do)
+                std::thread::park();
+            });
+            go.wait();
+            println!("  {n} threads: {:.1} MB held", (held() - start) as f64 / 1048576.);
+        }
     }
 }

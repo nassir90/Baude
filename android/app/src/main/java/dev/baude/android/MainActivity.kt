@@ -108,6 +108,14 @@ class MainActivity : ComponentActivity() {
                         androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.union(androidx.compose.foundation.layout.WindowInsets.Companion.ime)) else Modifier)) {
                         PaneFrame(main = { Route(now, ::go, ::back) }, other = { r -> Route(r, Panes::go, Panes::back) })
                     }
+                    if (Dictating.pending != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).navigationBarsPadding(),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Text("Dictation paused · Open a chat to continue",
+                                Modifier.weight(1f), style = Type.caption, color = LocalBaude.current.dim)
+                            Button("Stop dictating") { Dictating.cancel() }
+                        }
+                    }
                     if (shell) MetaShellDrawer(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
                 }
                 PanePickerSheet()
@@ -168,13 +176,7 @@ class MainActivity : ComponentActivity() {
      * over a chat (its Settings, a host's tools…) holds the chat open under it, as the chat does. */
     @androidx.compose.runtime.Composable
     private fun Route(now: List<String>, go: (List<String>) -> Unit, back: () -> Unit) {
-        val over = when { // (the chat it's over: [screen, host, session], or [tool, its host, host, session]; never
-            // Send Feedback from Ongoing Feedback's [feedback, host, session, "fixes"]'s last two)
-            now[0] in OVER && now.last() == "fixes" -> now.subList(1, 3).takeIf { now.size == 4 }
-            now[0] in OVER && now.size == 3 -> now.subList(1, 3)
-            now[0] in OVER && now.size == 4 -> now.subList(2, 4)
-            else -> null
-        }
+        val over = overChat(now)
         if (over != null) ChatHeld(over[0], over[1])
         when (now[0]) {
             "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
@@ -292,6 +294,11 @@ class MainActivity : ComponentActivity() {
         Update.resumed(this)
     }
 
+    override fun onDestroy() {
+        if (isFinishing) Dictating.cancel()
+        super.onDestroy()
+    }
+
     override fun onStop() {
         super.onStop()
         Mesh.onScreen(false)
@@ -310,6 +317,16 @@ class MainActivity : ComponentActivity() {
         Mesh.shown = false
         Telemetry.paused()
     }
+}
+
+/** The chat a pane's screen is over, its host and session: [screen, host, session], or [tool, its host, host, session];
+ * never Send Feedback from Ongoing Feedback's [feedback, host, session, "fixes"]'s last two. None: it's over Home. */
+fun overChat(now: List<String>): List<String>? = when {
+    now[0] !in MainActivity.OVER -> null
+    now.last() == "fixes" -> if (now.size == 4) now.subList(1, 3) else null
+    now.size == 3 -> now.subList(1, 3)
+    now.size == 4 -> now.subList(2, 4)
+    else -> null
 }
 
 /** Where Back goes from a pane's screen (either pane's): a screen over a chat, to it; a chat Meta opened, to Meta; an

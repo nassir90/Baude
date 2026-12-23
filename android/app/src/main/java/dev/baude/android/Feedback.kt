@@ -25,7 +25,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -212,10 +211,10 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
             if (FeedbackDraft.captures.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FeedbackDraft.captures.forEachIndexed { n, cap ->
-                    val png = remember(cap) { Base64.decode(cap.getString("png"), Base64.DEFAULT) }
-                    val bitmap = remember(png) { android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) }
+                    val png = cap.getString("png")
+                    val picture = drawnPicture(thumbnails, remember(png) { pictureKey(png) }, with(LocalDensity.current) { 160.dp.roundToPx() }, ::maxOf) { unbase64(png) }?.picture
                     Column {
-                        Image(bitmap.asImageBitmap(), Wording.Feedback.markCapture, Modifier.size(112.dp, 160.dp))
+                        Box(Modifier.size(112.dp, 160.dp)) { picture?.let { Image(it, Wording.Feedback.markCapture, Modifier.fillMaxSize()) } }
                         Button(Wording.Feedback.removeCapture) { FeedbackDraft.captures.removeAt(n) }
                     }
                 }

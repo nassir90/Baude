@@ -45,8 +45,6 @@ import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.roundToInt
-import java.util.Base64
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -160,16 +158,7 @@ private fun Attachments(files: List<Sent>, uuid: String?) {
         for ((index, f) in files.withIndex()) {
             if (f.kind == "image") {
                 val key = androidx.compose.runtime.remember(f.data) { pictureKey(f.data.orEmpty()) }
-                val bitmap = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-                    thumbnails.get(key), f.data) {
-                    if (value != null) return@produceState
-                    value = withContext(kotlinx.coroutines.Dispatchers.Default) { try {
-                        val want = (Tokens.Markdown.thumb.value * density.density).toInt()
-                        pictureAt(Base64.getDecoder().decode(f.data.orEmpty()), want, ::minOf)?.also { thumbnails.put(key, it) }
-                    } catch (_: Exception) {
-                        null
-                    } }
-                }.value
+                val bitmap = drawnPicture(thumbnails, key, (Tokens.Markdown.thumb.value * density.density).toInt(), ::minOf) { unbase64(f.data) }?.picture
                 if (bitmap != null) ImageTouch("you:$uuid:$index") {
                     Image(bitmap, f.name, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)))

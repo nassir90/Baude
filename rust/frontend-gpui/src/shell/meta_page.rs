@@ -664,7 +664,7 @@ impl Shell {
             metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {
-            self.meta_hint(false, window, cx);
+            self.meta_hint(window, cx);
         }
         let theme = cx.theme().clone();
         let skin = Rc::clone(&self.skin);
@@ -862,8 +862,9 @@ impl Shell {
                     el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
                 })
                 // (the forms Meta brought up and still open, pinned over its box: meta_forms.rs)
-                .children(self.meta_forms_pinned(cx))
-                .when(self.voice.drawer_frame.is_none(), |el| el.child(self.meta_composer(cx)))
+                .when(self.voice.drawer_frame.is_none(), |el| {
+                    el.children(self.meta_forms_pinned(cx)).child(self.meta_composer(cx))
+                })
                 .child(status))
             .into_any_element()
     }
@@ -881,10 +882,8 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 }
 
 impl Shell{
-    fn meta_hint(&mut self, drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let spoken = self.caption(true);
-        let prompt = if !spoken.is_empty() { spoken } else if drawer { self.meta.pending.text() } else { "" };
-        let prompt = prompt.to_owned();
+    fn meta_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.caption(true).to_owned();
         let clear = std::mem::take(&mut self.meta.input_clear);
         if clear || prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
@@ -900,7 +899,7 @@ impl Shell{
     }
 
     pub(super) fn meta_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.meta_hint(true, window, cx);
+        self.meta_hint(window, cx);
         let reply = self.meta.blocks.iter().rev().find_map(|block| match block.as_ref() {
             ChatBlock::Reply(text) => Some(text.clone()),
             _ => None,
@@ -908,6 +907,23 @@ impl Shell{
         use gpui::{Animation, AnimationExt, relative};
         let theme = cx.theme().clone();
         let working = !self.meta.pending.text().is_empty();
+        let show_prompt = working && !(self.voice.meta && self.voice.call.is_some()) && !self.voice.dictating_meta;
+        let line = if show_prompt {
+            let session = self.meta.chat().filter(|_| !self.meta.starting);
+            row().w_full().h(px(38.)).gap(px(8.))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground)
+                    .child(self.meta.pending.text().to_owned()))
+                .child(div().id("meta-shell-stop").size(px(28.)).flex_shrink_0().flex().items_center()
+                    .justify_center().rounded(px(8.)).text_color(theme.danger)
+                    .child(super::view::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx))
+                    .when(session.is_none(), |el| el.opacity(0.4))
+                    .when_some(session, |el, chat| el.cursor_pointer().hover(|s| s.bg(theme.danger.opacity(0.15)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.interrupt_turn(chat.clone(), cx)))))
+                .into_any_element()
+        } else {
+            self.meta_composer(cx)
+        };
         let forms = self.meta_forms_pinned(cx);
         let echo = if !working && forms.is_empty() {
             reply.map(|text| self.meta_echo(text, window, cx))
@@ -930,11 +946,13 @@ impl Shell{
             .pt(px(12.))
             .pb(px(12.))
             .gap(px(4.))
-            .children(forms)
+            .when(!forms.is_empty(), |shell| shell.child(column().id("meta-shell-forms")
+                .w_full().max_h(window.viewport_size().height * 0.4).overflow_y_scroll()
+                .children(forms.into_iter().map(|form| div().flex_shrink_0().child(form)))))
             .children(echo)
             .child(row().w_full().gap(px(8.))
                 .child(div().flex_shrink_0().text_color(theme.primary).child(say("meta_settings.title", &[])))
-                .child(div().flex_1().min_w_0().child(self.meta_composer(cx))))
+                .child(div().flex_1().min_w_0().child(line)))
             .into_any_element()
     }
 

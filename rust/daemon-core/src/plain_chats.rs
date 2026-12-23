@@ -11,7 +11,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -34,6 +34,8 @@ const DESKTOP_LOOK: Duration = Duration::from_secs(30);
 /// What's kept of a transcript: its size and mtime as read, its start's folder, title and time.
 #[derive(Clone, Debug, Default)]
 struct Head {
+    from_desktop: bool,
+    last_prompt: Option<f64>,
     size: u64,
     mtime: f64,
     cwd: Option<String>,
@@ -48,7 +50,7 @@ struct Seen {
     /// What's listed now: each chat's listing, and its transcript.
     listed: Vec<(wire::Session, PathBuf)>,
     /// Desktop's titles of its chats, and when they were read.
-    desktop: Option<(Instant, HashMap<String, Option<String>>)>,
+    desktop: Option<(Instant, HashMap<String, crate::desktopchats::Entry>)>,
 }
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
@@ -65,6 +67,7 @@ fn projects() -> PathBuf {
 /// One line of a transcript's start: the fields read (a transcript's lines are Claude Code's own JSON).
 #[derive(Deserialize)]
 struct Line {
+    entrypoint: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default, rename = "type")]
@@ -138,6 +141,24 @@ fn title_of(content: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Check the tail of changed Desktop transcripts for a terminal continuation.
+/// A touch or an assistant response alone must not reorder the sidebar.
+fn last_prompt(path: &std::path::Path, size: u64) -> Option<f64> {
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(size.saturating_sub(HEAD as u64))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(HEAD as u64).read_to_end(&mut bytes).ok()?;
+    bytes.rsplit(|b| *b == b'\n').find_map(|raw| {
+        // External Claude Code transcript records use the same prompt rules as session history.
+        let record = serde_json::from_slice::<serde_json::Value>(raw).ok()?;
+        if !crate::state::is_prompt(&record) {
+            return None;
+        }
+        let time = record["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok()?;
+        Some(time.as_millisecond() as f64 / 1000.)
+    })
+}
+
 /// A transcript's start read: its folder, its first prompt's words, its first line's time.
 fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
     let mut head = Head { size, mtime, ..Head::default() };
@@ -155,6 +176,7 @@ fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
             summary = line.summary.clone().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
         }
         if head.cwd.is_none() {
+            head.from_desktop = line.entrypoint.as_deref() == Some("claude-desktop");
             head.cwd = line.cwd.clone().filter(|c| !c.is_empty());
         }
         if head.created.is_none() {
@@ -198,12 +220,25 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
     // (Desktop's own list: read again every DESKTOP_LOOK, not each look: hundreds of files)
     let desktop = match kept_desktop {
         Some((at, titles)) if at.elapsed() < DESKTOP_LOOK => (at, titles),
-        _ => (Instant::now(), crate::desktopchats::titles()),
+        _ => (Instant::now(), crate::desktopchats::entries()),
     };
+    let mut next = scan(&projects(), taken, group, &desktop.1, &old);
+    next.desktop = Some(desktop);
+    *SEEN.lock().unwrap() = Some(next);
+}
+
+fn scan(
+    root: &std::path::Path,
+    taken: &HashSet<String>,
+    group: &str,
+    desktop: &HashMap<String, crate::desktopchats::Entry>,
+    old: &HashMap<PathBuf, Head>,
+) -> Seen {
+    let prior: HashSet<&str> = desktop.values().flat_map(|e| e.prior.iter().map(String::as_str)).collect();
     let mut ids = HashSet::new();
     let mut heads = HashMap::new();
     let mut listed = Vec::new();
-    for project in fs::read_dir(projects()).into_iter().flatten().flatten() {
+    for project in fs::read_dir(root).into_iter().flatten().flatten() {
         for file in fs::read_dir(project.path()).into_iter().flatten().flatten() {
             let path = file.path();
             let Some(sid) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
@@ -222,7 +257,7 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
                 continue;
             }
             let mtime = st.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
-            let head = match old.get(&path) {
+            let mut head = match old.get(&path) {
                 // (its start doesn't change as it grows: read once (untitled or not); again only if it's been
                 // rewritten smaller, or read before its start was all there)
                 Some(kept) if st.len() >= kept.size && (kept.size >= HEAD as u64 || kept.size == st.len()) => {
@@ -230,21 +265,39 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
                 }
                 _ => read_head(&path, st.len(), mtime),
             };
-            let desktop_title = desktop.1.get(&sid);
-            let title = desktop_title.cloned().flatten().or_else(|| head.title.clone());
+            // (Desktop's own: hidden while it's archived there; its title, when it was last used, what it's under)
+            let mine = desktop.get(&sid);
+            // A missing Desktop record means deletion only with a nonempty index.
+            // Keep a prior transcript until its successor is actually available.
+            if mine.is_some_and(|e| e.archived)
+                || (mine.is_none() && head.from_desktop && !desktop.is_empty() && !prior.contains(sid.as_str()))
+            {
+                heads.insert(path, head);
+                continue;
+            }
+            let title = mine.and_then(|e| e.title.clone()).or_else(|| head.title.clone());
+            let used = if let Some(at) = mine.and_then(|e| e.used) {
+                if old.get(&path).is_none_or(|h| h.mtime != mtime || h.size != st.len() || h.last_prompt.is_none()) {
+                    head.last_prompt = Some(last_prompt(&path, st.len()).unwrap_or_default());
+                }
+                at.max(head.last_prompt.unwrap_or_default())
+            } else {
+                mtime
+            };
             let session = wire::Session {
                 id: sid.clone(),
                 title: Some(title),
-                cwd: Some(head.cwd.clone()),
+                cwd: Some(mine.and_then(|e| e.cwd.clone()).or_else(|| head.cwd.clone())),
                 group: Some(Some(group.to_owned())),
-                created: Some(head.created.map(number)),
-                said: Some(Some(number(mtime))),
-                updated: Some(Some(number(mtime))),
+                created: Some(mine.and_then(|e| e.created).or(head.created).map(number)),
+                said: Some(Some(number(used))),
+                updated: Some(Some(number(used))),
+                fork_from: mine.and_then(|e| e.parent.clone()).map(Some),
                 size: Some((st.len() as i64).into()),
                 state: Some(wire::SessionState::Stopped),
                 transcript: Some(Some(path.to_string_lossy().into_owned())),
                 archived: Some(false),
-                desktop: Some(desktop_title.is_some()),
+                desktop: Some(mine.is_some()),
                 taken_up: Some(false),
                 ..wire::Session::default()
             };
@@ -253,7 +306,12 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
             heads.insert(path, head);
         }
     }
-    *SEEN.lock().unwrap() = Some(Seen { heads, looked: Some(Instant::now()), listed, desktop: Some(desktop) });
+    let folded: HashSet<&str> = desktop.iter()
+        .filter(|(id, entry)| ids.contains(*id) || taken.contains(*id) || entry.archived)
+        .flat_map(|(_, entry)| entry.prior.iter().map(String::as_str))
+        .collect();
+    listed.retain(|(s, _)| desktop.contains_key(&s.id) || !folded.contains(s.id.as_str()));
+    Seen { heads, looked: Some(Instant::now()), listed, desktop: None }
 }
 
 /// The chats listed now (look's), as a head lists them.
@@ -281,6 +339,40 @@ pub(crate) fn forget(sid: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_listing_preserves_terminal_chats_and_folds_only_available_successors() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+        for n in 1..=6 {
+            let origin = if n == 5 { "cli" } else { "claude-desktop" };
+            fs::write(project.join(format!("{}.jsonl", id(n))),
+                format!(r#"{{"entrypoint":"{origin}","cwd":"/sample"}}"#)).unwrap();
+        }
+        use crate::desktopchats::Entry;
+        let mut index = HashMap::new();
+        let list = |index: &HashMap<String, Entry>| scan(root.path(), &HashSet::new(), "Desktop", index, &HashMap::new()).listed;
+        assert_eq!(list(&index).len(), 6);
+        index.insert(id(1), Entry { cwd: Some("/moved".into()), used: Some(5.), title: Some("Top".into()), prior: vec![id(2)], ..Default::default() });
+        index.insert(id(3), Entry { archived: true, ..Default::default() });
+        index.insert(id(6), Entry { parent: Some(id(1)), used: Some(42.), ..Default::default() });
+        fs::write(project.join(format!("{}.jsonl", id(1))),
+            r#"{"type":"user","cwd":"/original","timestamp":"1970-01-01T00:01:00Z","message":{"content":"continue"}}
+{"type":"assistant","timestamp":"1970-01-01T00:02:00Z"}"#).unwrap();
+        let rows = list(&index);
+        assert_eq!(rows.len(), 3);
+        let row = |n| &rows.iter().find(|(s, _)| s.id == id(n)).unwrap().0;
+        assert_eq!(row(1).title, Some(Some("Top".into())));
+        assert_eq!(row(1).cwd, Some(Some("/moved".into())));
+        assert_eq!(row(1).said, Some(Some(number(60.))));
+        assert_eq!(row(5).desktop, Some(false));
+        assert_eq!(row(6).fork_from, Some(Some(id(1))));
+        assert_eq!(row(6).said, Some(Some(number(42.))));
+        fs::remove_file(project.join(format!("{}.jsonl", id(1)))).unwrap();
+        assert!(list(&index).iter().any(|(s, _)| s.id == id(2)));
+    }
 
     #[test]
     fn a_transcripts_start_gives_its_folder_title_and_time() {

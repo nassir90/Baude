@@ -130,6 +130,8 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
         }
         if let Some(taken) = server.sessions.get_mut(sid) {
             taken.meta.desktop = listing.desktop == Some(true);
+            // Adoption resumes the existing transcript, retaining its sidebar parent.
+            taken.meta.fork_from = listing.fork_from.clone().flatten();
             let _ = taken.save(&server.dir);
         }
         crate::plain_chats::forget(sid);

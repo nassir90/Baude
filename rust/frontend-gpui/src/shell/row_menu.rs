@@ -528,6 +528,10 @@ impl Shell {
             };
             fill(menu.min_w(gpui::px(160.)), sections, &weak, facts, window, cx)
         });
+        self.show_popup(menu, position, window, cx);
+    }
+
+    pub(super) fn show_popup(&mut self, menu: gpui::Entity<PopupMenu>, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         gpui::Focusable::focus_handle(menu.read(cx), cx).focus(window, cx);
         let closed = cx.subscribe(&menu, |this, _, _: &gpui::DismissEvent, cx| {
             this.row_menu_open = None;

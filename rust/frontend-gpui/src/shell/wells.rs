@@ -42,6 +42,8 @@ pub(super) struct Well {
     history: Rc<ChatHistory>,
     history_key: Option<HostItem>,
     list: ListState,
+    /// Temporary bottom padding and the scroll offset before a card closed.
+    collapse_room: Option<(f32, f32)>,
     arcs: Vec<Arc<ChatBlock>>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
@@ -92,6 +94,7 @@ impl Shell {
         swap(&mut self.history, &mut w.history);
         swap(&mut self.history_key, &mut w.history_key);
         swap(&mut self.list, &mut w.list);
+        swap(&mut self.collapse_room, &mut w.collapse_room);
         swap(&mut self.arcs, &mut w.arcs);
         swap(&mut self.shown, &mut w.shown);
         swap(&mut self.shown_keys, &mut w.shown_keys);
@@ -191,6 +194,7 @@ impl Shell {
             history: Rc::new(ChatHistory::default()),
             history_key: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
+            collapse_room: None,
             arcs: Vec::new(),
             shown: Rc::default(),
             shown_keys: Rc::default(),

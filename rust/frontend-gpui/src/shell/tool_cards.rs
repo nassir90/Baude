@@ -167,6 +167,19 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
             if opening && this.aside != Some(super::Aside::Meta) {
                 list.pause_following_tail();
             }
+            // Reserve at most the old row height until the shorter row has
+            // been measured. Without it GPUI backfills from above immediately.
+            if !opening && this.aside != Some(super::Aside::Meta)
+                && let Some(bounds) = list.bounds_for_item(index)
+            {
+                let offset = -f32::from(list.scroll_px_offset_for_scrollbar().y);
+                let needed = f32::from(bounds.size.height);
+                if offset > 0. && needed > 0. {
+                    list.pause_following_tail();
+                    let previous = this.collapse_room.map_or(0., |(room, _)| room);
+                    this.collapse_room = Some((previous + needed, offset));
+                }
+            }
             list.remeasure_items(index..index + 1);
         }
         cx.notify();

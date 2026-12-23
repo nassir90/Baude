@@ -501,6 +501,8 @@ struct Shell {
     history_key: Option<HostItem>,
     window: gpui::AnyWindowHandle,
     list: ListState,
+    /// Temporary bottom padding and the scroll offset before a card closed.
+    collapse_room: Option<(f32, f32)>,
     aside: Option<Aside>,
     /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
     /// what had the keys; closing Meta with it goes back there.
@@ -1001,6 +1003,7 @@ impl Shell {
             history_key: None,
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
+            collapse_room: None,
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: launch.chat.is_some() && launch.open.is_none(),
@@ -2178,6 +2181,9 @@ impl Shell {
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
     /// it unchanged but for those the update touched; None, all of them anew (the list reset).
     fn reshape(&mut self, keep: Option<usize>) {
+        if keep.is_none() {
+            self.collapse_room = None;
+        }
         use client_core::history::{self, ChatBlock};
         use std::sync::Arc;
         let blocks = &self.history.blocks;

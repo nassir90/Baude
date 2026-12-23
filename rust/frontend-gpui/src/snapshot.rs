@@ -9,6 +9,13 @@ use gpui::{AnyWindowHandle, AppContext, AsyncApp};
 /// How long it's drawn before the shot.
 const SETTLE_S: u64 = 6;
 
+/// Whether a window opened for a shot stays off the screen (BAUDE_SNAPSHOT_RENDER=1, a Mac): its frames are drawn here
+/// and read back, so it needn't come up in front of whoever's working there. (Not on X11, where a window never shown is
+/// never drawn: scenes.sh gives it a screen of its own.)
+pub fn hidden(shot: bool) -> bool {
+    shot && cfg!(target_os = "macos") && std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
+}
+
 /// window's frame saved to path once it's settled (app: whose, for what's said if it can't be), then the app quit.
 pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {

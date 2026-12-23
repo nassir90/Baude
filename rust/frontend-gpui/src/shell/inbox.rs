@@ -103,6 +103,8 @@ fn form_editor(text: String, window: &mut Window, cx: &mut Context<Shell>) -> En
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
 pub(super) struct InboxInputs {
+    /// An older revision, and how many versions there were when it was picked.
+    revisions: BTreeMap<HostItem, (usize, usize)>,
     /// Snapshot fixture: the ask is cached but its host is not currently reachable.
     pub(super) scene_host_away: bool,
     texts: BTreeMap<forms::AnswerKey, Entity<InputState>>,
@@ -498,14 +500,17 @@ impl Shell {
         };
         let theme = cx.theme().clone();
         let full = self.area.settings.full_width();
+        let shown = ask.shown_revision(self.inbox_inputs.revisions.get(&item).copied());
+        let title = shown.checked_sub(1).and_then(|i| ask.ask.versions.get(i)).map(inbox::title_of).unwrap_or_default();
         // (its title over it, in its column; back to the list is the Inbox's pinned tab)
         let bar = div().flex().justify_center().w_full().pt(px(8.)).pb(px(4.))
-            .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).truncate().font_weight(FontWeight::BOLD).child(ask.title()));
+            .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).truncate().font_weight(FontWeight::BOLD).child(title));
         let mut col = div().flex().flex_col().gap(px(14.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(18.));
         // (answered elsewhere while it's open: a banner across the page's top, as adw::Banner)
         let banner = gone.then(|| div().w_full().px(px(16.)).py(px(8.)).text_center().bg(theme.primary.opacity(0.18)).child(say("inbox.gone", &[])));
         // (the box you answer in at the page's foot, out of the scroll; the cursor in it as it opens)
-        let waiting = !gone && !matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn);
+        let waiting = !gone && shown == ask.ask.versions.len()
+            && !matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn);
         // (taken as the page is drawn, the box there or not: never left to take the cursor later)
         let focus = std::mem::take(&mut self.inbox_inputs.focus_write);
         let foot = waiting.then(|| {
@@ -599,6 +604,40 @@ impl Shell {
         self.ask_card(ask, false, true, window, cx)
     }
 
+    fn history_menu(&self, ask: &AskRef, shown: usize, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::{button::{Button, ButtonVariants as _}, menu::{DropdownMenu as _, PopupMenuItem}};
+        let item = ask.item();
+        let total = ask.ask.versions.len();
+        let now = client_core::rt::now();
+        let versions: Vec<_> = ask.ask.versions.iter().enumerate().rev().map(|(i, v)| {
+            let when = inbox::clock_when(v.at.as_f64().unwrap_or_default(), now);
+            let label = say("inbox.version_at", &[("n", (i + 1).to_string().into()), ("when", when.into())]);
+            (i + 1, label)
+        }).collect();
+        let owner = cx.entity().downgrade();
+        Button::new(gpui::SharedString::from(format!("ask-more-{}-{}", item.host, item.id)))
+            .ghost()
+            .icon(gpui_kit::Icon::empty().path("adwaita/view-more-symbolic.svg"))
+            .tooltip(say("inbox.more", &[]))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.label(say("inbox.history", &[]));
+                for (n, label) in &versions {
+                    let (owner, item, n) = (owner.clone(), item.clone(), *n);
+                    menu = menu.item(PopupMenuItem::new(label.clone()).checked(n == shown).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if n == total {
+                                shell.inbox_inputs.revisions.remove(&item);
+                            } else {
+                                shell.inbox_inputs.revisions.insert(item.clone(), (n, total));
+                            }
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            }).into_any_element()
+    }
+
     /// An ask: its title and when, who asked, its body, its thread, its form and buttons, Dismiss, a box to write
     /// under it. full: on its own page; in the list, its title row opens it there.
     /// in_chat: in its chat, in the call's card that's its fill and edge (C-571): none of its own.
@@ -610,6 +649,11 @@ impl Shell {
         let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now()));
         let chat = HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
         let item = ask.item();
+        let number = ask.shown_revision(if in_chat { None } else { self.inbox_inputs.revisions.get(&item).copied() });
+        let historic = number != ask.ask.versions.len();
+        let Some(version) = number.checked_sub(1).and_then(|i| ask.ask.versions.get(i)).cloned() else {
+            return div().into_any_element();
+        };
         let opens = item.clone();
         // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
         let listed = !full && !in_chat;
@@ -637,7 +681,7 @@ impl Shell {
                     // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
                     .when(!full, |d| { let whole = ask.title(); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
                     // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
-                    .when(!full, |d| d.child(super::fade_text::fade_text_found(ask.title(), self.inbox_found(cx)))))
+                    .when(!full, |d| d.child(super::fade_text::fade_text_found(inbox::title_of(&version), self.inbox_found(cx)))))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when))
                 // (in its chat, waiting: Reply, answered in words from the chat's own box (BaudeInternal#499, #680))
                 .when(in_chat && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting), |d| {
@@ -690,19 +734,22 @@ impl Shell {
                     .when(!chat.id.is_empty(), |line| line.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         this.open_chat(chat.clone(), window, cx)
                     })));
-                d.child(line)
+                d.child(div().flex().items_center().gap(px(6.)).w_full()
+                    .child(line.min_w_0()).child(div().flex_1())
+                    .when(historic, |d| d.child(say("inbox.version_at", &[("n", number.to_string().into()),
+                        ("when", inbox::clock_when(version.at.as_f64().unwrap_or_default(), client_core::rt::now()).into())])))
+                    .child(self.history_menu(ask, number, cx)))
             });
-        let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
         // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
         // their alt text till they're here)
-        let number = ask.ask.versions.len().max(1);
+
         let host = ask.host.clone();
         // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
         // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
         // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
         // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
         let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
-        let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
+        let cut_key = format!("{eid}-{number}");
         let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
         let text = inboxask::body(ask, &version, cutting);
@@ -808,6 +855,9 @@ impl Shell {
             }
         } else {
             card = card.child(body_view);
+        }
+        if historic {
+            return card.into_any_element();
         }
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
@@ -2376,7 +2426,7 @@ impl Shell {
             for (r, chunk) in day.pictures.chunks(per_row).enumerate() {
                 let mut row = div().flex().gap(px(GALLERY_GAP));
                 for (i, (ask, preview)) in chunk.iter().enumerate() {
-                    let number = ask.ask.versions.len().max(1);
+            
                     let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
                     if !path.is_file() {
                         self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);

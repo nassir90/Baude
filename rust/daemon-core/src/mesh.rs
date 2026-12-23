@@ -70,14 +70,105 @@ pub(crate) struct Mesh {
 struct Link {
     /// The member at its other end, as its hello said itself.
     peer: wire::HostHello,
-    send: mpsc::UnboundedSender<Frame>,
+    send: ToLink,
     close: watch::Sender<bool>,
     seq: u64,
     tunnels: BTreeMap<Tunnel, End>,
     straight: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What's queued for a link, in the order it's written.
+enum Queued {
+    Frame(Frame),
+    /// A listing for a tunnel, by its number: written if no newer one's come for that tunnel since.
+    Listing(Tunnel, u64),
+}
+
+/// Each tunnel's newest listing not written yet, by its number (outbox.rs keeps a connection's own so; what a tunnel's
+/// says is read off it at once, so on a slow link they waited here: 54 of them, 6 MB each, on a host with 600 chats).
+#[derive(Default)]
+struct Listings {
+    count: u64,
+    waiting: BTreeMap<Tunnel, (u64, Msg)>,
+}
+
+/// Where a link's frames are queued.
+struct ToLink {
+    tx: mpsc::UnboundedSender<Queued>,
+    listings: Arc<std::sync::Mutex<Listings>>,
+}
+
+/// Where they're taken from, to be written.
+struct LinkQueue {
+    rx: mpsc::UnboundedReceiver<Queued>,
+    listings: Arc<std::sync::Mutex<Listings>>,
+}
+
+fn link_queue() -> (ToLink, LinkQueue) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let listings = Arc::<std::sync::Mutex<Listings>>::default();
+    (ToLink { tx, listings: listings.clone() }, LinkQueue { rx, listings })
+}
+
+/// Whether a message is a host's listing of its chats, sent as they change: each says all there is. (Not a
+/// subscribe's answer, which has its req, nor the host's Info alone.)
+fn is_listing(msg: &Msg) -> bool {
+    msg.get("op").is_some_and(|op| op == "sessions")
+        && msg.get("sessions").is_some_and(Value::is_array)
+        && msg.get("req").is_none_or(Value::is_null)
+}
+
+impl ToLink {
+    fn send(&self, frame: Frame) {
+        let _ = self.tx.send(Queued::Frame(frame));
+    }
+
+    /// A frame of tunnel's: a listing in place of any of the tunnel's not written yet.
+    fn send_on(&self, tunnel: Tunnel, frame: Frame) {
+        match frame {
+            Frame::Data(wire::Data { msg: Some(msg), .. }) if is_listing(&msg) => {
+                let mut listings = self.listings.lock().unwrap_or_else(|e| e.into_inner());
+                listings.count += 1;
+                let n = listings.count;
+                let old = listings.waiting.insert(tunnel, (n, msg));
+                let _ = self.tx.send(Queued::Listing(tunnel, n));
+                drop(listings);
+                // (hundreds of chats' JSON: let go of off the lock)
+                drop(old);
+            }
+            frame => self.send(frame.of(tunnel)),
+        }
+    }
+}
+
+impl LinkQueue {
+    /// The frame a queued one is: None for a listing a newer one's taken the place of.
+    fn frame(&self, queued: Queued) -> Option<Frame> {
+        match queued {
+            Queued::Frame(frame) => Some(frame),
+            Queued::Listing(tunnel, n) => {
+                let mut listings = self.listings.lock().unwrap_or_else(|e| e.into_inner());
+                if listings.waiting.get(&tunnel).is_none_or(|(at, _)| *at != n) {
+                    return None;
+                }
+                let (_, msg) = listings.waiting.remove(&tunnel)?;
+                Some(Frame::data(msg).of(tunnel))
+            }
+        }
+    }
+
+    /// The next to write; None once the link's let go of. (Nothing's lost if it's let go of while it waits.)
+    async fn next(&mut self) -> Option<Frame> {
+        loop {
+            let queued = self.rx.recv().await?;
+            if let Some(frame) = self.frame(queued) {
+                return Some(frame);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Tunnel {
     outgoing: bool,
     serial: u64,
@@ -1132,7 +1223,7 @@ impl Mesh {
         let record = Record { id: local.clone(), seq: seq_said(mesh.seq), info, links: neighbors };
         mesh.records.insert(local.clone(), record.clone());
         for link in mesh.links.values() {
-            let _ = link.send.send(Frame::records(vec![record.clone()]));
+            link.send.send(Frame::records(vec![record.clone()]));
         }
         mesh.expire(&local);
         server.info_dirty = true;
@@ -1699,7 +1790,7 @@ impl Mesh {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        let (send_frames, mut frames) = mpsc::unbounded_channel();
+        let (send_frames, mut frames) = link_queue();
         let (close, mut closed) = watch::channel(false);
         let token = {
             let mut server = host.lock().unwrap();
@@ -1726,7 +1817,7 @@ impl Mesh {
                 .filter(|record| record.id != server.id())
                 .cloned()
                 .collect();
-            let _ = send_frames.send(Frame::records(others));
+            send_frames.send(Frame::records(others));
             if straight {
                 let names = configured
                     .and_then(|key| server.mesh.configured.get(&key))
@@ -1774,7 +1865,7 @@ impl Mesh {
                 _ = closed.changed() => break,
                 _ = &mut silent => break,
                 _ = ping.tick() => if !send(&mut writer, &encode(wire::Ping::default())).await { break; },
-                Some(frame) = frames.recv() => if !send(&mut writer, &serde_json::to_value(&frame).unwrap_or_default()).await { break; },
+                Some(frame) = frames.next() => if !send(&mut writer, &serde_json::to_value(&frame).unwrap_or_default()).await { break; },
                 frame = input.read() => {
                     let Ok(Some(frame)) = frame else { break };
                     silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
@@ -1899,7 +1990,7 @@ impl Mesh {
         if !fresh.is_empty() {
             for (&token, out) in &server.mesh.links {
                 if token != link && server.mesh.links[&link].peer.id != out.peer.id {
-                    let _ = out.send.send(Frame::records(fresh.clone()));
+                    out.send.send(Frame::records(fresh.clone()));
                 }
             }
             server.mesh.expire(&local);
@@ -1910,7 +2001,7 @@ impl Mesh {
 
     fn frame_to(&self, link: u64, tunnel: Tunnel, frame: Frame) {
         if let Some(link) = self.links.get(&link) {
-            let _ = link.send.send(frame.of(tunnel));
+            link.send.send_on(tunnel, frame);
         }
     }
 
@@ -2782,5 +2873,86 @@ mod gone_tests {
         let mut mesh = Mesh::load(dir.path(), false).unwrap();
         assert!(mesh.forget_gone(dir.path(), &BTreeMap::new(), later + 2.0 * KEEP_FOUND_S));
         assert_eq!(mesh.pins.keys().collect::<Vec<_>>(), [B]);
+    }
+}
+
+#[cfg(test)]
+mod link_queue_tests {
+    use super::*;
+
+    const ONE: Tunnel = Tunnel { outgoing: false, serial: 1 };
+    const TWO: Tunnel = Tunnel { outgoing: true, serial: 2 };
+
+    fn msg(v: Value) -> Msg {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn listing(title: &str) -> Frame {
+        Frame::data(msg(json!({"op": "sessions", "sessions": [{"id": "a", "title": title}]})))
+    }
+
+    /// What's written, as its tunnel's number and its message (or its kind).
+    fn written(queue: &mut LinkQueue) -> Vec<(i64, Value)> {
+        let mut out = Vec::new();
+        while let Ok(queued) = queue.rx.try_recv() {
+            if let Some(frame) = queue.frame(queued) {
+                let line = serde_json::to_value(&frame).unwrap();
+                let tunnel = line["t"].as_i64().or(line["r"].as_i64()).unwrap_or(0);
+                let said = if line["op"] == "data" { line["msg"].clone() } else { line["op"].clone() };
+                out.push((tunnel, said));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_slow_link_holds_each_tunnels_newest_listing_only() {
+        let (link, mut queue) = link_queue();
+        link.send_on(ONE, listing("old"));
+        link.send_on(ONE, Frame::data(msg(json!({"op": "turn_ended"}))));
+        link.send_on(TWO, listing("two's"));
+        link.send_on(ONE, listing("new"));
+        // (a subscribe's answer and the Info alone are always written)
+        link.send_on(ONE, Frame::data(msg(json!({"op": "sessions", "req": 2, "sessions": []}))));
+        link.send_on(ONE, Frame::data(msg(json!({"op": "sessions", "server": {}}))));
+        link.send_on(ONE, Frame::close(None));
+        assert_eq!(link.listings.lock().unwrap().waiting.len(), 2);
+        let said = |t: &str| json!({"op": "sessions", "sessions": [{"id": "a", "title": t}]});
+        assert_eq!(
+            written(&mut queue),
+            [
+                (1, json!({"op": "turn_ended"})),
+                (2, said("two's")),
+                (1, said("new")),
+                (1, json!({"op": "sessions", "req": 2, "sessions": []})),
+                (1, json!({"op": "sessions", "server": {}})),
+                (1, json!("close")),
+            ]
+        );
+        assert!(link.listings.lock().unwrap().waiting.is_empty());
+        link.send_on(ONE, listing("newer"));
+        assert_eq!(written(&mut queue), [(1, said("newer"))]);
+    }
+
+    /// (by hand: BAUDE_LISTING, a Sessions line of a real host's, sent 50 times down a link that's writing none: what
+    /// waits as it did before, and now)
+    #[test]
+    #[ignore]
+    fn what_a_slow_links_listings_take() {
+        let Ok(path) = std::env::var("BAUDE_LISTING") else { return };
+        let mut said: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        said.as_object_mut().unwrap().shift_remove("req");
+        let footprint = || crate::machine::own_memory().iter().find(|(n, _)| *n == "footprint").unwrap().1 as f64 / 1048576.0;
+        let (link, _queue) = link_queue();
+        let start = footprint();
+        for _ in 0..50 {
+            link.send_on(ONE, Frame::data(msg(said.clone())));
+        }
+        let now = footprint() - start;
+        let start = footprint();
+        for _ in 0..50 {
+            link.send(Frame::data(msg(said.clone())).of(ONE));
+        }
+        eprintln!("50 listings down a slow link: {:.1} MB before, {now:.1} MB now", footprint() - start);
     }
 }

@@ -257,6 +257,7 @@ impl Shell {
             return;
         }
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
+        self.cancel_jump(cx);
         // (the one left: its box kept by its host now, and as its chat's draft, as a chat left is)
         self.leave_draft(cx);
         if let Some(chat) = self.view.selected_chat.clone() {

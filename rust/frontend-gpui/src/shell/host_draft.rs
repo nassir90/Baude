@@ -158,8 +158,10 @@ impl Shell {
             let seen = self.hosted_draft(&item);
             static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let carried = self.carried_children.remove(&item);
+            let epoch = seen.as_ref().map_or(0, |d| d.epoch);
             self.host_draft = Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, id, seen: seen.clone(), timer: 0, retry: 0 });
-            self.with_draft(cx, |draft, io| draft.open(io, seen, false, 0, ""));
+            self.with_draft(cx, |draft, io| draft.open(io, seen, carried, epoch, ""));
             return;
         }
         // (another head's save: put in, unless what's typed here hasn't been taken yet)

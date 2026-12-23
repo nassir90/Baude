@@ -51,7 +51,7 @@ impl ChildOf {
             (None, Some(of)) if crate::connection::valid_id(&of.id) => Some(crate::wire::types::StartBotOf {
                 id: of.id,
                 name: of.name.flatten(),
-                host: of.host.flatten(),
+                host: of.host.flatten().filter(|h| !h.is_empty()).or(Some(host_id)),
                 additional: Default::default(),
             }),
             _ => None,
@@ -77,6 +77,70 @@ pub struct ChatOptions {
     pub fast: bool,
     /// The group a new chat's started in (desktop::new_chat_group); a parent's own, for a child, comes first.
     pub group: Option<String>,
+}
+
+/// One unsent session per parent. Text and attachments stay in the window's
+/// ordinary per-chat stores so reopening uses the same composer and host draft.
+#[derive(Clone, Debug)]
+pub struct ChildDraft {
+    pub chat: HostItem,
+    pub child: ChildOf,
+    pub cwd: Option<String>,
+    pub options: ChatOptions,
+}
+
+#[derive(Default)]
+pub struct ChildDrafts(BTreeMap<HostItem, ChildDraft>);
+
+impl ChildDrafts {
+    pub fn remember(&mut self, parent: HostItem, draft: ChildDraft) {
+        self.0.insert(parent, draft);
+    }
+
+    pub fn resume(&self, parent: &HostItem) -> Option<&ChildDraft> {
+        self.0.get(parent)
+    }
+
+    pub fn parent(&self, chat: &HostItem) -> Option<HostItem> {
+        self.0.iter().find(|(_, d)| &d.chat == chat).map(|(p, _)| p.clone())
+    }
+
+    pub fn setting(&mut self, chat: &HostItem, setting: ChatSetting) {
+        if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
+            if matches!(setting, ChatSetting::Model(_)) { saved.child.account = None; }
+            saved.options.apply(setting);
+        }
+    }
+
+    pub fn sent(&mut self, chat: &HostItem) {
+        self.0.retain(|_, d| &d.chat != chat);
+    }
+
+    /// Build a replacement without mutating the original until start succeeds.
+    pub fn replacement(&self, chat: &HostItem, model: String) -> Option<(HostItem, ChildDraft)> {
+        let parent = self.parent(chat)?;
+        let mut next = self.resume(&parent)?.clone();
+        next.options.apply(ChatSetting::Model(model));
+        next.child.account = None;
+        next.child.model = next.options.model.clone();
+        next.child.effort = None;
+        Some((parent, next))
+    }
+}
+
+/// Move only the replaced session's unsent contents after a host switch.
+pub fn transfer_draft<T, A>(
+    drafts: &mut BTreeMap<HostItem, T>,
+    attachments: &mut BTreeMap<Option<HostItem>, Vec<A>>,
+    old: &HostItem,
+    new: &HostItem,
+    text: T,
+) {
+    drafts.remove(old);
+    drafts.insert(new.clone(), text);
+    if let Some(files) = attachments.remove(&Some(old.clone())) {
+        attachments.entry(Some(new.clone())).or_default().extend(files);
+    }
 }
 
 /// How much of a long chat's transcript is read at a time from its end: its last page shown at once, older ones as
@@ -1268,5 +1332,79 @@ mod subscription_out_tests {
                 "account_resets": past}))).as_deref(),
             Some("Subscription CLI default is disabled")
         );
+    }
+}
+
+#[cfg(test)]
+mod child_draft_tests {
+    use super::*;
+    fn item(host: &str, id: &str) -> HostItem { HostItem { host: host.into(), id: id.into() } }
+
+    fn setup() -> (ChildDrafts, HostItem, HostItem) {
+        let parent = item("here", "parent");
+        let chat = item("here", "draft");
+        let mut saved = ChildDrafts::default();
+        saved.remember(parent.clone(), ChildDraft {
+            chat: chat.clone(),
+            child: ChildOf {
+                host: parent.host.clone(), spawned_by: parent.id.clone(),
+                bot_of: Some(crate::wire::types::StartBotOf {
+                    host: Some("host-id".into()), id: parent.id.clone(), name: None, additional: Default::default(),
+                }),
+                group: Some("work".into()), model: Some("opus".into()), effort: None, account: Some("local".into()),
+            },
+            cwd: Some("/work".into()),
+            options: ChatOptions { model: Some("opus".into()), fast: true, ..Default::default() },
+        });
+        (saved, parent, chat)
+    }
+
+    #[test]
+    fn same_host_keeps_the_composer_and_parent() {
+        let (mut saved, parent, chat) = setup();
+        let text = BTreeMap::from([(chat.clone(), "unsent")]);
+        saved.setting(&chat, ChatSetting::Model("sonnet".into()));
+        let next = saved.resume(&parent).unwrap();
+        assert_eq!(text[&next.chat], "unsent");
+        assert_eq!(next.options.model.as_deref(), Some("sonnet"));
+        assert_eq!(next.child.spawned_by, parent.id);
+        assert_eq!(next.child.bot_of.as_ref().unwrap().host.as_deref(), Some("host-id"));
+    }
+
+    #[test]
+    fn remote_move_is_transactional_and_carries_files() {
+        let (mut saved, parent, old) = setup();
+        let (key, mut next) = saved.replacement(&old, "codex/gpt".into()).unwrap();
+        assert_eq!(key, parent);
+        assert_eq!(saved.resume(&parent).unwrap().options.model.as_deref(), Some("opus"));
+        assert_eq!(next.options.model.as_deref(), Some("codex/gpt"));
+        assert!(!next.options.fast);
+        assert!(next.child.account.is_none());
+        assert_eq!(next.child.spawned_by, parent.id);
+        assert_eq!(next.child.bot_of.as_ref().unwrap().host.as_deref(), Some("host-id"));
+        assert_eq!(next.child.group.as_deref(), Some("work"));
+        assert_eq!(next.cwd.as_deref(), Some("/work"));
+        let new = item("there", "draft2");
+        next.chat = new.clone();
+        saved.remember(key, next);
+        let mut text = BTreeMap::from([(old.clone(), "prior")]);
+        let mut files = BTreeMap::from([(Some(old.clone()), vec!["file"])]);
+        transfer_draft(&mut text, &mut files, &old, &new, "latest");
+        assert_eq!(text[&new], "latest");
+        assert_eq!(files[&Some(new.clone())], vec!["file"]);
+        assert!(!text.contains_key(&old));
+        saved.sent(&old);
+        assert_eq!(saved.parent(&new), Some(parent));
+    }
+
+    #[test]
+    fn reopen_by_parent_until_sent() {
+        let (mut saved, parent, chat) = setup();
+        let other = item("other", "parent");
+        let text = BTreeMap::from([(chat.clone(), "keep"), (other.clone(), "unrelated")]);
+        assert!(saved.resume(&other).is_none());
+        assert_eq!(text[&saved.resume(&parent).unwrap().chat], "keep");
+        saved.sent(&chat);
+        assert!(saved.resume(&parent).is_none());
     }
 }

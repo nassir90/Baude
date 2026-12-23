@@ -240,8 +240,8 @@ object PullStates {
 
     private const val PULLS_FRESH_S = 120L
     private val main = Handler(Looper.getMainLooper())
-    private val known = HashMap<String, Known>()
     private val asked = HashMap<String, Long>()
+    private val known = Recent<Known>("git.pulls", 50) { asked.remove(it) }
 
     private fun key(hostId: String, repo: String) = hostId + "\u0000" + repo
     private fun cwdKey(place: ChatPlace) = place.hostId + "\u0000cwd:" + place.cwd

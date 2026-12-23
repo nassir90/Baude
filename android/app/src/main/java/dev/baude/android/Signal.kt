@@ -83,8 +83,8 @@ object SignalNames {
     val version = mutableIntStateOf(0)
     private val main = Handler(Looper.getMainLooper())
     private class Held(val reply: Msg.SignalNamesReply, val by: Map<String, Msg.SignalRef>)
-    private val held = HashMap<String, Held>()
     private val asked = HashSet<String>()
+    private val held = Recent<Held>("signal.names", 20) { asked.remove(it) }
     private val listening = mutableListOf<Chat>() // (the chats shown, in either pane)
     // (the one its names are of: the chat in front if it's one of them, else the one shown last)
     private val chat: Chat? get() = listening.lastOrNull { it === Mesh.open } ?: listening.lastOrNull()

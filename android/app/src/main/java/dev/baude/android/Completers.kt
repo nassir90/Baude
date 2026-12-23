@@ -21,7 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,18 +104,22 @@ class Lit {
 /** Claude Code's commands for a chat, as its program says them: the host's last init at first, the chat's own asked
  * once the / list first opens in it, then as its stream says they change (commands_changed). */
 object SlashCommands {
-    val byChat = mutableStateMapOf<String, List<JSONObject>>()
+    private val version = mutableIntStateOf(0) // (byChat's: what shows a list is drawn again)
     private val asked = HashSet<String>()
+    private val byChat = Recent<List<JSONObject>>("slash_commands", 20) { asked.remove(it) }
 
     private fun key(chat: Chat) = "${chat.hostId}/${chat.sid}"
 
     private fun list(a: JSONArray?): List<JSONObject> = a.list().filter { it.optString("name").isNotEmpty() }
 
-    fun claude(chat: Chat): List<JSONObject> =
-        byChat[key(chat)] ?: list(Mesh.conn(chat.hostId)?.info?.init?.optJSONArray("commands"))
+    fun claude(chat: Chat): List<JSONObject> {
+        version.intValue
+        return byChat[key(chat)] ?: list(Mesh.conn(chat.hostId)?.info?.init?.optJSONArray("commands"))
+    }
 
     fun changed(chat: Chat, commands: JSONArray?) {
         byChat[key(chat)] = list(commands)
+        version.intValue++
     }
 
     /** The chat's own list asked for, once. */

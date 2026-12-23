@@ -13,7 +13,7 @@ object Catalogue {
 
     private class Held(var items: List<Ref> = emptyList(), var at: Long = 0, var busy: Boolean = false)
 
-    private val held = HashMap<String, Held>()
+    private val held = Recent<Held>("catalogue", 4) // (a folder has up to 20,000 names)
 
     /** Bumped as an answer comes in: what shows the list reads it, and is drawn again. */
     val version = mutableIntStateOf(0)

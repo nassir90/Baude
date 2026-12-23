@@ -511,3 +511,81 @@ fn shared(a: &[char], b: &[char]) -> (usize, usize) {
         .count();
     (start, end)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Editor {
+        text: String,
+        flight: Option<Flight>,
+        retry_ms: Option<u32>,
+    }
+
+    impl Io for Editor {
+        fn read(&self) -> String { self.text.clone() }
+        fn caret(&self) -> [usize; 2] { [self.text.chars().count(); 2] }
+        fn put(&mut self, text: &str, _: Option<[usize; 2]>) { self.text = text.to_owned(); }
+        fn hosted(&self) -> bool { true }
+        fn save(&mut self, message: DraftSave, flight: Flight) {
+            assert_eq!(message.session.as_deref(), Some("chat"));
+            assert_eq!(flight.text, self.text);
+            assert!(self.flight.replace(flight).is_none());
+        }
+        fn timer(&mut self, _: Option<u32>) {}
+        fn retry(&mut self, ms: Option<u32>) { self.retry_ms = ms; }
+    }
+
+    fn writing(text: String) -> (BoxDraft, Editor) {
+        let mut draft = BoxDraft::new("session", "chat");
+        let mut editor = Editor::default();
+        draft.open(&mut editor, None, false, 0, "");
+        editor.text = text;
+        draft.typed(&mut editor, None);
+        draft.due(&mut editor);
+        (draft, editor)
+    }
+
+    fn remote() -> Option<Draft> {
+        Some(Draft { rev: 1, text: "elsewhere".into(), ..Draft::default() })
+    }
+
+    #[test]
+    fn lost_saves_retry_three_times_without_overwriting_local_typing() {
+        let (mut draft, mut editor) = writing("local".into());
+        for delay in [1000, 2000, 4000] {
+            let flight = editor.flight.take().unwrap();
+            draft.done(&mut editor, flight, None);
+            draft.came(&mut editor, remote());
+            assert!(draft.dirty());
+            assert_eq!(editor.text, "local");
+            assert_eq!(editor.retry_ms.take(), Some(delay));
+            draft.retry_due(&mut editor);
+        }
+        let flight = editor.flight.take().unwrap();
+        draft.done(&mut editor, flight, None);
+        assert!(editor.retry_ms.is_none());
+        assert!(draft.dirty());
+        assert_eq!(editor.text, "local");
+    }
+
+    #[test]
+    fn rejected_oversized_typing_stays_local_until_edited() {
+        let text = "é".repeat(200_001);
+        let (mut draft, mut editor) = writing(text.clone());
+        let flight = editor.flight.take().unwrap();
+        let reply = Err(serde_json::from_value(serde_json::json!({
+            "op":"error", "error":"too long", "code":ErrorCode::InvalidDataType
+        })).unwrap());
+        draft.done(&mut editor, flight, Some(&reply));
+        draft.came(&mut editor, remote());
+        assert_eq!(editor.text, text);
+        assert!(draft.dirty());
+        assert!(editor.retry_ms.is_none());
+        editor.text = "short".into();
+        draft.typed(&mut editor, None);
+        draft.due(&mut editor);
+        assert_eq!(editor.flight.unwrap().text, "short");
+    }
+}

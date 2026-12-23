@@ -88,6 +88,7 @@ enum Menu {
     Model,
     /// The chat's subscription (account_menu.rs).
     Account,
+    Provider,
     Effort,
     Mode,
     Host,
@@ -593,6 +594,8 @@ struct Shell {
     scene_sub_exhausted: Option<f64>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    scene_provider: bool,
+    provider_moves: BTreeMap<HostItem, (String, String)>,
     _counters_now: (),
     /// The settings-end scene: Settings' page scrolled to its end.
     scene_settings_end: bool,
@@ -1104,6 +1107,8 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
+            scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
+            provider_moves: Default::default(),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1372,6 +1377,10 @@ impl Shell {
         // (Archived folded till it's opened, as GTK's and the Python sidebar's)
         view.folded_groups.insert("archived".to_owned());
         shell.view = view;
+        if shell.scene_provider {
+            shell.menu = Some(Menu::Provider);
+            shell.draft_options.model = Some("ollama/sample".into());
+        }
         shell.area.scene = launch.open.clone().or_else(|| shell.scene_health.then(|| "health".into())).map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
         // (a theme given at launch stays till another's picked in Settings: the one settings.json says now taken as
@@ -1743,6 +1752,7 @@ impl Shell {
             self.start(self.cwd.clone(), None, cx);
             self.new_host = picked;
         }
+        self.finish_provider_moves(cx);
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
         // (and the subagents it lists, kept for the cards' View; a card that loses its Output measured again)
@@ -2027,7 +2037,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        if (self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()
@@ -3767,6 +3777,73 @@ impl Shell {
         cx.notify();
     }
 
+    fn provider_picker(&self) -> Option<client_core::provider_picker::Picker> {
+        if self.scene_provider { return Some(client_core::provider_picker::sample()); }
+        let chat = self.view.selected_chat.as_ref();
+        let host = chat.map(|c| c.host.clone()).or_else(|| self.host_for_new())?;
+        let value = chat.and_then(|c| self.provider_moves.get(c)).map(|(_, v)| v.clone()).or_else(|| self.model_value())?;
+        if client_core::models::runs_on(&value) != "pi" { return None; }
+        self.network.read(|app| {
+            let remote = app.hosts.remotes.get(&host)?;
+            let info = remote.info.as_ref()?;
+            let local = app.hosts.here_alive().and_then(|r| r.info.as_ref()).map(|i| i.id.as_str());
+            let name = if remote.mine() { "local" } else { remote.label().unwrap_or(&host) };
+            client_core::provider_picker::picker(info, name, local, &value)
+        })
+    }
+
+    fn pick_provider(&mut self, value: String, cx: &mut Context<Self>) {
+        self.menu = None;
+        if !self.scene_provider && let Some(old) = self.model_value() {
+            if let Some(chat) = self.view.selected_chat.clone() {
+                self.provider_moves.remove(&chat);
+                if value != old && self.chat_busy() {
+                    self.provider_moves.insert(chat, (old, value));
+                    cx.notify();
+                    return;
+                }
+            }
+            if value != old { self.setting(ChatSetting::Model(value), cx); }
+        }
+        cx.notify();
+    }
+
+    // Keep a pending move with its chat even when another chat is selected.
+    fn finish_provider_moves(&mut self, cx: &mut Context<Self>) {
+        if self.provider_moves.is_empty() { return; }
+        for (chat, (old, value)) in self.provider_moves.clone() {
+            let ready = self.network.read(|app| {
+                let r = app.hosts.remotes.get(&chat.host)?;
+                if !r.alive() { return None; }
+                let Some(c) = r.chats.iter().find(|c| c.id == chat.id) else { return Some(false) };
+                if matches!(c.state, Some(SessionState::Working | SessionState::Waiting)) { return None; }
+                Some(c.model.as_ref().and_then(|m| m.as_ref()).is_none_or(|m| m == &old))
+            });
+            if let Some(send) = ready {
+                self.provider_moves.remove(&chat);
+                if send { self.send_setting(chat, ChatSetting::Model(value), cx); }
+            }
+        }
+    }
+
+    fn send_setting(&mut self, chat: HostItem, setting: ChatSetting, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        let task = self
+            .runtime
+            .spawn(async move { client.control_chat(&chat.id, &setting).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Err(error)) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.failure = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn setting(&mut self, setting: ChatSetting, cx: &mut Context<Self>) {
         self.menu = None;
         match self
@@ -3776,21 +3853,10 @@ impl Shell {
             .filter(|chat| !chat.host.is_empty())
         {
             Some(chat) => {
-                let Some(client) = self.network.client(&chat.host) else {
-                    return;
-                };
-                let task = self
-                    .runtime
-                    .spawn(async move { client.control_chat(&chat.id, &setting).await });
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(Err(error)) = task.await {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.failure = Some(error.to_string());
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+                if matches!(setting, ChatSetting::Model(_)) {
+                    self.provider_moves.remove(&chat);
+                }
+                self.send_setting(chat, setting, cx);
             }
             None => self.draft_options.apply(setting),
         }

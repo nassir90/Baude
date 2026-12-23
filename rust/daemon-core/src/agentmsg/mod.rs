@@ -159,7 +159,7 @@ pub(crate) struct FlagSettings {
     #[serde(rename = "effortLevel", deserialize_with = "given::present")]
     pub effort_level: Option<Option<Value>>,
     #[serde(rename = "fastMode", deserialize_with = "given::present")]
-    pub fast_mode: Option<Option<Value>>,
+    pub fast_mode: Option<Option<bool>>,
 }
 
 /// A head's control response: its answer to a permission the agent asked.
@@ -384,7 +384,7 @@ mod tests {
             "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": null, "fastMode": true}}}));
         assert_eq!(said.request_id, json!(7));
         assert_eq!(said.request.settings.effort_level, Some(None));
-        assert_eq!(said.request.settings.fast_mode, Some(Some(json!(true))));
+        assert_eq!(said.request.settings.fast_mode, Some(Some(true)));
         let said = HeadSaid::of(&json!({"type": "control_request", "request": {"subtype": "set_model", "model": ""}}));
         assert_eq!((said.request.given("model"), said.request.settings.effort_level), (None, None));
         // (an answer that says its input, null too, and one that doesn't)

@@ -699,7 +699,7 @@ async fn parakeet_call_audio() {
             }
         }
         let end = wave.iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
-        let mut audio = wave.samples()[..end].to_vec();
+        let mut audio = wave[..end].to_vec();
         audio.resize(end + 32000, 0.);
         let start = Instant::now();
         let mut finals = 0;

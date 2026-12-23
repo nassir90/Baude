@@ -3959,6 +3959,20 @@ mod tests {
     }
 
     #[test]
+    fn fast_session_setting_survives_reopening() {
+        for fast in [true, false] {
+            let meta = crate::meta::SessionMeta {
+                model: Some("codex/one".into()),
+                fast,
+                ..Default::default()
+            };
+            let saved = serde_json::to_vec(&meta).unwrap();
+            let reopened: crate::meta::SessionMeta = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(reopened.fast, fast);
+        }
+    }
+
+    #[test]
     fn fast_cold_start_explicitly_sets_or_clears_the_tier_on_both_requests() {
         for fast in [true, false] {
             let mut options = start("codex/one", Some("th1"));
@@ -3969,7 +3983,7 @@ mod tests {
                 ("out", json!({"id":2,"result":{"thread":{"id":"th1"},"model":"one"}})),
                 ("in", json!({"type":"user","message":{"role":"user","content":"Hello"}})),
             ]);
-            for (at, method) in [(0, "thread/resume"), (2, "turn/start")] {
+            for (at, method) in [(1, "thread/resume"), (3, "turn/start")] {
                 let sent = steps[at]["write"].as_array().unwrap().iter()
                     .find(|m| m["method"] == method).unwrap();
                 assert_eq!(sent["params"].get("serviceTier"), Some(&json!(fast.then_some("priority"))));

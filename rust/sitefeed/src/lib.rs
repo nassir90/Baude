@@ -1,5 +1,5 @@
 //! What the Baude site offers to download, the way the Android app updates itself: a feed (JSON) listing packages,
-//! each with its target, versionCode, versionName, file (beside the feed), size and sha256. The daemon updates itself
+//! each with its target, versionCode, versionName, file (beside the feed, or an absolute URL), size and sha256. The daemon updates itself
 //! from baude-daemon.json (daemon-core release.rs) and the desktop apps from baude-apps.json (client-core
 //! app_update.rs), each downloaded, checked to be the size and sha256 the feed says, and unpacked the same way here.
 
@@ -271,5 +271,22 @@ mod tests {
         assert_eq!(gtk.notes.as_deref(), Some("Faster updates"));
         let gpui = newest(&feed, "https://e.com/f.json", "apps", |p| p["app"] == "gpui").unwrap();
         assert_eq!((gpui.commit, gpui.release_url, gpui.notes), (None, None, None));
+    }
+
+    #[test]
+    fn daemon_feed_keeps_absolute_github_release_urls() {
+        let sha = "c".repeat(64);
+        let url = format!(
+            "https://github.com/nassir90/Baude/releases/download/rust-v0.1.126/baude-daemon-0.1.126-{TARGET}.tar.gz"
+        );
+        let feed = serde_json::json!({"daemons": [
+            {"target": TARGET, "versionCode": 1885, "versionName": "abcdef123", "file": url, "size": 26_762_151, "sha256": sha},
+        ]});
+        let got = newest(&feed, "https://mpts.ie/apps/baude/baude-daemon.json", "daemons", |_| true).unwrap();
+        assert_eq!(got.code, 1885);
+        assert_eq!(got.name, "abcdef123");
+        assert_eq!(got.url, url);
+        assert_eq!(got.size, 26_762_151);
+        assert_eq!(got.sha256, sha);
     }
 }

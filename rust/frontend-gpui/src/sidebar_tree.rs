@@ -3,7 +3,7 @@
 //! then a corner across to it. Drawn in pieces, each row the part that crosses it.
 
 use client_core::desktop::SidebarRow;
-use gpui::{Div, Hsla, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Div, Hsla, Styled, div, px};
 
 /// A chat's row, inside its padding (rows.row 26, rows.pad 1 above and below).
 pub const ROW: f32 = 28.;
@@ -14,6 +14,9 @@ pub const SPACE: f32 = 1.;
 pub const MARGIN: f32 = 6.;
 /// A row's padding at the sides (rows.pad-h).
 pub const PAD_H: f32 = 8.;
+pub const HEADER_START: f32 = 4.;
+pub const HEADER_TOP: f32 = 6.;
+pub const HEADER_INSET: f32 = MARGIN + PAD_H + HEADER_START;
 /// Its line in from the padding, and from its end (rows.start, rows.end); between its name and what's after it.
 pub const START: f32 = 6.;
 pub const END: f32 = 4.;
@@ -30,6 +33,25 @@ pub const SUB_AVATAR: f32 = 18.;
 const LINE_X: f32 = 5.;
 /// Half a name's line, for where a line leaves from under it.
 pub const HALF_TEXT: f32 = 9.;
+
+/// Start of a compact line inside its horizontal padding.
+pub fn start(depth: usize) -> f32 {
+    START + depth as f32 * INDENT
+}
+
+pub fn anchor_x(depth: usize) -> f32 {
+    MARGIN + PAD_H + start(depth)
+}
+
+/// Keep the inter-row gap inside the lines, outside the highlight.
+pub fn wrap(inner: AnyElement, segments: Vec<Div>) -> AnyElement {
+    div().relative().pt(px(SPACE)).px(px(MARGIN)).child(inner).children(segments).into_any_element()
+}
+
+/// Single-line content. The caller owns selection and input handlers.
+pub fn line(depth: usize) -> Div {
+    div().flex().items_center().min_w_0().h(px(ROW)).pl(px(PAD_H + start(depth))).pr(px(PAD_H + END)).gap(px(GAP))
+}
 
 /// Where a row's tree lines go.
 pub struct Geometry {
@@ -54,7 +76,7 @@ fn anchor(rows: &[SidebarRow], at: usize, bots: bool) -> (f32, bool) {
     if (bots && row.depth == 0) || row.bot_row() {
         return (base + BOT_START, true);
     }
-    (base + START + row.depth as f32 * INDENT, false)
+    (anchor_x(row.depth), false)
 }
 
 /// Half the height of what a row's children hang from: a Bot's picture, a sub-Bot's small one, else its name's line.
@@ -94,6 +116,27 @@ impl Geometry {
         let own = anchor(at);
         let stem = depths.get(at + 1).filter(|&&next| next == depth + 1).map(|_| (own + LINE_X, half(at) + 1.));
         Self { downs, stem, corner_end: own - 4. }
+    }
+
+    pub fn pages(depths: &[usize], i: usize) -> Self {
+        Self::of_depths(depths, i, |j| anchor_x(depths[j]), |_| HALF_TEXT)
+    }
+
+    /// Files already supplies each ancestor's sibling flag. Avoid scanning all
+    /// preceding rows again for every entry in a large open folder.
+    pub fn branch(passing: &[bool], last: bool, children: bool, half: f32) -> Self {
+        let depth = passing.len();
+        let mut downs = Vec::new();
+        for level in 0..depth {
+            let x = anchor_x(level) + LINE_X;
+            if passing.get(level + 1).copied().unwrap_or(!last) {
+                downs.push((x, Down::Through));
+            } else if level + 1 == depth {
+                downs.push((x, Down::ToMiddle));
+            }
+        }
+        let own = anchor_x(depth);
+        Self { downs, stem: children.then_some((own + LINE_X, half + 1.)), corner_end: own - 4. }
     }
 
     /// The pieces of line crossing a row of no set height, its own middle (its first line's) `middle` down: the
@@ -161,6 +204,33 @@ mod tests {
                 asleep: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn sidebar_measures_match_the_shared_tokens() {
+        let tokens: serde_json::Value = serde_json::from_str(include_str!("../../../schema/tokens/base.tokens.json")).unwrap();
+        let value = |name: &str| tokens["rows"][name]["$value"]["value"].as_f64().unwrap() as f32;
+        assert_eq!(ROW, value("row") + 2. * value("pad"));
+        for (name, actual) in [
+            ("space", SPACE), ("margin", MARGIN), ("pad-h", PAD_H), ("start", START), ("end", END),
+            ("gap", GAP), ("indent", INDENT), ("bot", BOT_ROW), ("bot-start", BOT_START),
+            ("header-start", HEADER_START), ("header-top", HEADER_TOP),
+        ] {
+            assert_eq!(actual, value(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn file_and_page_guides_match_across_nested_siblings() {
+        let depths = [0, 1, 2, 1, 2, 0];
+        let flags: &[&[bool]] = &[&[], &[true], &[true, true], &[true], &[true, false], &[]];
+        for (i, passing) in flags.iter().enumerate() {
+            let file = Geometry::branch(passing, i != 1 && i != 0, matches!(i, 0 | 1 | 3), HALF_TEXT);
+            let page = Geometry::pages(&depths, i);
+            assert!(file.downs == page.downs, "row {i}");
+            assert_eq!(file.stem, page.stem);
+            assert_eq!(file.corner_end, page.corner_end);
+        }
     }
 
     #[test]

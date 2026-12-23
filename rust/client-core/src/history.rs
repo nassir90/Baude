@@ -926,6 +926,13 @@ struct DecodedPage {
     rest: Vec<u8>,
 }
 
+/// A short-lived snapshot for one refresh. The live slice starts after frames
+/// already consumed by this history unless a rebuild needs them again.
+pub struct HistoryUpdate {
+    transcript: Transcript,
+    start: usize,
+}
+
 impl ChatHistory {
     /// A quiet line pushed, unless it only repeats the one just before it (a failure each of a program's layers says).
     fn note(&mut self, text: String) {
@@ -976,10 +983,7 @@ impl ChatHistory {
         self.blocks.len() - self.streamed
     }
 
-    /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
-    /// transcript was replaced or an earlier page came.
-    pub fn update(&mut self, transcript: &Transcript) -> bool {
-        self.touched.clear();
+    fn needs_rebuild(&self, transcript: &Transcript) -> bool {
         // A reconnect can refill the same number of frames between updates.
         let changed = self.revision.as_ref().is_some_and(|old| !std::sync::Arc::ptr_eq(old, &transcript.revision));
         let replaced = changed || self.pages.iter().any(|(offset, next)| {
@@ -992,10 +996,43 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
+        replaced || earlier
+    }
+
+    /// Take under the network lock, then apply to this same history after releasing it.
+    /// No JSON or images are decoded while taking the snapshot.
+    pub fn snapshot(&self, transcript: &Transcript) -> HistoryUpdate {
+        let start = if self.needs_rebuild(transcript) { 0 } else { self.live };
+        HistoryUpdate {
+            transcript: Transcript {
+                chunks: transcript.chunks.clone(),
+                size: transcript.size,
+                live: transcript.live[start..].to_vec(),
+                revision: transcript.revision.clone(),
+                ..Default::default()
+            },
+            start,
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, update: HistoryUpdate) -> bool {
+        self.update_from(&update.transcript, update.start)
+    }
+
+    /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
+    /// transcript was replaced or an earlier page came.
+    pub fn update(&mut self, transcript: &Transcript) -> bool {
+        self.update_from(transcript, 0)
+    }
+
+    fn update_from(&mut self, transcript: &Transcript, start: usize) -> bool {
+        self.touched.clear();
+        let rebuild = start == 0 && self.needs_rebuild(transcript);
+        let live_end = start + transcript.live.len();
         // A fresh Send now can occupy a discarded frame's old slot. Only replay
         // local sends whose UUIDs were actually seen before this rebuild.
         let mut previously_seen = BTreeSet::new();
-        if replaced || earlier {
+        if rebuild {
             // (the pages decoded kept: those still there, the same bytes, read again from them)
             previously_seen = std::mem::take(&mut self.seen);
             let decoded = std::mem::take(&mut self.decoded);
@@ -1014,8 +1051,8 @@ impl ChatHistory {
             .values()
             .filter(|chunk| !self.pages.contains_key(&chunk.offset))
             .collect();
-        if pages.is_empty() && transcript.live.len() == self.live {
-            return replaced || earlier;
+        if pages.is_empty() && live_end == self.live {
+            return rebuild;
         }
         let streamed = std::mem::take(&mut self.streamed);
         self.blocks.truncate(self.blocks.len() - streamed);
@@ -1073,7 +1110,7 @@ impl ChatHistory {
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for raw in transcript.live.iter().skip(self.live) {
+        for raw in transcript.live.iter().skip(self.live - start) {
             if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
                 self.replaying = row.local == Some(true)
                     && row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id));
@@ -1081,7 +1118,7 @@ impl ChatHistory {
             }
         }
         self.replaying = false;
-        self.live = transcript.live.len();
+        self.live = live_end;
         let before = self.blocks.len();
         for block in self.stream.clone() {
             self.block(&block, false);
@@ -1917,6 +1954,29 @@ mod tests {
 
     fn val(raw: &str) -> Value {
         serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn snapshot_keeps_only_new_frames_and_survives_a_concurrent_reattach() {
+        let mut transcript = Transcript::default();
+        let frame = |text: &str| serde_json::json!({"type":"user","uuid":text,"message":{"content":text}});
+        transcript.push_live(frame("first"));
+        let mut history = ChatHistory::read(&transcript);
+        let idle = history.snapshot(&transcript);
+        assert!(idle.transcript.live.is_empty());
+        assert!(!history.apply_snapshot(idle));
+        transcript.push_live(frame("second"));
+        let pending = history.snapshot(&transcript);
+        assert_eq!(pending.transcript.live.len(), 1);
+        transcript.clear_live();
+        transcript.push_live(frame("new"));
+        transcript.push_live(frame("tail"));
+        assert!(history.apply_snapshot(pending));
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(a), ChatBlock::User(b)] if a == "first" && b == "second"));
+        let reset = history.snapshot(&transcript);
+        assert_eq!(reset.start, 0);
+        assert!(history.apply_snapshot(reset));
+        assert_eq!(history.blocks, ChatHistory::read(&transcript).blocks);
     }
 
     #[test]

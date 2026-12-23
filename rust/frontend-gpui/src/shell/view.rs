@@ -663,11 +663,11 @@ impl Render for Shell {
                 let meta = this.aside == Some(super::Aside::Meta) && !this.meta.input.read(cx).has_selection();
                 let chat = this.chat_focus.contains_focused(window, cx) || meta;
                 let boxed = gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) && !this.composer.read(cx).has_selection();
-                if (chat || boxed) && this.chat_sel_copy(cx) {
+                if this.inbox_copy(window, cx) || ((!this.view.inbox_open || meta) && (chat || boxed) && this.chat_sel_copy(cx)) {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, _, cx| this.chat_select_all(cx)))
+            .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
             // (⌘↵ let go, or ⌘ let go while ↵ is held, before the hold filled: queued as ⌘↵ does)
             .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
                 if ev.keystroke.key == "enter" {
@@ -682,6 +682,8 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
+                } else if ev.keystroke.key == "escape" && this.inbox_clear_selection() {
+                    cx.notify();
                 } else if ev.keystroke.key == "escape" && this.chat_sel.is_some() {
                     this.chat_sel_clear(cx);
                 } else if ev.keystroke.key == "escape" && this.find.is_some() {

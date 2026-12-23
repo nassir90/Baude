@@ -745,6 +745,7 @@ struct Shell {
     /// Folders a note's Trust This Folder asked Claude to trust, on the open chat's host: true once it has.
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
+    scene_inbox_select: bool,
     scene_ask_tints: bool,
     scene_ask_history: bool,
     /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
@@ -1219,6 +1220,7 @@ impl Shell {
             answered_asks: BTreeSet::new(),
             replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
+            scene_inbox_select: launch.scene.iter().any(|s| s == "inbox-select"),
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints" || s == "ask-history"),
             scene_ask_history: launch.scene.iter().any(|s| s == "ask-history"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),

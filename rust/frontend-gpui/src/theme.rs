@@ -75,8 +75,8 @@ fn apply_inner(
     if let Some(name) = code_font {
         static CODE: std::sync::Once = std::sync::Once::new();
         CODE.call_once(|| {
-            for &bytes in crate::fonts::code_faces(name) {
-                if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(bytes)]) {
+            for face in crate::fonts::code_fonts(name) {
+                if let Err(error) = cx.text_system().add_fonts(vec![face]) {
                     eprintln!("baude: code font {name}: {error}");
                 }
             }

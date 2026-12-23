@@ -79,6 +79,21 @@ const WEIGHTS: [f32; 4] = [500., 600., 700., 800.];
 /// Static faces of the font in `bytes` (each face of a collection) at WEIGHTS, where it has a weight axis that
 /// reaches them and its default isn't that weight already. None where it's static, or can't be read.
 pub fn instances(bytes: &[u8]) -> Vec<Vec<u8>> {
+    instances_at(bytes, &WEIGHTS)
+}
+
+// Fira Code and Source Code Pro have light default instances. Give
+// platforms which only read the default face an actual regular weight.
+pub(crate) fn code_fonts(name: &str) -> Vec<Cow<'static, [u8]>> {
+    let mut fonts = Vec::new();
+    for &bytes in code_faces(name) {
+        fonts.push(Cow::Borrowed(bytes));
+        fonts.extend(instances_at(bytes, &[400.]).into_iter().map(Cow::Owned));
+    }
+    fonts
+}
+
+fn instances_at(bytes: &[u8], weights: &[f32]) -> Vec<Vec<u8>> {
     let Ok(data) = ReadScope::new(bytes).read::<FontData<'_>>() else {
         return Vec::new();
     };
@@ -109,7 +124,7 @@ pub fn instances(bytes: &[u8]) -> Vec<Vec<u8>> {
             f32::from(wght.default_value),
             f32::from(wght.max_value),
         );
-        for weight in WEIGHTS {
+        for &weight in weights {
             if weight < low || weight > high || weight == default {
                 continue;
             }
@@ -196,13 +211,13 @@ mod tests {
     fn every_offered_code_family_has_a_bundled_regular_face() {
         for name in client_core::prefs::CODE_FONTS {
             let mut db = fontdb::Database::new();
-            for bytes in super::code_faces(name) {
+            for bytes in super::code_fonts(name) {
                 db.load_font_data(bytes.to_vec());
             }
             db.load_font_data(client_core::fonts::JETBRAINS_MONO.to_vec());
             assert!(db.faces().any(|face| face.style == fontdb::Style::Normal
                 && face.weight == fontdb::Weight::NORMAL
-                && face.families.iter().any(|(family, _)| family == name)), "{name}");
+                && face.families.iter().any(|(family, _)| family == name)), "{name}: {:?}", db.faces().map(|f| (&f.families, f.weight)).collect::<Vec<_>>());
             assert!(super::code_scale(name) > 0. && super::code_scale(name) <= 1.);
         }
     }

@@ -36,12 +36,18 @@
           "id": 2,
           "method": "thread/start",
           "params": {
+            "serviceTier": null,
             "cwd": "/w",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
             "sandbox": "workspace-write",
             "config": {
               "mcp_servers": {
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                },
                 "mesh": {
                   "command": "m",
                   "args": [],
@@ -52,11 +58,6 @@
                       "approval_mode": "prompt"
                     }
                   }
-                },
-                "chat": {
-                  "url": "u",
-                  "default_tools_approval_mode": "approve",
-                  "tool_timeout_sec": 660
                 }
               },
               "sandbox_workspace_write": {
@@ -96,8 +97,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "success",
+            "request_id": "baude_1",
             "response": {
               "current_permission_mode": "default",
               "commands": [],
@@ -141,6 +142,7 @@
           "id": 3,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th1",
             "input": [
               {
@@ -1291,8 +1293,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r1",
             "subtype": "success",
+            "request_id": "r1",
             "response": {
               "totalTokens": 220,
               "maxTokens": 1000,
@@ -1319,8 +1321,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r2",
             "subtype": "success",
+            "request_id": "r2",
             "response": {
               "applied": {
                 "model": "codex/default",
@@ -1349,8 +1351,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r3",
             "subtype": "success",
+            "request_id": "r3",
             "response": {}
           }
         }
@@ -1383,8 +1385,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r4",
             "subtype": "success",
+            "request_id": "r4",
             "response": {}
           }
         }
@@ -1410,8 +1412,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r5",
             "subtype": "success",
+            "request_id": "r5",
             "response": {}
           }
         }
@@ -1434,8 +1436,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r6",
             "subtype": "error",
+            "request_id": "r6",
             "error": "Codex backend does not support rewind_files"
           }
         }
@@ -1459,8 +1461,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r7",
             "subtype": "success",
+            "request_id": "r7",
             "response": {}
           }
         }
@@ -1486,8 +1488,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r8",
             "subtype": "success",
+            "request_id": "r8",
             "response": {}
           }
         }
@@ -1599,8 +1601,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "r9",
             "subtype": "success",
+            "request_id": "r9",
             "response": {}
           }
         }
@@ -1710,6 +1712,7 @@
           "id": 7,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th1",
             "input": [
               {
@@ -1783,6 +1786,7 @@
           "id": 8,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th1",
             "input": [
               {
@@ -1852,7 +1856,29 @@
         }
       },
       "write": [],
+      "emit": [],
+      "jobs": 1,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "back",
+      "given": {
+        "fresh": {
+          "limitId": "codex",
+          "rateLimitReachedType": "quota",
+          "primary": {
+            "usedPercent": 100,
+            "resetsAt": 1900000500
+          }
+        }
+      },
+      "write": [],
       "emit": [
+        {
+          "type": "_limit_reset",
+          "reset": 1900000500.0
+        },
         {
           "type": "result",
           "subtype": "error",
@@ -1873,24 +1899,6 @@
       "close": false
     },
     {
-      "step": "back",
-      "given": {
-        "fresh": {
-          "limitId": "codex",
-          "rateLimitReachedType": "quota",
-          "primary": {
-            "usedPercent": 100,
-            "resetsAt": 1900000500
-          }
-        }
-      },
-      "write": [],
-      "emit": [],
-      "jobs": 0,
-      "kill": false,
-      "close": false
-    },
-    {
       "step": "in",
       "given": {
         "type": "user",
@@ -1904,6 +1912,7 @@
           "id": 9,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th1",
             "input": [
               {
@@ -1975,8 +1984,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "error",
+            "request_id": "baude_1",
             "error": "Invalid Codex response: missing field \"type\""
           }
         },
@@ -2053,6 +2062,7 @@
           "id": 2,
           "method": "thread/resume",
           "params": {
+            "serviceTier": null,
             "cwd": "/w",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
@@ -2062,6 +2072,11 @@
             "excludeTurns": true,
             "config": {
               "mcp_servers": {
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                },
                 "mesh": {
                   "command": "m",
                   "args": [],
@@ -2072,11 +2087,6 @@
                       "approval_mode": "prompt"
                     }
                   }
-                },
-                "chat": {
-                  "url": "u",
-                  "default_tools_approval_mode": "approve",
-                  "tool_timeout_sec": 660
                 }
               },
               "sandbox_workspace_write": {
@@ -2108,14 +2118,19 @@
           "id": 3,
           "method": "thread/start",
           "params": {
+            "serviceTier": null,
             "cwd": "/w",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
             "sandbox": "workspace-write",
             "model": "o3",
-            "developerInstructions": "be brief",
             "config": {
               "mcp_servers": {
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                },
                 "mesh": {
                   "command": "m",
                   "args": [],
@@ -2126,11 +2141,6 @@
                       "approval_mode": "prompt"
                     }
                   }
-                },
-                "chat": {
-                  "url": "u",
-                  "default_tools_approval_mode": "approve",
-                  "tool_timeout_sec": 660
                 }
               },
               "sandbox_workspace_write": {
@@ -2138,7 +2148,8 @@
                   "/mem"
                 ]
               }
-            }
+            },
+            "developerInstructions": "be brief"
           }
         }
       ],
@@ -2173,8 +2184,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "success",
+            "request_id": "baude_1",
             "response": {
               "current_permission_mode": "default",
               "commands": [],
@@ -2204,6 +2215,7 @@
           "id": 4,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th2",
             "input": [
               {
@@ -2297,6 +2309,7 @@
           "id": 2,
           "method": "thread/start",
           "params": {
+            "serviceTier": null,
             "cwd": "/w",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
@@ -2305,6 +2318,11 @@
             "ephemeral": true,
             "config": {
               "mcp_servers": {
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                },
                 "mesh": {
                   "command": "m",
                   "args": [],
@@ -2315,11 +2333,6 @@
                       "approval_mode": "prompt"
                     }
                   }
-                },
-                "chat": {
-                  "url": "u",
-                  "default_tools_approval_mode": "approve",
-                  "tool_timeout_sec": 660
                 }
               }
             },
@@ -2348,8 +2361,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "error",
+            "request_id": "baude_1",
             "error": "Invalid Codex response: missing field \"id\""
           }
         },
@@ -2410,8 +2423,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "error",
+            "request_id": "baude_1",
             "error": "not logged in"
           }
         },
@@ -2470,6 +2483,7 @@
           "id": 2,
           "method": "thread/start",
           "params": {
+            "serviceTier": null,
             "cwd": "/w",
             "approvalPolicy": "never",
             "approvalsReviewer": "user",
@@ -2477,6 +2491,11 @@
             "model": "gpt-5.5",
             "config": {
               "mcp_servers": {
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                },
                 "mesh": {
                   "command": "m",
                   "args": [],
@@ -2487,11 +2506,6 @@
                       "approval_mode": "prompt"
                     }
                   }
-                },
-                "chat": {
-                  "url": "u",
-                  "default_tools_approval_mode": "approve",
-                  "tool_timeout_sec": 660
                 }
               }
             },
@@ -2525,8 +2539,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "success",
+            "request_id": "baude_1",
             "response": {
               "current_permission_mode": "bypassPermissions",
               "commands": [],
@@ -2556,6 +2570,7 @@
           "id": 3,
           "method": "turn/start",
           "params": {
+            "serviceTier": null,
             "threadId": "th3",
             "input": [
               {
@@ -2665,8 +2680,8 @@
         {
           "type": "control_response",
           "response": {
-            "request_id": "baude_1",
             "subtype": "error",
+            "request_id": "baude_1",
             "error": "Invalid Codex response: can only concatenate str"
           }
         },

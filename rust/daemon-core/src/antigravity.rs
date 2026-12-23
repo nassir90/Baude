@@ -1450,6 +1450,7 @@ impl AgyWire {
 
     fn applied(&self) -> Applied {
         Applied {
+            fast_mode: None,
             model: self.model.clone(),
             effort: None,
         }

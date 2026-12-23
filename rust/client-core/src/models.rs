@@ -469,6 +469,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn codex_fast_is_taken_from_each_listed_model() {
+        let listed: Vec<ListedModel> = serde_json::from_value(serde_json::json!([
+            {"value":"codex/default","supportsFastMode":true},
+            {"value":"codex/one","supportsFastMode":true},
+            {"value":"codex/two","supportsFastMode":false},
+            {"value":"codex/legacy"}
+        ])).unwrap();
+        let choices = ModelChoices::new(&listed.iter().map(RawModel::from).collect::<Vec<_>>());
+        for value in ["codex/default", "codex/one", "codex/two", "codex/legacy"] {
+            assert_eq!(choices.find(Some(value)).unwrap().fast, matches!(value, "codex/default" | "codex/one"));
+        }
+    }
+
     fn listed() -> Vec<RawModel> {
         vec![
             RawModel {

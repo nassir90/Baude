@@ -2534,6 +2534,33 @@ Which one leads the listing?
     }
 
     // (a chat open on workshop, which is up: each of its pages, as its bottom bar switches to them)
+    private fun checkVoiceControls() {
+        check(nodes().none { node ->
+            node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }
+                .any { it.text == "Auto" }
+        })
+    }
+
+    @Test fun voiceCall() {
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        chat.draftRestoring = true
+        chat.draft.value = "Keep the draft separate from the call."
+        org.robolectric.Shadows.shadowOf(activity.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        org.robolectric.shadows.ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+        dev.baude.android.Voice.start(activity, chat, chat.hostId)
+        try {
+            val call = checkNotNull(dev.baude.android.Voice.call)
+            call.heard = "Could you also group the fixes by area?"
+            laidOut()
+            checkVoiceControls()
+            activity.window.decorView.captureRoboImage("$shots/voice-call.png")
+        } finally {
+            dev.baude.android.Voice.stop()
+        }
+    }
+
     @Test fun voiceDraft() {
         val chat = Mesh.openChat("h1", "a")
         fill(chat)
@@ -2555,6 +2582,7 @@ Which one leads the listing?
         }
         val range = viewport.config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
         check(range.maxValue() > 0 && range.reverseScrolling && range.value() == 0f)
+        checkVoiceControls()
         activity.window.decorView.captureRoboImage("$shots/voice-draft.png")
         dev.baude.android.Dictating.cancel()
     }

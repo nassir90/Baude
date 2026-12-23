@@ -580,7 +580,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         when {
                             stopping -> stop()
                             mic && calling -> Voice.stop()
-                            mic -> voice.request(Hold.Tap)
+                            mic -> voice.request(Hold.Call)
                             else -> voice.submit()
                         }
                     }

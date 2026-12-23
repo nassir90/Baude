@@ -9,16 +9,11 @@ import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -46,12 +41,12 @@ object Voice {
     fun realtime(ctx: Context, chat: Chat) = codex(chat) && prefs(ctx, chat).getBoolean("realtime", true)
 
     /** Voice on chat (another's running: ended first), its calls through host. */
-    fun start(ctx: Context, chat: Chat, host: String, auto: Boolean = true) {
+    fun start(ctx: Context, chat: Chat, host: String) {
         Dictating.cancel()
         call?.stop()
         // A call follows the original chat even when its last screen goes away.
         chat.holds++
-        val next = VoiceCall(ctx.applicationContext, chat, host).also { it.auto = auto }
+        val next = VoiceCall(ctx.applicationContext, chat, host)
         call = next
         VoiceService.keep(ctx, Mesh.session(chat.hostId, chat.sid)?.let { chatName(it) } ?: Wording.Common.untitled, if (realtime(ctx, chat)) Mesh.label(host) else "Android")
         next.start()
@@ -93,14 +88,11 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     var state by mutableStateOf(Wording.BotBrowser.connecting)
     /** Your words as they're heard. */
     var heard by mutableStateOf("")
-    /** Call → (the mic's, and the desktop's held Shift+Space): each turn sent after a pause by Dictate →'s rule
-     * (Dictation.sendAfter, dictation.send's tokens); off, Call (held ↵, the desktop's held Space): never sent on a
-     * pause, kept till Send (#1563). A realtime call's turns are its own either way. */
-    var auto by mutableStateOf(true)
     /** Your turn so far, not yet sent. */
     var pending by mutableStateOf("")
-    private var wait = 0 // (Call →'s wait numbered: speaking again, or sending, makes an older one void)
-    val realtime = Voice.realtime(ctx, chat)
+        private set
+    private var wait = 0
+    private val realtime = Voice.realtime(ctx, chat)
     private var phone: PhoneSpeech? = null
     private var web: WebView? = null
     private var conn: Connection? = null
@@ -121,7 +113,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         if (!realtime) {
             val prefs = Voice.prefs(ctx, chat)
             phone = PhoneSpeech(ctx, prefs.getBoolean("offline", onDevice(ctx)), prefs.getString("voice", null),
-                { state = it }, { heard = it; if (it.isNotBlank()) wait++ }, ::said, ::failed)
+                { state = it }, ::speechStarted, { heard = it }, ::said, ::failed)
             phone?.start()
             return
         }
@@ -145,8 +137,11 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
 
     fun stop() {
         if (stopped) return
-        send(false) // (what you said and hadn't sent: sent, not lost with the call)
+        // Cancel the unfinished turn, including its pending silence timer.
         stopped = true
+        wait++
+        pending = ""
+        heard = ""
         phone?.close()
         phone = null
         id?.let { conn?.send(Msg.VoiceSpeak(req = req++, call = it, stop = true).json()) }
@@ -190,7 +185,8 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     }
 
     /** What you said: the end of voice, an answer to the one ask, or a message for the chat. */
-    private fun said(text: String) {
+    internal fun said(text: String) {
+        if (stopped) return
         heard = ""
         if (text.isBlank()) return schedule() // (noise: what's waiting still goes after its pause)
         if (Voice.ends(text)) return stop()
@@ -203,32 +199,21 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         schedule()
     }
 
-    fun toggleAuto() {
-        wait++
-        auto = !auto
-        if (heard.isBlank()) schedule()
-    }
-
-    private fun speechStarted() {
+    internal fun speechStarted() {
         wait++
         web?.evaluateJavascript("speaking(false)", null)
     }
 
-    /** Call →: what's waiting sent after its pause (Dictate →'s rule), unless you speak again first. */
+    /** Both call entry points use the same end-of-turn pause. */
     private fun schedule() {
-        if (!auto || pending.isBlank()) return
+        if (pending.isBlank()) return
         val n = ++wait
-        Mesh.later((Dictation.sendAfter(pending) * 1000).toLong()) { if (n == wait && !stopped && auto) send(false) }
-    }
-
-    /** Your turn sent (Send's tap, or Call →'s pause): queued behind a turn going on, as a typed one is; now, through
-     * that queued message's own Send now (Send held, the desktop's held Space). */
-    fun send(now: Boolean) {
-        val text = pending.trim() // (not what's still being heard: the recognizer gives it as a result of its own)
-        wait++
-        pending = ""
-        if (text.isEmpty()) return
-        Queue.submit(chat, isWorking(chat), text, emptyList(), now)
+        Mesh.later((sendAfter(pending) * 1000).toLong()) {
+            if (n != wait || stopped) return@later
+            val turn = pending
+            pending = ""
+            Queue.submit(chat, isWorking(chat), turn, emptyList())
+        }
     }
 
     private fun failed(why: String) {
@@ -288,6 +273,28 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     }
 
     companion object {
+        /** Words a spoken sentence almost never ends on (voice/src/dictation.rs's DANGLING). */
+        private val DANGLING = setOf("a", "an", "the", "and", "or", "but", "nor", "so", "because", "cause", "since",
+            "than", "if", "when", "while", "whereas", "although", "though", "unless", "until", "whether", "to", "of",
+            "in", "into", "onto", "on", "at", "for", "with", "without", "from", "by", "about", "like", "as", "via",
+            "which", "who", "whose", "where", "is", "are", "was", "were", "be", "been", "being", "am", "i", "i'm",
+            "my", "your", "our", "their", "its", "we", "they", "you", "he", "she", "can", "could", "would", "should",
+            "will", "shall", "might", "must", "do", "does", "did", "don't", "not", "very", "just", "also", "really",
+            "um", "uh", "er", "erm", "hmm", "maybe", "let's", "there's", "it's", "what's", "that's")
+
+        /** Additional silence before a call sends a turn, after the recognizer’s own pause. */
+        private fun sendAfter(phrase: String): Double {
+            val t = phrase.trimEnd().replace('’', '\'')
+            val last = t.split(Regex("\\s+")).lastOrNull().orEmpty().trim { !it.isLetterOrDigit() && it != '\'' }.lowercase()
+            val wait = when {
+                t.endsWith("...") || t.lastOrNull() in setOf('…', ',', ';', ':', '-', '–', '—') -> Tokens.Dictation.Send.unfinishedS
+                t.lastOrNull() in setOf('.', '?', '!') -> Tokens.Dictation.Send.finishedS
+                last in DANGLING -> Tokens.Dictation.Send.unfinishedS
+                else -> Tokens.Dictation.Send.unsureS
+            }
+            return (wait - Tokens.Dictation.pauseS).coerceAtLeast(0.0)
+        }
+
         const val REQ = 1 // (the call's own on its connection)
 
         /** The call's page: the microphone into a peer with an oai-events channel; its offer made once its candidates
@@ -349,17 +356,6 @@ fun VoiceStatus(chat: Chat) {
         androidx.compose.material3.Text(turn.ifBlank { call.state.takeUnless { it == "Listening" }.orEmpty() },
             style = Type.caption, color = c.dim, modifier = androidx.compose.ui.Modifier.weight(1f)
                 .heightIn(max = line * 2).verticalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
-        // Both realtime and phone calls put manual turns in the same pending draft.
-        if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
-            maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                .background(c.accentBg)
-                .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }
-                .padding(horizontal = 8.dp, vertical = 3.dp))
-        androidx.compose.material3.Text("Auto", style = Type.caption, color = if (call.auto) c.accentFg else c.accent, maxLines = 1,
-            modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                .background(if (call.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
-                .clickable { call.toggleAuto() }
-                .padding(horizontal = 6.dp, vertical = 3.dp))
         IconButton(Adwaita.WindowClose, Wording.Voice.stopTip, side = Gap.composerButton) { Voice.stop() }
     }
 }

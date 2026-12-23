@@ -50,7 +50,7 @@ internal class VoiceInput(
 }
 
 internal object Dictating {
-    data class Mode(val auto: Boolean = false, val paused: Boolean = false)
+    enum class Mode { Recording, Paused }
     var now by mutableStateOf<Dictation?>(null)
     // The session list can be open between two chats. Keep no chat, Activity,
     // microphone or scheduled send alive while there is no destination.
@@ -64,7 +64,7 @@ internal object Dictating {
 
     fun leave(input: VoiceInput) {
         val d = input.active ?: return
-        if (input.follows) pending = Mode(d.auto, d.paused)
+        if (input.follows) pending = d.mode
         d.cancel()
     }
 
@@ -78,7 +78,7 @@ internal object Dictating {
         if (old != null) leave(old.target)
         val mode = pending ?: return
         pending = null
-        if (input.permitted()) Dictation(input).start(mode)
+        if (input.permitted()) Dictation(input, mode).start()
     }
 }
 
@@ -112,7 +112,7 @@ internal fun rememberVoiceInput(
     val through = Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: settings?.hostId.orEmpty()
     fun start(action: Hold) {
         if (action == Hold.Dictate) Dictation(input).start()
-        else if (settings != null && follows) Voice.start(ctx, settings, through, auto = action == Hold.Tap)
+        else if (action == Hold.Call && settings != null && follows) Voice.start(ctx, settings, through)
         restoreFocus()
     }
     var waiting by remember(input) { mutableStateOf<Hold?>(null) }

@@ -170,9 +170,7 @@ class GitState(val hostId: String, val sid: String) {
 
 /** Each chat's page, kept (the least recently used dropped past GIT_KEPT_CHATS). */
 object GitPages {
-    private val kept = object : LinkedHashMap<String, GitState>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, GitState>?) = size > GIT_KEPT_CHATS
-    }
+    private val kept = Recent<GitState>("git.pages", GIT_KEPT_CHATS, asked = false) // (what you picked there is only here)
     var showPage: () -> Unit = {}
 
     fun of(hostId: String, sid: String): GitState = kept.getOrPut("$hostId\u0000$sid") { GitState(hostId, sid) }

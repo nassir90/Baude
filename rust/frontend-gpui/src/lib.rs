@@ -9,6 +9,8 @@ pub mod scene;
 #[cfg(feature = "gpui")]
 pub mod theme;
 #[cfg(feature = "gpui")]
+pub mod accent;
+#[cfg(feature = "gpui")]
 pub mod header;
 #[cfg(feature = "gpui")]
 pub mod alert;

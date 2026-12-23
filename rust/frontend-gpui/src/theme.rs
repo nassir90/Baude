@@ -131,7 +131,21 @@ fn apply_inner(
         .and_then(|value| value.as_str())
         == Some("classic");
     Theme::change(mode, window, cx);
+    crate::accent::theme_loaded(cx);
     Ok(())
+}
+
+/// The package already installed both palettes. Reuse them without loading its
+/// fonts or artwork again when the system switches between light and dark.
+pub fn follow_appearance(window: &Window) {
+    window.observe_window_appearance(|window, cx| {
+        let mode = ThemeMode::from(window.appearance());
+        if Theme::global(cx).mode != mode {
+            gpui_kit::text::forget_parses();
+            Theme::change(mode, Some(window), cx);
+            crate::accent::theme_loaded(cx);
+        }
+    }).detach();
 }
 
 /// The desktop's own font on Linux, as libadwaita's windows draw in: GNOME's font-name where there's a session to
@@ -291,13 +305,16 @@ pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
 /// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
 /// (theme.primary), darker on light, lighter on dark, so it reads on either.
 pub fn accent_text(cx: &App) -> Hsla {
-    accent_text_of(gpui_kit::ActiveTheme::theme(cx))
+    crate::accent::text(cx)
 }
 
 /// accent_text, of a theme in hand.
 pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
-    let mut c = theme.primary;
-    c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
+    accent_ink(theme.primary, theme.mode.is_dark())
+}
+
+pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
+    c.l = if dark { c.l.max(0.7) } else { c.l.min(0.48) };
     c
 }
 

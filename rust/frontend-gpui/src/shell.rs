@@ -457,6 +457,9 @@ fn open_shell(
         },
         |window, cx| {
             window.set_window_title("Baude");
+            if launch.mode.is_none() {
+                frontend_gpui::theme::follow_appearance(window);
+            }
             let shell = cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         },
@@ -865,10 +868,7 @@ struct Shell {
     ready_file: Option<PathBuf>,
     /// Settings, ☰ and the app's dialogs (area.rs).
     area: area::Area,
-    applied_accent: Option<String>,
     applied_theme: Option<String>,
-    /// The theme's own primary colour (System's accent), before an accent's drawn over it.
-    theme_primary: Option<gpui::Hsla>,
     pending_theme: Option<Theme>,
     /// The scene of a theme Settings picked, started once the window's at hand (None inside: none drawn).
     pending_scene: Option<Option<PathBuf>>,
@@ -1333,9 +1333,7 @@ impl Shell {
                 .map(PathBuf::from)
                 .or_else(|| launch.snapshot.as_ref().map(|p| p.with_extension("ready"))),
             area: area::Area::default(),
-            applied_accent: None,
             applied_theme: None,
-            theme_primary: None,
             pending_theme: None,
             pending_scene: None,
             main_entries: Default::default(),

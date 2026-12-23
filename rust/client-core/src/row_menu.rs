@@ -18,6 +18,39 @@ use crate::{
     wire::types::SessionState,
 };
 
+/// Only the identifying details needed for a single-chat trash confirmation.
+/// A missing row can still have a name supplied by the calling view.
+#[derive(Default)]
+pub struct TrashDetails {
+    title: Option<String>,
+    codex: bool,
+}
+
+impl TrashDetails {
+    pub fn from_session(chat: &crate::wire::types::Session) -> Self {
+        let title = chat.bot.as_ref().and_then(Option::as_ref).map(|bot| bot.name.clone())
+            .or_else(|| chat.title.clone().flatten());
+        let codex = chat.model.as_ref().and_then(Option::as_deref)
+            .is_some_and(|model| crate::models::program(model) == "codex");
+        Self { title: Some(title.unwrap_or_default()), codex }
+    }
+
+    pub fn prompt(&self, fallback: &str, host: Option<&str>) -> (String, String) {
+        let place = match host {
+            None => say("trash.yours", &[]),
+            Some(host) => say("trash.on_host", &[("host", host.into())]),
+        };
+        let title = self.title.as_deref().unwrap_or(fallback);
+        let title = if title.trim().is_empty() { say("trash.this_session", &[]) } else { title.to_owned() };
+        let mut body = say("trash.body", &[("where", place.as_str().into())]);
+        if self.codex {
+            body.push(' ');
+            body.push_str(&say("trash.codex_copy", &[]));
+        }
+        (say("trash.heading", &[("title", title.as_str().into())]), body)
+    }
+}
+
 /// What the menu needs of a chat, read as it's opened.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowFacts {
@@ -412,6 +445,26 @@ impl Picks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trash_prompt_distinguishes_codex_and_names_the_destination() {
+        let mut chat = crate::wire::types::Session {
+            title: Some(Some("Release planning".into())),
+            model: Some(Some("codex/gpt-5".into())),
+            ..Default::default()
+        };
+        let (heading, body) = TrashDetails::from_session(&chat).prompt("", Some("Studio"));
+        assert!(heading.contains("Release planning"));
+        assert!(body.contains("Studio"));
+        assert!(body.ends_with(&say("trash.codex_copy", &[])));
+        chat.model = Some(Some("opus".into()));
+        chat.title = None;
+        let (heading, body) = TrashDetails::from_session(&chat).prompt("New session", None);
+        assert!(heading.contains(&say("trash.this_session", &[])));
+        assert!(body.contains(&say("trash.yours", &[])));
+        assert!(!body.contains(&say("trash.codex_copy", &[])));
+        assert!(TrashDetails::default().prompt("Named chat", None).0.contains("Named chat"));
+    }
 
     fn facts() -> RowFacts {
         RowFacts {

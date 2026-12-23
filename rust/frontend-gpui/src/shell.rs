@@ -53,6 +53,7 @@ mod host_draft;
 mod host_list;
 mod host_folder;
 mod inbox;
+mod task_field;
 mod lightbox;
 mod main_tabs;
 pub(crate) mod docs_pane;
@@ -124,7 +125,7 @@ struct Launch {
     /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
     open: Option<String>,
     /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
-    view_out: Option<(String, String)>,
+    view_out: Option<(resources::ResourceWindow, String)>,
     /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
     wells: Vec<client_core::wells::WellState>,
     active: client_core::wells::WellId,
@@ -762,6 +763,10 @@ struct Shell {
     row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
+    host_press: Option<gpui::Task<()>>,
+    host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    host_held: bool,
+    scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
@@ -784,8 +789,9 @@ struct Shell {
     db_scene: Option<String>,
     /// ☰ → Docker, Kubernetes and Databases, once each is opened (frontend_gpui::resources).
     res_views: resources::ResViews,
+    resource_window: bool,
     /// A view this window was opened to show (Move out from another): opened as it's first drawn.
-    view_out: Option<(String, String)>,
+    view_out: Option<(resources::ResourceWindow, String)>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -952,7 +958,12 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
-        let start_draft = launch.chat.is_none();
+        let resource_window = launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample");
+        let start_draft = launch.chat.is_none() && !resource_window
+            && !launch.scene.iter().any(|s| s == "host-hold")
+            && !launch.open.as_deref().is_some_and(|s| s.starts_with("databases:sample"));
+        // A native close bypasses the toolbar and Escape handlers.
+        cx.on_release(|this, cx| this.res_release(cx)).detach();
         let skin = Rc::new(skin::Skin::new(
             &package,
             &side_panel::icons(&client_core::side_panel::pages(None)),
@@ -1238,6 +1249,10 @@ impl Shell {
             trusted: Default::default(),
             picks: Default::default(),
             row_menu_open: None,
+            host_press: None,
+            host_button_bounds: Default::default(),
+            host_held: false,
+            scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
             }),
@@ -1251,7 +1266,8 @@ impl Shell {
             remote_cwd: Default::default(),
             db_scene: None,
             res_views: Default::default(),
-            view_out: launch.view_out.clone(),
+            resource_window,
+            view_out: launch.view_out.clone().or_else(|| launch.scene.iter().any(|s| s == "database-window-sample").then(|| (resources::ResourceWindow::Databases { sample: true }, "local".into()))),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,
@@ -2037,7 +2053,8 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        let db_sample = self.area.scene.as_ref().is_some_and(|(scene, _)| scene.starts_with("databases:sample"));
+        if (self.resource_window || db_sample || self.scene_host_hold || self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()
@@ -4008,19 +4025,29 @@ impl Shell {
     /// offset from this one, brought to the front.
     /// A window of the app's own for a view moved out of this one (Move out): the whole Docker or Kubernetes view,
     /// on the same host, over it.
-    pub(super) fn open_view_window(&mut self, kind: &str, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn open_view_window(&mut self, kind: resources::ResourceWindow, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let package = load_theme(None).map_err(|e| e.to_string())?;
         let here = window.bounds();
         let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
-        let launch = Launch { view_out: Some((kind.to_owned(), host)), ..Launch::default() };
+        let launch = Launch { view_out: Some((kind, host.clone())), ..Launch::default() };
         let opening = open_shell(launch, package, self.runtime.clone(), self.network.clone(), WindowBounds::Windowed(bounds), cx);
-        cx.spawn(async move |_, cx| {
-            if let Ok(window) = opening.await {
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                });
-            }
+        cx.spawn_in(window, async move |weak, cx| {
+            let opened = opening.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                use resources::{ResourceWindow, Which};
+                let target = match opened {
+                    Ok(target) => target,
+                    Err(error) => return this.toast(error.to_string(), cx),
+                };
+                match kind {
+                    ResourceWindow::Databases { .. } if this.res_views.databases.as_ref().is_some_and(|d| d.host() == host) => this.db_close(cx),
+                    ResourceWindow::Docker if this.res_views.docker.as_ref().and_then(|d| d.host.as_ref()) == Some(&host) => this.res_close(Which::Docker, window, cx),
+                    ResourceWindow::Kubernetes if this.res_views.kube.as_ref().and_then(|k| k.host.as_ref()) == Some(&host) => this.res_close(Which::Kube, window, cx),
+                    _ => {}
+                }
+                cx.activate(true);
+                let _ = target.update(cx, |_, window, _| window.activate_window());
+            });
         })
         .detach();
         Ok(())

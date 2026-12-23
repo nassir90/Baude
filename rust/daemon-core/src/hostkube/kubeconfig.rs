@@ -990,4 +990,19 @@ mod tests {
         assert_eq!(rest, "{\"type\": \"MOD");
         assert_eq!(scalar(" \"a b\" # c"), "a b");
     }
+
+    #[test]
+    fn a_replaced_context_does_not_inherit_the_previous_watch() {
+        let mut context = KubeContext {
+            name: "dev".into(), server: Some("https://original".into()), cluster: None,
+            namespace: None, user: None, kubeconfig: String::new(), line: None,
+            current: true, cluster_only: false,
+        };
+        let gone = |cs: &[KubeContext]| kube_removed(Some("dev"), Some("https://original"), Some(cs));
+        assert!(!gone(std::slice::from_ref(&context)));
+        assert!(gone(&[]));
+        context.server = Some("https://replacement".into());
+        assert!(gone(&[context]));
+    }
+
 }

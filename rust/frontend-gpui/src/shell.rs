@@ -1903,20 +1903,21 @@ impl Shell {
         let selected = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty());
         let before = self.history.blocks.len();
         let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
-        let (network, history, key) = (&self.network, &mut self.history, &mut self.history_key);
-        let taken = selected.as_ref().and_then(|chat| {
-            network.read(|state| {
+        if let Some(chat) = selected {
+            let fresh = self.history_key.as_ref() != Some(&chat);
+            let empty = fresh.then(ChatHistory::default);
+            let reader = empty.as_ref().unwrap_or(&self.history);
+            let Some(snapshot) = self.network.read(|state| {
                 let transcript = state.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
-                let fresh = key.as_ref() != Some(chat);
-                if fresh {
-                    *history = Rc::new(ChatHistory::default());
-                    *key = Some(chat.clone());
-                }
-                let grew = Rc::make_mut(history).update(transcript);
-                Some((fresh, grew))
-            })
-        });
-        if let Some((fresh, grew)) = taken {
+                Some(reader.snapshot(transcript))
+            }) else {
+                return;
+            };
+            if let Some(empty) = empty {
+                self.history = Rc::new(empty);
+                self.history_key = Some(chat);
+            }
+            let grew = Rc::make_mut(&mut self.history).apply_snapshot(snapshot);
             let now = self.history.blocks.len();
             if fresh {
                 // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,

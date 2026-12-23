@@ -48,13 +48,12 @@ fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
  * error). Some aren't shown: "record", the end of a transcript record (uuid: its uuid, shown or not), "rewind", a
  * revert's mark (uuid: the record it keeps last; none, none kept), and "stopped", a turn stopped (a note, unless a call
  * of it says so). said: what a "call", "result", "use", "link" or "task" of a transcript tells, as its record has it
- * (never made text to be read again: a picture a call returned is megabytes). */
+ * (never made text to be read again); pictures: what a "result" returned with it. */
 data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList(),
-                val model: String? = null, val said: JSONObject? = null)
+                val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList())
 
-/** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"; data: a picture's
- * base64). */
-class Sent(val kind: String, val name: String, val mime: String, val data: String?)
+/** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"). */
+class Sent(val kind: String, val name: String, val mime: String, val picture: HeldPicture?)
 
 /** A permission its Bot asks, not answered yet: claude's control_request (can_use_tool) for request_id. seen: its
  * host has listed it (so a listing without it means it's been answered, or its claude's gone). */
@@ -248,6 +247,7 @@ object Mesh {
         deactivated.addAll(HostStore.deactivated(app))
         Queue.loadDrafts(app.filesDir)
         LinkCache.start(app.filesDir)
+        HeldPicture.start(java.io.File(app.noBackupFilesDir, "pictures"))
         loadCache()
         Queue.migrateUnsent(app.filesDir) { machine, host -> // (its chat's host: the one of yours that's its machine, or the machine as a member)
             hosts.firstOrNull { machine != null && HostStore.machine(app, it) == machine }?.id
@@ -1286,6 +1286,7 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
                         if (line.uuid != null) chat.queued.removeAll { it.tried && it.uuid == line.uuid } // (taken
                     }                                                                                    // as its link went)
@@ -1985,7 +1986,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     }
                 }
                 "image" -> if (type == "user") b.optJSONObject("source")?.takeIf { it.optString("type") == "base64" }?.let {
-                    sent.add(Sent("image", "image", it.optString("media_type"), it.optString("data")))
+                    sent.add(Sent("image", "image", it.optString("media_type"), HeldPicture(it.optString("data"))))
                 }
                 "document" -> if (type == "user") sent.add(Sent("file", b.optString("title").ifBlank { "document.pdf" },
                     "application/pdf", null))
@@ -1999,10 +2000,9 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                 "tool_result" -> {
                     if (type == "user") out.add(Line("result", "", uuid, said = JSONObject()
                         .put("id", b.optString("tool_use_id")).put("is_error", b.optBoolean("is_error"))
-                        .put("text", resultText(b.opt("content")))
-                        .put("images", JSONArray((b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
-                            .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }
-                            .map { JSONObject().put("data", it) }))))
+                        .put("text", resultText(b.opt("content"))),
+                        pictures = (b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
+                            .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }.map(::HeldPicture)))
                 }
                 else -> {
                     if (type == "assistant" && b.optString("type").endsWith("_tool_result")) out.add(Line("result", "", uuid, said = JSONObject()

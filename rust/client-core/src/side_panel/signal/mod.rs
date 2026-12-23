@@ -157,16 +157,26 @@ pub struct Signal {
 static SIGNALS: LazyLock<Mutex<HashMap<String, Arc<Signal>>>> = LazyLock::new(Default::default);
 
 impl Signal {
-    /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
-    /// what's known drawn) if it's new and halted.
-    pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
-        let place = glossary::place(folder);
-        let key = format!(
+    fn place_key(place: &glossary::Place) -> String {
+        format!(
             "{}\u{1}{}\u{1}{}",
             place.store.display(),
             place.checkout,
             place.scope
-        );
+        )
+    }
+
+    /// The already loaded catalogue, without starting Signal or asking the host.
+    pub(crate) fn cached(place: &glossary::Place) -> Option<Arc<Self>> {
+        SIGNALS.lock().unwrap().get(&Self::place_key(place)).cloned()
+    }
+
+
+    /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
+    /// what's known drawn) if it's new and halted.
+    pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
+        let place = glossary::place(folder);
+        let key = Self::place_key(&place);
         let mut all = SIGNALS.lock().unwrap();
         if let Some(found) = all.get(&key) {
             return found.clone();

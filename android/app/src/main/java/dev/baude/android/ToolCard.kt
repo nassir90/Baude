@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 
 private fun JSONObject.said(key: String): String = (opt(key) as? String).orEmpty()
 
@@ -213,25 +212,15 @@ private fun header(call: Call, c: BaudeColors): AnnotatedString {
 }
 
 private val pics = PictureCache("calls.pictures", 24 * 1024 * 1024)
-private val sizes = android.util.LruCache<String, IntArray>(256) // (by pictureKey)
-
-/** A picture's size from the head of its base64 (its header), [0, 0] if it isn't one. */
-private fun sizeOf(key: String, data: String): IntArray = sizes.get(key) ?: run {
-    val head = try { Base64.getDecoder().decode(data.take(65536)) } catch (_: Exception) { ByteArray(0) }
-    val (w, h) = pictureSize(head) ?: (0 to 0)
-    intArrayOf(w, h).also { sizes.put(key, it) }
-}
-
 /** The pictures a call returned, right under its line (6dp below), each as it is up to 480dp on its long side: its
  * place kept from its header before it's decoded (once, off the main thread, to the size shown). */
 @Composable
-private fun Media(id: String, pictures: List<String>) {
+private fun Media(id: String, pictures: List<HeldPicture>) {
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((index, data) in pictures.withIndex()) {
-            val key = remember(data) { pictureKey(data) }
-            val (w, h) = sizeOf(key, data)
-            val got = drawnPicture(pics, key, (480 * density).toInt(), ::maxOf) { unbase64(data) }
+        for ((index, picture) in pictures.withIndex()) {
+            val (w, h) = picture.size
+            val got = drawnPicture(pics, picture.key, (480 * density).toInt(), ::maxOf, picture::bytes)
             val bitmap = got?.picture
             if (w > 0 && h > 0) {
                 val k = minOf(1f, 480f / maxOf(w, h))

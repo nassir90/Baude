@@ -324,6 +324,54 @@ pub fn others(state: &RestartState) -> &[WindowState] {
     state.windows.get(1..).unwrap_or_default()
 }
 
+/// Merge all windows before writing. A live composer, even one just
+/// cleared, takes precedence over a previously cached copy in any window.
+/// When the same chat is open twice, the restarting window comes first.
+#[derive(Default)]
+pub struct RestartDrafts {
+    live: BTreeMap<Option<HostItem>, String>,
+    cached: BTreeMap<Option<HostItem>, String>,
+}
+
+impl RestartDrafts {
+    pub fn window(
+        &mut self,
+        open: Option<HostItem>,
+        text: String,
+        cached: impl IntoIterator<Item = (HostItem, String)>,
+    ) {
+        if open.is_some() || !text.trim().is_empty() {
+            self.live.entry(open).or_insert(text);
+        }
+        for (chat, text) in cached {
+            if !text.trim().is_empty() {
+                self.cached.entry(Some(chat)).or_insert(text);
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<(Option<HostItem>, String)> {
+        self.cached.extend(self.live);
+        self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect()
+    }
+}
+
+#[test]
+fn live_composers_win_over_cached_drafts_in_either_window_order() {
+    let chat = |host: &str| HostItem { host: host.into(), id: "same".into() };
+    for reverse in [false, true] {
+        let mut kept = RestartDrafts::default();
+        for host in if reverse { ["b", "a"] } else { ["a", "b"] } {
+            let text = if host == "a" { "" } else { "fresh" };
+            kept.window(Some(chat(host)), text.into(), [
+                (chat("a"), "cleared".into()), (chat("b"), "outdated".into()), (chat("c"), "saved".into()),
+            ]);
+        }
+        kept.window(Some(chat("b")), "second".into(), []);
+        assert_eq!(kept.finish(), vec![(Some(chat("b")), "fresh".into()), (Some(chat("c")), "saved".into())]);
+    }
+}
+
 /// Drafts by chat, as kept.
 pub fn drafts(state: &RestartState) -> BTreeMap<Option<HostItem>, String> {
     state.drafts.iter().cloned().collect()

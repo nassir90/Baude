@@ -467,6 +467,49 @@ mod tests {
     }
 
     #[test]
+    fn cards_hide_only_plain_acknowledgements_and_keep_errors() {
+        for (name, message, label) in [
+            ("Edit", "The file was edited.", "tool_calls.diff"),
+            ("MultiEdit", "The file /x has been updated successfully.", "tool_calls.diff"),
+            ("Write", "File created successfully at: /x", "meta.input"),
+            ("Skill", "Launching skill: review", "meta.input"),
+        ] {
+            let mut tool = call(name, serde_json::json!({"file_path": "/x"}));
+            assert_eq!(crate::history::input_key(name), label);
+            tool.output = Some(message.into());
+            assert_eq!(shown_output(&tool), None, "{name}");
+            tool.failed = true;
+            assert_eq!(shown_output(&tool), Some(message));
+            tool.failed = false;
+            tool.output = Some(format!("{message}\nWarning: follow up"));
+            assert_eq!(shown_output(&tool), tool.output.as_deref());
+        }
+    }
+
+    #[test]
+    fn a_search_shows_its_query_once_and_keeps_extra_options_accessible() {
+        let mut tool = call("WebSearch", serde_json::json!({"query": "rust"}));
+        assert_eq!(crate::history::summarize_tool(&tool.input), "rust");
+        assert!(input_redundant(&tool));
+        tool.input["allowed_domains"] = serde_json::json!(["example.org"]);
+        assert!(!input_redundant(&tool));
+    }
+
+    #[test]
+    fn interrupted_calls_have_no_spinner_and_late_results_clear_the_marker() {
+        let mut tool = call("Bash", serde_json::json!({"command": "ls"}));
+        tool.ended = false;
+        assert!(tool.running());
+        tool.ended = true;
+        tool.interrupted = true;
+        assert!(interrupted(&tool));
+        assert!(!tool.running());
+        tool.output = Some("file".into());
+        assert!(!interrupted(&tool));
+        assert_eq!(shown_output(&tool), Some("file"));
+    }
+
+    #[test]
     fn each_kind_of_input_reads_as_its_kind() {
         let edit = call("Edit", serde_json::json!({"file_path": "/x.rs", "old_string": "a\nb", "new_string": "c"}));
         assert_eq!(

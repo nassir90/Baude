@@ -1099,7 +1099,7 @@ impl Record {
         self.hosted_error = None;
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
-            if let Some(face) = frontend_gpui::faces::decode(&png) {
+            if let Some(face) = frontend_gpui::skin::decode(&png) {
                 self.bot_faces.insert((session, stamp), face);
             }
         }

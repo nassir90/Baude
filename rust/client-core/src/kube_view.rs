@@ -360,6 +360,20 @@ mod tests {
     }
 
     #[test]
+    fn namespace_picks_sort_and_return_to_all_when_cleared() {
+        let mut selected = std::collections::BTreeSet::new();
+        let mut choose = |name, additive| {
+            crate::desktop::pick_filter(&mut selected, name, additive);
+            let shown: Vec<_> = selected.iter().cloned().collect();
+            ns_summary((!shown.is_empty()).then_some(shown.as_slice()))
+        };
+        assert_eq!(choose("web", false), "web");
+        assert_eq!(choose("api", true), "api, web");
+        assert_eq!(choose("web", true), "api");
+        assert_eq!(choose("api", false), ns_summary(None));
+    }
+
+    #[test]
     fn namespaces_in_a_few_words() {
         assert_eq!(ns_summary(None), "All namespaces");
         assert_eq!(ns_summary(Some(&["shop".into()])), "shop");

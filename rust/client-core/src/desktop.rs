@@ -1107,7 +1107,7 @@ mod tests {
         let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
         let bot = crate::wire::types::BotListing { name: "Juniper".into(), since: None, picture: None };
         let newer = Session { id: "newer".into(), cwd: Some(Some("/proj/a".into())), said: num(now - 60.), ..Default::default() };
-        let bot_chat = Session { id: "bot".into(), cwd: Some(Some("/proj/b".into())), said: num(now - 600.), bot: Some(Some(bot)), ..Default::default() };
+        let bot_chat = Session { id: "bot".into(), title: Some(Some("Old thread title".into())), cwd: Some(Some("/proj/b".into())), said: num(now - 600.), bot: Some(Some(bot)), ..Default::default() };
         let older = Session { id: "older".into(), cwd: Some(Some("/proj/a".into())), said: num(now - 3600.), ..Default::default() };
         let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
         remote.chats = vec![newer, bot_chat, older];
@@ -1120,6 +1120,30 @@ mod tests {
         view.sidebar_grouping = SidebarGrouping::Folder;
         let by_folder = sidebar_groups_at(&app, &view, None, &[], now);
         assert!(by_folder[0].bots && by_folder[0].rows[0].chat.id == "bot", "by folder, Bots first");
+        let row = &by_folder[0].rows[0];
+        assert_eq!(chat_title(&row.chat), "Juniper");
+        let tip = row_tip(&app, &view, row);
+        assert_eq!(tip.lines().next(), Some("Juniper"));
+        assert!(!tip.contains("Old thread title"));
+    }
+
+    #[test]
+    fn waiting_for_prefers_a_bots_name_without_renaming_its_task() {
+        let state = serde_json::from_value(serde_json::json!({
+            "by":"head", "paused":false, "blockers":[
+                {"kind":"chat","session":"bot","name":"Old thread title"},
+                {"kind":"task","session":"bot","name":"Morning report"},
+                {"kind":"chat","session":"ordinary","name":"A chat"}
+            ]
+        })).unwrap();
+        let rows = crate::restart::blockers(Some(&state), &[], "local", |id| {
+            (id == "bot").then(|| ("Juniper".into(), Some(("local".into(), id.into(), "Juniper".into()))))
+        });
+        assert_eq!(rows[0].title, "Juniper");
+        assert_eq!(rows[1].title, "Morning report");
+        assert_eq!(rows[2].title, "A chat");
+        assert_eq!(rows[0].bot, rows[1].bot);
+        assert!(rows[2].bot.is_none());
     }
 
     #[test]

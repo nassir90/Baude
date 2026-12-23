@@ -1431,7 +1431,15 @@ impl ChatHistory {
         }
         let id = row.uuid.clone();
         let (before, user) = (self.blocks.len(), row.kind == "user");
+        let sent = matches!(row.kind.as_str(), "_said" | "attachment");
         self.take_row(row, live);
+        // Local sends and queued commands bypass regular prompt handling.
+        // Only a new message starts another turn, never its duplicate echo.
+        if sent && self.stopped && self.blocks.iter().skip(before)
+            .any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::Pictures(_)))
+        {
+            self.stopped = false;
+        }
         // (the user record's own blocks: theirs, by index, what a revert of one names)
         if user && let Some(id) = &id {
             for at in before..self.blocks.len() {
@@ -1652,14 +1660,13 @@ impl ChatHistory {
                 RowContent::Text(text) => stopped_mark(text),
                 RowContent::Blocks(blocks) => blocks.iter().any(|b| b.kind == "text" && b.text.as_deref().is_some_and(stopped_mark)),
             });
-        let open_calls = stop
-            && self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()));
+        // A single cancellation can arrive as an API abort, one or more
+        // user markers, and a failed result. Keep it until the turn ends.
+        let stopped = self.stopped;
+        let mut show_stop = stop && !stopped && !self.has_unanswered_call();
         if stop {
             self.stopped = true;
-        }
-        // (a turn's end or a new prompt ends what the stop was of)
-        let stopped = self.stopped;
-        if role == "result" || prompt {
+        } else if role == "result" || prompt {
             self.stopped = false;
         }
         if role == "result" || prompt {
@@ -1702,7 +1709,11 @@ impl ChatHistory {
             };
             // (a turn ended only by its stop, "API Error: Request was aborted.", is a stop, not an error: P97-2)
             if text.contains("Request was aborted") {
-                self.blocks.push(ChatBlock::Interrupted);
+                if !self.stopped && !self.has_unanswered_call() {
+                    self.blocks.push(ChatBlock::Interrupted);
+                }
+                self.stopped = true;
+                self.end_open(true);
             } else if !text.trim().is_empty() {
                 self.blocks.push(ChatBlock::ApiError(text));
             }
@@ -1716,7 +1727,7 @@ impl ChatHistory {
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
                 RowContent::Text(text) if user && stopped_mark(&text) => {
-                    if !open_calls {
+                    if show_stop {
                         self.blocks.push(ChatBlock::Interrupted);
                     }
                 }
@@ -1724,8 +1735,11 @@ impl ChatHistory {
                 RowContent::Text(text) if !text.is_empty() => self.blocks.push(ChatBlock::Reply(text)),
                 RowContent::Blocks(blocks) => {
                     for block in &blocks {
-                        if user && !open_calls && block.kind == "text" && block.text.as_deref().is_some_and(stopped_mark) {
-                            self.blocks.push(ChatBlock::Interrupted);
+                        if user && block.kind == "text" && block.text.as_deref().is_some_and(stopped_mark) {
+                            if show_stop {
+                                self.blocks.push(ChatBlock::Interrupted);
+                                show_stop = false;
+                            }
                             continue;
                         }
                         self.block(block, user);
@@ -1749,7 +1763,10 @@ impl ChatHistory {
         }
     }
 
-    /// The calls still without output, ended (their turn's over).
+    fn has_unanswered_call(&self) -> bool {
+        self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()))
+    }
+
     /// The turn's calls still without output ended (stopped: by a stop, so interrupted, not just left unanswered).
     fn end_open(&mut self, stopped: bool) {
         for index in std::mem::take(&mut self.open) {
@@ -2515,6 +2532,43 @@ mod turn_tests {
         assert!(!said_nothing("Bash", "The file was edited.", false));
         assert!(said_nothing("Skill", "Launching skill: walkthrough", false));
         assert!(!said_nothing("Write", "File created successfully at: /a/b.rs (warning: it was empty)", false));
+    }
+
+    #[test]
+    fn a_cancel_reported_several_ways_appears_once_and_does_not_hide_the_next_failure() {
+        let val = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let abort = r#"{"type":"assistant","uuid":"a","isApiErrorMessage":true,"message":{"content":"API Error: Request was aborted."}}"#;
+        let marker = r#"{"type":"user","uuid":"s","message":{"content":[{"type":"text","text":"[Request interrupted by user]"},{"type":"text","text":"[Request interrupted by user]"}]}}"#;
+        for pair in [[abort, marker], [marker, abort]] {
+            let mut t = Transcript::default();
+            let mut h = ChatHistory::default();
+            for row in pair {
+                t.push_live(val(row));
+                h.update(&t);
+            }
+            t.push_live(val(r#"{"type":"result","is_error":true,"result":"cancelled"}"#));
+            h.update(&t);
+            assert_eq!(h.blocks, vec![ChatBlock::Interrupted]);
+            t.push_live(val(r#"{"type":"user","uuid":"next","message":{"content":"retry"}}"#));
+            t.push_live(val(r#"{"type":"result","is_error":true,"result":"connection failed"}"#));
+            h.update(&t);
+            assert!(matches!(h.blocks.last(), Some(ChatBlock::Note(n)) if n.text.contains("connection failed")));
+        }
+    }
+
+    #[test]
+    fn a_local_send_after_a_stop_without_result_can_fail() {
+        let mut t = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"stop","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"_said","uuid":"next","message":{"content":"retry"}}"#,
+            r#"{"type":"user","uuid":"next","message":{"content":"retry"}}"#,
+            r#"{"type":"result","is_error":true,"result":"connection failed"}"#,
+        ] {
+            t.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&t);
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::Note(n)) if n.text.contains("connection failed")));
     }
 
     #[test]

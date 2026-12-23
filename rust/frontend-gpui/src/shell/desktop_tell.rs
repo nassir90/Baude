@@ -98,7 +98,7 @@ impl Shell {
                 .args([format!("--icon={icon}"), format!("--hint=string:desktop-entry:{id}")])
                 .args(["--app-name=Baude", "--wait", &format!("--action=open={open}"), &format!("--hint=string:x-canonical-private-synchronous:{key}"), "--"])
                 .arg(&title)
-                .arg(&body)
+                .arg(notify::literal_body(&body))
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .output()

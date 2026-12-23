@@ -79,9 +79,11 @@ impl Watch {
                     }
                 } else if now != Dot::Waiting
                     && let Some(end) = chat.ended.as_ref().and_then(Option::as_ref)
-                    && let Some(transcript) = app.hosts.remotes.get(&item.host).and_then(|host| host.transcripts.get(&item.id))
+                    && let Some(host) = app.hosts.remotes.get(&item.host)
                 {
-                    reply_preview(transcript, end.size.try_into().ok()).unwrap_or(body)
+                    host.turn_ended.get(&item.id).and_then(|event| event_preview(event, &end.uuid))
+                        .or_else(|| reply_preview(host.transcripts.get(&item.id)?, end.size.as_number().as_u64()))
+                        .unwrap_or(body)
                 } else {
                     body
                 };
@@ -96,6 +98,19 @@ impl Watch {
     pub fn key(item: &HostItem) -> String {
         format!("chat-{}-{}", item.host, item.id)
     }
+}
+
+fn event_preview(event: &baude_wire::types::TurnEnded, uuid: &str) -> Option<String> {
+    if event.uuid.as_ref()?.as_deref()? != uuid {
+        return None;
+    }
+    let text = event.result.as_ref()?.as_deref()?;
+    (!text.trim().is_empty()).then(|| body_line(text))
+}
+
+/// Freedesktop notification bodies accept a subset of markup.
+pub fn literal_body(body: &str) -> String {
+    body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Only use a cached tail that reaches this turn's end. Keep the work
@@ -133,6 +148,14 @@ pub fn macos_script(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_result_can_be_displayed_and_markup_is_literal() {
+        let event = serde_json::from_str(r#"{"op":"turn_ended","session":"c","uuid":"current","result":"<b> & done"}"#).unwrap();
+        assert_eq!(event_preview(&event, "old"), None);
+        let text = event_preview(&event, "current").unwrap();
+        assert_eq!(literal_body(&text), "&lt;b&gt; &amp; done");
+    }
 
     #[test]
     fn only_a_current_reply_can_supply_the_preview() {

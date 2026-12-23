@@ -419,6 +419,9 @@ impl Record {
         input.update(cx, |i, cx| i.set_value("", window, cx));
         // ("clear": a new conversation, never sent)
         if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            if let Some(chat) = self.meta.chat() {
+                self.network.read(|app| client_core::meta::remember_limit(app, &chat));
+            }
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -441,13 +444,13 @@ impl Record {
             return cx.notify();
         };
         let start = if chat.is_none() {
-            let told = self.meta_told();
+            let (told, brief) = self.meta_told();
             let settings = self.network.read(|app| app.settings.clone());
             // (the pages' files' folder: made if no page has been written there yet, or the host refuses it)
             let pages = client_core::record::data_dir().join("pages");
             let _ = std::fs::create_dir_all(&pages);
             let cwd = pages.to_string_lossy().into_owned();
-            match record_meta::start(&settings, &cwd, record_meta::first_message(&settings, &text, &told)) {
+            match record_meta::start(&settings, &cwd, record_meta::first_message(&settings, &text, &told, &brief)) {
                 Ok(start) => Some(start),
                 Err(e) => {
                     self.meta.note = Some(e);
@@ -512,7 +515,7 @@ impl Record {
 
     /// What Meta's told of where you are: the notebook open (its pages, the chat read's folder), or the notebooks
     /// there are.
-    fn meta_told(&mut self) -> String {
+    fn meta_told(&mut self) -> (String, String) {
         let host = self
             .note_hosts()
             .into_iter()

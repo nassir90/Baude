@@ -12,18 +12,18 @@ use std::{
 use baude_wire::{
     LineReader, NotARequest, Request, constants,
     types::{self as wire, ErrorCode},
-    write_line,
 };
 use baude_wire::Outgoing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncWrite, BufReader},
     sync::{mpsc, oneshot},
     time::{interval, timeout},
 };
 
 use crate::{
+    meshlink::SILENT,
     access::{self, Access},
     agent,
     mesh::Mesh,
@@ -217,7 +217,6 @@ pub(crate) fn off_lock(
     });
 }
 
-const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
 
 pub struct Options {
@@ -457,6 +456,8 @@ impl Server {
             bonjour: self.mesh.bonjour.clone(),
             dial: None,
             key: Some(self.mesh.public_key()),
+            addresses: Some(self.mesh.addresses()).filter(|a| !a.is_empty()),
+            parts: Some(true),
         }
     }
 
@@ -1572,6 +1573,7 @@ where
     };
     let silent = tokio::time::sleep(SILENT);
     tokio::pin!(silent);
+    let mut heard = input.progress();
     let mut handoff = None;
     let mut asked = crate::hostsetup::Asked::default();
     loop {
@@ -1583,11 +1585,19 @@ where
                     crate::hostsetup::errored(&host, conn, &asked, message);
                 }
                 if !send_queued(&mut output, message).await { break; }
+                // (it took that: it's there, however long a slow way made it take)
+                silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
             }
-            _ = &mut silent => break,
+            // (a long line still coming isn't silence)
+            _ = &mut silent => {
+                if input.progress() == heard { break; }
+                heard = input.progress();
+                silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+            }
             message = input.read(), if handoff.is_none() => {
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                heard = input.progress();
                 asked.asking(&message);
                 // (a remote Bot's memory, for its child: not under the lock)
                 if matches!(message["op"].as_str(), Some("start" | "input" | "held"))
@@ -1638,11 +1648,9 @@ where
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
     // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
-    let message = &baude_wire::unnull::unnulled(message.clone());
-    matches!(
-        timeout(SILENT, write_line(output, message)).await,
-        Ok(Ok(()))
-    )
+    let mut line = baude_wire::unnull::unnulled(message.clone()).to_string().into_bytes();
+    line.push(b'\n');
+    crate::meshlink::write_moving(output, &line).await
 }
 
 /// A message's line as it's written: its bytes, the line's end with them (nulls left out as send leaves them).
@@ -1656,13 +1664,7 @@ fn line_of(message: Value) -> Arc<[u8]> {
 async fn send_queued(output: &mut (impl AsyncWrite + Unpin), line: Line) -> bool {
     match line {
         Line::Message(message) => send(output, &message).await,
-        Line::Listing(line) => {
-            let write = async {
-                output.write_all(&line).await?;
-                output.flush().await
-            };
-            matches!(timeout(SILENT, write).await, Ok(Ok(())))
-        }
+        Line::Listing(line) => crate::meshlink::write_moving(output, &line).await,
     }
 }
 

@@ -77,7 +77,7 @@ pub fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
-pub fn icon(path: &'static str) -> gpui::Svg {
+pub fn icon(path: impl Into<gpui::SharedString>) -> gpui::Svg {
     svg().path(path).size(px(16.)).flex_shrink_0()
 }
 

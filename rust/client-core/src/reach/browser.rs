@@ -30,6 +30,7 @@ pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
     Ok(Opened {
         channel: Box::pin(channel),
         diagnostics: Diagnostics::default(),
+        heard: Default::default(),
         keep: Box::new(()),
     })
 }

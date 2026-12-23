@@ -39,7 +39,10 @@ object MemorySnap {
     /** As PhoneHost starts: trim levels heard, and the Mesh's and the cache's holdings registered. */
     fun start(ctx: Context) {
         ctx.registerComponentCallbacks(object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) { trim = level }
+            override fun onTrimMemory(level: Int) {
+                trim = level
+                PictureMemory.trim(level)
+            }
             override fun onConfigurationChanged(newConfig: Configuration) {}
             @Deprecated("") override fun onLowMemory() {}
         })

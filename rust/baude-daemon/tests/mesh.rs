@@ -1,0 +1,479 @@
+//! The mesh between real host processes: each a baude-daemon of its own state, socket and keys, linked by an ssh that
+//! goes through this test, which slows the way, stalls it, cuts it or refuses it. (BAUDE_TEST_DAEMON: another build's
+//! binary, to see how that one does; BAUDE_TEST_DAEMON_HOSTS: only for those of a test's hosts, a mesh being updated.)
+#![cfg(unix)]
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::Shutdown,
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+/// The way from one host to another: its bytes a second each way (0: as fast as they go), whether it's stalled (open,
+/// and nothing gets through: what a network that's gone looks like), and its connections.
+#[derive(Default)]
+struct Way {
+    rate: AtomicU64,
+    stalled: AtomicBool,
+    open: Mutex<Vec<UnixStream>>,
+    made: AtomicU64,
+    lanes: [Mutex<()>; 2],
+}
+
+impl Way {
+    /// Every connection on it dropped, as a network that's changed drops them.
+    fn cut(&self) {
+        for s in self.open.lock().unwrap().drain(..) {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn carry(self: &Arc<Self>, lane: usize, mut from: UnixStream, mut to: UnixStream) {
+        let way = self.clone();
+        thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                while way.stalled.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                let rate = way.rate.load(Ordering::Relaxed);
+                if rate > 0 {
+                    // (all its connections share it)
+                    let _lane = way.lanes[lane].lock().unwrap();
+                    thread::sleep(Duration::from_secs_f64(n as f64 / rate as f64));
+                }
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(Shutdown::Both);
+            let _ = from.shutdown(Shutdown::Both);
+        });
+    }
+}
+
+struct Lab {
+    dir: tempfile::TempDir,
+    hosts: Mutex<HashMap<String, Child>>,
+    ways: Mutex<HashMap<(String, String), Arc<Way>>>,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        // (a short path: a socket's has to fit in 104 bytes)
+        let dir = tempfile::Builder::new().prefix("bm").tempdir_in("/tmp").unwrap();
+        Lab { dir, hosts: Mutex::default(), ways: Mutex::default() }
+    }
+
+    fn home(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn socket(&self, name: &str) -> PathBuf {
+        self.home(name).join("run/host.sock")
+    }
+
+    /// A host started. direct: it takes links straight from other members (at 127.0.0.1, for a Tailscale address).
+    fn host(&self, name: &str, direct: bool) {
+        let home = self.home(name);
+        for d in ["run", "ways"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+            fs::set_permissions(home.join(d), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let ssh = home.join("ssh");
+        // (ssh as far as the mesh can tell: `ssh … -- NAME baude-headless connect`)
+        fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nway='{}'/\"$2\"\n[ -S \"$way/host.sock\" ] || {{ echo \"ssh: connect to host $2 port 22: Connection refused\" >&2; exit 255; }}\nBAUDE_RUNTIME_DIR=\"$way\" exec '{}' connect\n",
+                home.join("ways").display(),
+                env!("CARGO_BIN_EXE_baude-daemon"),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let log = fs::OpenOptions::new().append(true).create(true).open(home.join("log")).unwrap();
+        let old = std::env::var("BAUDE_TEST_DAEMON").ok().filter(|_| {
+            std::env::var("BAUDE_TEST_DAEMON_HOSTS").map_or(true, |hosts| hosts.split(',').any(|h| h == name))
+        });
+        let mut cmd = Command::new(old.unwrap_or_else(|| env!("CARGO_BIN_EXE_baude-daemon").into()));
+        cmd.args(["serve", "--mesh", "--name", name, "--group", "test", "--state"])
+            .arg(home.join("state"))
+            .arg("--socket")
+            .arg(self.socket(name))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_STATE_HOME", home.join("state-home"))
+            .env("BAUDE_RUNTIME_DIR", home.join("run"))
+            .env("BAUDE_SSH", &ssh)
+            .env("BAUDE_MESH_ADDRESS", if direct { "127.0.0.1" } else { "off" })
+            .stdout(Stdio::piped())
+            .stderr(log);
+        let mut child = cmd.spawn().unwrap();
+        let mut banner = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut banner).unwrap();
+        assert!(banner.contains("socket"), "{name} didn't start: {banner}");
+        if let Some(mut was) = self.hosts.lock().unwrap().insert(name.into(), child) {
+            let _ = was.kill();
+        }
+    }
+
+    fn kill(&self, name: &str) {
+        let mut child = self.hosts.lock().unwrap().remove(name).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = fs::remove_file(self.socket(name));
+    }
+
+    /// ssh gets from one host to another, by this way.
+    fn way(&self, from: &str, to: &str) -> Arc<Way> {
+        let at = self.home(from).join("ways").join(to);
+        fs::create_dir(&at).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(at.join("host.sock")).unwrap();
+        let way = Arc::<Way>::default();
+        let (carrier, target) = (way.clone(), self.socket(to));
+        thread::spawn(move || {
+            for near in listener.incoming() {
+                let Ok(near) = near else { return };
+                let Ok(far) = UnixStream::connect(&target) else { continue };
+                carrier.made.fetch_add(1, Ordering::Relaxed);
+                carrier.open.lock().unwrap().extend([near.try_clone().unwrap(), far.try_clone().unwrap()]);
+                carrier.carry(0, near.try_clone().unwrap(), far.try_clone().unwrap());
+                carrier.carry(1, far, near);
+            }
+        });
+        self.ways.lock().unwrap().insert((from.into(), to.into()), way.clone());
+        way
+    }
+
+    /// from links to to by ssh, and is.
+    fn link(&self, from: &str, to: &str) -> Arc<Way> {
+        let way = self.way(from, to);
+        let got = self.ask(from, None, &json!({"op": "link", "where": {"via": "ssh", "dest": to}, "req": 1})).unwrap();
+        assert_eq!(got["op"], "linking", "{got}");
+        self.until(20, &format!("{from} linked to {to}"), || self.hops(from, to) == Some(1));
+        way
+    }
+
+    fn id(&self, name: &str) -> String {
+        self.ask(name, None, &json!({"op": "hello", "client": "tool", "version": 57, "req": 1})).unwrap()["server"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn mesh(&self, name: &str) -> Value {
+        self.ask(name, None, &json!({"op": "hello", "client": "tool", "version": 57, "req": 1})).unwrap()["server"]["mesh"].take()
+    }
+
+    /// How many links from one to another, by its own list of who's reached.
+    fn hops(&self, from: &str, to: &str) -> Option<i64> {
+        let mesh = self.mesh(from);
+        mesh["members"].as_array()?.iter().find(|m| m["name"] == to)?["hops"].as_i64()
+    }
+
+    /// The answer to a request of name's host, or of member through it.
+    fn ask(&self, name: &str, member: Option<&str>, msg: &Value) -> Result<Value, String> {
+        self.ask_within(name, member, msg, Duration::from_secs(60))
+    }
+
+    fn ask_within(&self, name: &str, member: Option<&str>, msg: &Value, limit: Duration) -> Result<Value, String> {
+        let mut out = UnixStream::connect(self.socket(name)).map_err(|e| e.to_string())?;
+        out.set_read_timeout(Some(limit)).unwrap();
+        let mut lines = BufReader::new(out.try_clone().unwrap());
+        let mut say = |msg: &Value| writeln!(out, "{msg}").map_err(|e| e.to_string());
+        let mut answer = || loop {
+            let mut line = String::new();
+            if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("the connection closed".to_owned());
+            }
+            let got: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if got["op"] != "ping" {
+                return Ok(got);
+            }
+        };
+        if let Some(member) = member {
+            say(&json!({"op": "relay", "to": member, "req": 0}))?;
+            let got = answer()?;
+            if got["op"] != "relayed" {
+                return Err(got["error"].to_string());
+            }
+        }
+        say(msg)?;
+        // (it says it's there while it waits, as every client does)
+        let done = AtomicBool::new(false);
+        thread::scope(|s| {
+            s.spawn(|| {
+                let mut since = Instant::now();
+                while !done.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                    if since.elapsed() > Duration::from_secs(5) {
+                        since = Instant::now();
+                        let _ = say(&json!({"op": "ping"}));
+                    }
+                }
+            });
+            let got = answer();
+            done.store(true, Ordering::Relaxed);
+            got
+        })
+    }
+
+    /// A short request of member, through name's host: how long it took.
+    fn hello(&self, name: &str, member: &str) -> Result<Duration, String> {
+        let began = Instant::now();
+        let got = self.ask(name, Some(member), &json!({"op": "hello", "client": "tool", "version": 57, "req": 1}))?;
+        if got["server"]["id"] == member { Ok(began.elapsed()) } else { Err(got.to_string()) }
+    }
+
+    fn until(&self, seconds: u64, what: &str, done: impl Fn() -> bool) -> Duration {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(seconds), "not {what} in {seconds} s\n{}", self.logs());
+            thread::sleep(Duration::from_millis(100));
+        }
+        began.elapsed()
+    }
+
+    /// What a host says of the links it makes.
+    fn links(&self, name: &str) -> String {
+        let got = self.ask_within(name, None, &json!({"op": "hello", "client": "tool", "version": 57, "req": 1}), Duration::from_secs(2));
+        got.map_or_else(|e| e, |got| format!("{}{}", got["server"]["mesh"]["links"], got["server"]["mesh"]["found"]))
+    }
+
+    fn logs(&self) -> String {
+        let read = |p: &Path| fs::read_to_string(p).unwrap_or_default();
+        self.hosts.lock().unwrap().keys().map(|n| format!("--- {n}\n{}{}\n", read(&self.home(n).join("log")), self.links(n))).collect()
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        for child in self.hosts.lock().unwrap().values_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Requests of member from many at once: (those that failed, why; the slowest).
+fn burst(lab: &Lab, from: &str, member: &str, at_once: usize, each: usize) -> (Vec<String>, Duration) {
+    let results = Mutex::new((Vec::new(), Duration::ZERO));
+    thread::scope(|s| {
+        for _ in 0..at_once {
+            s.spawn(|| {
+                for _ in 0..each {
+                    let got = lab.hello(from, member);
+                    let mut r = results.lock().unwrap();
+                    match got {
+                        Ok(took) => r.1 = r.1.max(took),
+                        Err(why) => r.0.push(why),
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap()
+}
+
+/// Two hosts each send the other megabytes at once over a slow way (a chat listing, a transcript): longer than a
+/// silent end is waited for. The link stays, both arrive, and short requests get through meanwhile.
+#[test]
+fn long_messages_crossing_on_a_slow_way_keep_their_link() {
+    let lab = Lab::new();
+    lab.host("a", false);
+    lab.host("b", false);
+    let way = lab.link("a", "b");
+    let (a, b) = (lab.id("a"), lab.id("b"));
+    way.rate.store(100_000, Ordering::Relaxed);
+    let made = way.made.load(Ordering::Relaxed);
+    // (an op there's none of, refused once it's all come)
+    let long = json!({"op": "nonesuch", "req": 1, "text": "x".repeat(2_500_000)});
+    let slowest = Mutex::new(Duration::ZERO);
+    thread::scope(|s| {
+        let ask = |from: &'static str, to: String| {
+            let (lab, long) = (&lab, &long);
+            move || lab.ask(from, Some(&to), long)
+        };
+        let both = [s.spawn(ask("a", b.clone())), s.spawn(ask("b", a.clone()))];
+        s.spawn(|| {
+            thread::sleep(Duration::from_secs(2));
+            for _ in 0..5 {
+                let took = lab.hello("a", &b).expect("a short request, meanwhile");
+                let mut slowest = slowest.lock().unwrap();
+                *slowest = took.max(*slowest);
+            }
+        });
+        for got in both {
+            assert_eq!(got.join().unwrap().expect("a long request")["op"], "error");
+        }
+    });
+    assert_eq!(way.made.load(Ordering::Relaxed), made, "the link was made again");
+    let slowest = slowest.into_inner().unwrap();
+    println!("slowest short request, meanwhile: {slowest:?}");
+    assert!(slowest < Duration::from_secs(10), "{slowest:?}");
+}
+
+/// Two hosts that ssh can't link either way, known to each other through a third: linked straight, and still so once
+/// the third is gone, and after one's started again with no one to tell it where the other is.
+#[test]
+fn members_learned_of_through_another_link_straight_and_outlive_it() {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, true);
+    }
+    lab.link("a", "hub");
+    lab.link("b", "hub");
+    let (a, b) = (lab.id("a"), lab.id("b"));
+    let took = lab.until(20, "a and b linked straight", || lab.hops("a", "b") == Some(1) && lab.hops("b", "a") == Some(1));
+    println!("linked straight in {took:?}");
+    lab.kill("hub");
+    let (failed, slowest) = burst(&lab, "a", &b, 10, 5);
+    assert!(failed.is_empty(), "{failed:?}");
+    println!("50 requests with the host between them gone, the slowest {slowest:?}");
+    lab.kill("a");
+    lab.host("a", true);
+    lab.until(20, "linked straight again after a restart", || lab.hello("b", &a).is_ok() && lab.hello("a", &b).is_ok());
+}
+
+/// A host unlinked isn't linked to straight by the back door.
+#[test]
+fn an_unlinked_member_is_not_linked_straight() {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, true);
+    }
+    lab.link("a", "hub");
+    lab.link("b", "hub");
+    let b = lab.id("b");
+    lab.until(20, "a and b linked straight", || lab.hops("a", "b") == Some(1));
+    lab.ask("a", None, &json!({"op": "unlink", "id": b, "req": 1})).unwrap();
+    lab.until(5, "through the hub again", || lab.hops("a", "b") == Some(2));
+    thread::sleep(Duration::from_secs(8));
+    assert_eq!(lab.hops("a", "b"), Some(2));
+}
+
+/// What's at a host's own address links only with the member that has the key: not one that says it's another, one
+/// that isn't known, one that signs with its own key or sends back what it was sent, or something that isn't a host.
+#[test]
+fn an_address_takes_only_a_member_with_its_key() {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, true);
+    }
+    lab.link("a", "hub");
+    lab.link("b", "hub");
+    let b = lab.id("b");
+    lab.until(20, "a and b linked straight", || lab.hops("a", "b") == Some(1));
+    // (as b keeps a's: links.json's found)
+    let address = |of: &str, by: &str| {
+        let kept: Value = serde_json::from_slice(&fs::read(lab.home(by).join("state/links.json")).unwrap()).unwrap();
+        let id = lab.id(of);
+        kept["found"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()["addresses"][0].as_str().unwrap().to_owned()
+    };
+    let at = address("a", "b");
+    let say = |lines: &[&dyn Fn(&Value) -> String]| -> Value {
+        let mut out = std::net::TcpStream::connect(&at).unwrap();
+        out.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let mut input = BufReader::new(out.try_clone().unwrap());
+        let mut last = Value::Null;
+        for line in lines {
+            writeln!(out, "{}", line(&last)).unwrap();
+            let mut got = String::new();
+            let _ = input.read_line(&mut got);
+            last = serde_json::from_str(&got).unwrap_or(Value::Null);
+        }
+        last
+    };
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let meet = |who: String| move |_: &Value| json!({"meet": who, "nonce": nonce}).to_string();
+    let stranger = "99999999-9999-4999-8999-999999999999".to_owned();
+    assert!(say(&[&meet(stranger)])["error"].as_str().unwrap().contains("not known"));
+    let forged = say(&[&meet(b.clone()), &|_| json!({"sig": "A".repeat(88)}).to_string()]);
+    assert!(forged["error"].as_str().unwrap().contains("isn't the member"), "{forged}");
+    let reflected = say(&[&meet(b.clone()), &|got| json!({"sig": got["sig"]}).to_string()]);
+    assert!(reflected["error"].as_str().unwrap().contains("isn't the member"), "{reflected}");
+    // (a head's own requests, and a line without end)
+    let head = say(&[&|_| json!({"op": "hello", "client": "tool", "version": 57}).to_string()]);
+    assert!(head["error"].is_string() && head["server"].is_null(), "{head}");
+    assert!(say(&[&|_| "x".repeat(100_000)])["host"].is_null());
+    assert_eq!(lab.hops("a", "b"), Some(1), "and the link there was is as it was");
+}
+
+/// The way drops just as something's asked: it's asked once the link's back, not refused.
+#[test]
+fn a_request_as_a_link_drops_waits_for_it() {
+    let lab = Lab::new();
+    lab.host("a", false);
+    lab.host("b", false);
+    let way = lab.link("a", "b");
+    let b = lab.id("b");
+    for _ in 0..3 {
+        way.cut();
+        thread::sleep(Duration::from_millis(200));
+        let (failed, slowest) = burst(&lab, "a", &b, 5, 1);
+        assert!(failed.is_empty(), "{failed:?}");
+        println!("answered {slowest:?} after the drop");
+    }
+}
+
+/// Two hosts between two others: with one's way stalled (nothing said, nothing gets through), then cut, what's asked
+/// goes by the other.
+#[test]
+fn a_dead_relay_is_gone_round() {
+    let lab = Lab::new();
+    for name in ["a", "h1", "h2", "b"] {
+        lab.host(name, false);
+    }
+    let ways = [lab.link("a", "h1"), lab.link("a", "h2")];
+    lab.link("b", "h1");
+    lab.link("b", "h2");
+    let b = lab.id("b");
+    lab.until(10, "a reaches b", || lab.hello("a", &b).is_ok());
+    for way in &ways {
+        way.stalled.store(true, Ordering::Relaxed);
+        let (failed, slowest) = burst(&lab, "a", &b, 10, 1);
+        assert!(failed.is_empty(), "stalled: {failed:?}");
+        println!("one of two relays stalled: the slowest {slowest:?}");
+        way.cut();
+        way.stalled.store(false, Ordering::Relaxed);
+        let (failed, slowest) = burst(&lab, "a", &b, 10, 2);
+        assert!(failed.is_empty(), "cut: {failed:?}");
+        println!("one of two relays cut: the slowest {slowest:?}");
+        lab.until(30, "both relays back", || lab.hops("a", "h1") == Some(1) && lab.hops("a", "h2") == Some(1));
+    }
+}
+
+/// Many at once through a relay, for a while.
+#[test]
+fn many_requests_at_once_through_a_relay_are_all_answered() {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, false);
+    }
+    lab.link("a", "hub");
+    lab.link("b", "hub");
+    let b = lab.id("b");
+    lab.until(10, "a reaches b", || lab.hello("a", &b).is_ok());
+    let (failed, slowest) = burst(&lab, "a", &b, 40, 25);
+    assert!(failed.is_empty(), "{} of 1000 failed: {:?}", failed.len(), failed.first());
+    println!("1000 requests, 40 at once: the slowest {slowest:?}");
+}

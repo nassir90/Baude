@@ -16,7 +16,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, App, AppContext, Context, DragMoveEvent, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
     Window, div, img, prelude::FluentBuilder, px, relative,
 };
 use gpui_kit::ActiveTheme;
@@ -72,11 +72,11 @@ pub trait PanelHost: Sized + 'static {
 pub struct Tab {
     pub key: &'static str,
     pub title: String,
-    pub icon: &'static str,
+    pub icon: SharedString,
 }
 
 /// A page's icon as an asset path: its own where schema/icons has it, else its fallback (themed_icon).
-pub fn icon_path(page: core::Page) -> &'static str {
+pub fn icon_path(page: core::Page) -> SharedString {
     let (name, fallback) = page.icon();
     let path = |name: &str| format!("adwaita/{name}.svg");
     let pick = if crate::assets::icon(&path(name)).is_some() {
@@ -84,7 +84,7 @@ pub fn icon_path(page: core::Page) -> &'static str {
     } else {
         fallback
     };
-    Box::leak(path(pick).into_boxed_str())
+    path(pick).into()
 }
 
 /// A page's button: its key, name and icon.
@@ -437,7 +437,7 @@ pub fn switcher<T: PanelHost>(
     for (index, tab) in tabs.iter().enumerate() {
         let active = shown == index;
         let name = tab.title.clone();
-        let path = tab.icon;
+        let path = tab.icon.clone();
         let words = || {
             column().items_center().line_height(relative(1.1)).children(
                 name.split_whitespace()

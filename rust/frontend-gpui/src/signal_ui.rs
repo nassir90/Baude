@@ -1081,7 +1081,7 @@ fn paragraph<H: SignalHost>(
                     };
                     let _ = window.paint_svg(
                         bounds,
-                        link_icon(icon).into(),
+                        link_icon(icon),
                         None,
                         gpui::TransformationMatrix::unit(),
                         tint.unwrap_or(ink),
@@ -1573,11 +1573,11 @@ thread_local! {
 }
 
 /// A link logo's asset path (schema/icons/links).
-fn link_icon(name: &str) -> &'static str {
+fn link_icon(name: &str) -> SharedString {
     match name {
-        "pr_open" | "pr_merged" | "pr_closed" => "links/merge.svg",
-        "issue_closed" | "issue" => "links/issue.svg",
-        other => Box::leak(format!("links/{other}.svg").into_boxed_str()),
+        "pr_open" | "pr_merged" | "pr_closed" => "links/merge.svg".into(),
+        "issue_closed" | "issue" => "links/issue.svg".into(),
+        other => format!("links/{other}.svg").into(),
     }
 }
 
@@ -1896,10 +1896,7 @@ pub fn render<H: SignalHost>(
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.foreground.opacity(0.04)))
                     .child(
-                        icon(Box::leak(
-                            format!("adwaita/{icon_name}.svg").into_boxed_str(),
-                        ))
-                        .text_color(tint),
+                        icon(format!("adwaita/{icon_name}.svg")).text_color(tint),
                     )
                     .child(
                         column()

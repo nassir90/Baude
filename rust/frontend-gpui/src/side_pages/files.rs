@@ -151,14 +151,14 @@ impl Render for FilesPage {
 }
 
 /// An icon's asset path: Adwaita's where it's here, else the generic file's.
-fn icon_asset(name: &str) -> &'static str {
+fn icon_asset(name: &str) -> SharedString {
     let path = format!("adwaita/{name}.svg");
     if crate::assets::icon(&path).is_some() {
-        Box::leak(path.into_boxed_str())
+        path.into()
     } else if name.starts_with("video") {
-        "adwaita/image-x-generic-symbolic.svg"
+        "adwaita/image-x-generic-symbolic.svg".into()
     } else {
-        "adwaita/text-x-generic-symbolic.svg"
+        "adwaita/text-x-generic-symbolic.svg".into()
     }
 }
 

@@ -17,6 +17,7 @@ fn add(zip: &mut ZipWriter<Cursor<Vec<u8>>>, root: &Path, dir: &Path) {
         if name.starts_with('.') {
             continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
         let kind = path.symlink_metadata().unwrap().file_type();
         if kind.is_dir() {
             add(zip, root, &path);

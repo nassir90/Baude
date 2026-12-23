@@ -400,6 +400,8 @@ object Inbox {
 
     init {
         MemorySnap.hold("inbox.pictures") { MemorySnap.Held(pictures.size.toLong(), pictures.values.sumOf { pixels(it) + it.bytes.size }) }
+        PictureMemory.add(fetched = false) { trim(bitmaps = 0) }
+        PictureMemory.add(fetched = true) { trim(bitmaps = 0, bytes = 0) }
     }
 
     private fun pixels(p: AskPicture): Long = p.bitmap?.let { it.width.toLong() * it.height * 4 } ?: 0L

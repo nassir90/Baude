@@ -320,7 +320,10 @@ private class Tile(val node: TreeNode, val shape: Float)
 
 private val pictures = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-}.also { c -> MemorySnap.hold("files.pictures") { MemorySnap.Held(c.snapshot().size.toLong(), c.size().toLong()) } }
+}.also { c ->
+    MemorySnap.hold("files.pictures") { MemorySnap.Held(c.snapshot().size.toLong(), c.size().toLong()) }
+    PictureMemory.add(fetched = true) { c.evictAll() }
+}
 
 private val shapes = HashMap<String, Float>()
 

@@ -123,7 +123,7 @@ impl Call {
                         local::check(settings)?
                     }
                     let service =
-                        if engine != Engine::Codex && settings.input == picker::Input::WhisperMlx {
+                        if engine != Engine::Codex && settings.input.mlx() {
                             let _ = tx.send(Event::Status("Starting MLX…".into()));
                             Some(mlx::Service::start(&tx)?)
                         } else {

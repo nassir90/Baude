@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_kit::{
     ActiveTheme,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 
 use super::{
@@ -868,7 +868,7 @@ impl Shell {
                 })
                 // (the forms Meta brought up and still open, pinned over its box: meta_forms.rs)
                 .when(self.voice.drawer_frame.is_none(), |el| {
-                    el.children(self.meta_forms_pinned(cx)).child(self.meta_composer(cx))
+                    el.children(self.meta_forms_pinned(cx)).child(self.meta_composer(window, cx))
                 })
                 .child(status))
             .into_any_element()
@@ -895,7 +895,7 @@ impl Shell{
             let hint = if prompt.is_empty() {
                 say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
                     .lines().next().unwrap_or_default().to_owned()
-            } else { prompt };
+            } else { String::new() };
             self.meta.input.update(cx, |input,cx| {
                 if clear { input.set_value("", window, cx); }
                 input.set_placeholder(hint, window, cx);
@@ -927,7 +927,7 @@ impl Shell{
                         .on_click(cx.listener(move |this, _, _, cx| this.interrupt_turn(chat.clone(), cx)))))
                 .into_any_element()
         } else {
-            self.meta_composer(cx)
+            self.meta_composer(window, cx)
         };
         let forms = self.meta_forms_pinned(cx);
         let echo = if !working && forms.is_empty() {
@@ -998,7 +998,7 @@ impl Shell{
             .into_any_element()
     }
 
-    pub(super) fn meta_composer(&self,cx:&mut Context<Self>)->AnyElement{
+    pub(super) fn meta_composer(&self, window: &Window, cx:&mut Context<Self>)->AnyElement{
         let active=self.voice.meta && self.voice.call.is_some();
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
@@ -1027,7 +1027,7 @@ impl Shell{
         let hold = self.hold_hint(true, cx);
         let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.listening());
         let send = !self.meta.input.read(cx).value().trim().is_empty() && !dictating && hold.is_none();
-        let mic = baude_voice::MicPlacement::composer(active || dictating, send || stop, hold.is_some());
+        let mic = baude_voice::MicPlacement::composer(active || dictating || (self.voice.menu && self.voice.pick_meta), send || stop, hold.is_some());
         let submit = send.then(|| {
             button("meta-send")
                 .bg(theme.foreground.opacity(0.1))
@@ -1056,7 +1056,11 @@ impl Shell{
                 }))
         });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
+        let inline = hold.is_none() && !self.meta.input.read(cx).value().is_empty();
+        let buttons = if inline {
+            1 + usize::from(submit.is_some()) + usize::from(talk.is_some()) + usize::from(cancel.is_some())
+        } else { 0 };
+        row().relative().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
@@ -1071,8 +1075,8 @@ impl Shell{
                 }
                 cx.stop_propagation();
             })).child(
-                Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(4.))))
-            .child(row().gap(px(4.)).child(plus).children(hold).children(submit).children(talk).children(cancel))
+                self.voice_field(true, buttons, window, cx)))
+            .child(row().gap(px(4.)).when(inline, |el| el.absolute().bottom(px(4.)).right(px(4.))).child(plus).children(hold).children(submit).children(talk).children(cancel))
             .into_any_element()
     }
 }

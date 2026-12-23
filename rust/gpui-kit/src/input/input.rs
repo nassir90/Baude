@@ -26,6 +26,7 @@ pub struct Input {
     prefix: Option<AnyElement>,
     suffix: Option<AnyElement>,
     height: Option<DefiniteLength>,
+    corner: Option<gpui::Size<gpui::Pixels>>,
     appearance: bool,
     cleanable: bool,
     mask_toggle: bool,
@@ -64,6 +65,7 @@ impl Input {
             prefix: None,
             suffix: None,
             height: None,
+            corner: None,
             appearance: true,
             cleanable: false,
             mask_toggle: false,
@@ -73,6 +75,12 @@ impl Input {
             tab_index: 0,
             selected: false,
         }
+    }
+
+    /// Reserve a bottom-right rectangle for controls over an auto-growing input.
+    pub fn bottom_right(mut self, width: gpui::Pixels, height: gpui::Pixels) -> Self {
+        self.corner = Some(gpui::size(width, height));
+        self
     }
 
     pub fn prefix(mut self, prefix: impl IntoElement) -> Self {
@@ -222,7 +230,7 @@ impl Input {
                             .top(-paddings.top)
                             .left(left)
                             .right(-paddings.right)
-                            .bottom(-paddings.bottom)
+                            .bottom(if state.text_wrapper.footer { px(0.) } else { -paddings.bottom })
                             .child(scrollbar.scroll_size(scroll_size)),
                     )
                 } else {
@@ -242,7 +250,14 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const LINE_HEIGHT: Rems = Rems(1.25);
 
-        self.state.update(cx, |state, _| {
+        self.state.update(cx, |state, cx| {
+            let corner = self.corner.filter(|_| state.mode.is_auto_grow()).map(|size| {
+                let rows = (f32::from(size.height) / (f32::from(window.rem_size()) * LINE_HEIGHT.0)).ceil() as usize;
+                (size.width, rows, state.mode.max_rows())
+            });
+            if state.text_wrapper.set_corner(corner, cx) {
+                state.mode.update_auto_grow(&state.text_wrapper);
+            }
             state.disabled = self.disabled;
             state.size = self.size;
         });
@@ -386,6 +401,7 @@ impl RenderOnce for Input {
             .items_center()
             .gap(gap_x)
             .refine_style(&self.style)
+            .when_some(self.corner.filter(|_| state.text_wrapper.footer), |el, size| el.pb(size.height + px(4.)))
             .children(prefix)
             .when(state.mode.is_multi_line(), |mut this| {
                 let paddings = this.style().padding.clone();

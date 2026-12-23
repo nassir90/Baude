@@ -2926,11 +2926,12 @@ impl Shell {
     }
 
     fn save_box_before_switch(&mut self, cx: &mut Context<Self>) {
-        let text = self.draft_put.take().map(Into::into).unwrap_or_else(|| self.composer.read(cx).value());
+        let text = self.draft_put.clone().map(Into::into).unwrap_or_else(|| self.composer.read(cx).value());
         if let Some(previous) = &self.view.selected_chat {
             self.drafts.insert(previous.clone(), text);
         }
         self.leave_draft(cx);
+        self.draft_put = None;
     }
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -3169,11 +3170,15 @@ impl Shell {
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         let remote = here.as_deref() != Some(host.as_str());
         let cwd = if parent.is_none() && remote && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(&host).cloned() } else { cwd };
-        // (the chat left saved first; a new one's box starts empty, not with the last chat's text; one started with a
-        // first message keeps it in the box till it's delivered)
         let Some(client) = self.network.client(&host) else {
             return;
         };
+        // A child is selected only after the start succeeds. Ordinary starts
+        // still allow their caller to supply replacement text via draft_put.
+        if parent.is_none() {
+            self.save_box_before_switch(cx);
+            if prompt.is_none() { self.draft_put = Some(String::new()); }
+        }
         self.pending = true;
         self.failure = None;
         if parent.is_some() {
@@ -3228,9 +3233,9 @@ impl Shell {
                             id: session.id,
                         };
                         if parent.is_some() && this.pending_parent != parent { return; }
-                        this.save_box_before_switch(cx);
-                        if prompt.is_none() { this.draft_put = Some(String::new()); }
                         if let Some(parent) = parent {
+                            this.save_box_before_switch(cx);
+                            this.draft_put = Some(String::new());
                             if let Some((child, cwd, options)) = child_context {
                                 this.child_drafts.remember(parent, client_core::chat::ChildDraft {
                                     chat: chat.clone(), child, cwd, options,

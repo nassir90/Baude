@@ -2,7 +2,7 @@
 //! does; Settings → Meta's and Circumvent's over the same palette.
 
 use client_core::copy::say;
-use gpui::{AnyElement, Context};
+use gpui::{AnyElement, AppContext, Context};
 
 use super::Shell;
 

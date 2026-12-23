@@ -73,10 +73,15 @@ impl Watch {
             {
                 let body = if now == Dot::Waiting && let Some(ask) = chat.asks.as_ref().and_then(|asks| asks.first()) {
                     if ask.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion") {
-                        say("asks.has_question_for_you", &[])
+                        say("asks.has_question_for_you", &[("name", "Claude".into())])
                     } else {
                         say("asks.waiting_for_tool", &[("tool", crate::inbox::permission_title(ask).into())])
                     }
+                } else if now != Dot::Waiting
+                    && let Some(end) = chat.ended.as_ref().and_then(Option::as_ref)
+                    && let Some(transcript) = app.hosts.remotes.get(&item.host).and_then(|host| host.transcripts.get(&item.id))
+                {
+                    reply_preview(transcript, end.size.try_into().ok()).unwrap_or(body)
                 } else {
                     body
                 };
@@ -90,6 +95,24 @@ impl Watch {
     /// A notification's key: one per chat (a newer one takes the older's place).
     pub fn key(item: &HostItem) -> String {
         format!("chat-{}-{}", item.host, item.id)
+    }
+}
+
+/// Only use a cached tail that reaches this turn's end. Keep the work
+/// bounded even when the window has loaded years of history.
+fn reply_preview(transcript: &crate::state::Transcript, end: Option<u64>) -> Option<String> {
+    use crate::history::{ChatBlock, ChatHistory};
+    let chunk = transcript.chunks.values().next_back()?;
+    if Some(chunk.next) != end || chunk.next != transcript.size {
+        return None;
+    }
+    let bytes = &chunk.bytes[chunk.bytes.len().saturating_sub(16384)..];
+    let mut tail = crate::state::Transcript::default();
+    tail.seed_bytes(chunk.next - bytes.len() as u64, chunk.next, bytes.to_vec());
+    let history = ChatHistory::read(&tail);
+    match history.blocks.last()? {
+        ChatBlock::Reply(text) if !text.trim().is_empty() => Some(body_line(text)),
+        _ => None,
     }
 }
 
@@ -110,6 +133,22 @@ pub fn macos_script(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_current_reply_can_supply_the_preview() {
+        let mut transcript = crate::state::Transcript::default();
+        let reply = br#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"text","text":"Work done"}]}}
+"#;
+        let n = reply.len() as u64;
+        transcript.seed_bytes(0, n, reply.to_vec());
+        assert_eq!(reply_preview(&transcript, Some(n)).as_deref(), Some("Work done"));
+        assert_eq!(reply_preview(&transcript, Some(n + 1)), None);
+        let user = br#"{"type":"user","uuid":"b","message":{"content":"Next request"}}
+"#;
+        let end = n + user.len() as u64;
+        transcript.seed_bytes(n, end, user.to_vec());
+        assert_eq!(reply_preview(&transcript, Some(end)), None);
+    }
 
     #[test]
     fn a_chat_in_front_on_any_machine_isnt_told() {

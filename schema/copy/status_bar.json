@@ -1,6 +1,7 @@
 {
   "description": "The thin bar under a chat's box: its host, folder and last turn, background tasks and what it has spent.",
   "messages": {
+    "cost_unreported": "Cost not reported",
     "host_tip": "The host this chat lives on: its files, and its tools",
     "host_tip_at": "The host this chat lives on: its files, and its tools ({$address})",
     "last_turn": "{$turns} turns · {$seconds}s · ↓ {$used} / ↑ {$written} tok",

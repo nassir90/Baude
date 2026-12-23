@@ -329,6 +329,8 @@ fn writable_config(mode: &str, writable: &[String], read_only: bool) -> Option<W
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadParams {
+    // Omission inherits the CLI or resumed thread setting. Null explicitly clears it.
+    service_tier: Option<&'static str>,
     cwd: String,
     #[serde(flatten)]
     permissions: Permissions,
@@ -362,6 +364,8 @@ pub(crate) enum UserInput {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnParams<'a> {
+    // Omission inherits the CLI or resumed thread setting. Null explicitly clears it.
+    service_tier: Option<&'static str>,
     thread_id: Option<&'a str>,
     input: Vec<UserInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -840,8 +844,10 @@ struct HeadRequest {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlagSettings {
-    #[serde(default)]
-    effort_level: Option<Loose<String>>,
+    #[serde(default, deserialize_with = "present")]
+    effort_level: Option<Option<Loose<String>>>,
+    #[serde(default, deserialize_with = "present")]
+    fast_mode: Option<Option<bool>>,
 }
 
 // ---- Codex's items and requests
@@ -1489,10 +1495,19 @@ fn mcp_output(item: &Item) -> ToolContent {
 
 // ---- the model catalog (models.py's codex_choices and codex_effort; server.py's codex_models)
 
+#[derive(Deserialize)]
+struct ServiceTier {
+    id: String,
+}
+
 /// One of the models model/list gives.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelEntry {
+    #[serde(default)]
+    service_tiers: Option<Loose<Vec<Loose<ServiceTier>>>>,
+    #[serde(default)]
+    additional_speed_tiers: Option<Loose<Vec<Loose<String>>>>,
     #[serde(default)]
     model: Option<Loose<String>>,
     #[serde(default)]
@@ -1521,6 +1536,8 @@ struct EffortOption {
 /// A model of Codex's as Baude's model picker (and hello) has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Choice {
+    #[serde(rename = "supportsFastMode", default, skip_serializing_if = "Option::is_none")]
+    supports_fast_mode: Option<bool>,
     value: String,
     #[serde(
         rename = "resolvedModel",
@@ -1567,7 +1584,7 @@ impl Choice {
             supported_effort_levels: self.supported_effort_levels.clone(),
             default_effort: self.default_effort.clone(),
             is_default: self.is_default,
-            supports_fast_mode: None,
+            supports_fast_mode: self.supports_fast_mode,
         }
     }
 }
@@ -1579,6 +1596,7 @@ fn default_choice() -> Choice {
         display_name: "Codex (default model)".into(),
         description: None,
         supports_effort: None,
+        supports_fast_mode: None,
         supported_effort_levels: None,
         default_effort: None,
         is_default: None,
@@ -1645,6 +1663,12 @@ fn choices(entries: &[ModelEntry]) -> Vec<Choice> {
             resolved_model: Some(id.clone()),
             display_name: name,
             description: Some(description.unwrap_or_default()),
+            // The current catalog calls Fast "priority". Older app servers
+            // only advertise additionalSpeedTiers. Other tiers are not Fast.
+            supports_fast_mode: entry.service_tiers.as_ref().and_then(Loose::get)
+                .map(|tiers| tiers.iter().filter_map(Loose::get).any(|t| t.id == "priority"))
+                .or_else(|| entry.additional_speed_tiers.as_ref().and_then(Loose::get)
+                    .map(|tiers| tiers.iter().filter_map(Loose::get).any(|t| t == "fast"))),
             supports_effort: Some(!levels.is_empty()),
             supported_effort_levels: Some(levels),
             default_effort: Some(
@@ -1682,6 +1706,19 @@ fn title(word: &str) -> String {
         start = !c.is_alphabetic();
     }
     out
+}
+
+/// No resolved listing yet means discovery is still pending. Preserve a
+/// previously saved choice during cold starts, but never infer it from a name.
+pub(crate) fn fast_support(catalog: &[Choice], model: &str) -> Option<bool> {
+    if !catalog.iter().any(|c| c.resolved_model.is_some()) {
+        return None;
+    }
+    Some(catalog.iter().any(|c| c.value == model && c.supports_fast_mode == Some(true)))
+}
+
+fn service_tier(fast: bool) -> Option<&'static str> {
+    fast.then_some("priority")
 }
 
 /// The selected model's own effort default where a prior setting doesn't apply.
@@ -1812,14 +1849,28 @@ fn refresh(exe: &Path, profile: &str) {
     let host = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade);
     if let Some(host) = host {
         let mut server = host.lock().unwrap();
-        for session in server.sessions.values() {
-            if crate::sessions::program(session.meta.model.as_deref()) == "codex"
-                && crate::accounts::profile(&session.meta) == profile
-                && let Some(proc) = session.process.as_ref()
+        let dir = server.dir.clone();
+        let mut dirty = false;
+        for session in server.sessions.values_mut() {
+            if crate::sessions::program(session.meta.model.as_deref()) != "codex"
+                || crate::accounts::profile(&session.meta) != profile
             {
+                continue;
+            }
+            if session.meta.fast
+                && fast_support(&found, session.meta.model.as_deref().unwrap_or_default()) == Some(false)
+            {
+                session.meta.fast = false;
+                dirty = true;
+                if let Err(e) = session.save(&dir) {
+                    eprintln!("baude-server: saving Codex fast mode: {e}");
+                }
+            }
+            if let Some(proc) = session.process.as_ref() {
                 proc.send(json!({"type": "_codex_catalog", "catalog": found}));
             }
         }
+        server.dirty |= dirty;
         server.info_dirty = true;
     }
 }
@@ -2434,6 +2485,7 @@ pub(crate) struct Start {
     pub model: String,
     pub resume: Option<String>,
     pub effort: Option<String>,
+    pub fast: bool,
     pub ephemeral: bool,
     /// Its account's catalog (catalog()'s).
     pub catalog: Vec<Choice>,
@@ -2464,6 +2516,7 @@ pub(crate) struct CodexWire {
     mode: String,
     writable: Vec<String>,
     effort: Option<String>,
+    fast: bool,
     recover_empty: bool,
     params: ThreadParams,
     ids: u64,
@@ -2545,7 +2598,9 @@ fn wire(start: Start) -> CodexWire {
             "When the user asks to transfer or end a Baude voice call, use the voice tool on the {server} MCP server. Use action meta to open Meta Shell, list to find bots, switch to transfer to one, or end to hang up. Only report success after the tool confirms it."
         ));
     }
+    let fast = start.fast && fast_support(&catalog, &start.model) != Some(false);
     let params = ThreadParams {
+        service_tier: service_tier(fast),
         cwd: start.cwd.clone(),
         permissions: permission_params(&mode, false, read_only, &[]),
         model: (start.model != "codex/default")
@@ -2565,6 +2620,7 @@ fn wire(start: Start) -> CodexWire {
         mode,
         writable: start.writable,
         effort,
+        fast,
         recover_empty: start.recover_empty,
         params,
         ids: 0,
@@ -2723,7 +2779,8 @@ impl CodexWire {
         } else {
             "thread/start"
         };
-        let params = self.params.clone();
+        let mut params = self.params.clone();
+        params.service_tier = service_tier(self.fast);
         self.rpc(io, method, params, Pending::Open { resume });
     }
 
@@ -2748,6 +2805,7 @@ impl CodexWire {
             }),
         );
         let applied = Applied {
+            fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
             model: self.model.clone(),
             effort: self.effort.clone(),
         };
@@ -2972,6 +3030,9 @@ impl CodexWire {
             };
             let thread = self.thread.clone();
             let params = TurnParams {
+                // Stable app-server API: apply a changed setting on the next
+                // turn without interrupting or restarting work already billed.
+                service_tier: service_tier(self.fast),
                 thread_id: thread.as_deref(),
                 input,
                 client_user_message_id: msg.uuid(),
@@ -3421,6 +3482,7 @@ impl CodexWire {
     fn request(&mut self, io: &mut Io, rid: Option<RpcId>, request: HeadRequest) {
         let subtype = request.subtype.as_ref().map(|s| s.0.as_str());
         let applied = || Applied {
+            fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
             model: self.model.clone(),
             effort: self.effort.clone(),
         };
@@ -3451,6 +3513,7 @@ impl CodexWire {
             {
                 self.model = request.model.map(|m| m.0).unwrap_or_default();
                 self.forget(&["model"]); // (back to a model it can't use: said again)
+                self.fast &= fast_support(&self.catalog, &self.model) != Some(false);
                 self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
                 self.reply(io, rid, Ok(Answer::Empty {}));
             }
@@ -3474,11 +3537,15 @@ impl CodexWire {
             }
             Some("apply_flag_settings") => {
                 let settings = request.settings.as_ref().and_then(Loose::get);
-                let level = settings
-                    .and_then(|s| s.effort_level.as_ref())
-                    .and_then(Loose::get)
-                    .cloned();
-                self.effort = effort_of(&self.catalog, &self.model, level);
+                if let Some(settings) = settings {
+                    if let Some(fast) = settings.fast_mode {
+                        self.fast = fast == Some(true) && fast_support(&self.catalog, &self.model) != Some(false);
+                    }
+                    if let Some(effort) = &settings.effort_level {
+                        let level = effort.as_ref().and_then(Loose::get).cloned();
+                        self.effort = effort_of(&self.catalog, &self.model, level);
+                    }
+                }
                 self.reply(io, rid, Ok(Answer::Empty {}));
             }
             _ => {
@@ -3515,7 +3582,8 @@ impl CodexWire {
                         self.params.thread_id = None;
                         self.params.exclude_turns = None;
                         crate::agentmsg::out::emit(io, Out::System(System::CodexDiscardEmptyThread {}));
-                        let params = self.params.clone();
+                        let mut params = self.params.clone();
+                        params.service_tier = service_tier(self.fast);
                         self.rpc(io, "thread/start", params, Pending::Open { resume: false });
                     } else {
                         self.fail(io, &message);
@@ -3654,6 +3722,7 @@ impl Wire for CodexWire {
             } => self.request(io, request_id, request),
             HeadIn::Catalog { catalog } => {
                 self.catalog = catalog;
+                self.fast &= fast_support(&self.catalog, &self.model) != Some(false);
                 self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
             }
             HeadIn::Other => {}
@@ -3854,6 +3923,7 @@ mod tests {
             model: model.into(),
             resume: resume.map(str::to_owned),
             effort: Some("high".into()),
+            fast: false,
             ephemeral: false,
             catalog: catalog_of(&listed(&[
                 json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
@@ -3871,6 +3941,104 @@ mod tests {
             instructions: Some("be brief".into()),
             writable: vec!["/mem".into()],
         }
+    }
+
+    #[test]
+    fn fast_catalog_prefers_service_tiers_and_includes_the_default_alias() {
+        let catalog = catalog_of(&listed(&[
+            json!({"model":"one","isDefault":true,"serviceTiers":[{"id":"priority","name":"Fast"}]}),
+            json!({"model":"two","serviceTiers":[],"additionalSpeedTiers":["fast"]}),
+            json!({"model":"three","additionalSpeedTiers":["fast"]}),
+            json!({"model":"four","serviceTiers":[{"id":"flex"}]}),
+            json!({"model":"five"}),
+        ]));
+        let flags: Vec<_> = catalog.iter().map(|m| m.listed().supports_fast_mode).collect();
+        assert_eq!(flags, [Some(true), Some(true), Some(false), Some(true), Some(false), None]);
+        assert_eq!(fast_support(&catalog, "codex/default"), Some(true));
+        assert_eq!(fast_support(&catalog, "codex/unknown"), Some(false));
+    }
+
+    #[test]
+    fn fast_session_setting_survives_reopening() {
+        for fast in [true, false] {
+            let meta = crate::meta::SessionMeta {
+                model: Some("codex/one".into()),
+                fast,
+                ..Default::default()
+            };
+            let saved = serde_json::to_vec(&meta).unwrap();
+            let reopened: crate::meta::SessionMeta = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(reopened.fast, fast);
+        }
+    }
+
+    #[test]
+    fn fast_cold_start_explicitly_sets_or_clears_the_tier_on_both_requests() {
+        for fast in [true, false] {
+            let mut options = start("codex/one", Some("th1"));
+            options.catalog = vec![default_choice()];
+            options.fast = fast;
+            let steps = conversation(options, &[
+                ("out", json!({"id":1, "result":{"userAgent":"codex"}})),
+                ("out", json!({"id":2,"result":{"thread":{"id":"th1"},"model":"one"}})),
+                ("in", json!({"type":"user","message":{"role":"user","content":"Hello"}})),
+            ]);
+            for (at, method) in [(1, "thread/resume"), (3, "turn/start")] {
+                let sent = steps[at]["write"].as_array().unwrap().iter()
+                    .find(|m| m["method"] == method).unwrap();
+                assert_eq!(sent["params"].get("serviceTier"), Some(&json!(fast.then_some("priority"))));
+            }
+        }
+    }
+
+    #[test]
+    fn fast_on_start_resume_and_next_turn_is_independent_of_effort() {
+        for resume in [None, Some("th1")] {
+            for fast in [false, true] {
+                let mut options = start("codex/default", resume);
+                options.catalog = catalog_of(&listed(&[json!({
+                    "model":"one", "isDefault":true, "serviceTiers":[{"id":"priority"}],
+                    "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"low"}],
+                    "defaultReasoningEffort":"low"
+                })]));
+                options.fast = fast;
+                let steps = conversation(options, &[
+                    ("out", json!({"id":1, "result":{"userAgent":"codex"}})),
+                    ("out", json!({"id":2,"result":{"thread":{"id":"th1"},"model":"one"}})),
+                    ("in", json!({"type":"control_request","request_id":"switch","request":{
+                        "subtype":"apply_flag_settings","settings":{"fastMode":!fast}}})),
+                    ("in", json!({"type":"user","message":{"role":"user","content":"Hello"}})),
+                ]);
+                let sent = |at: usize, method: &str| steps[at]["write"].as_array().unwrap().iter()
+                    .find(|v| v["method"] == method).unwrap()["params"].clone();
+                let open = sent(1, if resume.is_some() { "thread/resume" } else { "thread/start" });
+                assert_eq!(open.get("serviceTier"), Some(&json!(fast.then_some("priority"))));
+                let turn = sent(4, "turn/start");
+                assert_eq!(turn.get("serviceTier"), Some(&json!((!fast).then_some("priority"))));
+                assert_eq!(turn["effort"], "high");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_is_not_carried_to_an_unsupported_model() {
+        let mut options = start("codex/one", None);
+        options.fast = true;
+        options.catalog = catalog_of(&listed(&[
+            json!({"model":"one","serviceTiers":[{"id":"priority"}]}),
+            json!({"model":"two","serviceTiers":[]}),
+        ]));
+        let mut wire = wire(options);
+        let mut io = Io::default();
+        for request in [
+            json!({"subtype":"apply_flag_settings","settings":{"effortLevel":"low"}}),
+            json!({"subtype":"set_model","model":"codex/two"}),
+            json!({"subtype":"apply_flag_settings","settings":{"fastMode":true}}),
+        ] {
+            wire.request(&mut io, None, serde_json::from_value(request).unwrap());
+            assert_eq!(wire.fast, wire.model == "codex/one");
+        }
+        assert_eq!(service_tier(wire.fast), None);
     }
 
     #[test]

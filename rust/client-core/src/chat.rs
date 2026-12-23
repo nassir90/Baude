@@ -654,6 +654,7 @@ pub struct ChatAsked {
 /// What the chat's agent said to ChatAsked's requests, so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatSettings {
+    pub fast: Option<bool>,
     pub models: Vec<RawModel>,
     pub mode: Option<String>,
     pub effort: Option<String>,
@@ -677,6 +678,8 @@ struct SettingsResponse {
 
 #[derive(Default, Deserialize)]
 struct AppliedSettings {
+    #[serde(default, rename = "fastMode")]
+    fast: Option<bool>,
     #[serde(default)]
     effort: Option<String>,
     #[serde(default)]
@@ -700,11 +703,13 @@ impl ChatAsked {
             Some(init) => (init.models, non_empty(init.current_permission_mode)),
             None => (Vec::new(), None),
         };
+        let fast = settings.as_ref().and_then(|s| s.applied.fast);
         let (effort, model) = match settings {
             Some(s) => (non_empty(s.applied.effort), non_empty(s.applied.model)),
             None => (None, None),
         };
         ChatSettings {
+            fast,
             models,
             mode,
             effort,
@@ -774,6 +779,9 @@ pub fn runs_free(model: &str) -> bool {
 /// What a chat's spent, as the status bar says it: $0.0125; a model run on your own machines while it's spent nothing,
 /// "$0.00 (local)", so it reads as a price and not as one missing (windowproc.cost_said, P264-1).
 pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
+    if cost.is_none() && model.is_some_and(|m| m.starts_with("codex/")) {
+        return say("status_bar.cost_unreported", &[]);
+    }
     let cost = cost.unwrap_or(0.0);
     if cost == 0.0 && model.is_some_and(runs_free) {
         return say("status_bar.cost_local", &[]);
@@ -955,6 +963,30 @@ mod windows {
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn codex_fast_controls_do_not_overwrite_effort_or_assume_a_price() {
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id":"a", "model":"codex/default", "effort":"high", "fast":true
+        })).unwrap();
+        let mut options = ChatOptions::from_session(&session);
+        assert!(options.fast);
+        for fast in [false, true] {
+            options.apply(ChatSetting::Fast(fast));
+            assert_eq!(options.fast, fast);
+            assert_eq!(options.effort.as_deref(), Some("high"));
+            let control = serde_json::to_value(ChatSetting::Fast(fast).request()).unwrap();
+            assert_eq!(control["settings"], serde_json::json!({"fastMode":fast}));
+        }
+        let applied: SettingsResponse = serde_json::from_value(serde_json::json!({
+            "applied":{"fastMode":true,"model":"codex/default"}
+        })).unwrap();
+        assert_eq!(applied.applied.fast, Some(true));
+        assert_eq!(cost_text(None, options.model.as_deref()), say("status_bar.cost_unreported", &[]));
+        assert_eq!(cost_text(Some(0.125), options.model.as_deref()), "$0.1250");
+        options.apply(ChatSetting::Model("codex/other".into()));
+        assert!(!options.fast);
+    }
 
     #[test]
     fn local_models_run_free() {

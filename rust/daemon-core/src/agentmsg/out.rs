@@ -389,6 +389,8 @@ pub(crate) struct ModelInfo {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Applied {
+    #[serde(rename = "fastMode", skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
     pub model: String,
     pub effort: Option<String>,
 }

@@ -58,14 +58,14 @@ const WIDEN_UNDER: i32 = 8;
 const WIDEN_TO: u32 = 256;
 
 impl Skin {
-    pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
+    pub fn new(theme: &baude_theme::Theme, pages: &[gpui::SharedString]) -> Self {
         Self::new_picked(theme, pages, options_picked(theme))
     }
 
     /// new, the theme's options' choices as given (settings.json's theme_options for it, as the window holds it).
     pub fn new_picked(
         theme: &baude_theme::Theme,
-        pages: &[&str],
+        pages: &[gpui::SharedString],
         options_picked: std::collections::BTreeMap<String, String>,
     ) -> Self {
         let look = theme.look();

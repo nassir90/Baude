@@ -27,7 +27,7 @@ pub(super) fn tab() -> frontend_gpui::side_pages::Tab {
     frontend_gpui::side_pages::Tab {
         key: "meta",
         title: say("meta_settings.title", &[]),
-        icon: "baude/baude-meta-symbolic.svg",
+        icon: "baude/baude-meta-symbolic.svg".into(),
     }
 }
 

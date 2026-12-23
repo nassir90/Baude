@@ -14,6 +14,9 @@ pub const SPACE: f32 = 1.;
 pub const MARGIN: f32 = 6.;
 /// A row's padding at the sides (rows.pad-h).
 pub const PAD_H: f32 = 8.;
+pub const HEADER_START: f32 = 4.;
+pub const HEADER_TOP: f32 = 6.;
+pub const HEADER_INSET: f32 = MARGIN + PAD_H + HEADER_START;
 /// Its line in from the padding, and from its end (rows.start, rows.end); between its name and what's after it.
 pub const START: f32 = 6.;
 pub const END: f32 = 4.;
@@ -201,6 +204,20 @@ mod tests {
                 asleep: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn sidebar_measures_match_the_shared_tokens() {
+        let tokens: serde_json::Value = serde_json::from_str(include_str!("../../../schema/tokens/base.tokens.json")).unwrap();
+        let value = |name: &str| tokens["rows"][name]["$value"]["value"].as_f64().unwrap() as f32;
+        assert_eq!(ROW, value("row") + 2. * value("pad"));
+        for (name, actual) in [
+            ("space", SPACE), ("margin", MARGIN), ("pad-h", PAD_H), ("start", START), ("end", END),
+            ("gap", GAP), ("indent", INDENT), ("bot", BOT_ROW), ("bot-start", BOT_START),
+            ("header-start", HEADER_START), ("header-top", HEADER_TOP),
+        ] {
+            assert_eq!(actual, value(name), "{name}");
+        }
     }
 
     #[test]

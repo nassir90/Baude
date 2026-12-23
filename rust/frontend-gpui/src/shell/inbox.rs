@@ -472,6 +472,8 @@ impl Shell {
             col = col.child(
                 div()
                     .id("inbox-dismissed")
+                    .pl(px(tree::HEADER_INSET))
+                    .min_h(px(tree::ROW))
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -492,7 +494,12 @@ impl Shell {
             );
             if open {
                 for day in &inbox.dismissed {
-                    col = col.child(div().pl(px(4.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(day.label.clone()));
+                    col = col.child(tree::wrap(
+                        div().flex().items_center().min_h(px(tree::ROW)).pl(px(tree::PAD_H + tree::HEADER_START))
+                            .text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground)
+                            .child(day.label.clone()).into_any_element(),
+                        Vec::new(),
+                    ));
                     for ask in &day.asks {
                         col = col.child(self.ask_card(ask, false, false, window, cx));
                     }

@@ -1616,9 +1616,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .id(SharedString::from(format!("group:{}", group.key)))
             .group(hover_group)
             .gap(px(2.))
-            .mt(px(if first { 0. } else { 6. } + tree::SPACE))
+            .mt(px(if first { 0. } else { tree::HEADER_TOP } + tree::SPACE))
             .mx(px(tree::MARGIN + if dressed { 6. } else { 0. }))
-            .pl(px(tree::PAD_H + 4.))
+            .pl(px(tree::PAD_H + tree::HEADER_START))
             .pr(px(tree::PAD_H))
             .min_h(px(tree::ROW))
             .child(

@@ -99,18 +99,28 @@ pub trait ResourcesHost: Sized + 'static {
         })
         .detach();
     }
-    /// The view moved out into a window of its own (kind: "docker", "kubernetes"); a window with none says so.
-    fn res_open_view_window(&mut self, _kind: &str, _host: String, _window: &mut Window, _cx: &mut Context<Self>) -> Result<(), String> {
+    /// Open a resource view in its own window on the same host.
+    fn res_open_view_window(&mut self, _kind: ResourceWindow, _host: String, _window: &mut Window, _cx: &mut Context<Self>) -> Result<(), String> {
         Err(String::new())
     }
     /// A view closed: the focus back where typing goes (Baude's box, Record's page).
     fn res_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// A view opened: the window's own menu closed.
     fn res_close_menu(&mut self) {}
+    fn res_detached(&self) -> bool { false }
+
     /// Whether a view can move out into a window of its own (its ⧉ shown).
     fn res_can_move_out(&self) -> bool {
         false
     }
+}
+
+/// The resource displayed instead of the chat in a dedicated window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceWindow {
+    Docker,
+    Kubernetes,
+    Databases { sample: bool },
 }
 
 /// Which view a frame is: what's done in it goes to that view.
@@ -546,7 +556,19 @@ pub trait ResCore: ResourcesHost {
         cx.notify();
     }
 
-    fn res_close_terms(&mut self, terms: Vec<Entity<crate::term::Terminal>>, cx: &mut Context<Self>) {
+    fn res_release(&mut self, cx: &mut gpui::App) {
+        if let Some(k) = self.views_mut().kube.as_mut() {
+            k.stop_all_watches();
+        }
+        for kind in [Which::Docker, Which::Kube] {
+            if let Some(frame) = self.res_mut(kind) {
+                let terms = frame.forget();
+                self.res_close_terms(terms, cx);
+            }
+        }
+    }
+
+    fn res_close_terms(&mut self, terms: Vec<Entity<crate::term::Terminal>>, cx: &mut gpui::App) {
         for t in terms {
             t.update(cx, |t, cx| t.close(cx));
             crate::term_bots::bots(cx).update(cx, |b, _| b.remove(&t));
@@ -604,6 +626,10 @@ pub trait ResCore: ResourcesHost {
         match w {
             Which::Docker => self.docker_closed(cx),
             Which::Kube => self.kube_closed(cx),
+        }
+        if self.res_detached() {
+            window.remove_window();
+            return;
         }
         self.res_focus_back(window, cx);
         cx.notify();
@@ -908,6 +934,9 @@ pub trait ResCore: ResourcesHost {
             self.res_refilter(w, cx);
         }
         let bar = self.res_bar(w, title, host, pickers, cx);
+        let bar = if self.res_detached() {
+            crate::header::Header::new().start(bar).into_any_element()
+        } else { bar };
         let side = self.res_side(w, cx);
         let body = match own {
             Some(own) => own,
@@ -976,7 +1005,7 @@ pub trait ResCore: ResourcesHost {
             .flex()
             .items_center()
             .gap(px(8.))
-            .pl(px(if cfg!(target_os = "macos") { 92. } else { 12. }))
+            .pl(px(if self.res_detached() { 0. } else if cfg!(target_os = "macos") { 92. } else { 12. }))
             .pr(px(10.))
             .py(px(6.))
             .child(div().font_weight(FontWeight::BOLD).child(title))
@@ -996,10 +1025,10 @@ pub trait ResCore: ResourcesHost {
                         .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
                 )
             })
-            .child(
+            .when(!self.res_detached(), |bar| bar.child(
                 icon_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.res_close(w, window, cx))),
-            )
+            ))
             .into_any_element()
     }
 
@@ -1007,12 +1036,12 @@ pub trait ResCore: ResourcesHost {
     /// own; then this one closed.
     fn res_move_out(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let (kind, host) = match w {
-            Which::Docker => ("docker", self.views().docker.as_ref().and_then(|d| d.host.clone())),
-            Which::Kube => ("kubernetes", self.views().kube.as_ref().and_then(|k| k.host.clone())),
+            Which::Docker => (ResourceWindow::Docker, self.views().docker.as_ref().and_then(|d| d.host.clone())),
+            Which::Kube => (ResourceWindow::Kubernetes, self.views().kube.as_ref().and_then(|k| k.host.clone())),
         };
         let Some(host) = host else { return };
         match self.res_open_view_window(kind, host, window, cx) {
-            Ok(()) => self.res_close(w, window, cx),
+            Ok(()) => {} // Close the source only after the new window opens.
             Err(e) => self.res_toast(e, cx),
         }
     }

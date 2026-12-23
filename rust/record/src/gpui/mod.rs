@@ -3769,7 +3769,6 @@ impl Render for Record {
         let host_me = me.clone();
         let host = Button::new("host")
             .ghost()
-            .small()
             // (its name, then the arrow, as the gtk-rs window's dropdown)
             .child(
                 div()
@@ -3777,7 +3776,7 @@ impl Render for Record {
                     .items_center()
                     .gap_1()
                     .child(host_name)
-                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(12.))),
+                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(16.))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;

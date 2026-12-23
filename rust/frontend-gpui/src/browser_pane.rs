@@ -37,7 +37,7 @@ use crate::{
 type Fields = Vec<(&'static str, Entity<InputState>)>;
 
 /// The panel's bar's height.
-const BAR_H: f32 = 38.;
+const BAR_H: f32 = crate::header::HEIGHT;
 
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
@@ -442,14 +442,7 @@ fn mods(m: &Modifiers) -> Mods {
 }
 
 fn flat_icon(id: &'static str, path: &'static str, tip: String) -> Button {
-    // (its icon 16 px, as the sidebar's and the header's are: a small button's own icon is 14, too small beside them)
-    // (square, as the header's icon buttons are: a child makes a button pad as a labelled one)
-    Button::new(id)
-        .ghost()
-        .small()
-        .size(px(28.))
-        .child(Icon::empty().path(path).size(px(16.)))
-        .tooltip(tip)
+    crate::ui::browser_button(id, path).tooltip(tip)
 }
 
 impl Render for BrowserPane {
@@ -618,7 +611,7 @@ impl Render for BrowserPane {
         let bar = if self.window_mode {
             row()
                 .w_full()
-                .h(px(metrics.bar))
+                .h(px(metrics.bar.max(34.))).flex_shrink_0()
                 .px(px(6.))
                 .gap(px(2.))
                 .border_b_1()
@@ -640,14 +633,8 @@ impl Render for BrowserPane {
                 // (its menu, Emission's own window's (emissiongtk.Chrome): Save as PDF… of the page in front)
                 .child({
                     let me = cx.entity().downgrade();
-                    Button::new("b-menu")
-                        .ghost()
-                        .small()
-                        .size(px(28.))
-                        // (a browser on a phone: nothing asked of it from here)
+                    flat_icon("b-menu", "adwaita/open-menu-symbolic.svg", say("chat_header.menu", &[]))
                         .disabled(self.pane.phoned)
-                        .child(Icon::empty().path("adwaita/open-menu-symbolic.svg").size(px(16.)))
-                        .tooltip(say("chat_header.menu", &[]))
                         .dropdown_menu(move |menu, _, _| {
                             let me = me.clone();
                             menu.item(gpui_kit::menu::PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_, _, cx| {
@@ -660,8 +647,8 @@ impl Render for BrowserPane {
         } else {
             row()
                 .w_full()
-                .h(px(BAR_H))
-                .px(px(6.))
+                .h(px(BAR_H)).flex_shrink_0()
+                .border_b_1().border_color(theme.border)
                 .gap(px(2.))
                 .when(!out, |el| {
                     el.child(back).child(fwd).child(reload).child(address)
@@ -680,7 +667,7 @@ impl Render for BrowserPane {
             let mut strip = row()
                 .w_full()
                 .px(px(6.))
-                .pb(px(4.))
+                .py(px(3.)).flex_shrink_0()
                 .gap(px(2.))
                 .when(!drives, |el| el.opacity(0.5));
             for (i, t) in tabs.iter().enumerate() {
@@ -1020,8 +1007,7 @@ impl Render for BrowserPane {
             div()
                 .id("b-said")
                 .px(px(8.))
-                .pb(px(4.))
-                .pt(px(2.))
+                .py(px(4.))
                 .text_color(theme.muted_foreground)
                 .child(said.text.clone())
                 .when_some(said.tip.clone(), |el, tip| {
@@ -1105,8 +1091,10 @@ impl Render for BrowserPane {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    // (the page as far from the bar above as from the window's foot)
-                    .when(self.window_mode, |el| el.px(px(6.)).pt(px(6.)).pb(px(6.)))
+                    // The dock supplies the other three edges in side_pages::panel.
+                    // A detached window owns its entire inset.
+                    .when(self.window_mode, |el| el.p(px(6.)))
+                    .when(!self.window_mode, |el| el.pt(px(crate::side_pages::PANEL_INSET)))
                     .child(inside),
             )
             .children(said)

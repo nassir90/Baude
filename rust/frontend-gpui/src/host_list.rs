@@ -91,6 +91,7 @@ fn render_list<T: 'static>(
     let mut list = div()
         .flex()
         .flex_col()
+        .flex_shrink_0()
         .gap(px(2.))
         .text_size(px(TEXT))
         .child(div().pb(px(4.)).child(crate::fields::search_field(Input::new(search), cx)));
@@ -112,7 +113,9 @@ fn render_list<T: 'static>(
                 .items_center()
                 .gap(px(8.))
                 .px(px(8.))
-                .py(px(5.))
+                .min_h(px(34.))
+                .flex_shrink_0()
+                .py(px(6.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(theme.primary.opacity(0.18)))
@@ -185,6 +188,7 @@ pub fn picker(
                 popup.dismiss(window, cx);
                 pick(key, window, cx);
             });
-            list(&field, id, items, &[selected], false, action, cx).w(px(236.))
+            div().id(id).w(px(236.)).max_h(px(420.)).overflow_y_scroll()
+                .child(list(&field, id, items, &[selected], false, action, cx))
         })
 }

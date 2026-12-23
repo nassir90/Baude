@@ -2317,7 +2317,7 @@ impl Shell {
                 .items_center()
                 .gap(px(4.))
                 .px(px(6.))
-                .py(px(3.))
+                .h(px(34.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .text_size(px(12.))
@@ -2383,7 +2383,7 @@ impl Shell {
                                         cx.notify();
                                     }
                                 }))
-                                .child(super::prefs_kit::drop_list(vec![list.into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
+                                .child(super::prefs_kit::drop_list(vec![list.into_any_element()], super::prefs_kit::Look::of(cx), 240.).id("inbox-filter-list").max_h(px(420.)).overflow_y_scroll()),
                         ),
                 )
                 .with_priority(2)
@@ -2413,7 +2413,7 @@ impl Shell {
         let pictures = self.view.inbox_pictures;
         let theme = cx.theme().clone();
         let segment = |id: &'static str, label: String, on: bool| {
-            div().id(id).px(px(12.)).py(px(5.)).cursor_pointer().text_size(px(13.))
+            div().id(id).flex().items_center().h(px(32.)).px(px(12.)).cursor_pointer().text_size(px(13.))
                 .when(on, |d| d.bg(theme.foreground.opacity(0.12)).font_weight(FontWeight::SEMIBOLD))
                 .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.06))))
                 .child(label)

@@ -557,6 +557,9 @@ pub fn switcher<T: PanelHost>(
     }
 }
 
+/// The side panel already insets the page at both sides and its foot.
+pub(crate) const PANEL_INSET: f32 = 8.;
+
 /// The panel itself, panel_width wide: its switcher at the top, the page shown under it. Over a theme's scene the
 /// pages are frosted as the chat is, its tint and fine edge; the switcher stands on the scene, not on glass (P801,
 /// SidePanel.region 2026-12-03).
@@ -577,9 +580,9 @@ pub fn panel(
         .w(px(panel_width))
         .h_full()
         .flex_shrink_0()
-        .px(px(8.))
-        .pb(px(8.))
-        .gap(px(8.))
+        .px(px(PANEL_INSET))
+        .pb(px(PANEL_INSET))
+        .gap(px(PANEL_INSET))
         .child(div().w_full().overflow_hidden().child(switcher))
         .child(
             column()

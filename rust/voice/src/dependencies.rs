@@ -21,11 +21,16 @@ pub fn install_command() -> Option<i32> {
         .args(["-c", include_str!("../models.sh"), "models.sh"]);
     match args.next().as_deref().and_then(|a| a.to_str()) {
         Some("cpu") => (),
+        Some("parakeet-v2") => { cmd.arg("--parakeet-v2"); }
+        Some("parakeet-v3") => { cmd.arg("--parakeet-v3"); }
+        Some("parakeet-mlx") if cfg!(all(target_os = "macos", target_arch = "aarch64")) => {
+            cmd.arg("--parakeet-mlx");
+        }
         Some("mlx") if cfg!(all(target_os = "macos", target_arch = "aarch64")) => {
             cmd.arg("--mlx");
         }
         _ => {
-            eprintln!("Expected {INSTALL} cpu or mlx");
+            eprintln!("Expected {INSTALL} cpu, mlx, parakeet-v2, parakeet-v3 or parakeet-mlx");
             return Some(2);
         }
     }
@@ -71,8 +76,12 @@ pub(super) fn pocket(dir: &Path) -> bool {
     )
 }
 pub(super) fn nemo(dir: &Path) -> bool {
+    transducer(dir, streaming::MODEL)
+}
+
+pub(super) fn transducer(dir: &Path, model: &str) -> bool {
     files(
-        &dir.join(streaming::MODEL),
+        &dir.join(model),
         &[
             "encoder.int8.onnx",
             "decoder.int8.onnx",
@@ -102,6 +111,13 @@ fn weights(hub: &Path, name: &str) -> Option<PathBuf> {
     let rev = fs::read_to_string(repo.join("refs/main")).ok()?;
     let snapshot = repo.join("snapshots").join(rev.trim());
     files(&snapshot, &["config.json", "model.safetensors"]).then_some(snapshot)
+}
+
+pub(super) fn mlx_parakeet(dir: &Path) -> Option<PathBuf> {
+    if !files(dir, &["mlx/bin/mlx_audio.server", "mlx/bin/python"]) {
+        return None;
+    }
+    weights(&hub(), crate::mlx::PARAKEET).filter(|p| files(p, &["tokenizer.model", "tokenizer.vocab", "vocab.txt"]))
 }
 
 pub fn append(reply: &mut DepsReply) {
@@ -139,6 +155,12 @@ pub fn append(reply: &mut DepsReply) {
         "cpu",
         nemo(&dir).then(|| dir.join(streaming::MODEL)),
     );
+    for (id, label, model) in [
+        ("parakeet-v3", "CPU / Parakeet TDT v3", local::V3),
+        ("parakeet-v2", "CPU / Parakeet TDT v2", local::V2),
+    ] {
+        add(id, label, id, transducer(&dir, model).then(|| dir.join(model)));
+    }
     add(
         "whisper-base",
         "CPU / Whisper Base",
@@ -155,6 +177,7 @@ pub fn append(reply: &mut DepsReply) {
         (samples && pocket(&dir)).then(|| dir.join(local::TTS)),
     );
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        add("parakeet-mlx", "MLX / Parakeet TDT v3", "parakeet-mlx", mlx_parakeet(&dir));
         let hub = hub();
         add(
             "mlx-audio",
@@ -196,4 +219,19 @@ fn desktop_dependency_rows() {
         assert!(d.fix.flatten().unwrap().contains(INSTALL));
         assert_eq!(d.present, d.path.flatten().is_some());
     }
+}
+
+#[test]
+fn parakeet_needs_every_nonempty_transducer_file() {
+    let root = env::temp_dir().join(format!("baude-voice-deps-{}", std::process::id()));
+    let dir = root.join(local::V3);
+    fs::create_dir_all(&dir).unwrap();
+    for file in ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"] {
+        fs::write(dir.join(file), "").unwrap();
+        assert!(!transducer(&root, local::V3));
+        fs::write(dir.join(file), "data").unwrap();
+    }
+    assert!(transducer(&root, local::V3));
+    assert!(!transducer(&root, local::V2));
+    fs::remove_dir_all(root).unwrap();
 }

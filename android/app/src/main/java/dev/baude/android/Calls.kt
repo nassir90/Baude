@@ -20,7 +20,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     var state by mutableStateOf("running")
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
-    val images = mutableStateListOf<String>() // (base64)
+    val images = mutableStateListOf<HeldPicture>()
     var subagent by mutableStateOf(false)
     var inputOpen by mutableStateOf(false)
     var outputOpen by mutableStateOf(false)
@@ -45,7 +45,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     }
 
     /** Its result, as ToolCard.set_result takes it. */
-    fun result(text: String, isError: Boolean, pictures: List<String>) {
+    fun result(text: String, isError: Boolean, pictures: List<HeldPicture>) {
         if (taskId == null) boundBy(text)
         if (isAgent(base) && text.isNotEmpty() && !text.startsWith("Async agent launched")) {
             if (text.trim() != report) {
@@ -61,6 +61,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
         } else if (text.isNotEmpty() && !saidNothing(base, text, isError)) {
             outputs.add(Out(cut(text), numbered = base == "Read" && input.optString("file_path").isNotBlank()))
         }
+        pictures.forEach { it.away() }
         images.addAll(pictures)
         state = if (isError) "error" else if (taskId != null && taskStatus == "running") "background" else "done"
     }
@@ -225,7 +226,7 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
             val o = line.said ?: return
             val call = calls.byId[o.optString("id")] ?: return
             if (o.optBoolean("server")) call.served(o.optBoolean("is_error"))
-            else call.result(o.optString("text"), o.optBoolean("is_error"), o.optJSONArray("images").list().map { it.optString("data") })
+            else call.result(o.optString("text"), o.optBoolean("is_error"), line.pictures)
         }
         "task" -> {
             val o = line.said ?: return

@@ -161,11 +161,23 @@ impl Render for Shell {
         // (a view moved out of another window: over this one, its title saying it)
         if let Some((kind, host)) = self.view_out.take() {
             let name = self.res_host_name(&host);
-            window.set_window_title(&format!("Baude · {kind} · {name}"));
-            match kind.as_str() {
-                "docker" => self.open_docker(Some(host), None, window, cx),
-                _ => self.open_kube(Some(host), None, window, cx),
-            }
+            use frontend_gpui::resources::ResourceWindow;
+            let title = match kind {
+                ResourceWindow::Docker => {
+                    self.open_docker(Some(host), None, window, cx);
+                    "window.docker"
+                }
+                ResourceWindow::Kubernetes => {
+                    self.open_kube(Some(host), None, window, cx);
+                    "window.kubernetes"
+                }
+                ResourceWindow::Databases { sample } => {
+                    self.open_databases_on(Some(host), sample, window, cx);
+                    if sample { self.databases_sample(); }
+                    "window.database_schemas"
+                }
+            };
+            window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {

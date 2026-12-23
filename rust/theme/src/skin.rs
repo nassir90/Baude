@@ -174,6 +174,11 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 /// fg as it reads on bg: itself if it's 4.5:1 against it, else moved toward ink only as far as that takes
 /// (themeskin.readable: a gold link on a cream postcard was all but invisible).
 pub fn readable(fg: Color, bg: Color, ink: Color) -> String {
+    rgba(readable_color(fg, bg, ink))
+}
+
+/// The same contrast adjustment for native text and links without a CSS round trip.
+pub fn readable_color(fg: Color, bg: Color, ink: Color) -> Color {
     let (f, b, k) = (rgb_f(fg), rgb_f(bg), rgb_f(ink));
     let lb = luminance(b);
     for step in 0..=10 {
@@ -182,10 +187,10 @@ pub fn readable(fg: Color, bg: Color, ink: Color) -> String {
         let lc = luminance(c);
         if (lc.max(lb) + 0.05) / (lc.min(lb) + 0.05) >= 4.5 {
             let [r, g, b] = c.map(|x| (x * 255.0).round() as u8);
-            return format!("rgb({r},{g},{b})");
+            return Color([r, g, b, 255]);
         }
     }
-    rgba(ink)
+    ink
 }
 
 /// What a form puts on a paper card (themeskin.on_paper).

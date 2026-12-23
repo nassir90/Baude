@@ -8,12 +8,12 @@ use client_core::{
     prefs::{self, Flag, GeneralSettings, Scale},
 };
 use gpui::{
-    AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, px,
 };
-use gpui_kit::{ActiveTheme, input::InputState};
+use gpui_kit::input::InputState;
 
-use frontend_gpui::settings_ui::{self, accent_hsla};
+use frontend_gpui::settings_ui;
 
 pub(super) use frontend_gpui::settings_ui::SUITE_SCENE;
 
@@ -90,12 +90,7 @@ impl Shell {
             self.refresh(cx);
         }
         let accent = self.area.settings.accent().map(str::to_owned);
-        if accent != self.applied_accent {
-            let from = cx.theme().primary;
-            let to = accent_hsla(accent.as_deref()).unwrap_or(self.theme_primary.unwrap_or(from));
-            self.theme_primary.get_or_insert(from);
-            self.applied_accent = accent.clone();
-            settings_ui::fade_accent(from, to, cx);
+        if frontend_gpui::accent::apply(accent.as_deref(), cx) {
             let svg = app_list::baude_logo(accent.as_deref());
             client_core::dock::set_icon(&svg);
             std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
@@ -301,10 +296,6 @@ impl settings_ui::SettingsHost for Shell {
 
     fn model_search(&self) -> &Entity<InputState> {
         &self.model_search
-    }
-
-    fn theme_primary(&self) -> Option<Hsla> {
-        self.theme_primary
     }
 
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {

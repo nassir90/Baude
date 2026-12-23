@@ -223,15 +223,21 @@ pub fn chat_items(app: &AppState) -> Vec<RefItem> {
 /// What ⌘K and the @ list search now: every host's chats, then the open chat's folder's names (when its folder is on
 /// this machine); and the host ranked first, the open chat's (else this machine's).
 pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) {
-    let mut items = chat_items(app);
+    let (mut items, host, folder) = initial_space(app, open);
+    if let Some(folder) = folder {
+        items.extend(name_items(&folder, &host));
+    }
+    (items, host)
+}
+
+/// Snapshot chats and the local glossary path without reading the filesystem under the app lock.
+pub fn initial_space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String, Option<String>) {
+    let items = chat_items(app);
     let mine = app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default();
     let host = open.map_or_else(|| mine.clone(), |i| i.host.clone());
     // (the open chat as its host lists it, or as it's attached there: app.session)
     let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| app.session(i)?.cwd.clone().flatten());
-    if let Some(folder) = folder.filter(|f| !f.is_empty()) {
-        items.extend(name_items(&folder, &host));
-    }
-    (items, host)
+    (items, host, folder.filter(|f| !f.is_empty()))
 }
 
 /// The text an item goes in the box as: @name, or @{a name} when it has spaces; a space after.
@@ -488,6 +494,22 @@ pub fn in_code(text: &str, at: usize) -> bool {
 #[cfg(test)]
 mod code_tests {
     use super::*;
+
+    #[test]
+    fn glossary_search_counts_all_matches_and_keeps_the_open_host_first() {
+        let row = |host: &str| RefItem {
+            surface: "Deploy API".into(), canonical: String::new(), icon: None,
+            what: "service".into(), summary: String::new(), place: "sandbox".into(),
+            tip: None, at: None, faint: false, host: host.into(),
+            target: RefTarget::Name { kind: "service".into() },
+        };
+        let items = [row("other"), row("open")];
+        let (shown, count) = search(&items, "api sandbox DEPLOY", 1, "open");
+        assert_eq!(count, 2);
+        assert_eq!(shown, [items[1].clone()]);
+        assert_eq!(search(&items, "API missing", 1, "open").1, 0);
+        assert_eq!(find_spans("Deploy API", &["api", "deploy"], true), [(0, 6), (7, 10)]);
+    }
 
     #[test]
     fn non_ascii_names_dont_panic() {

@@ -35,6 +35,15 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     private var taskType: String? = null
     private var taskStatus: String? = null
 
+    /** (its chat closed) What it was given and gave let go of. */
+    fun empty() {
+        input = JSONObject()
+        outputs.clear()
+        images.clear()
+        answer = null
+        report = null
+    }
+
     /** Its result, as ToolCard.set_result takes it. */
     fun result(text: String, isError: Boolean, pictures: List<String>) {
         if (taskId == null) boundBy(text)
@@ -206,23 +215,23 @@ val LANG_BY_EXT = mapOf(".py" to "python", ".js" to "javascript", ".ts" to "type
 fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
     when (line.kind) {
         "call" -> {
-            val o = JSONObject(line.text)
+            val o = line.said ?: return
             val id = o.optString("id")
             val (name, input) = McpNames.normalizeCall(o.optString("name"), o.optJSONObject("input"))
             calls.byId[id] = Call(id, name, input)
             lines.add(Line("call", id, line.uuid))
         }
         "result" -> {
-            val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+            val o = line.said ?: return
             val call = calls.byId[o.optString("id")] ?: return
             if (o.optBoolean("server")) call.served(o.optBoolean("is_error"))
             else call.result(o.optString("text"), o.optBoolean("is_error"), o.optJSONArray("images").list().map { it.optString("data") })
         }
         "task" -> {
-            val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+            val o = line.said ?: return
             val call = calls.byId[o.optString("tool_use_id")]
             if (call != null) call.finish(o.optString("status"), o.optString("result").ifBlank { o.optString("summary") }, null)
-            else lines.add(Line("tasknote", line.text, line.uuid))
+            else lines.add(Line("tasknote", o.toString(), line.uuid))
         }
         "stopped" -> {
             val since = lines.takeLastWhile { it.kind != "you" }

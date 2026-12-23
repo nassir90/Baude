@@ -51,7 +51,7 @@ private val AGENT_ID = Regex("""agentId: (\w+)""")
  * chat doesn't know yet starts as a task, and its end ends it; a known one only gets its output file. */
 fun tasksFrom(chat: Chat, line: Line) {
     val c = chat.chrome
-    val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+    val o = line.said ?: return
     when (line.kind) {
         "result" -> {
             val call = chat.calls.byId[o.optString("id")] ?: return

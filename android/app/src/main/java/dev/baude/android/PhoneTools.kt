@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.FileSystems
-import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -264,8 +263,7 @@ object PhoneTools {
         val size = sessionsOf(p).firstOrNull { it.id.orEmpty() == sid }?.size?.toLong() ?: 0
         val from = (size - 200_000).coerceAtLeast(0)
         val r = ask(p.conn, Msg.Transcript(session = sid, offset = from).json())
-        val text = String(Base64.getDecoder().decode(Msg.TranscriptReply.from(r).data.orEmpty()), Charsets.UTF_8)
-        return parse(text, cutFirst = from > 0).filter { it.kind == "you" || it.kind == "bot" }.takeLast(last)
+        return parse(bytesOf(Msg.TranscriptReply.from(r).data), cutFirst = from > 0).filter { it.kind == "you" || it.kind == "bot" }.takeLast(last)
     }
 
     private fun readChat(input: JSONObject): Pair<String, Boolean> {

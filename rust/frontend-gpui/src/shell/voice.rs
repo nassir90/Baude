@@ -226,6 +226,10 @@ impl Shell {
         }
         // (a New session not started yet has no turn to stop)
         let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        self.interrupt_turn(chat, cx);
+    }
+
+    pub(super) fn interrupt_turn(&mut self, chat: HostItem, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else { return };
         let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &ChatSetting::Interrupt).await });
         cx.spawn(async move |weak, cx| {

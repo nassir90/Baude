@@ -120,6 +120,22 @@ impl Record {
     }
 
     #[cfg(feature = "snapshot")]
+    pub(super) fn sample_edits(&mut self) {
+        self.right_open = true;
+        self.right_page = 0;
+        for (name, args, reply) in [
+            ("propose_edit", serde_json::json!({"page":"Work:Launch","old_text":"Ship on Monday","new_text":"Ship on Friday"}), "Edit e1 to Work:Launch shown on the page, waiting for the user to accept or reject it."),
+            ("revise_edit", serde_json::json!({"id":"e1","new_text":"Ship after review"}), "Edit e1 to Work:Launch shown on the page, waiting for the user to accept or reject it."),
+            ("edit_page", serde_json::json!({"page":"Notes","old_text":"Draft","new_text":"Ready"}), "Changed Notes"),
+        ] {
+            self.meta.blocks.push(ChatBlock::Tool(client_core::history::ToolCall {
+                id: name.into(), name: format!("mcp__app__{name}"), input: args, description: name.into(),
+                body: String::new(), output: Some(reply.into()), images: vec![], failed: false, ended: true, interrupted: false,
+            }));
+        }
+    }
+
+    #[cfg(feature = "snapshot")]
     pub(super) fn sample_changes(&mut self) {
         self.right_open = true;
         self.right_page = 0;
@@ -563,6 +579,41 @@ impl Record {
         true
     }
 
+    fn meta_edit_card(&self, call: &client_core::history::ToolCall, edits: &mut record_meta::EditCards, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let card = edits.read(call, &self.edits)?;
+        let theme = cx.theme().clone();
+        let mut header = div().flex().items_center().gap(px(4.)).px(px(8.)).py(px(5.))
+            .child(div().flex_1().min_w_0().truncate().child(card.page));
+        if let Some(edit) = self.edits.iter().find(|e| Some(&e.id) == card.pending.as_ref()) {
+            for accept in [true, false] {
+                if accept && edit.gone == Some(true) { continue; }
+                let edit = edit.clone();
+                header = header.child(Button::new(gpui::SharedString::from(format!("meta-edit-{}-{accept}", call.id)))
+                    .ghost().small().label(if accept { "Accept" } else { "Reject" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.edits.contains(&edit) {
+                            this.decide_edit(&edit, accept, window, cx);
+                        }
+                    })));
+            }
+        }
+        let mut block = div().flex().flex_col().w_full().min_w_0().rounded(px(7.)).overflow_hidden()
+            .border_1().border_color(theme.border).text_sm().child(header);
+        for (lines, sign, token, color) in [
+            (card.hunk.old, "−", "diff.removed-line", theme.danger),
+            (card.hunk.new, "+", "diff.added-line", theme.success),
+        ] {
+            let bg = frontend_gpui::theme::token_or(token, color.opacity(0.22), cx);
+            for line in lines {
+                block = block.child(div().w_full().px(px(8.)).py(px(2.)).bg(bg).child(format!("{sign} {line}")));
+            }
+        }
+        if card.hunk.more > 0 {
+            block = block.child(quiet(&theme, say("tool_calls.more_lines", &[("n", (card.hunk.more as i64).into())])));
+        }
+        Some(block.into_any_element())
+    }
+
     /// Meta's page: the conversation, this turn's changes with Undo, why a send failed, the box.
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
@@ -572,6 +623,7 @@ impl Record {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
             _ => self.meta.blocks.clone(),
         };
+        let mut edits = record_meta::EditCards::for_blocks(&shown);
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
             let el = match block {
@@ -591,17 +643,25 @@ impl Record {
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
                 }
-                ChatBlock::Tool(call) => quiet(&theme, tool_line(call)),
+                ChatBlock::Tool(call) => self.meta_edit_card(call, &mut edits, cx).unwrap_or_else(|| quiet(&theme, tool_line(call))),
                 ChatBlock::Tools(run) => {
-                    let names: Vec<String> = run
-                        .0
-                        .iter()
-                        .filter_map(|b| match b.as_ref() {
-                            ChatBlock::Tool(c) => Some(c.name.clone()),
-                            _ => None,
-                        })
-                        .collect();
-                    quiet(&theme, client_core::history::tools_said(&names))
+                    let mut group = div().flex().flex_col().gap(px(6.));
+                    let mut names = Vec::new();
+                    for call in run.calls() {
+                        if let Some(card) = self.meta_edit_card(call, &mut edits, cx) {
+                            if !names.is_empty() {
+                                group = group.child(quiet(&theme, client_core::history::tools_said(&names)));
+                                names.clear();
+                            }
+                            group = group.child(card);
+                        } else {
+                            names.push(call.name.clone());
+                        }
+                    }
+                    if !names.is_empty() {
+                        group = group.child(quiet(&theme, client_core::history::tools_said(&names)));
+                    }
+                    group.into_any_element()
                 }
                 ChatBlock::ApiError(text) => div().text_sm().text_color(theme.danger).child(text.clone()).into_any_element(),
                 _ => continue,

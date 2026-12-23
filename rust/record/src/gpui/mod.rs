@@ -702,6 +702,10 @@ impl Record {
             .detach();
         }
         #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "meta-edits") {
+            me.sample_edits();
+        }
+        #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }

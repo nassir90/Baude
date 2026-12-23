@@ -566,6 +566,33 @@ impl Journal {
         actions.iter().filter(pending).filter(|a| a.turn == last.turn).cloned().collect()
     }
 
+    /// Reversing an earlier turn may only restore rows that have not
+    /// subsequently been changed and kept. Preserve unrelated rows of a
+    /// multi-chat move or archive.
+    fn reversible(&self, action: &Action) -> Option<Change> {
+        let mut change = action.change.clone();
+        let actions = self.actions.borrow();
+        for later in actions.iter().filter(|a| a.turn > action.turn && a.kept && !a.undone) {
+            match (&mut change, &later.change) {
+                (Change::Rename { chat, .. }, Change::Rename { chat: newer, .. }) if chat == newer => return None,
+                (Change::Archive { chats, .. }, Change::Archive { chats: newer, .. }) => {
+                    chats.retain(|c| !newer.contains(c));
+                    if chats.is_empty() { return None; }
+                }
+                (Change::Groups { chats, made, gone }, Change::Groups { chats: newer, made: added, gone: removed }) => {
+                    chats.retain(|(id, _, _)| !newer.iter().any(|(key, _, _)| key == id));
+                    let untouched = |name: &String| !added.contains(name) && !removed.contains(name)
+                        && !newer.iter().any(|(_, _, dest)| dest.as_ref() == Some(name));
+                    made.retain(untouched);
+                    gone.retain(untouched);
+                    if chats.is_empty() && made.is_empty() && gone.is_empty() { return None; }
+                }
+                _ => {}
+            }
+        }
+        Some(change)
+    }
+
     /// Those actions kept: out of the changes bar.
     pub fn keep(&self, ids: &[String]) {
         for a in self.actions.borrow_mut().iter_mut().filter(|a| ids.contains(&a.id)) {
@@ -602,6 +629,8 @@ fn one_sidebar_decision_per_turn_independent_of_settings_and_repeated_calls() {
     assert_eq!(ids().len(), 1);
     journal.keep(&ids());
     assert_eq!(ids(), [first]);
+    let earlier = journal.pending_sidebar_turn();
+    assert!(journal.reversible(&earlier[0]).is_none(), "a kept rename supersedes the older title");
     journal.keep(&ids());
     assert!(ids().is_empty());
     assert!(!journal.batch("setting")[0].kept);
@@ -842,7 +871,9 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             }
             let mut said = Vec::new();
             for x in picked.iter().rev() {
-                if let Err(e) = apply(env, network, &x.change, undo).await {
+                if let Some(change) = journal.reversible(x)
+                    && let Err(e) = apply(env, network, &change, undo).await
+                {
                     return error(if undo {
                         say("meta_actions.couldnt_undo", &[("failed", format!("{}: {e}", x.label).as_str().into())])
                     } else {

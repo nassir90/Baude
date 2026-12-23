@@ -415,8 +415,6 @@ impl Record {
         }
         self.meta.note = None;
         self.meta.lit.clear();
-        self.meta.turn.clear();
-        self.meta.undone = false;
         let chat = self.meta.chat();
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.own_host()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
@@ -443,9 +441,13 @@ impl Record {
         } else {
             None
         };
+        // Preserve the last turn until delivery succeeds. A new action
+        // arriving before the acknowledgement belongs to the new turn.
+        let previous = std::mem::take(&mut self.meta.turn);
+        let was_undone = std::mem::take(&mut self.meta.undone);
+        self.meta.starting = true;
         if start.is_some() {
             self.meta.about = Some(self.store.host.clone());
-            self.meta.starting = true;
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         } else {
@@ -474,6 +476,10 @@ impl Record {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.meta.starting = false;
+                if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
+                    this.meta.turn = previous;
+                    this.meta.undone = was_undone;
+                }
                 match done {
                     Ok(Ok(Some(id))) => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id }),
                     Ok(Ok(None)) => {}

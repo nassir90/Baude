@@ -790,8 +790,7 @@ impl Shell {
                 .bg(theme.primary.opacity(frontend_gpui::theme::number_or("changes-bar-alpha", 0.12, cx)))
                 .text_size(px(metrics.caption))
                 .child(div().flex_1().min_w_0().truncate()
-                    .child(say("meta.changes", &[("n", client_core::copy::Arg::Number(1.))]))
-                    .child(format!(" · {summary}")))
+                    .child(format!("{} · {summary}", say("meta.changes", &[("n", client_core::copy::Arg::Number(1.))]))))
                 .child(word("meta-keep-all", say("meta.keep", &[])).on_click(cx.listener(move |this, _, _, cx| {
                     this.meta.journal.keep(&kept);
                     cx.notify();

@@ -621,6 +621,13 @@ impl Render for Shell {
                 if this.voice_key_down(ev, window, cx) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
                 // (Esc on a revert not sent: put back as it was)
+                if key.key == "escape" && this.area.overlays.is_empty() && this.row_menu_open.is_none()
+                    && this.menu.is_none() && this.picks.clear()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
                     && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
                     cx.stop_propagation(); return;
@@ -1611,7 +1618,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let plus = group
             .start_in
             .clone()
-            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || std::path::Path::new(folder).is_dir())
+            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || self.sidebar_dirs.exists(folder))
             .map(|(host, folder)| {
                 let mine = self.frame.local.as_ref() == Some(&host);
                 let tip = if mine {
@@ -1956,6 +1963,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let found = searching.then(|| {
             (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
         });
+        use super::row_menu::{ChatDrag, MoveBadge};
+        let picked_rows = Rc::new(self.picks.picked.clone());
+        let target_ink = theme.primary.opacity(0.32);
         let mut first_header = true;
         // (hosts deactivated: their chats greyed, no crossed-out cloud: it's not a lost connection)
         let off_hosts: std::collections::BTreeSet<String> =
@@ -1975,7 +1985,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
             let mut plain_card = false;
+            let mut parents = Vec::new();
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
+                parents.truncate(chat_row.depth);
+                let ancestors = Rc::new(parents.clone());
+                parents.push(chat_row.item());
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
@@ -2121,9 +2135,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let scene_rows = self.scene_row_menu.is_some() || (cfg!(feature = "snapshot")
                     && self.area.scene.as_ref().is_some_and(|(s, _)| matches!(s.as_str(), "sidebar-pick" | "sidebar-drop")));
                 let menu_item = chat.clone();
+                let down = chat.clone();
                 // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
-                let pending = chat.id.is_empty();
+                let pending = chat.id.is_empty() || chat_row.unsaved;
                 let marked = self.meta.marked.contains(chat);
+                let drag = ChatDrag { item: chat.clone(), title: title.clone(), picked: picked_rows.clone() };
+                let (over, target, name) = (chat.clone(), chat.clone(), title.clone());
+                let hover_parents = ancestors.clone();
+                let live_drag = self.chat_drag.clone();
                 let rowed = |el: gpui::Stateful<Div>| {
                     if pending {
                         return el.opacity(0.5);
@@ -2139,20 +2158,44 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(marked, |el| el.text_color(theme.primary))
                     // (its place kept only for the row-menu scene)
                     .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
+                    .on_drag(drag, move |drag: &ChatDrag, _, _, cx| {
+                        live_drag.set(true);
+                        gpui::AppContext::new(cx, |_| MoveBadge(drag.label(), live_drag.clone()))
+                    })
+                    .when(!chat_row.dead, |el| el
+                        .drag_over::<ChatDrag>(move |style, drag, _, _| {
+                            if drag.can_nest(&over, &hover_parents) { style.bg(target_ink) } else { style }
+                        })
+                        .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
+                            this.drop_chats(drag, &target, &name, &ancestors, cx);
+                        })))
                     // (its menu, Python's whole: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            if cfg!(target_os = "macos") && ev.modifiers.control {
+                                this.pick_click(&menu_item, true, ev.modifiers.shift, cx);
+                            } else {
+                                this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            }
                             cx.stop_propagation();
                         }),
                     )
-                    // (Ctrl/⌘ or Shift and a click picks it; a plain click lets what's picked go and opens it)
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        let m = ev.modifiers();
-                        if !this.pick_click(&item, m.secondary(cx) || m.control, m.shift, cx) {
-                            this.open_chat(item.clone(), window, cx)
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        let m = ev.modifiers;
+                        if m.secondary(cx) || m.control || m.shift {
+                            this.pick_click(&down, m.secondary(cx) || m.control, m.shift, cx);
                         }
+                    }))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        // GPUI's modifiers() reports mouse-up. Releasing Ctrl
+                        // before the button must not open the row as well.
+                        if let ClickEvent::Mouse(click) = ev {
+                            let m = click.down.modifiers;
+                            if m.control || m.secondary(cx) || m.shift { return; }
+                        }
+                        this.pick_click(&item, false, false, cx);
+                        this.open_chat(item.clone(), window, cx);
                     }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
@@ -2299,6 +2342,23 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(head)
             .children(host_note)
             .child(rows)
+            // The permanent headings are folders or dates. Offer actual
+            // saved groups as drop targets without renaming any folder.
+            .when(self.chat_drag.get() && cx.has_active_drag(), |bar| {
+                let mut targets = column().id("chat-group-drops").max_h(px(150.)).overflow_y_scroll()
+                    .flex_shrink_0().border_t_1().border_color(theme.border).py(px(4.));
+                for group in &self.frame.all_groups {
+                    let key = group.clone();
+                    targets = targets.child(row().id(SharedString::from(format!("drop-group-{key}")))
+                        .h(px(tree::ROW)).flex_shrink_0().items_center().mx(px(tree::MARGIN))
+                        .px(px(tree::PAD_H)).gap(px(tree::GAP)).rounded(px(6.))
+                        .child(tinted("adwaita/folder-symbolic.svg", dim))
+                        .child(div().truncate().child(desktop::group_label(group)))
+                        .drag_over::<ChatDrag>(move |s, _, _, _| s.bg(target_ink))
+                        .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| this.drop_group(drag, &key, cx))));
+                }
+                bar.child(targets)
+            })
             .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
             .children(self.update_bar(cx))

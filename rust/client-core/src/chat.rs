@@ -1199,7 +1199,7 @@ impl Client {
         Ok(())
     }
 
-    /// A chat put under a Bot (cut from where it was, pasted under it).
+    /// Move under a same-host parent, or to the root with an empty parent ID.
     pub async fn nest_chat(&self, session: &str, under: &str) -> Result<(), Error> {
         let _: baude_wire::types::Nested = self
             .call(&baude_wire::types::Nest { session: session.to_owned(), under: under.to_owned(), ..Default::default() })

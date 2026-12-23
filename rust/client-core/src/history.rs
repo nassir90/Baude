@@ -1913,6 +1913,40 @@ mod tests {
     }
 
     #[test]
+    fn same_length_page_replacement_refreshes_text_and_images() {
+        let raw = r#"{"type":"user","uuid":"u1","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"text","text":"old"}]}}"#;
+        let mut transcript = Transcript::default();
+        let first = page(0, &[raw]);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        let mut history = ChatHistory::read(&transcript);
+        assert!(!history.update(&transcript.clone()));
+        let updated = raw.replace("old", "new").replace("iVBORw==", "R0lGOA==");
+        let replacement = page(0, &[&updated]);
+        assert_eq!(replacement.next, transcript.size);
+        transcript.chunks.insert(0, replacement);
+        assert!(history.update(&transcript));
+        assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
+            if &p[0].data[..] == b"GIF8" && t == "new"));
+        assert!(!history.update(&transcript));
+    }
+
+    #[test]
+    fn same_length_live_replacement_after_reattach_drops_the_old_turn() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(r#"{"type":"user","uuid":"u1","message":{"content":"first"}}"#));
+        let mut history = ChatHistory::read(&transcript);
+        transcript.clear_live();
+        transcript.push_live(val(r#"{"type":"user","uuid":"u2","message":{"content":"next"}}"#));
+        assert!(history.update(&transcript));
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(t)] if t == "next"));
+        let rebuilds = history.rebuilds;
+        transcript.push_live(val(r#"{"type":"user","uuid":"u3","message":{"content":"last"}}"#));
+        assert!(history.update(&transcript));
+        assert_eq!(history.rebuilds, rebuilds);
+    }
+
+    #[test]
     fn history_takes_in_only_what_came_and_matches_reading_it_whole() {
         let user = r#"{"type":"user","uuid":"1","message":{"content":"hi"}}"#;
         let tool = r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#;

@@ -117,7 +117,8 @@ impl Inline {
         let text_view_state = text_view_state.read(cx);
         // (under a selection shared across views: from its start to its end in reading order, whatever view each is in)
         if text_view_state.is_shared {
-            let Some((a, b)) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
+            let Some(drag) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
+            let (a, b) = (drag.anchor, drag.head);
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
             // (kept to its pane's columns: a conversation beside it not shaded)
             let lane = super::hooks::shared_lane(window.window_handle().window_id());
@@ -126,6 +127,7 @@ impl Inline {
             // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
             let shown = text_view_state.selection_bounds.unwrap_or_else(|| window.content_mask().bounds);
             let laid = text_layout.bounds();
+            let from_margin = drag.include_margin_line && drag.anchor.y > drag.head.y && drag.anchor.x <= laid.left();
             if laid.bottom() <= shown.top() || laid.top() >= shown.bottom() || laid.bottom() <= a.y || laid.top() > b.y {
                 return (true, false, None);
             }
@@ -141,7 +143,7 @@ impl Inline {
                         .position_for_index(next)
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
-                    if in_flow(pos, width, a, b, line_height) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
+                    if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
                         selection.get_or_insert((offset..offset).into()).end = next;
                     }
                 }
@@ -557,7 +559,7 @@ fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
 
 /// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
 /// from a on, on b's line up to b, every line between whole.
-fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels) -> bool {
+fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels, from_margin: bool) -> bool {
     let middle = pos.x + width.half();
     let bottom = pos.y + line_height;
     if bottom <= a.y || pos.y > b.y {
@@ -569,7 +571,7 @@ fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>
     if on_a && on_b {
         return middle >= a.x.min(b.x) && middle <= a.x.max(b.x);
     }
-    (!on_a || middle >= a.x) && (!on_b || middle <= b.x)
+    (!on_a || middle >= a.x) && (!on_b || from_margin || middle <= b.x)
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.
@@ -611,6 +613,20 @@ fn point_in_text_selection(
 mod tests {
     use super::point_in_text_selection;
     use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn upward_margin_selection_includes_the_anchor_line_only() {
+        let start = point(px(4.), px(5.));
+        let end = point(px(4.), px(45.));
+        let hit = |y, margin| super::in_flow(point(px(80.), px(y)), px(8.), start, end, px(20.), margin);
+        assert!(hit(0., true));
+        assert!(hit(20., true));
+        assert!(hit(40., true));
+        assert!(!hit(60., true));
+        assert!(!hit(40., false));
+        // A small vertical movement on the same display line keeps horizontal selection.
+        assert!(!super::in_flow(point(px(80.), px(40.)), px(8.), point(px(35.), px(42.)), end, px(20.), true));
+    }
 
     #[test]
     fn test_point_in_text_selection() {

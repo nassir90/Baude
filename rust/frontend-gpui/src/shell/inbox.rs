@@ -2213,14 +2213,24 @@ impl Shell {
                 } else {
                     (hosts.clone(), self.view.inbox_hosts.iter().cloned().collect())
                 };
-                let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
+                let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, window: &mut Window, cx: &mut Context<Shell>| {
                     let set = if which == "inbox-bots" { &mut this.view.inbox_bots } else { &mut this.view.inbox_hosts };
                     client_core::desktop::pick_filter(set, &key, additive);
                     if !additive {
                         this.inbox_inputs.filter_open = None;
+                        this.host_list_closed(window, cx);
                     }
                     cx.notify();
                 });
+                let faces = (which == "inbox-bots").then(|| self.network.read(inboxask::forward_bots));
+                let list = frontend_gpui::host_list::filter_list(&self.host_search, which, items, &picked, on_pick, |name| {
+                    let bots = faces.as_ref()?;
+                    let picture = bots.iter().filter(|bot| bot.name == name).find_map(|bot| {
+                        let stamp = bot.picture.as_ref()?;
+                        self.bot_pictures.get(&(bot.host.clone(), bot.session.clone(), stamp.clone())).cloned()
+                    });
+                    Some(frontend_gpui::faces::bot_face(name, picture, 18.))
+                }, cx);
                 gpui::deferred(
                     gpui::anchored()
                         .snap_to_window_with_margin(px(8.))
@@ -2243,7 +2253,7 @@ impl Shell {
                                         cx.notify();
                                     }
                                 }))
-                                .child(super::prefs_kit::drop_list(vec![self.host_list(which, items, &picked, true, on_pick, cx).into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
+                                .child(super::prefs_kit::drop_list(vec![list.into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
                         ),
                 )
                 .with_priority(2)
@@ -2259,7 +2269,11 @@ impl Shell {
                             // (one host list open at a time: the sidebar's closed, its search this one's)
                             this.menu = None;
                             this.inbox_inputs.filter_open = Some(which);
-                            this.host_list_opened(window, cx);
+                            if which == "inbox-bots" {
+                                this.list_opened(&say("inbox.search_bots", &[]), window, cx);
+                            } else {
+                                this.host_list_opened(window, cx);
+                            }
                         }
                         cx.notify();
                     })))

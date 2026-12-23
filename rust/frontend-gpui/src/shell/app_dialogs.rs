@@ -1384,7 +1384,7 @@ impl Shell {
                     self.inbox_inputs.scene_bots = true;
                     self.inbox_inputs.filter_open = Some("inbox-bots");
                     self.view.inbox_bots.insert("Juniper".into());
-                    self.host_list_opened(window, cx);
+                    self.list_opened(&client_core::copy::say("inbox.search_bots", &[]), window, cx);
                 }
             }
             // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)

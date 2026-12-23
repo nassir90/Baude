@@ -2525,10 +2525,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }
                 }
                 for (id, label, picked, setting) in options {
-                    entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
-                        ));
+                    let button = menu_button(SharedString::from(id), label, picked)
+                        .when(picked, |button| button.child(
+                            icon("adwaita/object-select-symbolic.svg").text_color(theme.popover_foreground)
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)));
+                    entries = entries.child(button);
                 }
             }
         }

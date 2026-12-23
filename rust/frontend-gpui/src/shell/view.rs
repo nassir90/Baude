@@ -981,8 +981,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         };
         let model_value = self.model_value();
         let selected = self.frame.models.find(model_value.as_deref());
-        let model_name = selected
-            .map(|m| m.label.clone())
+        let provider = self.provider_picker();
+        let model_name = provider.as_ref().map(|p| p.choices[p.picked].label.clone()).or_else(|| selected
+            .map(|m| m.label.clone()))
             .or(model_value.clone())
             .unwrap_or_default();
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
@@ -1082,6 +1083,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let account_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Account));
         // (the chat's subscription, where its host has more than one for its model: account_menu.rs)
         let account = self.account_picker(cx);
+        let provider_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Provider));
         let mode_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Mode));
         let panel_look = looks(&[
             FRAME,
@@ -1234,6 +1236,19 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.setting(ChatSetting::Fast(!fast), cx)
                         })),
+                ))
+            })
+            .when_some(provider, |el, picker| {
+                let enabled = picker.choices.len() > 1;
+                let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
+                el.child(hang(
+                    wear("provider", &provider_look, false,
+                        dropdown("provider-button", &provider_look, picker.face(), enabled)
+                            .tooltip(say(tip, &[]))
+                            .when(enabled, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_menu(Menu::Provider, cx)
+                            })))),
+                    menu_for(Menu::Provider),
                 ))
             })
             .when_some(account, |el, picker| {
@@ -2309,6 +2324,25 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     );
                 }
             }
+            Menu::Provider => {
+                if let Some(picker) = self.provider_picker() {
+                    let mut host = None;
+                    for (i, c) in picker.choices.into_iter().enumerate() {
+                        if host.as_ref() != Some(&c.host) {
+                            if host.is_some() {
+                                entries = entries.child(div().h(px(1.)).bg(theme.border));
+                            }
+                            entries = entries.child(super::prefs_kit::heading(c.host.clone()));
+                            host = Some(c.host);
+                        }
+                        entries = entries.child(
+                            menu_button(SharedString::from(format!("provider-{i}")), c.provider, i == picker.picked)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| this.pick_provider(c.value.clone(), cx))),
+                        );
+                    }
+                }
+            }
             Menu::Account => {
                 if let Some(picker) = self.account_picker(cx) {
                     for (i, choice) in picker.choices.into_iter().enumerate() {
@@ -2400,7 +2434,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             Menu::Health => 320.,
             Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
-            Menu::Account => 240.,
+            Menu::Account | Menu::Provider => 240.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,
             Menu::Host => 194.,

@@ -539,6 +539,58 @@ mod tests {
     }
 
     #[test]
+    fn grouped_commands_keep_their_output_status_and_individual_controls() {
+        use crate::history::{ChatBlock, grouped, input_key, run_line};
+        use std::sync::Arc;
+        let command = |id: &str| ToolCall {
+            id: id.into(),
+            ..call("Bash", serde_json::json!({"command":"cargo test"}))
+        };
+        let mut complete = command("a");
+        complete.output = Some("ok\n".repeat(300));
+        let mut failed = command("b");
+        failed.failed = true;
+        failed.output = Some("exit status 1".into());
+        let mut active = command("c");
+        active.ended = false;
+        let blocks = [complete, failed, active].map(|t| Arc::new(ChatBlock::Tool(t)));
+        let shown = grouped(&blocks, &[]);
+        assert_eq!(shown.len(), 1);
+        let ChatBlock::Tools(run) = shown[0].as_ref() else { panic!("expected a folded run") };
+        assert_eq!(run_line(run), "3 tool calls, 1 failed");
+        let calls: Vec<_> = run.calls().collect();
+        assert_eq!(input_key(&calls[0].name), "common.command");
+        assert_eq!(shown_output(calls[0]).unwrap().lines().count(), 300);
+        assert_eq!(shown_output(calls[1]), Some("exit status 1"));
+        assert!(calls[2].running());
+        assert!(calls.iter().all(|t| t.id != run_key(run)));
+    }
+
+    #[test]
+    fn grouped_permissions_stay_with_their_edit_and_mcp_calls() {
+        use crate::history::{ChatBlock, grouped, tool_label};
+        use std::sync::Arc;
+        let edit = serde_json::json!({"file_path":"x.rs", "old_string":"one", "new_string":"two"});
+        let args = serde_json::json!({"op":"list"});
+        let running = |name, input| Arc::new(ChatBlock::Tool(ToolCall {
+            ended: false, ..call(name, input)
+        }));
+        let blocks = [running("Edit", edit.clone()), running("mcp__mesh__call_op", args.clone())];
+        let shown = grouped(&blocks, &[]);
+        let asks = serde_json::from_value::<Vec<crate::wire::types::Ask>>(serde_json::json!([
+            {"request_id":"m", "tool":"mcp__mesh__call_op", "input":args},
+            {"request_id":"e", "tool":"Edit", "input":edit}
+        ])).unwrap();
+        let ChatBlock::Tools(run) = shown[0].as_ref() else { panic!("missing grouped calls") };
+        let calls: Vec<_> = run.calls().collect();
+        assert_eq!(ask_for(calls[0], &asks).unwrap().request_id, "e");
+        assert!(matches!(input_view(calls[0]), InputView::Diff { .. }));
+        assert_eq!(ask_for(calls[1], &asks).unwrap().request_id, "m");
+        assert_eq!(tool_label(&calls[1].name), "Mesh / Call operation");
+        assert!(unplaced_asks(&shown, &asks).is_empty());
+    }
+
+    #[test]
     fn each_kind_of_input_reads_as_its_kind() {
         let edit = call("Edit", serde_json::json!({"file_path": "/x.rs", "old_string": "a\nb", "new_string": "c"}));
         assert_eq!(

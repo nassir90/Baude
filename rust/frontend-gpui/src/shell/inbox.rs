@@ -188,6 +188,9 @@ impl Shell {
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
+        if std::mem::take(&mut self.scene_ask_history) && let Some(sample) = inbox.asks.first() {
+            self.inbox_inputs.revisions.insert(sample.item(), (1, 2));
+        }
         let mut inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
         if self.scene_still && self.inbox_inputs.scene_host_away {
             for ask in &mut inbox.asks {

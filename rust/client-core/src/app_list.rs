@@ -22,10 +22,13 @@ struct App {
     small: Option<&'static str>,
 }
 
+/// The installed Linux desktop entry and its hicolor icon share this name.
+pub const BAUDE_DESKTOP_ID: &str = "dev.baude.Baude";
+
 const APPS: [App; 4] = [
     App {
         name: "Baude",
-        id: "dev.baude.Baude",
+        id: BAUDE_DESKTOP_ID,
         icon: "baude",
         follows_accent: true,
         command: &["baude"],

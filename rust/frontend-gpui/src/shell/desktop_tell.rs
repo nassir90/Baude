@@ -66,7 +66,9 @@ impl Shell {
         // (on a thread of its own: --wait holds till it's clicked or closed, which may be never; not the executor's)
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let id = client_core::app_list::BAUDE_DESKTOP_ID;
             let clicked = Command::new("notify-send")
+                .args([format!("--icon={id}"), format!("--hint=string:desktop-entry:{id}")])
                 .args(["--app-name=Baude", "--wait", &format!("--action=open={open}"), &format!("--hint=string:x-canonical-private-synchronous:{key}"), "--"])
                 .arg(&title)
                 .arg(&body)

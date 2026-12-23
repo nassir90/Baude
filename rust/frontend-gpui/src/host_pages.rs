@@ -1673,7 +1673,7 @@ pub trait HostPagesOps: HostPagesHost {
                 .w(px(subs::LEDGER_W as f32))
                 .flex_shrink(1.)
                 .when(card.stale, |d| d.opacity(subs::stale_opacity() as f32))
-                .child(limit_grid(lines, look))
+                .child(limit_grid(lines, 20., look))
         });
         let id = format!("card-{}-{}", card.host_key, card.key);
         let open = self.settings_drop().as_deref() == Some(id.as_str());
@@ -3024,7 +3024,7 @@ pub fn dep_row<T: HostPagesHost>(
 }
 
 /// A card's usage: cells two (or one) to a line, headings, notes; or one line said.
-pub fn limit_grid(lines: &Lines, look: Look) -> AnyElement {
+pub fn limit_grid(lines: &Lines, gap: f32, look: Look) -> AnyElement {
     match lines {
         Lines::Said(text) => kit::dim(text.clone(), look).truncate().into_any_element(),
         Lines::Bars { columns, groups, notes } => {
@@ -3040,7 +3040,7 @@ pub fn limit_grid(lines: &Lines, look: Look) -> AnyElement {
                     );
                 }
                 for chunk in cells.chunks(columns) {
-                    let mut line = kit::row().gap(px(12.)).w_full();
+                    let mut line = kit::row().gap(px(gap)).w_full();
                     for cell in chunk {
                         let mut top = kit::row().gap(px(6.)).child(
                             div()

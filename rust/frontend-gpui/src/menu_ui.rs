@@ -266,7 +266,7 @@ pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> 
                 .when(stale, |d| d.opacity(client_core::subscriptions::stale_opacity() as f32))
                 // (four windows or more (Antigravity's): two by two, as Settings → Subscriptions has them, not four
                 // rows (BaudeInternal#703); fewer, one under another)
-                .child(crate::host_pages::limit_grid(&lines, look)),
+                .child(crate::host_pages::limit_grid(&lines, 12., look)),
         )
         .on_click(cx.listener(|this, _, window, cx| {
             this.menu_close(cx);

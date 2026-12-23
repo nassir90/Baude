@@ -741,65 +741,78 @@ impl Shell {
 
     /// ☰ → Copy Transcript for an Issue.
     pub(super) fn copy_transcript(&mut self, cx: &mut Context<Self>) {
-        let text = self
-            .report(transcript_report::REPORT_MOST)
-            .unwrap_or_else(|| say("report.nothing_said", &[]) + "\n");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.toast(say("window.transcript_copied", &[]), cx);
+        let selected = self.view.selected_chat.clone();
+        let make = self.report_job(transcript_report::REPORT_MOST);
+        let task = cx.background_executor().spawn(async move {
+            make.and_then(|report| report()).unwrap_or_else(|| say("report.nothing_said", &[]) + "\n")
+        });
+        // A second Copy supersedes an unfinished one.
+        self.report_copy = Some(cx.spawn(async move |weak, cx| {
+            let text = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.view.selected_chat == selected {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    this.toast(say("window.transcript_copied", &[]), cx);
+                }
+            });
+        }));
     }
 
-    pub(super) fn report(&self, most: usize) -> Option<String> {
+    /// Take only a shared snapshot under the network lock. Decode it after release.
+    fn report_job(&self, most: usize) -> Option<impl FnOnce() -> Option<String> + Send + 'static> {
         let item = self.view.selected_chat.clone()?;
-        let (entries, session, host) = self.network.read(|app| {
+        let (transcript, session, host) = self.network.read(|app| {
             let remote = app.hosts.remotes.get(&item.host)?;
-            let entries = remote
-                .transcripts
-                .get(&item.id)
-                .map(transcript_report::entries)?;
+            let transcript = remote.transcripts.get(&item.id)?.clone();
             let session = remote.chats.iter().find(|c| c.id == item.id).cloned();
             let host = if remote.mine() {
                 host_filter::this_machine()
             } else {
                 remote.label().unwrap_or(&remote.key).to_owned()
             };
-            Some((entries, session, host))
+            Some((transcript, session, host))
         })?;
-        if entries.is_empty() {
-            return None;
-        }
-        let model = session
-            .as_ref()
-            .and_then(|s| s.model.as_ref().and_then(Option::as_deref))
-            .unwrap_or("default");
-        let effort = session
-            .as_ref()
-            .and_then(|s| s.effort.as_ref().and_then(Option::as_deref));
-        let mode = session
-            .as_ref()
-            .and_then(|s| s.mode.as_ref().and_then(Option::as_deref))
-            .unwrap_or_default();
-        let account = session
-            .as_ref()
-            .and_then(|s| s.account.as_ref().and_then(Option::as_ref))
-            .map(|a| a.name.as_str());
-        let cwd = session
-            .as_ref()
-            .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
-            .unwrap_or_default();
-        let head = transcript_report::head(
-            Some(&item.id),
-            model,
-            None,
-            effort,
-            mode,
-            &host,
-            account,
-            cwd,
-            "",
-            None,
-            &[],
-        );
-        Some(transcript_report::report(&head, entries, most))
+        Some(move || {
+            let (entries, init) = transcript_report::read(&transcript);
+            if entries.is_empty() {
+                return None;
+            }
+            let picked = session
+                .as_ref()
+                .and_then(|s| s.model.as_ref().and_then(Option::as_deref));
+            let effort = session
+                .as_ref()
+                .and_then(|s| s.effort.as_ref().and_then(Option::as_deref));
+            let mode = session
+                .as_ref()
+                .and_then(|s| s.mode.as_ref().and_then(Option::as_deref))
+                .unwrap_or_default();
+            let account = session
+                .as_ref()
+                .and_then(|s| s.account.as_ref().and_then(Option::as_ref))
+                .map(|a| a.name.as_str());
+            let cwd = session
+                .as_ref()
+                .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
+                .unwrap_or_default();
+            let model = init.model.as_deref().filter(|s| !s.is_empty()).or(picked).unwrap_or("default");
+            let context = session.as_ref().and_then(|s| s.context.as_ref()?.as_ref())
+                .and_then(|usage| client_core::chat::context_count(usage).map(|(count, _)| count));
+            let head = transcript_report::head(
+                Some(&item.id),
+                model,
+                picked,
+                effort,
+                mode,
+                &host,
+                account,
+                cwd,
+                init.claude_code_version.as_deref().unwrap_or_default(),
+                context.as_deref(),
+                &init.tools,
+            );
+            Some(transcript_report::report(&head, entries, most))
+        })
     }
 
     /// ☰ → Open in Record: the Record running here handed this chat, else started on it (one gone as it started said).
@@ -1761,7 +1774,7 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Shell {
             "- app: {}",
             std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
         ));
-        if send_transcript && let Some(text) = self.report(feedback::REPORT_MOST) {
+        if send_transcript && let Some(text) = self.report_job(feedback::REPORT_MOST).and_then(|make| make()) {
             context.extend(feedback::report_lines(&[(say("report.the_chat", &[]), text)]));
         }
         context

@@ -86,6 +86,8 @@ fn form_editor(text: String, window: &mut Window, cx: &mut Context<Shell>) -> En
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
 pub(super) struct InboxInputs {
+    /// Snapshot fixture: the ask is cached but its host is not currently reachable.
+    pub(super) scene_host_away: bool,
     texts: BTreeMap<forms::AnswerKey, Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<forms::AnswerKey, FormValue>,
@@ -167,7 +169,12 @@ impl Shell {
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
         let inbox = if self.scene_ask_tints || self.scene_ask_proposal { sample_inbox(inbox, self.scene_ask_proposal) } else { inbox };
-        let inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
+        let mut inbox = if self.scene_inbox_dismissed { sample_dismissed(inbox) } else { inbox };
+        if self.scene_still && self.inbox_inputs.scene_host_away {
+            for ask in &mut inbox.asks {
+                ask.alive = false;
+            }
+        }
         if self.inbox_inputs.open_first {
             let titled = self.inbox_inputs.open_titled.clone();
             if let Some(first) = inbox.asks.iter().find(|a| titled.as_ref().is_none_or(|t| a.title().contains(t.as_str()))) {
@@ -444,7 +451,14 @@ impl Shell {
     /// earlier versions under Show thread history. Gone from the list (answered here, on another head, by a Bot), it's
     /// still shown as last drawn, said to be no longer waiting, its buttons gone. None: never drawn, the list instead.
     fn ask_page(&mut self, item: HostItem, inbox: &inbox::Inbox, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned();
+        // Filters hide list rows, not their already open tabs. A missing row
+        // is not proof of an answer: check the host before using a stale copy.
+        let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned().or_else(|| {
+            if self.view.inbox_query.is_empty() && self.view.inbox_hosts.is_empty() && self.view.inbox_bots.is_empty() {
+                return None;
+            }
+            self.network.read(|app| inbox::open_tab(app, &item))
+        });
         let (ask, gone) = match found {
             Some(ask) => {
                 // (one of those answered and not yet taken: from the list's end, the nearest waiting above)
@@ -635,9 +649,32 @@ impl Shell {
                     )
                 }))
             // (who it's from: not in the chat that asked (AskInChat's no_sender, #397, P686-1))
-            .when(!in_chat, |d| d.child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
-                .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
-                .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx)))));
+            .when(!in_chat, |d| {
+                // Look up the current stamp on every refresh. A reconnect can
+                // supply a picture without changing the ask's version.
+                let face = ask.bot_face.as_ref().map(|(name, stamp)| {
+                    let picture = stamp.as_ref().and_then(|stamp| {
+                        self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp.clone())).cloned()
+                    });
+                    frontend_gpui::faces::bot_face(name, picture, FACE)
+                }).or_else(|| {
+                    let name = ask.ask.bot.as_ref()?.as_deref()?;
+                    Some(frontend_gpui::faces::bot_face(name, None, FACE))
+                });
+                let line = div().id(gpui::SharedString::from(format!("from-{eid}")))
+                    .flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme.muted_foreground)
+                    .children(face)
+                    .child(div().min_w_0().truncate().child(ask.from_line()))
+                    .when(!ask.alive, |line| line.child(
+                        div().id(gpui::SharedString::from(format!("ask-offline-{eid}"))).flex_shrink_0()
+                            .child(super::view::tinted("baude/baude-no-connection-symbolic.svg", theme.muted_foreground))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.no_connection", &[])).build(window, cx))
+                    ))
+                    .when(!chat.id.is_empty(), |line| line.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_chat(chat.clone(), window, cx)
+                    })));
+                d.child(line)
+            });
         let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
         // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
         // their alt text till they're here)

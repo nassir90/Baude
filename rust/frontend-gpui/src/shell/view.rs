@@ -3631,32 +3631,56 @@ pub(super) fn transcript_item_beside(
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)
         ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
-            row().justify_end().child(
-                column()
-                    .max_w(relative(0.86))
-                    .gap(px(4.))
-                    .rounded(px(metrics.bubble))
-                    .bg(theme.foreground.opacity(0.08))
-                    .px(px(12.))
-                    .py(px(8.))
-                    // (who it's from, its picture beside: a Bot's, else its initials)
-                    .child({
-                        let chat = sender.host.clone().zip(sender.session.clone()).map(|(host, id)| client_core::state::HostItem { host, id });
-                        row()
-                            .justify_end()
-                            .items_center()
-                            .gap(px(6.))
-                            .children(sender_face(shell, sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot", cx))
-                            .child(
-                                div()
-                                    .text_size(px(metrics.caption))
-                                    .text_color(theme.muted_foreground)
-                                    .text_right()
-                                    .child(sender.from_line().join(" · ")),
-                            )
-                    })
-                    .child(markdown("sender", said.trim(), window, cx)),
-            )
+            let chat = sender.chat();
+            let shell = shell.clone();
+            let mut parts = sender.from_line().into_iter();
+            let who = parts.next().unwrap_or_default();
+            let mut heading = row()
+                .min_w_0()
+                .flex_wrap()
+                .justify_end()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(metrics.caption))
+                .text_color(theme.muted_foreground)
+                .children(sender_face(&shell, sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot", cx));
+            if let Some(chat) = chat {
+                heading = heading.child(
+                    div()
+                        .id(("sender-chat", key))
+                        .min_w_0()
+                        .text_right()
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(who)
+                        .on_click(move |_, window, cx| {
+                            let _ = shell.update(cx, |this, cx| {
+                                if this.network.read(|app| app.session(&chat).is_some()) {
+                                    this.open_chat(chat.clone(), window, cx);
+                                } else {
+                                    this.toast(say("mesh_card.not_listed", &[]), cx);
+                                }
+                            });
+                        }),
+                );
+            } else {
+                heading = heading.child(div().text_right().child(who));
+            }
+            for part in parts {
+                heading = heading.child(format!("· {part}"));
+            }
+            let bubble = column()
+                .max_w(relative(0.86))
+                .gap(px(4.))
+                .rounded(px(metrics.bubble))
+                .bg(theme.foreground.opacity(0.08))
+                .px(px(12.))
+                .py(px(8.))
+                .child(heading);
+            row().justify_end().child(super::tool_cards::message_body(
+                bubble, &format!("sender:{key}"), said.trim(), &cards, window, cx,
+            ))
         }
         // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
         // composerview.start_prompt_view)

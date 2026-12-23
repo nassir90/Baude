@@ -68,11 +68,50 @@ pub struct Hunk {
     whole: String,
 }
 
+/// Limit syntax parsing across a whole Edit or MultiEdit, including line breaks.
+pub fn diff_language(tool: &ToolCall, hunks: &[Hunk]) -> String {
+    let bytes = hunks.iter().flat_map(|h| [&h.old, &h.new])
+        .map(|lines| lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1))
+        .sum::<usize>();
+    if bytes > 100_000 {
+        return String::new();
+    }
+    lang_of(str_of(&tool.input, "file_path").unwrap_or(""))
+}
+
 impl Hunk {
     pub fn of(old: &str, new: &str) -> Self {
         let take = |s: &str| s.lines().take(MOST_LINES).map(str::to_owned).collect::<Vec<_>>();
         let more = old.lines().count().saturating_sub(MOST_LINES) + new.lines().count().saturating_sub(MOST_LINES);
         Self { old: take(old), new: take(new), more, whole: new.to_owned() }
+    }
+
+    /// Syntax colours in each displayed line's byte coordinates. Parse each
+    /// side separately so a removed multiline comment cannot colour the additions.
+    pub fn line_colours(&self, lang: &str, dark: bool) -> Vec<Vec<(usize, usize, [u8; 3])>> {
+        if lang.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![Vec::new(); self.old.len() + self.new.len()];
+        for (start, lines) in [(0, &self.old), (self.old.len(), &self.new)] {
+            let code = lines.join("\n");
+            let colours = crate::side_panel::code::spans(&code, lang, dark);
+            let mut spans = colours.into_iter().peekable();
+            let mut offset = 0;
+            for (row, line) in rows[start..].iter_mut().zip(lines) {
+                let end = offset + line.len();
+                while let Some(&(a, b, rgb)) = spans.peek() {
+                    if a >= end { break; }
+                    if b > a && b > offset {
+                        row.push((a.saturating_sub(offset), b.min(end) - offset, rgb));
+                    }
+                    if b > end { break; }
+                    spans.next();
+                }
+                offset = end + 1;
+            }
+        }
+        rows
     }
 
     /// What its Copy copies: what it put in, whole.
@@ -598,6 +637,43 @@ mod tests {
         assert_eq!(ask_for(calls[1], &asks).unwrap().request_id, "m");
         assert_eq!(tool_label(&calls[1].name), "Mesh / Call operation");
         assert!(unplaced_asks(&shown, &asks).is_empty());
+    }
+
+    #[test]
+    fn edit_colours_keep_sides_separate_and_copy_the_full_replacement() {
+        let added = "fn main() {\n    println!(\"café\");\n}\n";
+        let hunk = super::Hunk::of("/* old\ncomment", added);
+        for dark in [false, true] {
+            let rows = hunk.line_colours("rs", dark);
+            assert_eq!(rows.len(), 5);
+            assert!(!rows[1].is_empty());
+            assert!(!rows[2].is_empty());
+            assert_eq!(rows[2..], super::Hunk::of("", added).line_colours("rs", dark));
+            for (line, spans) in hunk.old.iter().chain(&hunk.new).zip(rows) {
+                for (a, b, _) in spans {
+                    assert!(a < b && line.get(a..b).is_some());
+                }
+            }
+        }
+        assert_eq!(hunk.put_in(), added);
+        assert!(hunk.line_colours("", true).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn multi_edit_uses_one_highlighting_limit() {
+        let tool = call("MultiEdit", serde_json::json!({"file_path":"/tmp/test.rs"}));
+        let hunks = vec![super::Hunk::of("", &"fn x() {} ".repeat(6000)); 2];
+        assert_eq!(super::diff_language(&tool, &hunks[..1]), "rs");
+        assert!(super::diff_language(&tool, &hunks).is_empty());
+    }
+
+    #[test]
+    fn write_input_names_the_file_only_in_the_header() {
+        let write = call("Write", serde_json::json!({"file_path":"/tmp/example.rs","content":"fn main() {}"}));
+        let super::InputView::Write { note, text, lang } = super::input_view(&write) else { panic!() };
+        assert_eq!(text, "fn main() {}");
+        assert_eq!(lang, "rs");
+        assert!(!note.contains("example.rs"));
     }
 
     #[test]

@@ -631,7 +631,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
     let id = |part: &str| ElementId::from(SharedString::from(format!("{}:{}:{part}", c.index, tool.id)));
     match tool_view::input_view(tool) {
         InputView::Diff { note: said, hunks } => {
-            let lang = tool_view::lang_of(tool.input.get("file_path").and_then(|v| v.as_str()).unwrap_or(""));
+            let lang = tool_view::diff_language(tool, &hunks);
             column()
                 .gap(px(6.))
                 .children(said.map(note))

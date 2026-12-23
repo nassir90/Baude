@@ -68,6 +68,17 @@ pub struct Hunk {
     whole: String,
 }
 
+/// Limit syntax parsing across a whole Edit or MultiEdit, including line breaks.
+pub fn diff_language(tool: &ToolCall, hunks: &[Hunk]) -> String {
+    let bytes = hunks.iter().flat_map(|h| [&h.old, &h.new])
+        .map(|lines| lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1))
+        .sum::<usize>();
+    if bytes > 100_000 {
+        return String::new();
+    }
+    lang_of(str_of(&tool.input, "file_path").unwrap_or(""))
+}
+
 impl Hunk {
     pub fn of(old: &str, new: &str) -> Self {
         let take = |s: &str| s.lines().take(MOST_LINES).map(str::to_owned).collect::<Vec<_>>();
@@ -78,10 +89,10 @@ impl Hunk {
     /// Syntax colours in each displayed line's byte coordinates. Parse each
     /// side separately so a removed multiline comment cannot colour the additions.
     pub fn line_colours(&self, lang: &str, dark: bool) -> Vec<Vec<(usize, usize, [u8; 3])>> {
-        let mut rows = vec![Vec::new(); self.old.len() + self.new.len()];
-        if lang.is_empty() || self.old.iter().chain(&self.new).map(String::len).sum::<usize>() > 100_000 {
-            return rows;
+        if lang.is_empty() {
+            return Vec::new();
         }
+        let mut rows = vec![Vec::new(); self.old.len() + self.new.len()];
         for (start, lines) in [(0, &self.old), (self.old.len(), &self.new)] {
             let code = lines.join("\n");
             let colours = crate::side_panel::code::spans(&code, lang, dark);
@@ -646,8 +657,14 @@ mod tests {
         }
         assert_eq!(hunk.put_in(), added);
         assert!(hunk.line_colours("", true).iter().all(Vec::is_empty));
-        let huge = super::Hunk::of("", &"fn x() {} ".repeat(11_000));
-        assert!(huge.line_colours("rs", true)[0].is_empty());
+    }
+
+    #[test]
+    fn multi_edit_uses_one_highlighting_limit() {
+        let tool = call("MultiEdit", serde_json::json!({"file_path":"/tmp/test.rs"}));
+        let hunks = vec![super::Hunk::of("", &"fn x() {} ".repeat(6000)); 2];
+        assert_eq!(super::diff_language(&tool, &hunks[..1]), "rs");
+        assert!(super::diff_language(&tool, &hunks).is_empty());
     }
 
     #[test]

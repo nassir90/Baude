@@ -689,8 +689,14 @@ fn decode(
         None
     };
     let stream = input == picker::Input::Streaming && captions.is_some();
-    let mut model = None;
-    let mut mlx = None;
+    // Warm the selected offline model on this decoder thread while the mic
+    // and VAD continue. No dependency on Whisper for Parakeet captions.
+    let mut model = input.transducer().map(|_| local::asr(input)).transpose()?;
+    let mut mlx = if input == picker::Input::ParakeetMlx {
+        Some(mlx::Service::start(tx)?)
+    } else {
+        None
+    };
     let mut audio = Vec::new();
     let mut preview_at = 0;
     while let Some(frame) = frames.blocking_recv() {
@@ -711,19 +717,21 @@ fn decode(
                 continue;
             }
         } else if !done {
-            if audio.len() < preview_at + 16000 || !frames.is_empty() {
+            if input == picker::Input::ParakeetMlx || input.transducer().is_some()
+                || audio.len() < preview_at + 16000 || !frames.is_empty()
+            {
                 continue;
             }
             preview_at = audio.len();
         }
-        let text = if done && input == picker::Input::WhisperMlx {
+        let text = if done && input.mlx() {
             if mlx.is_none() {
                 mlx = Some(mlx::Service::start(tx)?);
             }
-            mlx.as_ref().unwrap().endpoint.transcribe(&audio)?
+            mlx.as_ref().unwrap().endpoint.transcribe(input, &audio)?
         } else {
             if model.is_none() {
-                model = Some(local::asr()?);
+                model = Some(local::asr(input)?);
             }
             let model = model.as_ref().unwrap();
             audio
@@ -1356,4 +1364,31 @@ fn cleared_caption_stays_deleted_across_silence_and_the_next_utterance() {
         assert_eq!(d.poll_editor(""), None);
         assert_eq!(d.rendered(), "new");
     }
+}
+
+#[test]
+#[ignore = "requires Parakeet v3 and Silero"]
+fn parakeet_dictation_flushes_one_phrase() {
+    let wave = sherpa_onnx::Wave::read(&local::path(local::V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let (mic, frames) = mpsc::channel(2048);
+    for chunk in wave.samples().chunks(320) {
+        mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
+    }
+    drop(mic);
+    let (stop, end) = channel::channel();
+    stop.send(()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    transcribe(picker::Input::ParakeetV3, end, &tx, frames).unwrap();
+    drop(tx);
+    let mut finals = Vec::new();
+    while let Some(event) = rx.blocking_recv() {
+        match event {
+            Event::Said(text) => finals.push(text),
+            Event::Failed(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    eprintln!("dictation {finals:?}");
+    assert_eq!(finals.len(), 1);
+    assert!(finals[0].split_whitespace().count() > 3);
 }

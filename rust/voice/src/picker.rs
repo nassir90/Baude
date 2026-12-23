@@ -8,6 +8,31 @@ pub enum Input {
     Streaming,
     Whisper,
     WhisperMlx,
+    ParakeetV2,
+    ParakeetV3,
+    ParakeetMlx,
+}
+
+impl Input {
+    pub(super) fn mlx(self) -> bool {
+        matches!(self, Self::WhisperMlx | Self::ParakeetMlx)
+    }
+
+    pub(super) fn transducer(self) -> Option<&'static str> {
+        match self {
+            Self::ParakeetV2 => Some(local::V2),
+            Self::ParakeetV3 => Some(local::V3),
+            _ => None,
+        }
+    }
+
+    fn supported(self) -> Self {
+        match self {
+            Self::ParakeetMlx if !Engine::Mlx.available(false) => Self::ParakeetV3,
+            Self::WhisperMlx if !Engine::Mlx.available(false) => Self::Whisper,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +97,9 @@ impl Settings {
             _ => Engine::Codex,
         };
         let input = match data["input"].as_str() {
+            Some("parakeet-v2") => Input::ParakeetV2,
+            Some("parakeet-v3") => Input::ParakeetV3,
+            Some("parakeet-v3-mlx") => Input::ParakeetMlx,
             Some("whisper") => Input::Whisper,
             Some("whisper-mlx") => Input::WhisperMlx,
             Some("streaming") => Input::Streaming,
@@ -86,7 +114,7 @@ impl Settings {
             .unwrap_or("alba");
         Self {
             output,
-            input,
+            input: input.supported(),
             voice,
         }
     }
@@ -102,6 +130,9 @@ impl Settings {
         };
         let input = match self.input {
             Input::Streaming => "streaming",
+            Input::ParakeetV2 => "parakeet-v2",
+            Input::ParakeetV3 => "parakeet-v3",
+            Input::ParakeetMlx => "parakeet-v3-mlx",
             Input::Whisper => "whisper",
             Input::WhisperMlx => "whisper-mlx",
         };
@@ -112,9 +143,7 @@ impl Settings {
     }
     pub fn effective(mut self, codex: bool) -> Self {
         self.output = self.output.effective(codex);
-        if self.input == Input::WhisperMlx && !Engine::Mlx.available(false) {
-            self.input = Input::Whisper
-        }
+        self.input = self.input.supported();
         if self.output == Engine::Mlx && self.voice == "anna" {
             self.voice = "alba"
         }
@@ -156,10 +185,13 @@ impl Settings {
                 "CPU / NeMo Streaming",
                 "baude-model-nvidia-symbolic",
             ),
+            (Input::ParakeetV3, "CPU / Parakeet TDT v3", "baude-model-nvidia-symbolic"),
+            (Input::ParakeetV2, "CPU / Parakeet TDT v2", "baude-model-nvidia-symbolic"),
             (Input::Whisper, "CPU / Whisper Base", OPENAI),
+            (Input::ParakeetMlx, "MLX / Parakeet TDT v3", APPLE),
             (Input::WhisperMlx, "MLX / Whisper Base", APPLE),
         ] {
-            if input != Input::WhisperMlx || Engine::Mlx.available(false) {
+            if input.supported() == input {
                 add(
                     "Input Model",
                     icon,
@@ -320,4 +352,22 @@ async fn picker_codex_read() {
     };
     assert!(voices.iter().any(|(id, _)| id == &selected));
     eprintln!("{} Codex voices", voices.len());
+}
+
+#[test]
+fn parakeet_choices_persist_and_keep_a_single_input_checked() {
+    let dir = std::env::temp_dir().join(format!("baude-voice-picker-{}", std::process::id()));
+    let file = dir.join("settings.json");
+    for input in [Input::ParakeetV2, Input::ParakeetV3, Input::ParakeetMlx] {
+        let saved = Settings { output: Engine::Pocket, input, ..Settings::default() };
+        saved.save(Ok(file.clone())).unwrap();
+        let loaded = Settings::load(Ok(file.clone()));
+        assert_eq!(loaded.input, input.supported());
+        let rows = loaded.input_rows();
+        assert_eq!(rows.iter().filter(|row| row.checked).count(), 1);
+        assert!(rows.iter().any(|r| r.checked && r.label.contains("Parakeet")));
+        assert_eq!(rows.iter().any(|r| r.label == "MLX / Parakeet TDT v3"), Engine::Mlx.available(false));
+    }
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

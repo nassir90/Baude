@@ -1817,7 +1817,9 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox, proposal: bool) -> client_
         styles.iter().map(|s| serde_json::json!({"label": s[..1].to_uppercase() + &s[1..], "style": s})).collect();
     let ask = serde_json::json!({
         "id": "sample-ask", "session": "sample", "at": client_core::rt::now(), "status": "waiting",
-        "versions": [{"at": client_core::rt::now(), "title": "Which colour should the build badge be?",
+        "versions": [{"at": client_core::rt::now() - 3600.0, "title": "Should the build badge be blue?",
+                      "body": "The original design used **blue**.", "pictures": [], "buttons": [], "form": []},
+                     {"at": client_core::rt::now(), "title": "Which colour should the build badge be?",
                       "body": "Each button is drawn in its own colour.", "pictures": [], "buttons": buttons, "form": []}]
     });
     // (and one a model's answered: its form filled as it would, the button it would press ringed)

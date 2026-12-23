@@ -476,6 +476,8 @@ struct Frame {
     models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
+    /// This machine's host's health, by its name (healthlight's list: its items, the memory it and its agents take).
+    local_health: Option<(String, client_core::wire::types::Health)>,
 }
 
 struct Shell {
@@ -571,6 +573,8 @@ struct Shell {
     /// The asks shown in the chat under the calls that made them, their views kept (tool_cards::InChat).
     ask_views: Rc<std::cell::RefCell<std::collections::HashMap<(String, String), Entity<inbox::AskInChat>>>>,
     scene_still: bool,
+    /// --scene health-sample: this machine's host's health drawn as desktop::health_scene, not as it is.
+    scene_health: bool,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
     /// The Shared page: the Shared notebook from the host that keeps it, the latest look for it, and its host now.
@@ -1060,6 +1064,7 @@ impl Shell {
             cards_kept: std::cell::RefCell::default(),
             ask_views: Rc::default(),
             scene_still: !launch.scene.is_empty(),
+            scene_health: launch.scene.iter().any(|s| s == "health-sample"),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
             shared_looking: 0,
@@ -1468,6 +1473,7 @@ impl Shell {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
+        let scene_health = self.scene_health;
         let frame = self.network.read(|state| {
             let local = state
                 .hosts
@@ -1534,6 +1540,7 @@ impl Shell {
                 id: folder,
             });
             let mut problems = Vec::new();
+            let mut local_health = None;
             let host_lines = state
                 .hosts
                 .remotes
@@ -1584,11 +1591,16 @@ impl Shell {
                     for said in outs {
                         problems.push(format!("{label}: {said}"));
                     }
+                    // (this machine's host's health: the light's own list (local_health); another's, a line each)
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                     {
-                        for item in &health.items {
-                            let text = desktop::health_item_label(item);
-                            problems.push(format!("{label}: {text}"));
+                        if remote.mine() {
+                            local_health = Some((label.clone(), if scene_health { desktop::health_scene() } else { health.clone() }));
+                        } else {
+                            for item in &health.items {
+                                let text = desktop::health_item_label(item);
+                                problems.push(format!("{label}: {text}"));
+                            }
                         }
                     }
                     match link {
@@ -1619,6 +1631,7 @@ impl Shell {
                 local,
                 current,
                 problems,
+                local_health,
             };
             frame
         });

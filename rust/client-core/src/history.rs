@@ -633,7 +633,8 @@ impl ToolCall {
     /// subagent still running in the foreground (toolcards.offer_background).
     pub fn backgroundable(&self) -> bool {
         let base = self.name.rsplit("__").next().unwrap_or(&self.name);
-        self.running() && !self.interrupted && (self.is_shell() || matches!(base, "Agent" | "Task"))
+        // BashOutput reads an existing job. It uses the shell card but cannot itself be moved.
+        self.running() && !self.interrupted && matches!(base, "Bash" | "PowerShell" | "Agent" | "Task")
     }
 }
 

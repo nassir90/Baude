@@ -2,6 +2,7 @@
 //! Bot's browser tools drive through the profile's socket. `emission [URL] [--profile NAME | --bot ID [--name NAME]
 //! [--agent]] [--no-theme]`.
 
+use client_core::app_list::LauncherCommand;
 use std::{path::PathBuf, process::ExitCode};
 
 use client_core::emission::{
@@ -14,6 +15,7 @@ use client_core::emission::{
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
+    launcher: Option<LauncherCommand>,
     pub url: Option<String>,
     pub profile: String,
     pub bot: Option<String>,
@@ -39,6 +41,7 @@ impl Launch {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
+                flag if LauncherCommand::consume(flag, &mut launch.launcher)? => {}
                 "--profile" => launch.profile = value()?,
                 "--bot" => launch.bot = Some(value()?),
                 "--name" => launch.name = Some(value()?),
@@ -67,7 +70,8 @@ impl Launch {
                 "-h" | "--help" => {
                     println!(
                         "Emission, Baude's browser\n\nemission [URL] [--profile NAME] [--bot ID [--name NAME] [--agent]] \
-                         [--no-theme] [--theme PKG] [--dark]"
+                         [--no-theme] [--theme PKG] [--dark]\n       emission --install | --uninstall\n\n{}",
+                        LauncherCommand::help(),
                     );
                     std::process::exit(0);
                 }
@@ -131,6 +135,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(command) = launch.launcher {
+        return command.exit_code("emission");
+    }
     if let Some(why) = with_display(launch.agent) {
         eprintln!("{why}");
         return ExitCode::FAILURE;

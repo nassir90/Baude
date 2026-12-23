@@ -4,6 +4,7 @@
 //!
 //!     record [--notebook NAME] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark]
 
+use client_core::app_list::LauncherCommand;
 use std::{path::PathBuf, process::ExitCode};
 
 mod version;
@@ -15,6 +16,7 @@ pub use client_core::record::APP_ID;
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
+    launcher: Option<LauncherCommand>,
     /// The notebook to open, by name (else the one open last).
     pub notebook: Option<String>,
     /// A Claude Code chat's transcript (.jsonl) to read, in a tab.
@@ -37,6 +39,7 @@ impl Launch {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
+                flag if LauncherCommand::consume(flag, &mut launch.launcher)? => {}
                 "--notebook" => launch.notebook = Some(value()?),
                 "--chat" => launch.chat = Some(value()?),
                 "--host" => {
@@ -67,7 +70,8 @@ impl Launch {
                 "-h" | "--help" => {
                     println!(
                         "Record, Baude's notebooks\n\nrecord [--notebook NAME] [--theme PKG | --no-theme] [--dark] \
-                         [--size WxH]"
+                         [--size WxH]\n       record --install | --uninstall\n\n{}",
+                        LauncherCommand::help(),
                     );
                     std::process::exit(0);
                 }
@@ -89,6 +93,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(command) = launch.launcher {
+        return command.exit_code("record");
+    }
     // (a Record's running here already: what this one was started for handed to it, as two would each save
     // records.json over the other's)
     let open = match (&launch.chat, &launch.notebook) {

@@ -12,6 +12,7 @@ use std::{
 };
 
 use baude_theme::Theme;
+use client_core::app_list::LauncherCommand;
 use client_core::{
     chat::{ChatOptions, ChatSetting},
     connection::Identity,
@@ -111,6 +112,7 @@ enum Aside {
 
 #[derive(Default)]
 struct Launch {
+    launcher: Option<LauncherCommand>,
     theme: Option<PathBuf>,
     mode: Option<ThemeMode>,
     chat: Option<String>,
@@ -142,6 +144,11 @@ impl Launch {
         while let Some(arg) = args.next() {
             let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
             match arg.as_str() {
+                flag if LauncherCommand::consume(flag, &mut result.launcher)? => {}
+                "-h" | "--help" => {
+                    println!("Baude\n\nbaude [--session ID] [--cwd DIR] [--theme PKG] [--light | --dark]\n      baude --install | --uninstall\n\n{}", LauncherCommand::help());
+                    std::process::exit(0);
+                }
                 "--theme" => result.theme = Some(value("--theme")?.into()),
                 "--light" => result.mode = Some(ThemeMode::Light),
                 "--dark" => result.mode = Some(ThemeMode::Dark),
@@ -176,6 +183,11 @@ impl Launch {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // (every panic logged and told to the host's telemetry, a task's the app goes on without too: crash.rs)
     client_core::crash::install("baude");
+    let launch = Launch::parse()?;
+    if let Some(command) = launch.launcher {
+        command.run()?;
+        return Ok(());
+    }
     // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
     // always found, never said not to be installed; pre-Sayonara's bins.refresh)
     std::thread::spawn(|| {
@@ -183,7 +195,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
-    let launch = Launch::parse()?;
     // (text drawn as GTK's is: not thickened)
     frontend_gpui::fonts::plain_glyphs();
     let package = load_theme(launch.theme.as_deref())?;

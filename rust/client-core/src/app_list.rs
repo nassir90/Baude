@@ -119,6 +119,64 @@ pub fn place() -> String {
     )
 }
 
+/// Parsed only by each app's own option loop, so an argument value or the
+/// command after Multiplex's -- can never install or remove anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LauncherCommand {
+    Install,
+    Uninstall,
+}
+
+impl LauncherCommand {
+    pub fn consume(arg: &str, action: &mut Option<Self>) -> Result<bool, String> {
+        let next = match arg {
+            "--install" => Self::Install,
+            "--uninstall" => Self::Uninstall,
+            _ => return Ok(false),
+        };
+        if action.is_some_and(|prior| prior != next) {
+            return Err("Use --install or --uninstall, not both".into());
+        }
+        *action = Some(next);
+        Ok(true)
+    }
+
+    pub fn help() -> String {
+        let place = place();
+        let line = |key| say(key, &[("where", place.as_str().into())]);
+        format!("  --install    {}\n  --uninstall  {}", line("install.install_help"), line("install.uninstall_help"))
+    }
+
+    pub fn run(self) -> io::Result<()> {
+        use crate::prefs::GeneralSettings as _;
+        let paths = match self {
+            Self::Install => {
+                let settings = crate::state::Settings::load_default().ok();
+                install_all(settings.as_ref().and_then(|s| s.accent()))?
+            }
+            Self::Uninstall => uninstall_all()?,
+        };
+        if self == Self::Uninstall && paths.is_empty() {
+            println!("{}", say("install.not_installed", &[]));
+        }
+        let key = if self == Self::Install { "install.installed" } else { "install.removed" };
+        for path in paths {
+            println!("{}", say(key, &[("path", path.display().to_string().as_str().into())]));
+        }
+        Ok(())
+    }
+
+    pub fn exit_code(self, app: &str) -> std::process::ExitCode {
+        match self.run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{app}: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -756,8 +814,41 @@ pub fn refresh_bins() -> io::Result<Vec<PathBuf>> {
     install_bins()
 }
 
+// A name such as Record.app can belong to another application. Check the
+// whole suite before changing any entry, also for the Settings switch.
+fn check_launchers() -> io::Result<()> {
+    for app in &APPS {
+        for path in launchers(app, app.small.is_some()) {
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let ours = if cfg!(target_os = "macos") {
+                metadata.is_dir() && our_bundle(&path, app.id)
+            } else {
+                // Both the desktop file and icons are named by the full app ID.
+                metadata.is_file()
+            };
+            if !ours {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                    format!("{} is not a Baude launcher", path.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn our_bundle(path: &Path, id: &str) -> bool {
+    fs::read_to_string(path.join("Contents/Info.plist")).is_ok_and(|plist| {
+        plist.split_once("<key>CFBundleIdentifier</key>")
+            .is_some_and(|(_, value)| value.trim_start().starts_with(&format!("<string>{id}</string>")))
+    })
+}
+
 /// Every app in the list, with the commands they start, logos in the accent: the paths written.
 pub fn install_all(accent: Option<&str>) -> io::Result<Vec<PathBuf>> {
+    check_launchers()?;
     let mut written = install_bins()?;
     let bins = bins_folder();
     for app in &APPS {
@@ -770,9 +861,10 @@ pub fn install_all(accent: Option<&str>) -> io::Result<Vec<PathBuf>> {
 
 /// Every app taken out of the list (the commands in ~/.local/bin stay): the paths that were there.
 pub fn uninstall_all() -> io::Result<Vec<PathBuf>> {
+    check_launchers()?;
     let mut gone = vec![];
     for app in &APPS {
-        let there: Vec<PathBuf> = launchers(app, true)
+        let there: Vec<PathBuf> = launchers(app, app.small.is_some())
             .into_iter()
             .filter(|p| p.exists())
             .collect();
@@ -805,9 +897,7 @@ pub fn redraw_logos(accent: Option<&str>) {
             continue;
         }
         if cfg!(target_os = "macos") {
-            let plist =
-                fs::read_to_string(paths[0].join("Contents/Info.plist")).unwrap_or_default();
-            if !plist.contains(&format!("<string>{}</string>", app.id)) {
+            if !our_bundle(&paths[0], app.id) {
                 continue;
             }
             let drawn = paths[0].join(format!("Contents/Resources/{}.drawn", app.name));
@@ -838,6 +928,39 @@ pub(crate) static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_options_are_explicit_and_mutually_exclusive() {
+        for (flag, command, conflict) in [
+            ("--install", LauncherCommand::Install, "--uninstall"),
+            ("--uninstall", LauncherCommand::Uninstall, "--install"),
+        ] {
+            let mut action = None;
+            assert!(!LauncherCommand::consume("--installer", &mut action).unwrap());
+            assert_eq!(action, None);
+            assert!(LauncherCommand::consume(flag, &mut action).unwrap());
+            assert!(LauncherCommand::consume(flag, &mut action).unwrap());
+            assert_eq!(action, Some(command));
+            assert!(LauncherCommand::consume(conflict, &mut action).is_err());
+            assert!(LauncherCommand::help().contains(flag));
+        }
+    }
+
+    #[test]
+    fn only_a_matching_bundle_identifier_belongs_to_the_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let id = crate::record::APP_ID;
+        assert!(!our_bundle(path, id));
+        let contents = path.join("Contents");
+        fs::create_dir(&contents).unwrap();
+        let plist = contents.join("Info.plist");
+        fs::write(&plist, format!("<key>CFBundleName</key><string>{id}</string>")).unwrap();
+        assert!(!our_bundle(path, id));
+        fs::write(&plist, format!("<key>CFBundleIdentifier</key>\n  <string>{id}</string>")).unwrap();
+        assert!(our_bundle(path, id));
+        assert!(!our_bundle(path, BAUDE_DESKTOP_ID));
+    }
 
     fn program(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

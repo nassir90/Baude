@@ -1478,7 +1478,7 @@ impl Shell {
                     let read = Read::Limits { limits, tracked: None };
                     let row = UsageRow::Shown {
                         name: "Antigravity".into(),
-                        lines: client_core::subscriptions::limit_lines(Some(&read), None, 1),
+                        lines: client_core::main_menu::usage_lines(&read, None),
                         stale: false, read: None, profile: String::new(),
                     };
                     self.area.menu_usage = Some((target, row, std::time::Instant::now()));

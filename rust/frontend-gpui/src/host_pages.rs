@@ -1673,7 +1673,7 @@ pub trait HostPagesOps: HostPagesHost {
                 .w(px(subs::LEDGER_W as f32))
                 .flex_shrink(1.)
                 .when(card.stale, |d| d.opacity(subs::stale_opacity() as f32))
-                .child(limit_grid(lines, 2, look))
+                .child(limit_grid(lines, look))
         });
         let id = format!("card-{}-{}", card.host_key, card.key);
         let open = self.settings_drop().as_deref() == Some(id.as_str());
@@ -3024,10 +3024,11 @@ pub fn dep_row<T: HostPagesHost>(
 }
 
 /// A card's usage: cells two (or one) to a line, headings, notes; or one line said.
-pub fn limit_grid(lines: &Lines, columns: usize, look: Look) -> AnyElement {
+pub fn limit_grid(lines: &Lines, look: Look) -> AnyElement {
     match lines {
         Lines::Said(text) => kit::dim(text.clone(), look).truncate().into_any_element(),
-        Lines::Bars { groups, notes } => {
+        Lines::Bars { columns, groups, notes } => {
+            let columns = *columns;
             let mut col = kit::column().gap(px(8.)).w_full();
             for (heading, cells) in groups {
                 if let Some(h) = heading {
@@ -3039,7 +3040,7 @@ pub fn limit_grid(lines: &Lines, columns: usize, look: Look) -> AnyElement {
                     );
                 }
                 for chunk in cells.chunks(columns) {
-                    let mut line = kit::row().gap(px(20.)).w_full();
+                    let mut line = kit::row().gap(px(12.)).w_full();
                     for cell in chunk {
                         let mut top = kit::row().gap(px(6.)).child(
                             div()

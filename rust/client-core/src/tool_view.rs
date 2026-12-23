@@ -573,6 +573,35 @@ mod tests {
     }
 
     #[test]
+    fn background_only_moves_running_commands_and_agents_without_pending_approval() {
+        use crate::history::{ChatBlock, ChatHistory, ToolRun};
+        use std::sync::Arc;
+        let running = |name: &str| ToolCall {
+            id: name.to_owned(),
+            ended: false,
+            ..call(name, serde_json::json!({"command":"ls"}))
+        };
+        for name in ["Bash", "PowerShell", "Task", "Agent"] {
+            let mut tool = running(name);
+            assert!(tool.backgroundable());
+            tool.interrupted = true;
+            assert!(!tool.backgroundable());
+            tool.interrupted = false;
+            tool.ended = true;
+            assert!(!tool.backgroundable());
+        }
+        let mut history = ChatHistory::default();
+        history.blocks.push(ChatBlock::Tool(running("Bash")));
+        let calls = ["BashOutput", "Read", "Agent"].map(|name| Arc::new(ChatBlock::Tool(running(name))));
+        history.blocks.push(ChatBlock::Tools(ToolRun(calls.into())));
+        assert_eq!(history.backgroundable(&[]), ["Bash", "Agent"]);
+        let ask = serde_json::from_value(serde_json::json!({
+            "request_id":"r", "tool":"Bash", "input":{"command":"ls"}
+        })).unwrap();
+        assert_eq!(history.backgroundable(&[ask]), ["Agent"]);
+    }
+
+    #[test]
     fn a_running_call_finds_the_ask_it_waits_on() {
         let mut bash = call("Bash", serde_json::json!({"command": "rm -rf build/and/a/long/path"}));
         bash.ended = false;

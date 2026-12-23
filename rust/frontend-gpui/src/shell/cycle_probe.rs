@@ -1,7 +1,8 @@
 //! The cycle-chats:ROUNDS scene, for measuring what the window keeps as it's used: every chat the left bar lists opened
 //! in turn, each scrolled from its end to its top a page at a time (its pictures and older pages coming in), ROUNDS
-//! times over; then held as it is till the snapshot's taken (wait:MS). Each round's end is said on stderr. The window's
-//! never shown (open_shell): its frames are drawn here.
+//! times over; then held as it is till the snapshot's taken (wait:MS). Each round's end is said on stderr. What the
+//! window opened with (--open inbox) is shown first, 2 s or cycle-after:SECS. The window's never shown (open_shell): its
+//! frames are drawn here.
 
 use std::time::{Duration, Instant};
 
@@ -21,11 +22,17 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
     scene.iter().find_map(|s| s.strip_prefix("cycle-chats:")?.parse().ok())
 }
 
+/// How long what the window opened with is shown first.
+pub fn after(scene: &[String]) -> Duration {
+    Duration::from_secs(scene.iter().find_map(|s| s.strip_prefix("cycle-after:")?.parse().ok()).unwrap_or(2))
+}
+
 impl Shell {
-    pub(super) fn cycle_chats(rounds: usize, window: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(super) fn cycle_chats(rounds: usize, after: Duration, window: AnyWindowHandle, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in, the launch's own chat shown)
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+            cx.background_executor().timer(after).await;
+            eprintln!("cycle-chats: starting");
             for round in 1..=rounds {
                 let Ok(chats) = weak.update(cx, |this, _| this.listed_chats()) else { return };
                 let listed = chats.len();

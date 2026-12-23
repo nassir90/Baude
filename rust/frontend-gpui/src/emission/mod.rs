@@ -208,6 +208,7 @@ pub fn run(launch: Launch) -> ExitCode {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo("emission");
             gpui_kit::init(cx);
+            crate::picture::init(cx);
             #[cfg(target_os = "linux")]
             cx.spawn(async move |cx| {
                 loop {

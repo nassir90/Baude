@@ -203,6 +203,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(crate::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
@@ -1456,7 +1457,7 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
-            Self::cycle_chats(rounds, window.window_handle(), cx);
+            Self::cycle_chats(rounds, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)

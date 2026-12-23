@@ -585,7 +585,9 @@ impl Shell {
         };
         // (inside the stage, which clips it zoomed; flying, it's drawn over the whole window)
         let inner = if flying { Point::default() } else { stage_box.origin };
-        let picture = img(frontend_gpui::picture::source(&shown.data))
+        // (a video's looping GIF by its path: played a frame at a time, as in the ask behind it)
+        let looping = shown.path.as_deref().map(std::path::Path::new).filter(|p| frontend_gpui::looping_video::is_looping(p));
+        let picture = img(looping.map_or_else(|| frontend_gpui::picture::source(&shown.data), |gif| gif.to_owned().into()))
             .absolute()
             .left(rect.origin.x - inner.x)
             .top(rect.origin.y - inner.y)

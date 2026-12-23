@@ -24,6 +24,7 @@ pub(super) struct Inline {
     /// (Baude) the ranges drawn in the code font: inline `code`.
     mono: Vec<Range<usize>>,
     styled_text: StyledText,
+    in_table: bool,
 
     state: Arc<Mutex<InlineState>>,
 }
@@ -63,10 +64,16 @@ impl Inline {
             links: Rc::new(links),
             highlights,
             mono: Vec::new(),
+            in_table: false,
             text: text.clone(),
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    pub(super) fn table_cell(mut self, in_table: bool) -> Self {
+        self.in_table = in_table;
+        self
     }
 
     /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).
@@ -127,7 +134,8 @@ impl Inline {
             // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
             let shown = text_view_state.selection_bounds.unwrap_or_else(|| window.content_mask().bounds);
             let laid = text_layout.bounds();
-            let from_margin = drag.include_margin_line && drag.anchor.y > drag.head.y && drag.anchor.x <= laid.left();
+            let from_margin = drag.include_margin_line && drag.anchor.y > drag.head.y
+                && in_margin(drag.anchor.x, laid.left(), self.in_table.then(|| text_view_state.bounds.left()));
             if laid.bottom() <= shown.top() || laid.top() >= shown.bottom() || laid.bottom() <= a.y || laid.top() > b.y {
                 return (true, false, None);
             }
@@ -557,6 +565,11 @@ fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// A press in one column is not a margin press beside every following cell.
+fn in_margin(x: Pixels, left: Pixels, table_left: Option<Pixels>) -> bool {
+    x <= table_left.unwrap_or(left)
+}
+
 /// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
 /// from a on, on b's line up to b, every line between whole.
 fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels, from_margin: bool) -> bool {
@@ -613,6 +626,15 @@ fn point_in_text_selection(
 mod tests {
     use super::point_in_text_selection;
     use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn pressing_in_the_first_column_is_not_a_margin_press_in_the_second() {
+        for left in [px(20.), px(140.)] {
+            assert!(!super::in_margin(px(60.), left, Some(px(10.))));
+            assert!(super::in_margin(px(5.), left, Some(px(10.))));
+        }
+        assert!(super::in_margin(px(60.), px(80.), None));
+    }
 
     #[test]
     fn upward_margin_selection_includes_the_anchor_line_only() {

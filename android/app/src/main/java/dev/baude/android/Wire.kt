@@ -566,22 +566,15 @@ open class Connection(
             }
         }
         try {
-            BufferedReader(InputStreamReader(input, Charsets.UTF_8), 1 shl 16).use { r ->
+            input.use {
+                val lines = Lines(input)
+                val listing = Listing()
                 while (!stopped) {
-                    val line = r.readLine()
-                    if (line == null) {
+                    if (!lines.next()) {
                         seen = seen.copy(eof = true)
                         break
                     }
-                    val msg = try {
-                        JSONObject(line)
-                    } catch (_: Exception) {
-                        continue // (not a line of the host process's: a shell's greeting, say)
-                    }
-                    WireStrict.check("read", msg)
-                    val req = (msg.opt("req") as? Number)?.toInt() ?: -1 // (any line's: every op's may have one)
-                    val call = if (req >= 0) calls.remove(req) else null
-                    if (call != null) call(msg) else heard(this, msg)
+                    took(lines, listing)
                 }
             }
         } catch (e: java.io.IOException) { // (a member's channel let go of: closed under the reader)
@@ -600,6 +593,17 @@ open class Connection(
             if (place is Place.Direct && (ch.exit == 127 || "No such file or directory" in said || "not found" in said))
                 said = Wording.Hosts.noCommands(host = host?.label ?: id)
         }
+    }
+
+    /** A line heard: its request's answer, or what the host says. (One of its own: what's made of a line isn't held
+     * while the next is waited for.) */
+    private fun took(lines: Lines, listing: Listing) {
+        val msg = (if (!WireStrict.on && lines.op() == Op.SESSIONS) listing.read(lines) else null)
+            ?: lines.json() ?: return // (not a line of the host process's: a shell's greeting, say)
+        WireStrict.check("read", msg)
+        val req = (msg.opt("req") as? Number)?.toInt() ?: -1 // (any line's: every op's may have one)
+        val call = if (req >= 0) calls.remove(req) else null
+        if (call != null) call(msg) else heard(this, msg)
     }
 
     private fun heard() {

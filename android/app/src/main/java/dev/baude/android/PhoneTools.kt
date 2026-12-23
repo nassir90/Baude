@@ -263,7 +263,7 @@ object PhoneTools {
         val size = sessionsOf(p).firstOrNull { it.id.orEmpty() == sid }?.size?.toLong() ?: 0
         val from = (size - 200_000).coerceAtLeast(0)
         val r = ask(p.conn, Msg.Transcript(session = sid, offset = from).json())
-        return parse(bytesOf(Msg.TranscriptReply.from(r).data), cutFirst = from > 0).filter { it.kind == "you" || it.kind == "bot" }.takeLast(last)
+        return parse(carried(r), cutFirst = from > 0).filter { it.kind == "you" || it.kind == "bot" }.takeLast(last)
     }
 
     private fun readChat(input: JSONObject): Pair<String, Boolean> {

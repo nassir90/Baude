@@ -35,9 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -329,14 +327,10 @@ class BrowserActivity : ComponentActivity() {
             link = sock
             send(JSONObject().put("op", "hello").put("host", host).put("bot", bot).put("name", name))
             try {
-                BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8), 1 shl 16).use { r ->
-                    while (true) {
-                        val line = r.readLine() ?: break
-                        val msg = try {
-                            JSONObject(line)
-                        } catch (_: Exception) {
-                            continue
-                        }
+                sock.inputStream.use {
+                    val lines = Lines(it)
+                    while (lines.next()) {
+                        val msg = lines.json() ?: continue
                         main.post { heard(msg) }
                     }
                 }

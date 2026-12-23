@@ -35,6 +35,13 @@ impl Metrics {
         self
     }
 
+    /// Text Scale applies outside the transcript too. Chat zoom is
+    /// applied separately, only to the chat and its associated documents.
+    pub fn with_text_scale(self, settings: &client_core::state::Settings) -> Self {
+        use client_core::prefs::{GeneralSettings, Scale};
+        self.zoomed(settings.scale(Scale::Text) as f32)
+    }
+
     pub fn of(theme: &baude_theme::Theme) -> Self {
         let n = |path, fallback| {
             theme
@@ -78,7 +85,7 @@ pub fn row() -> Div {
 }
 
 pub fn icon(path: impl Into<gpui::SharedString>) -> gpui::Svg {
-    svg().path(path).size(px(16.)).flex_shrink_0()
+    svg().path(path).size(gpui_kit::icon_pixels(16.)).flex_shrink_0()
 }
 
 pub fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {

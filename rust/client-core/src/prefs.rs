@@ -222,6 +222,12 @@ impl Scale {
         }
     }
 
+    /// Apply a click to the settings reloaded for this update.
+    pub fn step(self, settings: &mut Settings, up: bool) {
+        let value = step_scale(self, settings.scale(self), up);
+        self.set(settings, value);
+    }
+
     /// Keeps value, in the row's range, to 2 decimals.
     pub fn set(self, settings: &mut Settings, value: f64) {
         let value = scale_value(self, value);

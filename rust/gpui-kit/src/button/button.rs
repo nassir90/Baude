@@ -431,8 +431,8 @@ impl RenderOnce for Button {
         let icon_size = match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             // These buttons are pixel-sized even when the theme uses a 12 px rem.
-            Size::Small => Size::Size(gpui::px(14.)),
-            Size::Medium => Size::Size(gpui::px(16.)),
+            Size::Small => Size::Size(crate::icon_pixels(14.).min(gpui::px(24.))),
+            Size::Medium => Size::Size(crate::icon_pixels(16.).min(gpui::px(30.))),
             _ => self.size,
         };
 

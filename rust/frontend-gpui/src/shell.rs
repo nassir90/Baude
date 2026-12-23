@@ -744,6 +744,7 @@ struct Shell {
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
     scene_ask_tints: bool,
+    scene_ask_history: bool,
     /// The inbox-dismissed scene: the Inbox's Dismissed section with a sample of each way an ask's done (C-581).
     scene_inbox_dismissed: bool,
     /// inbox-peek: Running's working chats shown with a sample of what their tools look at (a browser page, a
@@ -1215,7 +1216,8 @@ impl Shell {
             answered_asks: BTreeSet::new(),
             replying: None,
             // (the tools scene: its running Bash call waits on the person's say)
-            scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
+            scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints" || s == "ask-history"),
+            scene_ask_history: launch.scene.iter().any(|s| s == "ask-history"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
             scene_inbox_peek: launch.scene.iter().any(|s| s == "inbox-peek"),
             group_menu: None,

@@ -460,30 +460,32 @@ impl Filters<'_> {
     }
 }
 
+fn ask_ref(host: &str, remote: &Remote, ask: &InboxAsk) -> AskRef {
+    let bot = remote.chats.iter().find(|c| c.id == ask.session).and_then(|c| c.bot.as_ref()?.as_ref());
+    AskRef {
+        host: host.to_owned(),
+        asker: asker(remote, ask),
+        host_label: remote.label().unwrap_or(host).to_owned(),
+        alive: remote.alive(),
+        bot_face: bot.map(|b| (b.name.clone(), b.picture.as_ref().and_then(Option::as_ref).map(ToString::to_string))),
+        ask: ask.clone(),
+    }
+}
+
+/// A tab hidden by a list filter still follows its host, including pending
+/// replies. A concluded ask without a pending comment uses the tab's copy.
+pub fn open_tab(app: &AppState, item: &HostItem) -> Option<AskRef> {
+    let remote = app.hosts.remotes.get(&item.host)?;
+    let ask = remote.inbox.iter().find(|a| a.id == item.id)?;
+    (matches!(ask.status, InboxAskStatus::Waiting | InboxAskStatus::Stopped)
+        || ask.comments.iter().flatten().any(|c| c.pending))
+        .then(|| ask_ref(&item.host, remote, ask))
+}
+
 /// The Inbox as every host says it now, narrowed by the filters.
 pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
-    let mut all: Vec<AskRef> = app
-        .hosts
-        .remotes
-        .iter()
-        .flat_map(|(key, remote)| {
-            let label = remote.label().unwrap_or(key).to_owned();
-            remote.inbox.iter().map(move |ask| AskRef {
-                host: key.clone(),
-                asker: asker(remote, ask),
-                host_label: label.clone(),
-                alive: remote.alive(),
-                bot_face: remote
-                    .chats
-                    .iter()
-                    .find(|c| c.id == ask.session)
-                    .and_then(|c| {
-                        let bot = c.bot.clone().flatten()?;
-                        Some((bot.name, bot.picture.flatten().map(|p| p.to_string())))
-                    }),
-                ask: ask.clone(),
-            })
-        })
+    let mut all: Vec<AskRef> = app.hosts.remotes.iter()
+        .flat_map(|(key, remote)| remote.inbox.iter().map(move |ask| ask_ref(key, remote, ask)))
         .collect();
     all.sort_by(|a, b| {
         b.ask
@@ -940,6 +942,22 @@ mod next_tests {
         assert_eq!(crate::inboxask::body(&ask, &version, false), version.body);
         version.body = "# Something else".to_owned();
         assert_eq!(crate::inboxask::body(&ask, &version, true), version.body);
+    }
+
+    #[test]
+    fn filters_do_not_conclude_open_tabs() {
+        let mut app = AppState::default();
+        let mut host = Remote::new(0, "h".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        let waiting = ask("a", "waiting");
+        let item = waiting.item();
+        host.inbox = vec![waiting.ask];
+        app.hosts.remotes.insert("h".into(), host);
+        let all = BTreeSet::new();
+        let filtered = inbox(&app, &Filters { query: "unmatched", bots: &all, hosts: &all }, 0.);
+        assert!(filtered.asks.is_empty());
+        assert_eq!(open_tab(&app, &item).unwrap().ask.status, InboxAskStatus::Waiting);
+        app.hosts.remotes.get_mut("h").unwrap().inbox[0].status = InboxAskStatus::Answered;
+        assert!(open_tab(&app, &item).is_none());
     }
 
     #[test]

@@ -64,12 +64,13 @@ mod tests {
         }));
         let sent = image();
         let repeated = image();
+        let pair = [image(), image()];
         let blocks = [
             Arc::new(ChatBlock::Pictures(vec![sent.clone()])),
             Arc::new(ChatBlock::User("compare".into())),
             tool("single", vec![image()]),
             Arc::new(ChatBlock::Tools(ToolRun(vec![
-                tool("first", vec![image(), image()]),
+                tool("first", pair.to_vec()),
                 tool("empty", vec![]),
                 tool("last", vec![image()]),
             ]))),
@@ -82,6 +83,8 @@ mod tests {
         assert_eq!(seen.iter().map(|p| p.0).collect::<Vec<_>>(),
             [None, Some("single"), Some("first"), Some("first"), Some("last"), None]);
         assert!(Arc::ptr_eq(seen[0].1, &sent.data));
+        assert!(Arc::ptr_eq(seen[2].1, &pair[0].data));
+        assert!(Arc::ptr_eq(seen[3].1, &pair[1].data));
         assert!(Arc::ptr_eq(seen[5].1, &repeated.data));
         assert!(!Arc::ptr_eq(seen[0].1, seen[5].1));
     }

@@ -124,7 +124,7 @@ impl Inline {
             let line_height = window.line_height();
             // (what's in sight only: a box scrolled past its cap has lines laid out but clipped. All of it out of
             // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
-            let shown = window.content_mask().bounds;
+            let shown = text_view_state.selection_bounds.unwrap_or_else(|| window.content_mask().bounds);
             let laid = text_layout.bounds();
             if laid.bottom() <= shown.top() || laid.top() >= shown.bottom() || laid.bottom() <= a.y || laid.top() > b.y {
                 return (true, false, None);
@@ -408,7 +408,11 @@ impl Element for Inline {
             && let Some(text) = self.text.get(sel.start..sel.end)
         {
             // (its top as it's seen: a box scrolled shows its lines from its own top, not its text's)
-            let top = bounds.top().max(window.content_mask().bounds.top());
+            let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some()) {
+                bounds.top()
+            } else {
+                bounds.top().max(window.content_mask().bounds.top())
+            };
             super::hooks::add_piece(window.window_handle().window_id(), top, text.to_owned());
         }
 

@@ -56,6 +56,18 @@ impl PaletteHost for Shell {
         self.palette.as_ref()
     }
 
+    fn initial_palette(&self) -> (Vec<RefItem>, String, Option<String>) {
+        let open = self.view.selected_chat.clone();
+        self.network.read(|app| ref_search::initial_space(app, open.as_ref()))
+    }
+
+    fn palette_progress(&self, since: std::time::Instant, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use client_core::dots::{Dots, STEP};
+        let shown = Dots::Working(1 + (since.elapsed().as_millis() / STEP.as_millis() % 3) as u8);
+        self.tick_dots(shown, cx);
+        Some(super::view::dots_row(shown, cx).into_any_element())
+    }
+
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
         self.open_ref_item(item, window, cx);
     }

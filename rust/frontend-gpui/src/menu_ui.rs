@@ -173,8 +173,8 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
             *this.menu_drop() = None;
             this.menu_open_view(action, Some(key), window, cx);
         });
-        let rows = vec![this.res_host_list(&id, items, &[], false, on_pick, cx).into_any_element()];
-        gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 224.))).with_priority(3)
+        let list = this.res_host_list(&id, items, &[], false, on_pick, cx);
+        gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(crate::host_list::dropdown(&id, list, look, 236.))).with_priority(3)
     });
     kit::row().w_full().child(name).child(div().relative().child(caret).children(list)).into_any_element()
 }

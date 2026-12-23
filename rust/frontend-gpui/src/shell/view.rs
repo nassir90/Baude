@@ -1757,7 +1757,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .text_size(px(metrics.caption))
             .text_color(dim)
             .child(hang(
-                flat("hosts")
+                flat("hosts").h(px(34.)).selected(self.menu == Some(Menu::Hosts))
                     .child(
                         // (quiet, as GTK's: dim, the caption's size, not bold)
                         row()
@@ -1775,7 +1775,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 menu_for(Menu::Hosts),
             ))
             .child(hang(
-                flat("groups")
+                flat("groups").h(px(34.)).selected(self.menu == Some(Menu::Groups))
                     .child(
                         // (quiet, as GTK's: dim, the caption's size, not bold)
                         row()
@@ -1825,9 +1825,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             div()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host")
+                            .child(flat("new-host").selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).child(host)
+                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
@@ -2582,10 +2582,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             Menu::Account | Menu::Provider => 240.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,
-            Menu::Host => 194.,
-            Menu::Hosts | Menu::Groups => 224.,
+            Menu::Host | Menu::Hosts | Menu::Groups => 236.,
         };
         frontend_gpui::menu_ui::panel("menu", width, cx)
+            .when(matches!(menu, Menu::Host | Menu::Hosts | Menu::Groups), |el| el.p(px(6.)))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
                 // (a group's own menu shut with the Groups list it came from)

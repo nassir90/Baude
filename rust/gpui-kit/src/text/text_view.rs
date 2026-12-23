@@ -97,6 +97,7 @@ pub struct TextView {
     selectable: bool,
     /// Selected by the shared selection (hooks::set_shared_selection), across views, not by a drag of its own.
     shared: bool,
+    selection_height: Option<Pixels>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -231,6 +232,7 @@ pub(crate) struct TextViewState {
     is_selecting: bool,
     is_selectable: bool,
     pub(crate) is_shared: bool,
+    pub(super) selection_bounds: Option<Bounds<Pixels>>,
     list_state: ListState,
 }
 
@@ -241,6 +243,7 @@ impl TextViewState {
         self.update_bounds(bounds);
         self.is_selectable = false;
         self.is_shared = true;
+        self.selection_bounds = None;
     }
 
     pub(super) fn new(cx: &mut Context<TextViewState>) -> Self {
@@ -255,6 +258,7 @@ impl TextViewState {
             is_selecting: false,
             is_selectable: false,
             is_shared: false,
+            selection_bounds: None,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
         }
     }
@@ -442,6 +446,7 @@ impl TextView {
             state,
             selectable: false,
             shared: false,
+            selection_height: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -474,6 +479,7 @@ impl TextView {
             raw: html,
             selectable: false,
             shared: false,
+            selection_height: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -510,6 +516,14 @@ impl TextView {
     /// Selected by the shared selection across views (hooks::set_shared_selection) rather than by a drag of its own.
     pub fn shared_selection(mut self, shared: bool) -> Self {
         self.shared = shared;
+        self
+    }
+
+    /// Include scrolled-away paragraphs of a fully laid-out document when
+    /// copying, up to the view's own disclosure limit. Painting stays clipped.
+    pub fn select_across_scroll(mut self, height: Pixels) -> Self {
+        self.shared = true;
+        self.selection_height = Some(height);
         self
     }
 
@@ -726,6 +740,11 @@ impl Element for TextView {
             state.update_bounds(bounds);
             state.is_selectable = is_selectable;
             state.is_shared = is_shared;
+            state.selection_bounds = self.selection_height.map(|limit| {
+                let mut clip = bounds;
+                clip.size.height = clip.size.height.min(limit);
+                clip
+            });
         });
 
         GlobalState::global_mut(cx)

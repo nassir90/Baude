@@ -2733,7 +2733,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let fg = theme.foreground;
         // Trim after layout, when the list knows the closed card's height.
         // Scrolling up or incoming text consumes the remaining space.
-        let padding = self.collapse_room.map_or(0., |(room, _)| room);
+        // GPUI skips painting if padding fills the viewport. Keep a pixel
+        // free in addition to the list's eight pixels of top padding.
+        let padding = self.collapse_room.map_or(0., |(room, _)| room.min((seen - 9.).max(0.)));
         if let Some((room, anchor)) = self.collapse_room {
             let weak = cx.entity().downgrade();
             window.defer(cx, move |_, cx| {
@@ -2745,8 +2747,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
                         let limit = f32::from(this.list.max_offset_for_scrollbar().y);
                         let below = limit - top.min(anchor);
-                        if top <= 0. || below >= 1. {
-                            let left = room - below;
+                        if top <= 0. || below >= 1. || padding < room {
+                            let left = padding - below;
                             this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
                             cx.notify();
                         }

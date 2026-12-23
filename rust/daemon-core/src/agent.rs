@@ -157,7 +157,7 @@ impl Agent {
             command.args(["--model", model]);
         }
         let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
-        if let Some(source) = session.meta.fork_from.as_deref().filter(|s| !s.is_empty()).filter(|_| !resumed) {
+        if let Some(source) = session.meta.fork_from.as_deref().filter(|s| !s.is_empty()).filter(|_| !resumed && !session.meta.desktop) {
             command.args([
                 "--resume",
                 source,

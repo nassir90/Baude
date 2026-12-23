@@ -292,7 +292,7 @@ fn nested(rows: Vec<ChatRef>) -> Vec<ChatRef> {
 
 /// A permission's title as its card names it: the call's own description or title, else its tool's name
 /// (toolnames.permission_title).
-fn permission_title(ask: &baude_wire::types::Ask) -> String {
+pub(crate) fn permission_title(ask: &baude_wire::types::Ask) -> String {
     let tool = ask
         .tool
         .as_ref()

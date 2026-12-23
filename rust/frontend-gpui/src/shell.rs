@@ -1515,7 +1515,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "snapshot")]
-        if self.area.scene.as_ref().is_some_and(|(scene, _)| scene == "menu-neon")
+        if self.area.scene.as_ref().is_some_and(|(scene, _)| matches!(scene.as_str(), "menu-neon" | "menu-neon:soon"))
             && let Some(chat) = self.view.selected_chat.as_ref()
         {
             self.network.scene_neon(chat);

@@ -1470,7 +1470,8 @@ impl Shell {
                     && target.provider == "antigravity"
                 {
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-                    let limits = [("gemini_5_hour", 31., 7200.), ("gemini_7_day", 62., 285000.),
+                    let weekly = if arg.as_deref() == Some("soon") { 7200. } else { 285000. };
+                    let limits = [("gemini_5_hour", 31., 7200.), ("gemini_7_day", 62., weekly),
                         ("claude_gpt_5_hour", 47., 9400.), ("claude_gpt_7_day", 76., 418000.)]
                         .into_iter().map(|(key, percent, delay)| Limit {
                             key: key.into(), name: key.into(), percent, resets: Some(now + delay),

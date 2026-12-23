@@ -100,6 +100,16 @@ pub struct ModelChoice {
 }
 
 impl ModelChoice {
+    /// Resolve a supported level for both the header label and the menu tick.
+    pub fn shown_effort(&self, picked: Option<&str>) -> Option<String> {
+        [picked, self.default_effort.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|value| self.efforts.iter().find(|level| level.as_str() == value))
+            .or_else(|| self.efforts.first())
+            .cloned()
+    }
+
     fn from_raw(model: &RawModel) -> Option<Self> {
         let value = (!model.value.is_empty()).then_some(model.value.as_str())?;
         Some(Self {
@@ -437,6 +447,23 @@ pub fn icon(value: &str, label: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn header_effort_is_always_a_supported_menu_level() {
+        let mut model = ModelChoice::from_raw(&RawModel {
+            value: "local/test".into(),
+            supported_effort_levels: Some(vec!["low".into(), "high".into()]),
+            default_effort: Some("high".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(model.shown_effort(Some("low")).as_deref(), Some("low"));
+        assert_eq!(model.shown_effort(None).as_deref(), Some("high"));
+        assert_eq!(model.shown_effort(Some("removed")).as_deref(), Some("high"));
+        model.default_effort = None;
+        assert_eq!(model.shown_effort(None).as_deref(), Some("low"));
+        model.efforts.clear();
+        assert_eq!(model.shown_effort(Some("low")), None);
+    }
+
     fn ollama(value: &str, digest: Option<&str>, window: Option<i64>) -> RawModel {
         RawModel { value: value.into(), digest: digest.map(str::to_owned), window, ..RawModel::default() }
     }

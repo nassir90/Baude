@@ -2731,6 +2731,29 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let reverter = cx.entity().downgrade();
         let revert_tip = say("chat_turns.revert", &[]);
         let fg = theme.foreground;
+        // Trim after layout, when the list knows the closed card's height.
+        // Scrolling up or incoming text consumes the remaining space.
+        let padding = self.collapse_room.map_or(0., |(room, _)| room);
+        if let Some((room, anchor)) = self.collapse_room {
+            let weak = cx.entity().downgrade();
+            window.defer(cx, move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.with_well(well, |this| {
+                        if this.collapse_room != Some((room, anchor)) {
+                            return;
+                        }
+                        let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
+                        let limit = f32::from(this.list.max_offset_for_scrollbar().y);
+                        let below = limit - top.min(anchor);
+                        if top <= 0. || below >= 1. {
+                            let left = room - below;
+                            this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        }
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
             if hidden_from.is_some_and(|from| index >= from) {
                 return div().into_any_element();
@@ -2799,6 +2822,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         .flex_1()
         .min_h_0()
         .w_full()
+        .pb(px(padding))
         .pt(px(8.));
         let working = (self.scene_busy && (self.voice.dictation.is_some() || self.voice.menu || self.jump_hold.is_some())) || self
             .current()

@@ -433,7 +433,7 @@ fn open_shell(
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     // (measured, not looked at: never put in front of whoever's at the screen)
-    let hidden = cycle_probe::rounds(&launch.scene).is_some();
+    let hidden = cycle_probe::rounds(&launch.scene).is_some() || frontend_gpui::snapshot::hidden(launch.snapshot.is_some());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),

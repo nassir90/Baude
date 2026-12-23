@@ -433,6 +433,8 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
+        let settings = client_core::state::SettingsFile::open_default().ok();
+        let res_settings = settings.as_ref().map(|f| f.current()).unwrap_or_default();
         let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
             .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
             .collect();
@@ -460,7 +462,7 @@ impl Record {
             body: 12.,
             scale: 1.,
             base_body: 12.,
-            settings: client_core::state::SettingsFile::open_default().ok(),
+            settings,
             settings_open: false,
             scene_menu: None,
             menu_open: false,
@@ -503,7 +505,7 @@ impl Record {
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
-            res_settings: client_core::state::SettingsFile::open_default().map(|f| f.current()).unwrap_or_default(),
+            res_settings,
             host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
@@ -568,6 +570,7 @@ impl Record {
                     if this
                         .update(cx, |this, cx| {
                             this.res_settings = settings;
+                            this.apply_sizes();
                             this.apply_accent(cx);
                             cx.notify();
                         })
@@ -2261,7 +2264,7 @@ impl Record {
                 .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
                 .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path(icon).size(px(16.)))
+                .child(gpui_kit::Icon::empty().path(icon).size(gpui_kit::icon_pixels(16.)))
         };
         let (find_v, wrap_v, editor_path, files_path) = (view.clone(), view.clone(), path.clone(), path.clone());
         // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
@@ -2656,28 +2659,12 @@ impl Record {
         });
     }
 
-    /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows, each taken at once and kept, as the gtk-rs window's.
-    /// The text's size with Settings' Text Scale and Global Scale taken in (settings.json's, as Baude's), at once.
+    /// Recompute from the original base on both local and external writes.
     fn apply_sizes(&mut self) {
-        use client_core::prefs::{GeneralSettings, Scale};
-        let (text, zoom) = self
-            .settings
-            .as_ref()
-            .map(|f| { let s = f.current(); (s.scale(Scale::Text), s.zoom_default()) })
-            .unwrap_or((1., 1.));
-        self.body = self.base_body * (text * zoom) as f32;
-    }
-
-    /// A Size row's value moved by step (0.1), kept in settings.json (Baude's windows take it too), applied at once.
-    fn step_size(&mut self, scale: client_core::prefs::Scale, step: f64, cx: &mut Context<Self>) {
-        use client_core::prefs::GeneralSettings;
-        let Some(file) = &self.settings else { return };
-        let now = file.current().scale(scale);
-        if let Err(e) = file.update(|s| scale.set(s, now + step)) {
-            eprintln!("record: couldn't keep the size: {e}");
-        }
-        self.apply_sizes();
-        cx.notify();
+        use client_core::prefs::Scale;
+        let settings = &self.res_settings;
+        self.body = self.base_body * (settings.scale(Scale::Text) * settings.zoom_default()) as f32;
+        gpui_kit::set_icon_scale(settings.scale(Scale::Icon) as f32);
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
@@ -2755,7 +2742,6 @@ impl Record {
     /// groups of boxed rows: Full-width text; the version and the backup; Size (Text, Icon and
     /// Global Scale, Baude's settings.json's); the exports.
     fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use client_core::prefs::{GeneralSettings, Scale};
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let close = kit::round_button("record-settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
@@ -2801,21 +2787,7 @@ impl Record {
             cx,
             |r, v| r.store.backup_all = v,
         );
-        // (Size: Baude's spin rows, a tenth a step, settings.json's: B-76)
-        let now = self.settings.as_ref().map(|f| f.current()).unwrap_or_default();
-        let spin_row = |id: &'static str, title: String, scale: Scale, cx: &mut Context<Self>| {
-            let value = now.scale(scale);
-            let (face, down, up) = kit::spin(id, value, look);
-            let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, -0.1, cx)));
-            let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, 0.1, cx)));
-            kit::action_row(title, None, vec![], vec![face.into_any_element(), minus.into_any_element(), plus.into_any_element()], look)
-                .into_any_element()
-        };
-        let sizes = vec![
-            spin_row("text", say("meta_settings.text_scale", &[]), Scale::Text, cx),
-            spin_row("icon", say("meta_settings.icon_scale", &[]), Scale::Icon, cx),
-            spin_row("global", say("meta_settings.global_scale", &[]), Scale::Zoom, cx),
-        ];
+        let sizes = frontend_gpui::settings_ui::size_rows(self, look, cx);
         // (the exports: rows opening their alert, each its size as it's known)
         let exports: Vec<gpui::AnyElement> = self
             .export_rows
@@ -2942,7 +2914,7 @@ impl Record {
                 .opacity(0.75)
                 .cursor_pointer()
                 .hover(|s| s.bg(ink.opacity(0.08)))
-                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)).text_color(ink))
+                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(gpui_kit::icon_pixels(16.)).text_color(ink))
                 .on_click(move |_, window, cx| on_click(window, cx))
                 .into_any_element()
         };
@@ -3764,7 +3736,7 @@ impl Render for Record {
                     .items_center()
                     .gap_1()
                     .child(host_name)
-                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(16.))),
+                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(gpui_kit::icon_pixels(16.))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
@@ -4662,11 +4634,12 @@ impl frontend_gpui::resources::ResourcesHost for Record {
 
     fn res_save_setting(&mut self, change: impl FnOnce(&mut client_core::state::Settings)) {
         // (Baude's settings.json, as Baude saves it: read again first, so what Baude changed since is kept)
-        if let Ok(file) = client_core::state::SettingsFile::open_default() {
+        if let Some(file) = &self.settings {
             if let Err(error) = file.update(change) {
                 eprintln!("record: settings.json: {error}");
             }
             self.res_settings = file.current();
+            self.apply_sizes();
         }
     }
 

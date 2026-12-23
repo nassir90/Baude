@@ -378,7 +378,7 @@ impl Render for Shell {
         self.deal_presents();
         let skin = self.skin.clone();
         skin.set_dark(theme.mode.is_dark());
-        let metrics = Metrics::of(&self.package);
+        let metrics = Metrics::of(&self.package).with_text_scale(&self.area.settings);
         let scened = skin.scened();
         // (the chat's well kept 8 under the bar only where the bar's a colour of its own: owner, 2026-12-17)
         // (a scene's: the bar is the scene itself and the chat a pane of glass floating over it, as the sidebar's is,

@@ -70,7 +70,7 @@ pub fn row() -> Div {
 
 /// An icon by its asset path (adwaita/…, baude/…, models/…, apps/…), in the text colour.
 pub fn icon(path: impl Into<SharedString>, size: f32) -> gpui::Svg {
-    svg().path(path).size(px(size)).flex_shrink_0()
+    svg().path(path).size(gpui_kit::icon_pixels(size)).flex_shrink_0()
 }
 
 /// An icon theme name as the asset it's drawn from: baude-app-… and baude-model-… in theirs, the rest Adwaita's.

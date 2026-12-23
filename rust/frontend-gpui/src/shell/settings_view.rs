@@ -70,14 +70,13 @@ impl Shell {
 
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        // (the chat's zoom changed, here, in another window or by the Global Scale: its items measured again)
-        {
-            use client_core::prefs::GeneralSettings;
-            let zoom = self.area.settings.zoom();
-            if self.applied_zoom != Some(zoom) {
-                self.applied_zoom = Some(zoom);
-                self.list.remeasure();
-            }
+        let settings = &self.area.settings;
+        let scales = (settings.scale(Scale::Text), settings.scale(Scale::Icon), settings.zoom());
+        gpui_kit::set_icon_scale(scales.1 as f32);
+        if self.applied_scales != Some(scales) {
+            self.applied_scales = Some(scales);
+            self.remeasure_wells();
+            self.meta.list().remeasure();
         }
         let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
         // (a group made, or a chat moved into one: the Groups filter lists it now, not at the next refresh)
@@ -245,32 +244,7 @@ impl Shell {
         };
         rows.push(kit::action_row(status, detail, vec![], vec![action], look).into_any_element());
         out.push(kit::group(None, None, rows, look).into_any_element());
-        let sizes = vec![
-            settings_ui::spin_row(self, 
-                "text",
-                say("meta_settings.text_scale", &[]),
-                s.scale(Scale::Text),
-                Scale::Text,
-                look,
-                cx,
-            ),
-            settings_ui::spin_row(self, 
-                "icon",
-                say("meta_settings.icon_scale", &[]),
-                s.scale(Scale::Icon),
-                Scale::Icon,
-                look,
-                cx,
-            ),
-            settings_ui::spin_row(self, 
-                "global",
-                say("meta_settings.global_scale", &[]),
-                s.zoom_default(),
-                Scale::Zoom,
-                look,
-                cx,
-            ),
-        ];
+        let sizes = settings_ui::size_rows(self, look, cx);
         out.push(
             kit::group(Some(say("window.size", &[]).into()), None, sizes, look).into_any_element(),
         );

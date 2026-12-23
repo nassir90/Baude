@@ -555,7 +555,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         browser_profile: s.browser_profile.as_deref().and_then(crate::meta::profile_name),
         draft: s.draft == Some(true) && prompt.trim().is_empty(),
         profiles,
-        fast: s.fast == Some(true) && program == "claude",
+        fast: s.fast == Some(true) && matches!(program, "claude" | "codex"),
         ..Default::default()
     };
     if let Some(origin) = origin_member {
@@ -594,6 +594,10 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "subscriptions_write"))));
         }
         meta.profiles.insert(program.to_string(), account.clone());
+    }
+    if program == "codex" && meta.fast {
+        let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&meta)));
+        meta.fast = crate::codex::fast_support(&catalog, meta.model.as_deref().unwrap_or_default()) != Some(false);
     }
     for tool in spawner_tools {
         if !meta.options.allowed_tools.contains(&tool) {
@@ -1960,13 +1964,16 @@ fn input(
                     session.meta.effort = effort.as_ref().and_then(Value::as_str).map(str::to_owned);
                 }
                 if let Some(fast) = &req.settings.fast_mode {
-                    session.meta.fast = fast.as_ref() == Some(&Value::Bool(true));
+                    session.meta.fast = *fast == Some(true) && matches!(program(session.meta.model.as_deref()), "claude" | "codex");
                 }
             }
             if program(session.meta.model.as_deref()) == "codex" {
                 // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
                 let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
                 let model = session.meta.model.as_deref().filter(|s| !s.is_empty()).unwrap_or_default().to_owned();
+                if kind == "set_model" || req.settings.fast_mode.is_some() {
+                    session.meta.fast &= crate::codex::fast_support(&catalog, &model) != Some(false);
+                }
                 session.meta.effort = crate::codex::effort_of(
                     &catalog,
                     &model,
@@ -2019,7 +2026,7 @@ fn input(
             } else {
                 let result = match kind {
                     "get_settings" => {
-                        json!({"applied":{"model":session.meta.model,"effort":session.meta.effort}})
+                        json!({"applied":{"model":session.meta.model,"effort":session.meta.effort,"fastMode":session.meta.fast}})
                     }
                     "interrupt" => json!({"running":false}),
                     "get_context_usage" => session.meta.context_usage.as_ref().map_or_else(

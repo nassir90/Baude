@@ -310,9 +310,14 @@ pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);
     session.meta.effort = effort;
+    // A speed choice for one provider must not opt in to another provider's paid tier.
+    if now_on != was {
+        session.meta.fast = false;
+    }
     if now_on == "codex" {
         // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
         let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
+        session.meta.fast &= crate::codex::fast_support(&catalog, name) == Some(true);
         session.meta.effort = crate::codex::effort_of(
             &catalog,
             name,

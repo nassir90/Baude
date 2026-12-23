@@ -617,6 +617,7 @@ pub(crate) fn spawn_adapter(
             let ephemeral = session.meta.ephemeral;
             let cli_id = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
             let start = crate::codex::Start {
+                fast: session.meta.fast,
                 cwd: Some(session.meta.cwd.as_str()).unwrap_or(".").to_owned(),
                 effort: crate::codex::effort_of(
                     &catalog,

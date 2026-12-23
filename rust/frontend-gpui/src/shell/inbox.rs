@@ -2152,6 +2152,15 @@ impl Shell {
     /// The Inbox's search and its Bots and Hosts filters (inboxview.InboxPage's SearchEntry, bots_filter, hosts):
     /// what's typed narrows it to the asks and chats that say it; a filter picks the Bots or hosts shown (none: all;
     /// a click one alone, Shift/Ctrl/⌘ adds or takes out), as the sidebar's.
+    fn close_inbox_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox_inputs.filter_open = None;
+        if gpui::Focusable::focus_handle(self.host_search.read(cx), cx).is_focused(window)
+            && let Some(search) = &self.inbox_inputs.search
+        {
+            window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx), cx);
+        }
+    }
+
     fn inbox_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.inbox_inputs.search.is_none() {
             let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("inbox.search", &[])).default_value(self.view.inbox_query.clone()));
@@ -2217,8 +2226,7 @@ impl Shell {
                     let set = if which == "inbox-bots" { &mut this.view.inbox_bots } else { &mut this.view.inbox_hosts };
                     client_core::desktop::pick_filter(set, &key, additive);
                     if !additive {
-                        this.inbox_inputs.filter_open = None;
-                        this.host_list_closed(window, cx);
+                        this.close_inbox_filter(window, cx);
                     }
                     cx.notify();
                 });
@@ -2241,14 +2249,13 @@ impl Shell {
                                     if this.inbox_inputs.filter_open == Some(which) {
                                         this.inbox_inputs.filter_open = None;
                                         this.inbox_inputs.filter_closed = Some((which, std::time::Instant::now()));
-                                        this.host_list_closed(window, cx);
+                                        this.close_inbox_filter(window, cx);
                                         cx.notify();
                                     }
                                 }))
                                 .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                                     if ev.keystroke.key == "escape" {
-                                        this.inbox_inputs.filter_open = None;
-                                        this.host_list_closed(window, cx);
+                                        this.close_inbox_filter(window, cx);
                                         cx.stop_propagation();
                                         cx.notify();
                                     }
@@ -2263,8 +2270,7 @@ impl Shell {
                     .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
                         let just_closed = this.inbox_inputs.filter_closed.take().is_some_and(|(w, at)| w == which && at.elapsed() < std::time::Duration::from_millis(250));
                         if this.inbox_inputs.filter_open == Some(which) {
-                            this.inbox_inputs.filter_open = None;
-                            this.host_list_closed(window, cx);
+                            this.close_inbox_filter(window, cx);
                         } else if !just_closed {
                             // (one host list open at a time: the sidebar's closed, its search this one's)
                             this.menu = None;

@@ -633,10 +633,10 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
         InputView::Diff { note: said, hunks } => {
             let lang = tool_view::lang_of(tool.input.get("file_path").and_then(|v| v.as_str()).unwrap_or(""));
             column()
-            .gap(px(6.))
-            .children(said.map(note))
-            .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &lang, &format!("{}:in:{n}", tool.id), m, window, cx)))
-            .into_any_element()
+                .gap(px(6.))
+                .children(said.map(note))
+                .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &lang, &format!("{}:in:{n}", tool.id), m, window, cx)))
+                .into_any_element()
         }
         InputView::Write { note: said, text, lang } => column()
             .gap(px(6.))

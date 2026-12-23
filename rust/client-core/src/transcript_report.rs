@@ -364,6 +364,30 @@ pub fn entries(transcript: &Transcript) -> Vec<ReportEntry> {
     out
 }
 
+/// Runtime details from the chat's own initialization, never another
+/// session's cached host capabilities.
+#[derive(Default, Deserialize)]
+pub struct Init {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub claude_code_version: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+pub fn initialization(transcript: &Transcript) -> Init {
+    for frame in transcript.live.iter().rev() {
+        if frame.get("type").and_then(Value::as_str) == Some("system")
+            && frame.get("subtype").and_then(Value::as_str) == Some("init")
+            && let Ok(init) = Init::deserialize(frame.as_ref())
+        {
+            return init;
+        }
+    }
+    Init::default()
+}
+
 /// The report: head, then the transcript's parts; "(nothing said yet)" where it has none.
 pub fn report(head: &[(String, String)], entries: Vec<ReportEntry>, most: usize) -> String {
     let mut p = parts(entries, REPORT_ITEM);
@@ -425,6 +449,31 @@ pub fn head(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_uses_the_captured_chats_latest_initialization() {
+        let mut transcript = Transcript::default();
+        for model in ["first", "latest"] {
+            transcript.push_live(serde_json::json!({
+                "type":"system", "subtype":"init", "model":model,
+                "claude_code_version":"1.2.3", "tools":["Read", "Write"]
+            }));
+        }
+        let snapshot = transcript.clone();
+        transcript.push_live(serde_json::json!({"type":"system","subtype":"init","model":"later"}));
+        let init = initialization(&snapshot);
+        let header = head_text(&head(
+            Some("chat"), init.model.as_deref().unwrap(), Some("picked-model"), Some("high"),
+            "manual", "local", None, "/tmp", init.claude_code_version.as_deref().unwrap(),
+            Some("12k of 100k"), &init.tools,
+        ));
+        for part in ["latest", "picked-model", "1.2.3", "12k of 100k", "Read, Write"] {
+            assert!(header.contains(part), "{header}");
+        }
+        assert!(!header.contains("later"));
+        let long = "é".repeat(REPORT_ITEM + 1);
+        assert_eq!(trimmed(&long, REPORT_ITEM).lines().next().unwrap().chars().count(), 4000);
+    }
 
     #[test]
     fn reports_say_who_said_what() {

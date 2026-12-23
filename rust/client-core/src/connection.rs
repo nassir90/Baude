@@ -32,6 +32,8 @@ use crate::{
 };
 
 pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// A host's on another machine: its hello says all its models (half a megabyte of them), over whatever way there is.
+const FAR_HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const QUEUE_SIZE: usize = 256;
 
@@ -240,6 +242,7 @@ impl Connection {
         let reach::Opened {
             mut channel,
             diagnostics,
+            heard,
             keep,
         } = reach::open(endpoint).await?;
         if let Endpoint::Mesh { member, .. } = endpoint {
@@ -277,7 +280,7 @@ impl Connection {
             r#as: local.then(|| identity.as_chat.clone()).flatten(),
             task: None,
         };
-        let reply: HelloReply = match exchange(&mut channel, &hello, HELLO_TIMEOUT).await {
+        let reply: HelloReply = match exchange(&mut channel, &hello, if local { HELLO_TIMEOUT } else { FAR_HELLO_TIMEOUT }).await {
             Ok(reply) => reply,
             Err(error) => return Err(with_diagnostics(error, &diagnostics)),
         };
@@ -295,7 +298,7 @@ impl Connection {
         let worker_pending = ClearPending(Arc::clone(&pending));
         let worker = rt::spawn(async move {
             let _keep = keep;
-            let error = run(channel, writes, &update_tx, &worker_pending.0).await;
+            let error = run(channel, &heard, writes, &update_tx, &worker_pending.0).await;
             let _ = status.send(Some(with_diagnostics(error, &diagnostics).to_string()));
             drop(worker_pending);
         });
@@ -522,6 +525,7 @@ async fn read(channel: &mut Channel) -> Result<Frame, Error> {
 
 async fn run(
     channel: Channel,
+    heard: &std::sync::atomic::AtomicU64,
     mut writes: mpsc::Receiver<String>,
     updates: &mpsc::Sender<DesktopUpdate>,
     pending: &Pending,
@@ -531,16 +535,24 @@ async fn run(
     // Keep write and read futures separate so a blocked socket write cannot stall reads.
     let read_frames = async {
         loop {
-            let frame = rt::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
-                loop {
-                    let line = reader.next().await.ok_or(Error::Closed)??;
-                    if !line.trim().is_empty() {
-                        return parse(line);
+            // (gone once nothing at all has come for SILENT_S, not while a long line still is)
+            let frame = loop {
+                let had = heard.load(Ordering::Relaxed);
+                let next = rt::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
+                    loop {
+                        let line = reader.next().await.ok_or(Error::Closed)??;
+                        if !line.trim().is_empty() {
+                            return parse(line);
+                        }
                     }
+                })
+                .await;
+                match next {
+                    Ok(frame) => break frame,
+                    Err(_) if heard.load(Ordering::Relaxed) == had => break Err(Error::Timeout),
+                    Err(_) => {}
                 }
-            })
-            .await
-            .unwrap_or(Err(Error::Timeout));
+            };
             let frame = match frame {
                 Ok(frame) => frame,
                 Err(error) => return error,

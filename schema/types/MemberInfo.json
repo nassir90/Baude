@@ -35,6 +35,13 @@
       "type": "string",
       "description": "Its key (Ed25519's public half, in base64): what signs the tunnels it opens."
     },
+    "addresses": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Where its host process takes links straight from other members (address:port, on its Tailscale network): both ends prove their keys there, no ssh needed. None: only by ssh."
+    },
     "providers": {
       "type": "array",
       "items": {

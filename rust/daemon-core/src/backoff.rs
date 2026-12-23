@@ -13,9 +13,9 @@ use std::{
 };
 
 /// A link that's dropped, or couldn't be made, is tried again after these (seconds).
-pub(crate) const RETRY_S: &[f64] = &[2.0, 10.0, 30.0, 120.0, 300.0];
+pub(crate) const RETRY_S: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 60.0, 120.0, 300.0];
 /// A link straight to a member, not made or dropped.
-pub(crate) const FOUND_RETRY_S: &[f64] = &[2.0, 10.0, 30.0, 120.0, 300.0, 600.0];
+pub(crate) const FOUND_RETRY_S: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 60.0, 120.0, 300.0, 600.0];
 /// One the other end's deactivated this host on.
 pub(crate) const OFF_S: &[f64] = &[30.0, 60.0, 120.0, 300.0];
 /// Linked this long, then dropped: tried again soon, from the start of the waits.
@@ -128,6 +128,11 @@ impl Backoff {
         self.errors.extend(errors);
         self.until = self.resume;
         self.left()
+    }
+
+    /// What it was waiting out may have changed: from the start of the waits, and due now.
+    pub(crate) fn soon(&mut self) {
+        (self.tries, self.until) = (0, 0.0);
     }
 
     /// How long till it's due, if it's a new try at something that failed a moment ago.

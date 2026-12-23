@@ -516,7 +516,10 @@ object PhoneLink {
         val info = Msg.MemberInfo(id = id, name = (text("name", 64)?.ifEmpty { null } ?: id.take(8)),
             group = text("group", 64).orEmpty(), host = text("host", 255).orEmpty(), version = (i.version.whole() ?: 0L),
             bonjour = text("bonjour", 255), dial = if (raw.opt("dial") == false) false else null,
-            key = raw.opt("key")?.takeIf(::isKey) as String?, providers = providers,
+            key = raw.opt("key")?.takeIf(::isKey) as String?,
+            // (passed on as given: where other members link to it straight)
+            addresses = raw.optJSONArray("addresses")?.let { a -> (0 until minOf(a.length(), 4)).mapNotNull { (a.opt(it) as? String)?.take(64) } },
+            providers = providers,
             commit = commit(raw.opt("commit")), made = made(raw.opt("made")),
             heads = raw.optJSONArray("heads")?.let { a ->
                 (0 until minOf(a.length(), 32)).mapNotNull { a.optJSONObject(it) }.mapNotNull { h ->

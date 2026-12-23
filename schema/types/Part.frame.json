@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A piece of a long frame on a link between members, so the link's other tunnels and pings aren't held up behind it. Sent only to one whose hello says it takes them (parts).",
+  "properties": {
+    "op": {
+      "const": "part",
+      "description": "What it is."
+    },
+    "n": {
+      "type": "integer",
+      "description": "The frame it's a piece of, by the sender's number."
+    },
+    "data": {
+      "type": "string",
+      "description": "The next of its line's text."
+    },
+    "more": {
+      "type": "boolean",
+      "description": "There's more of it to come (else that's all of it)."
+    }
+  },
+  "required": [
+    "op",
+    "n",
+    "data"
+  ],
+  "additionalProperties": false
+}

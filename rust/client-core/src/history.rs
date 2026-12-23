@@ -607,7 +607,7 @@ impl ToolCall {
         Self {
             id: id.into(),
             name: name.into(),
-            description: summarize_tool(input),
+            description: summarize_tool(name, input),
             body: command
                 .map(str::to_owned)
                 .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default()),
@@ -1883,9 +1883,22 @@ pub fn tools_said(names: &[String]) -> String {
     names.iter().map(|n| tool_label(n)).collect::<Vec<_>>().join(", ")
 }
 
+/// ToolSearch accepts either free text or an explicit comma-separated selection.
+pub(crate) fn selected_tools(name: &str, input: &Value) -> Option<Vec<String>> {
+    if name != "ToolSearch" {
+        return None;
+    }
+    let names = input.get("query")?.as_str()?.strip_prefix("select:")?;
+    let labels: Vec<_> = names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(tool_label).collect();
+    (!labels.is_empty()).then_some(labels)
+}
+
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
 /// without a description gets nothing. (input: the tool's own arguments, free form; only those named are read)
-pub fn summarize_tool(input: &Value) -> String {
+pub fn summarize_tool(name: &str, input: &Value) -> String {
+    if let Some(labels) = selected_tools(name, input) {
+        return labels.join(", ");
+    }
     let Some(obj) = input.as_object() else {
         return String::new();
     };
@@ -2260,12 +2273,12 @@ mod tests {
 
     #[test]
     fn tools_are_described_as_toolcards_describes_them() {
-        assert_eq!(summarize_tool(&val(r#"{"command":"ls"}"#)), "");
+        assert_eq!(summarize_tool("Bash", &val(r#"{"command":"ls"}"#)), "");
         assert_eq!(
-            summarize_tool(&val(r#"{"command":"ls","description":"List"}"#)),
+            summarize_tool("Bash", &val(r#"{"command":"ls","description":"List"}"#)),
             "List"
         );
-        assert_eq!(summarize_tool(&val(r#"{"file_path":"/a/b"}"#)), "/a/b");
+        assert_eq!(summarize_tool("Read", &val(r#"{"file_path":"/a/b"}"#)), "/a/b");
         assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
         // (BaudeInternal#678: as pre-Sayonara's toolnames named them)
         assert_eq!(tool_label("mcp__chat__ask_user"), "Chat / Ask user");

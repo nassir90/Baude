@@ -661,6 +661,11 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
             .child((c.markdown)(id("prompt"), &prompt, window, cx))
             .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, window, cx)))
             .into_any_element(),
+        InputView::Selection { labels, rest } => column()
+            .gap(px(4.))
+            .children(labels.into_iter().map(|label| div().child(label)))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, window, cx)))
+            .into_any_element(),
         InputView::Questions(questions) => column()
             .gap(px(2.))
             .children(questions.into_iter().map(|q| {
@@ -1003,7 +1008,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let call = |id: &str, name: &str, input: serde_json::Value, output: Option<&str>| ToolCall {
         id: id.into(),
         name: name.into(),
-        description: client_core::history::summarize_tool(&input),
+        description: client_core::history::summarize_tool(name, &input),
         body: input
             .get("command")
             .and_then(serde_json::Value::as_str)
@@ -1066,6 +1071,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let second = call("scene-run-1", "Glob", serde_json::json!({"pattern": "**/*.rs"}), Some("src/main.rs\nsrc/lib.rs"));
     let run = history::ToolRun(vec![Arc::new(ChatBlock::Tool(first)), Arc::new(ChatBlock::Tool(second))]);
     let open = vec![
+        ("scene-search".into(), false),
         ("scene-edit".into(), false),
         ("scene-todo".into(), false),
         ("scene-mcp".into(), false),
@@ -1086,6 +1092,10 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Tools(run),
         ChatBlock::Tool(edit),
         ChatBlock::Tool(shell_mcp),
+        ChatBlock::Tool(call("scene-search", "ToolSearch", serde_json::json!({
+            "query": "select:mcp__mesh__call_op,mcp__chat__ask_user,Read",
+            "max_results": 3
+        }), Some("3"))),
     ]
     .into_iter()
     .map(Arc::new)

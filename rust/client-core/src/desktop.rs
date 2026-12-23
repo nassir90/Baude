@@ -332,6 +332,56 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
+/// A row of the health light's list (healthlight.item_row): its icon, its title, and what's under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HealthRow {
+    pub icon: &'static str,
+    pub title: String,
+    pub sub: Option<String>,
+}
+
+/// The health light's rows for a host's health items: memory pressure; disk pressure and how much is free; an OOM
+/// kill and when.
+pub fn health_rows(health: &crate::wire::types::Health) -> Vec<HealthRow> {
+    health
+        .items
+        .iter()
+        .map(|item| {
+            let disk = item.kind == HealthItemKind::Disk;
+            let sub = disk.then(|| {
+                let free = item.free.clone().flatten().and_then(|n| n.as_i64()).map(|n| n as f64);
+                say("health.disk_free", &[("free", crate::kube_view::fmt_bytes(free).into())])
+            });
+            HealthRow { icon: if disk { "drive-harddisk-symbolic" } else { "dialog-warning-symbolic" }, title: health_item_label(item), sub }
+        })
+        .collect()
+}
+
+/// A scene's health (--scene health-sample): disk pressure with 600 MB free, an OOM kill an hour ago, and the memory
+/// the host (180 MB) and its agents (2.4 GB) take of 16 GB.
+pub fn health_scene() -> crate::wire::types::Health {
+    serde_json::from_value(serde_json::json!({
+        "items": [
+            {"kind": "disk", "free": 600_000_000},
+            {"kind": "oom", "at": crate::when::now() - 3600.0},
+        ],
+        "memory": {"total": 17_179_869_184_i64, "host": 188_743_680, "agents": 2_576_980_378_i64},
+    }))
+    .unwrap_or_default()
+}
+
+/// The line under them: the memory the host and its agents take, of the machine's; None while that isn't told.
+pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String> {
+    let mem = &health.memory;
+    let n = |v: &Option<Option<baude_wire::Integer>>| v.clone().flatten().and_then(|i| i.as_i64());
+    let total = n(&mem.total)?;
+    let b = |n: Option<i64>| crate::kube_view::fmt_bytes(n.map(|n| n as f64));
+    Some(say(
+        "health.memory_line",
+        &[("host", b(n(&mem.host)).into()), ("agents", b(n(&mem.agents)).into()), ("total", b(Some(total)).into())],
+    ))
+}
+
 /// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
 /// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
 /// in, those hosts' chats were started in), then No group ("").

@@ -531,6 +531,7 @@ mod tests {
         fn save(&mut self, message: DraftSave, flight: Flight) {
             assert_eq!(message.session.as_deref(), Some("chat"));
             assert_eq!(flight.text, self.text);
+            assert_eq!(message.text, self.text);
             assert!(self.flight.replace(flight).is_none());
         }
         fn timer(&mut self, _: Option<u32>) {}

@@ -56,6 +56,7 @@ pub struct Note {
     pub git: Option<GitAt>,
     /// Claude ignoring the chat's folder's permission rules as it isn't trusted: what Trust This Folder trusts.
     pub trust: Option<TrustAsk>,
+    pub artifact_url: Option<String>,
 }
 
 /// A folder Claude doesn't trust yet, and the .claude.json its trust is written to (claudetrust.untrusted).
@@ -161,7 +162,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     for block in blocks {
         match block.as_ref() {
             // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
-            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) && t.name.rsplit("__").next() != Some("open_form") => {
+            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
                 run.push(std::sync::Arc::clone(block))
             }
             _ => {
@@ -640,6 +641,9 @@ impl ToolCall {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TranscriptRow {
+    #[serde(rename = "frameUrl")]
+    frame_url: Option<String>,
+    title: Option<String>,
     #[serde(default, rename = "type")]
     kind: String,
     #[serde(default)]
@@ -849,10 +853,14 @@ struct StreamDelta {
     thinking: Option<String>,
 }
 
+pub type Publications = std::sync::Arc<BTreeMap<usize, (Option<String>, crate::side_panel::artifacts::Artifact)>>;
+
 /// A chat's transcript as blocks to show. Taken in as more of it comes (update): only what came since is read, so a
 /// long chat streaming in isn't read again whole on every frame.
 #[derive(Default, Clone, Debug)]
 pub struct ChatHistory {
+    /// Publication block -> (tool id for a tool result, metadata). Shared with the visible rows.
+    pub publications: Publications,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
     seen: BTreeSet<String>,
@@ -940,7 +948,7 @@ impl ChatHistory {
         if matches!(self.blocks.last(), Some(ChatBlock::Note(n)) if n.text == text) {
             return;
         }
-        self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+        self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None }));
     }
 }
 
@@ -1095,6 +1103,7 @@ impl ChatHistory {
         if pages.is_empty() && live_end == self.live {
             return rebuild;
         }
+        let prior = std::sync::Arc::downgrade(&self.publications);
         let streamed = std::mem::take(&mut self.streamed);
         self.blocks.truncate(self.blocks.len() - streamed);
         for chunk in pages {
@@ -1165,6 +1174,14 @@ impl ChatHistory {
             self.block(&block, false);
         }
         self.streamed = self.blocks.len() - before;
+        if !cold && !rebuild && !prior.ptr_eq(&std::sync::Arc::downgrade(&self.publications)) {
+            // A newly published title can change the height of an earlier reply.
+            for (i, block) in self.blocks.iter().enumerate() {
+                if matches!(block, ChatBlock::Reply(text) if text.contains("claude.ai/")) {
+                    self.touched.insert(i);
+                }
+            }
+        }
         true
     }
 
@@ -1193,7 +1210,7 @@ impl ChatHistory {
                 ),
                 _ => say("chat_banner.retrying", &[("what", what.as_str().into())]),
             };
-            let note = ChatBlock::Note(Note { text, git: None, trust: None });
+            let note = ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None });
             match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
                 Some(at) => {
                     self.blocks[at] = note;
@@ -1215,7 +1232,7 @@ impl ChatHistory {
             );
             // (the folder it was in, if not the chat's: chatwindow's repository_changed)
             let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
-            self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }), trust: None }));
+            self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: Some(GitAt { branch, folder }), trust: None }));
             return true;
         }
         let words = row.content.clone().or_else(|| row.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_default();
@@ -1228,7 +1245,7 @@ impl ChatHistory {
             ],
         );
         if !text.trim().is_empty() {
-            self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+            self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None }));
         }
         true
     }
@@ -1471,6 +1488,7 @@ impl ChatHistory {
             return;
         }
         self.blocks.truncate(to);
+        std::sync::Arc::make_mut(&mut self.publications).retain(|at, _| *at < to);
         self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt(_)));
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
@@ -1497,7 +1515,7 @@ impl ChatHistory {
                     && let Some((folder, config, n)) = untrusted(text)
                 {
                     let said = say("chat_notes.untrusted", &[("folder", folder.as_str().into()), ("n", (n as i64).into())]);
-                    self.blocks.push(ChatBlock::Note(Note { text: said, git: None, trust: Some(TrustAsk { folder, config }) }));
+                    self.blocks.push(ChatBlock::Note(Note { text: said, artifact_url: None, git: None, trust: Some(TrustAsk { folder, config }) }));
                     return;
                 }
                 let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { plain_note(text) };
@@ -1634,6 +1652,16 @@ impl ChatHistory {
         }
         if let Some(cost) = row.total_cost_usd {
             self.cost = Some(cost);
+        }
+        if row.kind == "frame-link" {
+            use crate::side_panel::artifacts::{Artifact, url_re};
+            if let Some(url) = row.frame_url.filter(|s| url_re().find(s).is_some_and(|m| m.as_str() == s)) {
+                let info = Artifact { url: url.clone(), title: row.title, ..Default::default() };
+                let text = say("artifacts.published", &[("title", info.title().into())]);
+                std::sync::Arc::make_mut(&mut self.publications).insert(self.blocks.len(), (None, info));
+                self.blocks.push(ChatBlock::Note(Note { text, artifact_url: Some(url), git: None, trust: None }));
+            }
+            return;
         }
         let role = row.kind.as_str();
         // (a turn's end, or the user's next message: its calls still without output aren't running any more)
@@ -1830,6 +1858,13 @@ impl ChatHistory {
                     tool.output = Some(content_text(block.content.as_ref()));
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
+                    if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
+                        && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
+                            &tool.input, tool.output.as_deref().unwrap_or_default(), false,
+                        )
+                    {
+                        std::sync::Arc::make_mut(&mut self.publications).insert(*index, (Some(tool.id.clone()), info));
+                    }
                     self.touched.insert(*index);
                 }
             }
@@ -2174,6 +2209,26 @@ mod tests {
             shown.update(&transcript);
             assert_eq!(reader.blocks, shown.blocks);
         }
+    }
+
+    #[test]
+    fn published_artifacts_keep_their_titles_until_rewound() {
+        let rows = [
+            r#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"tool_use","id":"publish","name":"Artifact","input":{"title":"Weekly sales"}}]}}"#,
+            r#"{"type":"user","uuid":"b","message":{"content":[{"type":"tool_result","tool_use_id":"publish","content":"Published chart at https://claude.ai/artifact/chart"}]}}"#,
+            r#"{"type":"frame-link","uuid":"c","title":"Dashboard","frameUrl":"https://claude.ai/code/artifact/dashboard"}"#,
+            r#"{"type":"frame-link","uuid":"d","title":"Invalid","frameUrl":"file:///tmp/x"}"#,
+        ];
+        let chunk = page(0, &rows);
+        let mut transcript = Transcript::default();
+        transcript.size = chunk.next;
+        transcript.chunks.insert(0, chunk);
+        let mut history = ChatHistory::read(&transcript);
+        assert_eq!(history.publications.len(), 2);
+        assert_eq!(history.publications[&0].1.title(), "Weekly sales");
+        assert!(matches!(&history.blocks[1], ChatBlock::Note(n) if n.text == "Published Dashboard ↗" && n.artifact_url.is_some()));
+        history.rewind(None);
+        assert!(history.publications.is_empty());
     }
 
     #[test]

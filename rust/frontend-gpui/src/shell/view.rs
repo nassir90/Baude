@@ -3555,6 +3555,76 @@ pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std
     FACES.with_borrow_mut(|f| *f = Some((network.clone(), pictures.clone())));
 }
 
+/// Keep the transcript and copy source intact. Only decorate links in prose.
+fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Publications) -> std::borrow::Cow<'a, str> {
+    use client_core::side_panel::artifacts::url_re;
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    if !text.contains("claude.ai/") {
+        return text.into();
+    }
+    let mut out = String::new();
+    let mut next = 0;
+    let mut replace = |range: std::ops::Range<usize>, url: &str| {
+        let title = publications.values().rev().filter(|(_, info)| info.url == url)
+            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| say("references.claude_artifact", &[]));
+        out.push_str(&text[next..range.start]);
+        out.push('[');
+        for ch in title.chars() {
+            if ch.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(if ch.is_control() { ' ' } else { ch });
+        }
+        out.push_str(" ↗](");
+        out.push_str(url);
+        out.push(')');
+        next = range.end;
+    };
+    let mut skip = 0usize;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if skip == 0 && url_re().find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) {
+                    replace(range, &dest_url);
+                }
+                skip += 1;
+            }
+            Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => skip += 1,
+            Event::End(TagEnd::Image | TagEnd::Link | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
+            Event::Text(_) if skip == 0 => {
+                for m in url_re().find_iter(&text[range.clone()]) {
+                    let start = range.start + m.start();
+                    let end = range.start + m.end();
+                    if !text[..start].ends_with(|c: char| c.is_alphanumeric() || "/=?&".contains(c))
+                        && !text[end..].starts_with(['/', '?', '#', '%'])
+                    {
+                        replace(start..end, m.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if next == 0 {
+        return text.into();
+    }
+    out.push_str(&text[next..]);
+    out.into()
+}
+
+#[test]
+fn artifact_labels_skip_code_and_keep_the_actual_destination() {
+    let url = "https://claude.ai/artifact/abc";
+    let input = format!("See {url}. [{url}]({url}) <{url}> `{url}`");
+    let label = format!("[Claude artifact ↗]({url})");
+    assert_eq!(artifact_links(&input, &Default::default()), format!("See {label}. {label} {label} `{url}`"));
+    use client_core::side_panel::artifacts::Artifact;
+    let known = Artifact { url: url.into(), title: Some("Week 1".into()), ..Default::default() };
+    let later = Artifact { url: url.into(), ..Default::default() };
+    let publications = std::sync::Arc::new([(0, (None, known)), (1, (None, later))].into());
+    assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item(
     skin: &Skin,
@@ -3727,6 +3797,8 @@ pub(super) fn transcript_item_beside(
             .child(markdown("user", text, window, cx)),
         ),
         ChatBlock::Reply(text) => {
+            let decorated = artifact_links(text, &asks.publications);
+            let text = decorated.as_ref();
             let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                 markdown_as((id, key).into(), md, window, cx).into_any_element()
             };
@@ -3811,6 +3883,9 @@ pub(super) fn transcript_item_beside(
             ),
         // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
         // beside it, the Git page at its branch)
+        ChatBlock::Note(note) if note.artifact_url.is_some() => {
+            super::tool_cards::published(note.text.clone(), note.artifact_url.clone().unwrap(), &cards)
+        }
         ChatBlock::Note(note) => {
             let git = note.git.clone();
             // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:

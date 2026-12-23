@@ -66,7 +66,7 @@ impl Artifact {
     }
 }
 
-fn url_re() -> &'static Regex {
+pub fn url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+").unwrap())
 }
@@ -156,6 +156,13 @@ impl Artifacts {
     /// An Artifact call and its result (artifact_from_tool): what it published, if it published anything.
     /// `input` is the raw tool-call JSON input (arbitrary JSON per tool).
     pub fn published(&mut self, input: &Value, result: &str) {
+        if let Some(info) = Self::publication(input, result, true) {
+            self.add(info);
+        }
+    }
+
+    /// The chat reads only the supplied metadata. File titles are for the background index.
+    pub fn publication(input: &Value, result: &str, read_file: bool) -> Option<Artifact> {
         let parsed: ArtifactToolInput = serde_json::from_value(input.clone()).unwrap_or_default();
         let re = format!(r"Published (\S+) at ({})", url_re().as_str());
         let caps = Regex::new(&re).ok().and_then(|re| re.captures(result));
@@ -165,7 +172,7 @@ impl Artifacts {
                 .as_deref()
                 .and(url_re().find(result).map(|m| m.as_str().to_owned()))
         });
-        let Some(url) = url else { return };
+        let url = url?;
         let path = caps
             .as_ref()
             .map(|c| c[1].to_owned())
@@ -180,17 +187,17 @@ impl Artifacts {
             .map(|c| c[1].to_owned())
             .or(parsed.icon);
         let title = non_empty(parsed.title)
-            .or_else(|| path.as_deref().and_then(html_title))
+            .or_else(|| path.as_deref().filter(|_| read_file).and_then(html_title))
             .or_else(|| path.as_deref().map(file_title))
             .unwrap_or_else(|| say("artifacts.untitled", &[]));
-        self.add(Artifact {
+        Some(Artifact {
             url,
             title: Some(title),
             path,
             icon,
             version,
             description: parsed.description,
-        });
+        })
     }
 }
 

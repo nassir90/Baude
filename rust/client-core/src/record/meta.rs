@@ -537,6 +537,70 @@ struct Args {
     id: String,
 }
 
+/// A page edit in the transcript. A revision may omit the page and old
+/// passage, so resolve those from its proposal, even after it was accepted.
+pub struct EditCard {
+    pub page: String,
+    pub hunk: crate::tool_view::Hunk,
+    pub pending: Option<String>,
+}
+
+#[derive(Default)]
+pub struct EditCards {
+    proposals: BTreeMap<String, (String, String)>,
+}
+
+impl EditCards {
+    pub fn read(&mut self, call: &crate::history::ToolCall, waiting: &[wire::Edit]) -> Option<EditCard> {
+        let tool = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
+        if !matches!(tool, "propose_edit" | "revise_edit" | "edit_page") || call.failed || call.interrupted {
+            return None;
+        }
+        let args: Args = serde_json::from_value(call.input.clone()).ok()?;
+        call.input.get("new_text")?.as_str()?;
+        // edit_said includes the stable edit id in the transcript.
+        let id = match tool {
+            "revise_edit" => Some(args.id.as_str()),
+            "propose_edit" => call.output.as_deref().and_then(|s| s.strip_prefix("Edit "))
+                .and_then(|s| s.split_once(" to ")).map(|(id, _)| id),
+            _ => None,
+        };
+        let open = id.and_then(|id| waiting.iter().find(|e| e.id == id));
+        let prior = id.and_then(|id| self.proposals.get(id));
+        let page = if tool == "revise_edit" {
+            prior.map(|p| p.0.clone()).or_else(|| open.map(|e| e.page.clone()))?
+        } else { page_name(&args.page) };
+        let old = args.old_text.or_else(|| prior.map(|p| p.1.clone())).or_else(|| open.map(|e| e.old.clone())).unwrap_or_default();
+        if let Some(id) = id && call.output.is_some() {
+            self.proposals.insert(id.to_owned(), (page.clone(), old.clone()));
+        }
+        let pending = open.filter(|e| e.old == old && e.new == args.new_text && e.page == page).map(|e| e.id.clone());
+        Some(EditCard { page: short(&page).to_owned(), hunk: crate::tool_view::Hunk::of(&old, &args.new_text), pending })
+    }
+}
+
+#[test]
+fn revision_recovers_its_own_original_and_page() {
+    let mut cards = EditCards::default();
+    let mut call = crate::history::ToolCall {
+        id: "p".into(), name: "mcp__app__propose_edit".into(),
+        input: serde_json::json!({"page":"Work:Launch","old_text":"Monday","new_text":"Friday"}),
+        output: Some("Edit e1 to Work:Launch shown on the page".into()),
+        description: String::new(), body: String::new(), images: vec![], failed: false, ended: true, interrupted: false,
+    };
+    assert_eq!(cards.read(&call, &[]).unwrap().page, "Launch");
+    call.name = "revise_edit".into();
+    call.input = serde_json::json!({"id":"e1","new_text":"Tuesday"});
+    let card = cards.read(&call, &[]).unwrap();
+    assert_eq!(card.hunk.old, ["Monday"]);
+    assert_eq!(card.hunk.new, ["Tuesday"]);
+    call.input = serde_json::json!({"id":"other","new_text":"Thursday"});
+    assert!(cards.read(&call, &[]).is_none());
+    call.name = "edit_page".into();
+    call.input = serde_json::json!({"page":"Notes","old_text":"Draft","new_text":""});
+    assert!(cards.read(&call, &[]).unwrap().hunk.new.is_empty());
+}
+
 /// A request for the open notebook's host (its edit ops), for the head to send: what it answers goes to edit_said
 /// (Propose, Revise, Withdraw: an EditReply) or edits_said (List: an EditsReply).
 #[derive(Debug, PartialEq)]

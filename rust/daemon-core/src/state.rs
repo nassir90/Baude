@@ -1148,7 +1148,7 @@ fn strip_reminders(text: &str) -> &str {
 }
 
 /// A user record the person typed (Python's _is_prompt).
-fn is_prompt(rec: &Value) -> bool {
+pub(crate) fn is_prompt(rec: &Value) -> bool {
     if rec["type"] != "user"
         || truthy(&rec["isMeta"])
         || truthy(&rec["turnCompanion"])

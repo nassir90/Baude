@@ -2955,12 +2955,8 @@ impl Record {
         };
         // (a row, as a chat's in Baude's left bar: in from its padding by its depth, its tree's lines over the gap)
         let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, geometry: tree::Geometry| {
-            let inner = div()
+            let inner = tree::line(depth)
                 .id(id)
-                .h(px(tree::ROW))
-                .px(px(tree::PAD_H))
-                .flex()
-                .items_center()
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(ink.opacity(0.1)))
                 .hover(|el| el.bg(ink.opacity(0.05)))
@@ -2969,8 +2965,6 @@ impl Record {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .pl(px(tree::START + depth as f32 * tree::INDENT))
-                        .pr(px(tree::END))
                         .truncate()
                         .when(faint, |el| el.text_color(theme.muted_foreground))
                         .child(label),
@@ -2978,20 +2972,17 @@ impl Record {
             let segments = geometry.segments(tree::ROW, ink.opacity(0.35));
             (inner, segments)
         };
-        let wrap = |inner: gpui::AnyElement, segments: Vec<gpui::Div>| {
-            div().relative().pt(px(tree::SPACE)).px(px(tree::MARGIN)).child(inner).children(segments).into_any_element()
-        };
+        use frontend_gpui::sidebar_tree::wrap;
         let m = me.clone();
         let pages_head = heading(
             title("Pages".into(), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
-        let anchor = |i: usize| tree::MARGIN + tree::PAD_H + tree::START + depths[i] as f32 * tree::INDENT;
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
-            let geometry = tree::Geometry::of_depths(&depths, i, anchor, |_| tree::HALF_TEXT);
+            let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
             // (a page Meta pointed at (highlight_pages): marked till the next message)

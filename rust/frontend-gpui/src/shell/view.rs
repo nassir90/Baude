@@ -2003,7 +2003,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 line = if is_bot {
                     line.pl(px(tree::BOT_START)).child(avatar(tree::AVATAR))
                 } else {
-                    line.pl(px(tree::START + depth as f32 * tree::INDENT))
+                    line.pl(px(tree::start(depth)))
                         .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
                 };
                 let dot = match chat_row.dot {
@@ -2228,13 +2228,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     };
                     // (each row a row's space below the last, its tree's lines drawn over the gap between them)
-                    div()
-                        .relative()
-                        .pt(px(tree::SPACE))
-                        .px(px(tree::MARGIN))
-                        .child(rowed(inner).child(line))
-                        .children(geometry.segments(height, line_colour))
-                        .into_any_element()
+                    tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
                 });
             }
             // (the group's last card)

@@ -20,11 +20,7 @@ use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
 
-/// A row's height (rows.row, its padding and the space between).
-const ROW_H: f32 = 26. + 2. + 1.;
-/// How far in a level is (rows.indent), and a row's line from the list's edge (rows.margin + rows.pad-h).
-const INDENT: f32 = 18.;
-const ROW_X: f32 = 6. + 8.;
+use crate::sidebar_tree as tree;
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
 #[derive(Default)]
@@ -563,66 +559,12 @@ fn tree_view(
     mark_ignored(page, listed_now, cx);
     let line = theme.foreground.opacity(0.3);
     let selected = page.state.now.selected.clone();
-    let mut list = column().px(px(6.)).py(px(4.));
+    let mut list = column().py(px(tree::END));
     let home = std::env::var("HOME").ok();
     for (i, r) in rows.iter().enumerate() {
         let path = r.entry.path.clone();
-        let x0 = ROW_X - 6.; // (inside the row's highlight)
-        let icon_x = x0 + r.depth as f32 * INDENT;
-        let mid = ROW_H / 2. - 0.5;
-        let mut lines: Vec<AnyElement> = Vec::new();
-        let at = |j: usize| x0 + j as f32 * INDENT + core::THUMB as f32 / 2.;
-        for j in 0..r.depth.saturating_sub(1) {
-            if r.passing.get(j + 1).copied().unwrap_or(false) {
-                lines.push(
-                    div()
-                        .absolute()
-                        .left(px(at(j)))
-                        .top_0()
-                        .h(px(ROW_H))
-                        .w(px(1.))
-                        .bg(line)
-                        .into_any_element(),
-                );
-            }
-        }
-        if r.depth > 0 {
-            let x = at(r.depth - 1);
-            let down = if r.last { mid } else { ROW_H };
-            lines.push(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top_0()
-                    .h(px(down + 1.))
-                    .w(px(1.))
-                    .bg(line)
-                    .into_any_element(),
-            );
-            lines.push(
-                div()
-                    .absolute()
-                    .left(px(x + 1.))
-                    .top(px(mid))
-                    .w(px((icon_x - 4. - x - 1.).max(0.)))
-                    .h(px(1.))
-                    .bg(line)
-                    .into_any_element(),
-            );
-        }
-        if r.open && r.has_open_children {
-            let top = mid + core::THUMB as f32 / 2. + 1.;
-            lines.push(
-                div()
-                    .absolute()
-                    .left(px(at(r.depth)))
-                    .top(px(top))
-                    .h(px(ROW_H - top))
-                    .w(px(1.))
-                    .bg(line)
-                    .into_any_element(),
-            );
-        }
+        let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.)
+            .segments(tree::ROW, line);
         let name = r.entry.name.clone();
         let face: AnyElement = if r.entry.is_dir {
             icon(icon_asset(core::folder_icon(r.open)))
@@ -647,23 +589,17 @@ fn tree_view(
             .then(|| thumb(page, &path, core::PREVIEW, cx))
             .flatten();
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
-        list = list.child(
+        list = list.child(tree::wrap(
             div()
                 .id(SharedString::from(format!("file:{i}:{path}")))
                 .relative()
-                .h(px(ROW_H - 1.))
-                .mt(px(1.))
+                .h(px(tree::ROW))
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.08)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.05)))
                 .opacity(if dimmed { 0.55 } else { 1. })
-                .children(lines)
                 .child(
-                    row()
-                        .h_full()
-                        .pl(px(icon_x))
-                        .pr(px(8.))
-                        .gap(px(6.))
+                    tree::line(r.depth)
                         .child(
                             div()
                                 .w(px(core::THUMB as f32))
@@ -713,8 +649,9 @@ fn tree_view(
                         this.state.menu = Some((p2.clone(), e.position));
                         cx.notify();
                     }),
-                ),
-        );
+                ).into_any_element(),
+            lines,
+        ));
     }
     let _ = metrics;
     div()

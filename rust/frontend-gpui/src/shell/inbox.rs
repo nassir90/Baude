@@ -30,8 +30,8 @@ use super::Shell;
 const FACE: f32 = 20.;
 const DOT: f32 = 12.;
 const ACTIONS: f32 = 128.;
-/// A row's padding at its sides; what a chat's tree line hangs from is this far in, and deeper by INDENT a level.
-const ROW_PAD: f32 = 8.;
+use super::sidebar_tree as tree;
+const FACE_PAD: f32 = (tree::ROW - FACE) / 2.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
 /// Running's pictures of what a working chat's tools look at (BaudeInternal#492, inboxview's PEEK_*): fetched again
@@ -509,7 +509,7 @@ impl Shell {
                 let line = inbox::warning_line(&w.alert, now);
                 let (host, alert) = (w.host.clone(), w.alert.clone());
                 col = col.child(
-                    div().flex().items_center().gap(px(8.)).pl(px(ROW_PAD))
+                    div().flex().items_center().gap(px(8.)).pl(px(tree::PAD_H))
                         .child(super::prefs_kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(theme.warning))
                         .child(
                             div().id(("warn-line", i)).flex_1().min_w_0().truncate()
@@ -786,6 +786,7 @@ impl Shell {
             // (selected: lit in the accent, as the sidebar's selected rows)
             .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
             .child(div().id(gpui::SharedString::from(format!("ask-head-{eid}"))).flex().items_center().gap(px(8.))
+                .when(listed, |d| d.min_h(px(tree::ROW)).gap(px(tree::GAP)))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     // (Shift- or ⌘-click (Ctrl elsewhere): selected or not, for Dismiss Selected; a click opens it)
                     let m = ev.modifiers();
@@ -1654,7 +1655,7 @@ impl Shell {
         }
         // (its indent kept: a px after it had taken it back)
         let open = div().id(("inbox-row", i + if pending { 0 } else { 10_000 })).flex().flex_1().min_w_0()
-            .pl(px(ROW_PAD + depths[i] as f32 * super::sidebar_tree::INDENT)).pr(px(ROW_PAD)).py(px(4.)).rounded(px(6.)).cursor_pointer()
+            .pl(px(tree::PAD_H + tree::start(depths[i]))).pr(px(tree::PAD_H + tree::END)).min_h(px(tree::ROW)).py(px(FACE_PAD)).rounded(px(6.)).cursor_pointer()
             .hover(|s| s.bg(gpui::black().opacity(0.08)))
             .child(lines)
             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)));
@@ -1679,15 +1680,15 @@ impl Shell {
                 })));
         }
         let line_ink = theme.foreground.opacity(0.35);
-        let lines = super::sidebar_tree::Geometry::of_depths(
+        let lines = tree::Geometry::of_depths(
             depths,
             i,
-            |j| ROW_PAD + depths[j] as f32 * super::sidebar_tree::INDENT,
+            |j| tree::anchor_x(depths[j]),
             |_| FACE / 2.,
         )
-        .segments_filling(4. + FACE / 2., line_ink);
+        .segments_filling(tree::SPACE + FACE_PAD + FACE / 2., line_ink);
         // (the lines over the row's hover shade; the row's first line at its top, where the lines meet it)
-        div().relative().flex().items_start().gap(px(4.)).child(open).child(actions).children(lines).into_any_element()
+        tree::wrap(div().flex().items_start().gap(px(tree::GAP)).child(open).child(actions).into_any_element(), lines)
     }
 
     /// Running's working chats that have pictures (their listing's peeks) asked again what their tools look at, each

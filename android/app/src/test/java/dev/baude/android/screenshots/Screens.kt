@@ -3407,7 +3407,7 @@ Which one leads the listing?
         Line("bot", "Step $i done. Configuration took most of the time: the plugins resolve their dependencies on " +
             "every run. Caching the configuration would save about a third of it."),
     ) } + Line("you", "Here's the profile from my machine.", uuid = "pic",
-        files = listOf(dev.baude.android.Sent("image", "profile.png", "image/png", picture()))) +
+        files = listOf(dev.baude.android.Sent("image", "profile.png", "image/png", dev.baude.android.HeldPicture(picture())))) +
         Line("bot", "Thanks: the same three plugins stand out there too.")
 
     /** A frame as a phone draws one: its time passed, then what changed laid out and drawn (the rig lays out only

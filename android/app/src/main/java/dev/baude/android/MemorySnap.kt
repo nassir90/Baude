@@ -52,6 +52,7 @@ object MemorySnap {
         hold("chat.lines") { Held(Mesh.opened.sumOf { it.lines.size }.toLong() + Meta.chat.lines.size) }
         hold("chat.queued") { Held(Mesh.opened.sumOf { it.queued.size }.toLong() + Meta.chat.queued.size) }
         hold("chat.calls") { Held((Mesh.opened + Meta.chat).sumOf { it.calls.byId.size }.toLong() + Meta.calls.size) }
+        hold("chat.pictures_on_disk") { Held(HeldPicture.held()) }
         hold("link_cache.sessions") { Held(LinkCache.held()) }
     }
 

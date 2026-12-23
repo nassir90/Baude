@@ -325,7 +325,7 @@ impl Shell {
         }
         match self.area.overlays.remove(i) {
             Overlay::AddHost { .. } => self.add_host(typed.trim(), cx),
-            Overlay::RowRename { item, bot, .. } => self.rename_row(item, bot, typed, cx),
+            Overlay::RowRename { item, bot, original, .. } => self.rename_row(item, bot, &original, typed, cx),
             Overlay::NewGroup { chat, .. } => self.new_group(chat, typed),
             Overlay::RenameGroup { old, .. } => self.rename_group(&old, typed, cx),
             _ => {}

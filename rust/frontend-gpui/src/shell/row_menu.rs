@@ -56,6 +56,9 @@ pub(super) fn fill(
 /// The menu for the row of item (depth: how far it's nested), as it is now: several picked's, or its own.
 pub(super) fn sections(shell: &Shell, item: &HostItem, depth: usize) -> (Vec<Vec<Entry>>, Option<RowFacts>) {
     if shell.picks.several(item) {
+        if !shell.network.read(|app| row_menu::listed(app, item)) {
+            return (Vec::new(), None);
+        }
         return (row_menu::picked_menu(shell.picks.picked.len()), None);
     }
     let settings = &shell.area.settings;
@@ -117,7 +120,7 @@ impl Shell {
             RowAction::Rename => {
                 let now = f.bot.clone().unwrap_or_else(|| f.title.clone());
                 let entry = self.rename_entry("", &now, window, cx);
-                self.area.overlays.push(Overlay::RowRename { item, bot: f.bot.is_some(), name: entry });
+                self.area.overlays.push(Overlay::RowRename { item, bot: f.bot.is_some(), original: now, name: entry });
                 cx.notify();
             }
             RowAction::BotSettings => self.open_bot_settings(&item.host, &item.id, window, cx),
@@ -334,21 +337,13 @@ impl Shell {
     pub(super) fn new_group(&mut self, chat: Option<String>, typed: &str) {
         let Some(name) = row_menu::group_name(typed) else { return };
         if let Some(file) = &self.area.file {
-            let _ = file.update(|s| {
-                let made = s.group_names.get_or_insert_with(Vec::new);
-                if !made.contains(&name) {
-                    made.push(name.clone());
-                }
-            });
-        }
-        if let Some(id) = chat {
-            self.move_to_group(&[id], &name);
+            let _ = file.update(|s| row_menu::create_group(s, name, chat));
         }
     }
 
     /// Rename…'s answer: a chat's title or a Bot's name (its picture left as it is); blank does nothing.
-    pub(super) fn rename_row(&mut self, item: HostItem, bot: bool, typed: &str, cx: &mut Context<Self>) {
-        let Some(name) = row_menu::new_name(typed) else { return };
+    pub(super) fn rename_row(&mut self, item: HostItem, bot: bool, original: &str, typed: &str, cx: &mut Context<Self>) {
+        let Some(name) = row_menu::changed_name(original, typed) else { return };
         if bot {
             let fields = client_core::wire::types::BotFields { name, ..Default::default() };
             self.host_does(item, "bot", cx, move |c, id| async move { c.set_bot(&id, Some(fields)).await });

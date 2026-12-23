@@ -3,6 +3,7 @@
 mod access;
 mod accounts;
 mod agent;
+mod agentinit;
 mod agentmsg;
 mod agentproxy;
 mod apptools;
@@ -67,6 +68,7 @@ mod models;
 mod multiplex;
 mod notes;
 pub mod oneshot;
+mod outbox;
 mod ownwatch;
 mod phones;
 #[cfg(unix)]

@@ -497,8 +497,8 @@ mod tests {
     fn only_originating_connection_can_speak_or_stop() {
         use super::*;
         let id = uuid::Uuid::new_v4().to_string();
-        let (owner, _rx) = mpsc::unbounded_channel();
-        let (stranger, _other) = mpsc::unbounded_channel();
+        let (owner, _rx) = crate::outbox::channel();
+        let (stranger, _other) = crate::outbox::channel();
         let (control, mut commands) = mpsc::unbounded_channel();
         let (audio, mut frames) = mpsc::channel(1);
         calls().insert(

@@ -18,7 +18,7 @@ gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-founda
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
 # for drawing pages to compare where there's no screen capture. Only for checking builds.
-snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
+snapshot = ["client-core/meta-scenes", "gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 raw-window-handle = { version = "0.6", optional = true }

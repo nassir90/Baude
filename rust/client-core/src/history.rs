@@ -1889,7 +1889,8 @@ pub(crate) fn selected_tools(name: &str, input: &Value) -> Option<Vec<String>> {
         return None;
     }
     let names = input.get("query")?.as_str()?.strip_prefix("select:")?;
-    Some(names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(tool_label).collect())
+    let labels: Vec<_> = names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(tool_label).collect();
+    (!labels.is_empty()).then_some(labels)
 }
 
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command

@@ -526,6 +526,9 @@ mod tests {
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].key, "max results");
         assert_eq!(crate::history::summarize_tool("WebSearch", &tool.input), query);
+        let empty = call("ToolSearch", serde_json::json!({"query":"select: ,"}));
+        assert_eq!(crate::history::summarize_tool(&empty.name, &empty.input), "select: ,");
+        assert!(matches!(input_view(&empty), InputView::Table(_)));
         let plain = call("ToolSearch", serde_json::json!({"query":"find a file"}));
         assert_eq!(crate::history::summarize_tool(&plain.name, &plain.input), "find a file");
         assert!(matches!(input_view(&plain), InputView::Table(_)));

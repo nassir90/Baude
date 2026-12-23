@@ -149,7 +149,7 @@ object Inference {
 
     /** A streamed answer read as it comes (OpenAI's server-sent events: data: {choices: [{delta, finish_reason}]}), or
      * one that came whole (a provider that doesn't stream, or an error's). */
-    private class Sse(private val text: (String) -> Unit) {
+    internal class Sse(private val text: (String) -> Unit) {
         private var status = 0
         private var streamed = false
         private val pending = ByteArrayOutputStream()
@@ -167,16 +167,14 @@ object Inference {
 
         fun feed(data: ByteArray) {
             if (!streamed) return whole.write(data)
-            pending.write(data)
-            var bytes = pending.toByteArray()
-            var at = bytes.indexOf(NL)
-            while (at >= 0) {
-                event(String(bytes, 0, at, Charsets.UTF_8).trim())
-                bytes = bytes.copyOfRange(at + 1, bytes.size)
-                at = bytes.indexOf(NL)
+            var from = 0
+            for (i in data.indices) if (data[i] == NL) {
+                pending.write(data, from, i - from)
+                event(pending.toString("UTF-8").trim())
+                pending.reset()
+                from = i + 1
             }
-            pending.reset()
-            pending.write(bytes)
+            pending.write(data, from, data.size - from)
         }
 
         private fun event(line: String) {
@@ -228,11 +226,6 @@ object Inference {
                 val f = c.optJSONObject("function") ?: JSONObject()
                 JSONObject().put("id", c.optString("id")).put("name", f.optString("name")).put("arguments", f.optString("arguments"))
             }, if (choice.isNull("finish_reason")) null else choice.optString("finish_reason"), o.optJSONObject("usage"))
-        }
-
-        private fun ByteArray.indexOf(b: Byte): Int {
-            for (i in indices) if (this[i] == b) return i
-            return -1
         }
     }
 

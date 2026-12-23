@@ -1956,6 +1956,11 @@ impl Shell {
                 // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value().to_string();
+                    // Consume each committed edit, even if an IME commit leaves
+                    // the visible text unchanged or a second key precedes paint.
+                    let field = input.read(cx);
+                    let (caret, edit) = (field.cursor(), field.last_edit());
+                    this.slash_list_follow(&value, caret, Some(edit), cx);
                     // (a New session's grey row retitled as its first words change, only as they change it)
                     if this.pending_parent.is_some() {
                         let title = desktop::pending_title(&value);

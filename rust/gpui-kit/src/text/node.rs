@@ -427,7 +427,7 @@ impl CodeBlock {
                             .rounded(cx.theme().radius)
                             .bg(cx.theme().muted)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(cx.theme().mono_font_size)
+                            .text_size(crate::scaled_code_size(cx.theme().mono_font_size))
                             .refine_style(&style.code_block)
                             .track_scroll(&handle)
                             .child(

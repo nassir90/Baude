@@ -93,6 +93,14 @@ impl Well {
 }
 
 impl Shell {
+    /// Inactive split panes retain their own measured item heights.
+    pub(super) fn remeasure_wells(&self) {
+        self.list.remeasure();
+        for well in &self.wells {
+            well.list.remeasure();
+        }
+    }
+
     /// The active well: its state the window's own.
     pub(super) fn active_well(&self) -> WellId {
         self.well_ids.active()
@@ -401,7 +409,7 @@ impl Shell {
     /// made the active one by a press in it.
     pub(super) fn draw_well(&mut self, id: WellId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = Rc::clone(&self.skin);
-        let metrics = Metrics::of(&self.package);
+        let metrics = Metrics::of(&self.package).with_text_scale(&self.area.settings);
         let drawn = self
             .with_well(id, |this| {
                 let drawn = this.chat(&skin, metrics, window, cx).into_any_element();

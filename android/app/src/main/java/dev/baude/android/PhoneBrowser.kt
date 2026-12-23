@@ -10,8 +10,6 @@ import android.os.Process
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
@@ -100,14 +98,10 @@ object PhoneBrowser {
             }
             thread(name = "phone-browser-in", isDaemon = true) {
                 try {
-                    BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8), 1 shl 16).use { r ->
-                        while (true) {
-                            val line = r.readLine() ?: break
-                            val msg = try {
-                                JSONObject(line)
-                            } catch (_: Exception) {
-                                continue
-                            }
+                    sock.inputStream.use {
+                        val lines = Lines(it)
+                        while (lines.next()) {
+                            val msg = lines.json() ?: continue
                             main.post { heard(this, msg) }
                         }
                     }

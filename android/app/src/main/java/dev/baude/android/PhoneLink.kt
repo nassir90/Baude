@@ -18,11 +18,12 @@ import kotlin.concurrent.thread
 /** JSON lines with a host process (wire.py's) on a channel of their own: written in turn from a queue, a ping every
  * PING_MS, read in chunks on the thread that runs it, and let go of after SILENT_MS without a word or at a line longer
  * than MAX_LINE. */
-class WireLine(private val input: InputStream, private val output: OutputStream, private val close: () -> Unit) {
+class WireLine(input: InputStream, private val output: OutputStream, private val close: () -> Unit) {
     private val queue = LinkedBlockingQueue<ByteArray>()
-    private val chunk = ByteArray(1 shl 16)
-    private var have = 0 // (of chunk: read, not yet taken as a line's)
-    private var at = 0
+    private val lines = Lines(object : java.io.FilterInputStream(input) { // (a long line coming slowly isn't silence)
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) heard = SystemClock.elapsedRealtime() }
+    }, MAX_LINE)
 
     /** Messages waiting to go out. */
     val waiting: Int get() = queue.size
@@ -88,17 +89,12 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
         }
         try {
             while (!closed) {
-                val text = line()
-                if (text == null) {
+                if (!lines.next()) {
                     eof = true
                     break
                 }
                 heard = SystemClock.elapsedRealtime()
-                val o = try {
-                    JSONObject(text)
-                } catch (_: Exception) {
-                    continue // (not a line of the host process's: a shell's greeting, say)
-                }
+                val o = lines.json() ?: continue // (not a line of the host process's: a shell's greeting, say)
                 WireStrict.check("read", o)
                 if (o.optString("op") != Op.PING) take(o)
             }
@@ -111,34 +107,9 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
         }
     }
 
-    private fun line(): String? {
-        val buf = ByteArrayOutputStream()
-        while (true) {
-            if (at == have) {
-                have = input.read(chunk)
-                at = 0
-                if (have < 0) {
-                    have = 0
-                    return if (buf.size() > 0) buf.toString("UTF-8") else null
-                }
-                heard = SystemClock.elapsedRealtime() // (a long line coming slowly isn't silence)
-            }
-            var end = at
-            while (end < have && chunk[end] != NL) end++
-            buf.write(chunk, at, end - at)
-            if (buf.size() > MAX_LINE) throw IOException("a line longer than ${MAX_LINE shr 20} MB")
-            if (end < have) {
-                at = end + 1
-                return buf.toString("UTF-8")
-            }
-            at = have
-        }
-    }
-
     companion object {
         const val MAX_LINE = 48 shl 20 // (a host's longest: a transcript's whole lines, base64'd)
         const val BACKLOG = WireConstants.BACKLOG // (mesh.BACKLOG: messages waiting to go out on a link before more are passed to it)
-        private const val NL: Byte = 10
     }
 }
 

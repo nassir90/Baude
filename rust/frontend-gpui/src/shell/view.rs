@@ -2737,6 +2737,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // free in addition to the list's eight pixels of top padding.
         let padding = self.collapse_room.map_or(0., |(room, _)| room.min((seen - 9.).max(0.)));
         if let Some((room, anchor)) = self.collapse_room {
+            // GPUI may have resumed following the padded end. Let new text
+            // fill the gap before following the actual last row again.
+            self.list.pause_following_tail();
             let weak = cx.entity().downgrade();
             window.defer(cx, move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {

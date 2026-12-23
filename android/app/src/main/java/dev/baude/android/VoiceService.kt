@@ -10,29 +10,35 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
-/** Kept running while voice is on (Voice.call), so the microphone goes on with the screen locked or the app out of
- * sight (Android cuts a backgrounded app's microphone otherwise): a quiet notification says so, its chat and the host
- * it goes through, with Stop. */
+/** One foreground microphone, owned by a call or a single dictation target.
+ * Never put the draft or recognized words on the lock screen. */
 class VoiceService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            Mesh.post { Voice.stop() }
-            stopSelf()
+            if (intent.getIntExtra("session", -1) == session) {
+                Dictating.cancel()
+                Voice.stop()
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         val show = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-        val stop = Intent(this, VoiceService::class.java).setAction(STOP)
+        val stop = Intent(this, VoiceService::class.java).setAction(STOP).putExtra("session", session)
+        val chat = intent?.getStringExtra("chat").orEmpty()
+        val host = intent?.getStringExtra("host")
         val n = NotificationCompat.Builder(this, channel())
             .setSmallIcon(R.drawable.ic_baude)
-            .setContentTitle(Wording.Voice.onTitle(chat = intent?.getStringExtra("chat").orEmpty()))
-            .setContentText(Wording.Voice.onBody(host = intent?.getStringExtra("host").orEmpty()))
+            .setContentTitle(if (host == null) chat else Wording.Voice.onTitle(chat = chat))
+            .setContentText(if (host != null) Wording.Voice.onBody(host = host)
+                else if (intent?.getBooleanExtra("paused", false) == true) "Dictation paused" else "Dictating")
             .setContentIntent(PendingIntent.getActivity(this, 4, show, PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, Wording.Voice.stopTip, PendingIntent.getService(this, 5, stop, PendingIntent.FLAG_IMMUTABLE or
-                PendingIntent.FLAG_UPDATE_CURRENT))
+            .addAction(0, if (host == null) "Stop dictating" else Wording.Voice.stopTip,
+                PendingIntent.getService(this, session, stop, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .build()
         try {
             ServiceCompat.startForeground(this, 4, n,
@@ -56,14 +62,23 @@ class VoiceService : Service() {
         private const val CHANNEL = "voice"
         private const val STOP = "dev.baude.android.VOICE_STOP"
 
-        /** As a call starts (the app in front: Android lets a microphone service start only then). */
-        fun keep(ctx: Context, chat: String, host: String) {
+        private var session = 0
+
+        internal fun dictate(ctx: Context, target: VoiceInput, paused: Boolean) =
+            keep(ctx, target.title, null, paused)
+
+        fun keep(ctx: Context, chat: String, host: String?, paused: Boolean = false) {
+            session++
             try {
-                ctx.startForegroundService(Intent(ctx, VoiceService::class.java).putExtra("chat", chat).putExtra("host", host))
-            } catch (_: Exception) { // (not allowed now: voice goes on while the app's in front)
+                ctx.startForegroundService(Intent(ctx, VoiceService::class.java)
+                    .putExtra("chat", chat).putExtra("host", host).putExtra("paused", paused))
+            } catch (_: Exception) { // Android may only allow foreground use here.
             }
         }
 
-        fun drop(ctx: Context) = ctx.stopService(Intent(ctx, VoiceService::class.java))
+        fun drop(ctx: Context) {
+            session++
+            ctx.stopService(Intent(ctx, VoiceService::class.java))
+        }
     }
 }

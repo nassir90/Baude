@@ -668,17 +668,6 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
-            // (⌘↵ let go, or ⌘ let go while ↵ is held, before the hold filled: queued as ⌘↵ does)
-            .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
-                if ev.keystroke.key == "enter" {
-                    this.key_up_jump(window, cx);
-                }
-            }))
-            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
-                if !ev.modifiers.secondary(cx) {
-                    this.key_up_jump(window, cx);
-                }
-            }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
@@ -2877,7 +2866,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         use baude_voice::MicPlacement;
         // (⌘↵ held in a busy chat: the same chip as a held Space, ↵ and Send now, filling: Shell::start_jump_hold)
         let hold = self.hold_hint(false, cx).or_else(|| {
-            let (fill, grown) = self.jump_fill()?;
+            let (fill, grown) = self.jump_fill(window, cx)?;
             Self::hold_chip_of("baude/baude-return-symbolic.svg", "Send now", fill, grown, cx)
         });
         let holding = hold.is_some();
@@ -2996,6 +2985,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
+            .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "kp_enter" | "numpad_enter") {
+                    this.key_up_jump(window, cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
+                if !ev.modifiers.secondary(cx) {
+                    this.key_up_jump(window, cx);
+                }
+            }))
             .items_end()
             .gap(px(6.))
             // (files dropped on the box attached; an image or files pasted attached rather than pasted as text)

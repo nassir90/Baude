@@ -117,28 +117,14 @@ pub fn run(launch: Launch) -> ExitCode {
                     },
                     move |window, cx| {
                         window.set_window_title("Record");
-                        let follow = (!launch.dark).then(|| package.clone());
+                        if !launch.dark {
+                            gpui_theme::follow_appearance(window);
+                        }
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.base_body = body;
                             me.scale = scale;
                             me.apply_sizes();
-                            // (the system's light or dark changed while it's open: the theme's other half drawn)
-                            if let Some(package) = follow {
-                                cx.observe_window_appearance(window, move |_, window, cx| {
-                                    let mode = match window.appearance() {
-                                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
-                                            ThemeMode::Dark
-                                        }
-                                        _ => ThemeMode::Light,
-                                    };
-                                    if cx.theme().mode != mode {
-                                        let _ = gpui_theme::apply_with_code_font(&package, mode, Some(window), cx);
-                                        cx.notify();
-                                    }
-                                })
-                                .detach();
-                            }
                             me
                         });
                         cx.new(|cx| Root::new(view, window, cx))

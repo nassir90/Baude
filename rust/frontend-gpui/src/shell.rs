@@ -446,6 +446,9 @@ fn open_shell(
         },
         |window, cx| {
             window.set_window_title("Baude");
+            if launch.mode.is_none() {
+                frontend_gpui::theme::follow_appearance(window);
+            }
             let shell = cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         },

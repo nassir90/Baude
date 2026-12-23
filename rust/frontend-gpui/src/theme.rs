@@ -135,6 +135,19 @@ fn apply_inner(
     Ok(())
 }
 
+/// The package already installed both palettes. Reuse them without loading its
+/// fonts or artwork again when the system switches between light and dark.
+pub fn follow_appearance(window: &Window) {
+    window.observe_window_appearance(|window, cx| {
+        let mode = ThemeMode::from(window.appearance());
+        if Theme::global(cx).mode != mode {
+            gpui_kit::text::forget_parses();
+            Theme::change(mode, Some(window), cx);
+            crate::accent::theme_loaded(cx);
+        }
+    }).detach();
+}
+
 /// The desktop's own font on Linux, as libadwaita's windows draw in: GNOME's font-name where there's a session to
 /// ask (libadwaita reads it from the settings portal), else libadwaita's own default, Adwaita Sans 11, if it's
 /// installed, else fontconfig's sans at 11pt. (family, size in px); None elsewhere (the system's is used there).
@@ -292,7 +305,7 @@ pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
 /// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
 /// (theme.primary), darker on light, lighter on dark, so it reads on either.
 pub fn accent_text(cx: &App) -> Hsla {
-    accent_text_of(gpui_kit::ActiveTheme::theme(cx))
+    crate::accent::text(cx)
 }
 
 /// accent_text, of a theme in hand.

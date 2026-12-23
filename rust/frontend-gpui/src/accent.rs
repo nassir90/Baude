@@ -13,6 +13,7 @@ struct Accent {
     system: ThemeColor,
     picked: Option<Hsla>,
     status: Hsla,
+    ink: Hsla,
     // Dropping this cancels the previous fade on a new pick or a theme reload.
     fade: Option<Task<()>>,
 }
@@ -22,6 +23,11 @@ impl Global for Accent {}
 pub(crate) fn system_primary(cx: &App) -> Hsla {
     cx.try_global::<Accent>()
         .map_or(cx.theme().primary, |a| a.system.primary)
+}
+
+pub(crate) fn text(cx: &App) -> Hsla {
+    cx.try_global::<Accent>()
+        .map_or_else(|| crate::theme::accent_text_of(cx.theme()), |a| a.ink)
 }
 
 pub fn status_text(cx: &App) -> Hsla {
@@ -34,11 +40,26 @@ fn system_status(primary: Hsla, cx: &App) -> Hsla {
         .unwrap_or_else(|| crate::theme::accent_ink(primary, cx.theme().mode.is_dark()))
 }
 
+fn color(c: Hsla) -> baude_theme::Color {
+    let c = c.to_rgb();
+    baude_theme::Color([c.r, c.g, c.b, c.a].map(|x| (x * 255.).round() as u8))
+}
+
+// Light yellows and greens in particular can disappear on a light sidebar.
+// Both the page and its surrounding frame use this ink, the fill stays exact.
+fn link_ink(primary: Hsla, system: ThemeColor, dark: bool) -> Hsla {
+    use baude_theme::skin::readable_color;
+    let ink = color(system.foreground);
+    let link = color(crate::theme::accent_ink(primary, dark));
+    let link = readable_color(link, color(system.background), ink);
+    crate::skin::hsla(readable_color(link, color(system.sidebar), ink))
+}
+
 /// Only change the roles derived from the accent. Neutral hover surfaces,
 /// fixed status indicators and custom skin art keep their own colours.
 fn palette(system: ThemeColor, picked: Option<Hsla>, dark: bool) -> ThemeColor {
     let Some(primary) = picked else { return system };
-    let link = crate::theme::accent_ink(primary, dark);
+    let link = link_ink(primary, system, dark);
     let list_active = system.background.blend(primary.opacity(0.1));
     let list_active_border = system.background.blend(primary.opacity(0.6));
     ThemeColor {
@@ -95,6 +116,11 @@ fn install(picked: Option<Hsla>, cx: &mut App) {
         system,
         picked,
         status,
+        ink: if picked.is_some() {
+            colors.link
+        } else {
+            crate::theme::accent_text_of(cx.theme())
+        },
         fade: None,
     });
     Theme::global_mut(cx).colors = colors;
@@ -115,6 +141,12 @@ pub fn apply(name: Option<&str>, cx: &mut App) -> bool {
     let from = cx.theme().colors;
     let to = palette(system, picked, cx.theme().mode.is_dark());
     let old_status = state.status;
+    let old_ink = state.ink;
+    let ink = if picked.is_some() {
+        to.link
+    } else {
+        crate::theme::accent_ink(system.primary, cx.theme().mode.is_dark())
+    };
     let status = if picked.is_some() {
         to.link
     } else {
@@ -152,7 +184,9 @@ pub fn apply(name: Option<&str>, cx: &mut App) -> bool {
                         table_active,
                         table_active_border
                     );
-                    cx.global_mut::<Accent>().status = mix(old_status, status, t);
+                    let state = cx.global_mut::<Accent>();
+                    state.status = mix(old_status, status, t);
+                    state.ink = mix(old_ink, ink, t);
                     cx.refresh_windows();
                 });
             }
@@ -179,7 +213,7 @@ mod tests {
             for name in client_core::prefs::ACCENTS {
                 let primary = accent_hsla(Some(name)).unwrap();
                 let colors = palette(system, Some(primary), dark);
-                assert_eq!(colors.link, crate::theme::accent_ink(primary, dark));
+                assert_eq!(colors.link, link_ink(primary, system, dark));
                 assert_eq!(colors.primary, primary);
                 assert_eq!(colors.ring, primary);
                 assert_eq!(colors.progress_bar, primary);
@@ -190,6 +224,27 @@ mod tests {
         }
         let mid = mix(Hsla::blue(), Hsla::red(), 0.5).to_rgb();
         assert!(mid.g < 0.001 && (mid.r - 0.5).abs() < 0.001 && (mid.b - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn light_accents_read_on_white_and_on_the_sidebar() {
+        use baude_theme::skin::readable_color;
+        let mut system = *ThemeColor::light();
+        system.sidebar = gpui::rgb(0xebebed).into();
+        system.background = gpui::white();
+        system.foreground = gpui::rgb(0x282828).into();
+        for name in ["yellow", "green"] {
+            let fill = accent_hsla(Some(name)).unwrap();
+            let link = color(palette(system, Some(fill), false).link);
+            assert_ne!(link, color(fill));
+            for bg in [system.sidebar, system.background] {
+                // Already at 4.5:1 or better.
+                assert_eq!(
+                    readable_color(link, color(bg), color(system.foreground)),
+                    link
+                );
+            }
+        }
     }
 
     #[cfg(feature = "snapshot")]

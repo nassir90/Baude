@@ -354,17 +354,14 @@ impl Shell {
 
     /// Move to Trash…: asked first, saying whose trash.
     pub(super) fn ask_trash(&mut self, item: HostItem, title: &str, cx: &mut Context<Self>) {
-        let mine = self.frame.local.as_deref() == Some(item.host.as_str());
-        let place = if mine {
-            say("trash.yours", &[])
-        } else {
-            say("trash.on_host", &[("host", self.host_label(&item.host).as_str().into())])
-        };
-        let title = if title.is_empty() { say("trash.this_session", &[]) } else { title.to_owned() };
+        let details = self.network.read(|app| app.session(&item).map(row_menu::TrashDetails::from_session))
+            .unwrap_or_default();
+        let host = (self.frame.local.as_deref() != Some(item.host.as_str())).then(|| self.host_label(&item.host));
+        let (heading, body) = details.prompt(title, host.as_deref());
         self.area.overlays.push(Overlay::Alert {
             id: "row-trash",
-            heading: say("trash.heading", &[("title", title.as_str().into())]),
-            body: Some(say("trash.body", &[("where", place.as_str().into())])),
+            heading,
+            body: Some(body),
             choices: vec![
                 super::area::Choice::plain("cancel", say("common.cancel", &[])),
                 super::area::Choice::destructive("trash", say("trash.move", &[])),

@@ -150,20 +150,6 @@ pub(super) fn dims(data: &[u8]) -> (f32, f32) {
         .map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
 }
 
-/// gpui's image of it, made once per picture (by its bytes).
-pub(super) fn image_of(shown: &Shown) -> Arc<gpui::Image> {
-    thread_local!(static MADE: RefCell<Vec<(std::sync::Weak<[u8]>, Arc<gpui::Image>)>> = RefCell::default());
-    MADE.with_borrow_mut(|made| {
-        made.retain(|(b, _)| b.strong_count() > 0);
-        if let Some((_, i)) = made.iter().find(|(b, _)| b.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &shown.data))) {
-            return Arc::clone(i);
-        }
-        let i = Arc::new(gpui::Image::from_bytes(format_of(&shown.data), shown.data.to_vec()));
-        made.push((Arc::downgrade(&shown.data), Arc::clone(&i)));
-        i
-    })
-}
-
 fn size_said(n: usize) -> String {
     if n >= 1_000_000 {
         say("images.size_mb", &[("mb", format!("{:.1}", n as f64 / 1e6).as_str().into())])
@@ -199,7 +185,7 @@ fn file_of(shown: &Shown) -> Option<std::path::PathBuf> {
 }
 
 pub fn copy(shown: &Shown, cx: &mut App) {
-    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image_of(shown)));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&shown.data), shown.data.to_vec())));
 }
 
 pub fn launch(shown: &Shown, folder: bool, cx: &mut App) {
@@ -599,7 +585,9 @@ impl Shell {
         };
         // (inside the stage, which clips it zoomed; flying, it's drawn over the whole window)
         let inner = if flying { Point::default() } else { stage_box.origin };
-        let picture = img(image_of(&shown))
+        // (a video's looping GIF by its path: played a frame at a time, as in the ask behind it)
+        let looping = shown.path.as_deref().map(std::path::Path::new).filter(|p| frontend_gpui::looping_video::is_looping(p));
+        let picture = img(looping.map_or_else(|| frontend_gpui::picture::source(&shown.data), |gif| gif.to_owned().into()))
             .absolute()
             .left(rect.origin.x - inner.x)
             .top(rect.origin.y - inner.y)

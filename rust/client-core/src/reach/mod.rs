@@ -42,6 +42,9 @@ pub type Diagnostics = Arc<Mutex<Vec<u8>>>;
 pub struct Opened {
     pub channel: Channel,
     pub diagnostics: Diagnostics,
+    /// How many bytes have come, whole lines or not: a long line still coming over a slow way isn't silence. (None
+    /// counted in the browser, whose messages come whole.)
+    pub heard: Arc<std::sync::atomic::AtomicU64>,
     /// Kept as long as the channel is: the ssh process and its stderr reader.
     pub keep: Box<dyn Any + Send>,
 }

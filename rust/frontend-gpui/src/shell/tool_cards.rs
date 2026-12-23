@@ -924,46 +924,11 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
         .into_any_element()
 }
 
-/// A tool's picture decoded once (its size read, gpui's image made), not each frame: the last few kept, by the bytes
-/// they're from (an image is shared, not copied, between a chat's blocks).
-fn decoded(image: &ToolImage) -> Option<(Arc<gpui::Image>, (u32, u32))> {
-    const KEPT: usize = 24;
-    type Kept = Vec<(std::sync::Weak<[u8]>, Arc<gpui::Image>, (u32, u32))>;
-    thread_local!(static DECODED: RefCell<Kept> = RefCell::default());
-    DECODED.with(|decoded| {
-        let mut decoded = decoded.borrow_mut();
-        if let Some(at) = decoded.iter().position(|(b, ..)| b.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data))) {
-            let kept = decoded.remove(at);
-            let out = (Arc::clone(&kept.1), kept.2);
-            decoded.push(kept);
-            return Some(out);
-        }
-        let size = image::ImageReader::new(std::io::Cursor::new(&image.data[..]))
-            .with_guessed_format()
-            .ok()?
-            .into_dimensions()
-            .ok()?;
-        let format = match image.media_type.as_str() {
-            "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
-            "image/gif" => gpui::ImageFormat::Gif,
-            "image/webp" => gpui::ImageFormat::Webp,
-            _ => gpui::ImageFormat::Png,
-        };
-        let made = Arc::new(gpui::Image::from_bytes(format, image.data.to_vec()));
-        decoded.retain(|(b, ..)| b.strong_count() > 0);
-        if decoded.len() >= KEPT {
-            decoded.remove(0);
-        }
-        decoded.push((Arc::downgrade(&image.data), Arc::clone(&made), size));
-        Some((made, size))
-    })
-}
-
 /// A picture in a tool's card: at most `PICTURE_MAX_H` tall and as wide as the card, its shape kept (a wide or a long
 /// one shrunk to fit, never off the card's side); as far from the card's bottom as from its side.
 fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) -> AnyElement {
     let m = c.metrics;
-    let Some((made, (w, h))) = decoded(image) else { return div().into_any_element() };
+    let Some((w, h)) = frontend_gpui::picture::size(&image.data) else { return div().into_any_element() };
     let room = (m.chat_max - 2. * CARD_H - 2.).max(40.);
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
@@ -979,7 +944,7 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .h(px(h * scale))
-        .child(img(made).size_full());
+        .child(img(frontend_gpui::picture::source(&image.data)).size_full());
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
@@ -996,7 +961,7 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
         .justify_end()
         .gap(px(8.))
         .children(images.iter().enumerate().filter_map(|(n, image)| {
-            let (made, (w, h)) = decoded(image)?;
+            let (w, h) = frontend_gpui::picture::size(&image.data)?;
             let (w, h) = (w.max(1) as f32, h.max(1) as f32);
             let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
             // (a click opens it large, among the chat's pictures in their order: lightbox.rs)
@@ -1009,7 +974,7 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(img(made).size_full());
+                    .child(img(frontend_gpui::picture::source(&image.data)).size_full());
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()

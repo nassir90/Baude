@@ -3,8 +3,13 @@
 use std::{
     env, io,
     path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll},
 };
 
 #[cfg(unix)]
@@ -17,7 +22,7 @@ use tokio::net::UnixStream;
 use baude_wire::constants;
 use futures_util::{SinkExt, TryStreamExt};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     process::{Child, Command},
 };
 use tokio_util::{
@@ -69,6 +74,35 @@ impl Encoder<String> for Lines {
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
+/// A transport whose bytes read are counted as they come (Opened's heard).
+struct Counted {
+    inner: Box<dyn Transport>,
+    heard: Arc<AtomicU64>,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let had = buf.filled().len();
+        let got = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.heard.fetch_add((buf.filled().len() - had) as u64, Ordering::Relaxed);
+        got
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
     let (transport, mut child): (Box<dyn Transport>, Option<Child>) = match endpoint {
         Endpoint::Local => (local(&socket_path()?).await?, None),
@@ -104,12 +138,15 @@ pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
             }
         })
     });
+    let heard = Arc::<AtomicU64>::default();
+    let transport = Counted { inner: transport, heard: heard.clone() };
     let framed = Framed::new(transport, Lines(LinesCodec::new_with_max_length(MAX_LINE)));
     let channel = SinkExt::<String>::sink_map_err(framed, |error| Error::Frame(error.to_string()))
         .map_err(|error| Error::Frame(error.to_string()));
     Ok(Opened {
         channel: Box::pin(channel),
         diagnostics,
+        heard,
         keep: Box::new((child, stderr_task)),
     })
 }
@@ -123,6 +160,10 @@ pub fn socket_path() -> io::Result<PathBuf> {
 /// Where the host process listens and ssh keeps its shared connections, as `wire.runtime_dir` has it.
 #[cfg(unix)]
 pub fn runtime_dir() -> io::Result<PathBuf> {
+    // (a test's own, with no host process there: one that found this user's had it link to places the test made up)
+    if cfg!(test) {
+        return Ok(env::temp_dir().join(format!("baude-test-{}/run", std::process::id())));
+    }
     fn configured(key: &str) -> Option<PathBuf> {
         env::var_os(key)
             .filter(|path| !path.is_empty())

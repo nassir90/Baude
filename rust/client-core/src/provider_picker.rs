@@ -1,11 +1,12 @@
 //! Where the selected chat model can run, as seen from the chat's own host.
-use baude_wire::types::{Info, Provider, ProviderModel};
+use baude_wire::types::{Info, ProviderModel};
 
 #[derive(Clone, Debug)]
 pub struct Choice {
     pub host: String,
     pub provider: String,
     pub value: String,
+    pub source: String,
     pub label: String,
 }
 
@@ -22,18 +23,29 @@ impl Picker {
     }
 }
 
-fn route(member: Option<&str>, provider: &Provider, m: &ProviderModel) -> String {
-    match member {
-        None => m.value.clone(),
-        Some(id) if provider.http == Some(true) => {
-            let endpoint = baude_wire::endpoint_id(id, &provider.id);
-            let name =
-                m.id.as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&m.value);
-            format!("openai/{endpoint}/{name}")
+fn same(a: &ProviderModel, b: &ProviderModel) -> bool {
+    let identity = match (a.id.as_deref(), b.id.as_deref()) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => a.eq_ignore_ascii_case(b),
+        _ => {
+            a.display_name.as_ref().unwrap_or(&a.value).to_lowercase()
+                == b.display_name.as_ref().unwrap_or(&b.value).to_lowercase()
         }
-        Some(id) => format!("agent/{id}/{}", m.value),
+    };
+    identity
+        && !matches!((&a.version, &b.version), (Some(a),Some(b)) if a != b)
+        && !matches!((&a.digest, &b.digest), (Some(a),Some(b)) if a != b)
+        && (a.digest.is_some()
+            || b.digest.is_some()
+            || !matches!((&a.window,&b.window), (Some(a),Some(b)) if a != b))
+}
+
+fn routed_name(http: bool, m: &ProviderModel) -> &str {
+    if http {
+        m.id.as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&m.value)
+    } else {
+        &m.value
     }
 }
 
@@ -67,33 +79,43 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
                 .flatten()
                 .map(move |p| (Some(m.id.as_str()), label, p))
         });
-    let groups: Vec<_> = own.chain(remote).collect();
-    let selected = groups.iter().find_map(|(id, _, p)| {
+    // Build the proxy endpoint once per provider, never once per model.
+    let groups: Vec<_> = own
+        .chain(remote)
+        .map(|(member, host, p)| {
+            let http = member.is_some() && p.http == Some(true);
+            let prefix = match member {
+                None => String::new(),
+                Some(id) if http => format!("openai/{}/", baude_wire::endpoint_id(id, &p.id)),
+                Some(id) => format!("agent/{id}/"),
+            };
+            (prefix, http, host, p)
+        })
+        .collect();
+    let selected = groups.iter().find_map(|(prefix, http, _, p)| {
+        let key = value.strip_prefix(prefix)?;
         p.models
             .iter()
             .flatten()
-            .find(|m| route(*id, p, m) == value)
+            .find(|m| routed_name(*http, m) == key)
     })?;
     let mut choices = Vec::new();
-    for (member, host, provider) in groups {
-        let models = provider.models.iter().flatten();
-        let same = |m: &&ProviderModel| {
-            name(m).eq_ignore_ascii_case(name(selected))
-                && !matches!((&selected.digest, &m.digest), (Some(a), Some(b)) if a != b)
-        };
+    for (prefix, http, host, provider) in groups {
+        let mut models = provider.models.iter().flatten();
         let Some(m) = models
             .clone()
-            .find(|m| route(member, provider, m) == value)
-            .or_else(|| models.clone().find(same))
+            .find(|m| std::ptr::eq(*m, selected))
+            .or_else(|| models.find(|m| same(m, selected)))
         else {
             continue;
         };
-        let value = route(member, provider, m);
+        let value = format!("{prefix}{}", routed_name(http, m));
         if choices.iter().any(|c: &Choice| c.value == value) {
             continue;
         }
         choices.push(Choice {
             host: host.into(),
+            source: m.value.clone(),
             provider: provider.name.clone().unwrap_or_else(|| provider.id.clone()),
             label: m.display_name.clone().unwrap_or_else(|| name(m).into()),
             value,
@@ -111,6 +133,7 @@ pub fn sample() -> Picker {
     .map(|(h, p, v)| Choice {
         host: h.into(),
         provider: p.into(),
+        source: v.into(),
         value: v.into(),
         label: "Sample".into(),
     });
@@ -123,6 +146,26 @@ pub fn sample() -> Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_uses_reported_versions_and_windows_and_falls_back_to_display_names() {
+        let a = ProviderModel {
+            id: Some("repo".into()),
+            display_name: Some("Sample".into()),
+            version: Some("1".into()),
+            window: Some(4096.into()),
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        b.id = None;
+        assert!(same(&a, &b));
+        b.window = Some(8192.into());
+        assert!(!same(&a, &b));
+        b.digest = Some("abc".into());
+        assert!(same(&a, &b));
+        b.version = Some("2".into());
+        assert!(!same(&a, &b));
+    }
+
     #[test]
     fn chat_stays_on_its_host_while_its_model_uses_a_remote_provider() {
         let info: Info = serde_json::from_value(serde_json::json!({

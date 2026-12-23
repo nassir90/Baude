@@ -934,7 +934,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     /// The effort picked for the chat (its own, else the draft's), while its model has levels; None: claude's own.
     pub(super) fn chat_effort(&self) -> Option<String> {
-        let model = self.model_value();
+        let model = self.provider_source();
         let levels = self
             .frame
             .models
@@ -947,6 +947,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .or(self.draft_options.effort.clone())
             })
             .flatten()
+    }
+
+    fn provider_source(&self) -> Option<String> {
+        self.provider_picker().map(|p| p.choices[p.picked].source.clone()).or_else(|| self.model_value())
     }
 
     pub(super) fn model_value(&self) -> Option<String> {
@@ -989,10 +993,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             title
         };
         let model_value = self.model_value();
-        let selected = self.frame.models.find(model_value.as_deref());
         let provider = self.provider_picker();
-        let model_name = provider.as_ref().map(|p| p.choices[p.picked].label.clone()).or_else(|| selected
-            .map(|m| m.label.clone()))
+        let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
+        let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
+        let model_name = selected.map(|m| m.label.clone())
+            .or_else(|| choice.map(|c| c.label.clone()))
             .or(model_value.clone())
             .unwrap_or_default();
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
@@ -2440,7 +2445,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
             }
             Menu::Model | Menu::Mode | Menu::Effort => {
-                let picked_model = self.model_value();
+                let picked_model = self.provider_source();
                 let mut options = Vec::new();
                 match menu {
                     Menu::Model => {

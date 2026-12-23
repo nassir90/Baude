@@ -1931,7 +1931,19 @@ fn input(
             }
             let set = |field: &str| req.given(field);
             match kind {
-                "set_model" if set("model").is_some() => session.meta.model = set("model"),
+                "set_model" if set("model").is_some() => {
+                    let next = set("model");
+                    // A proxied process binds its destination when it starts.
+                    // Keep the transcript and resume on the new route next turn.
+                    if !session.busy && next != session.meta.model
+                        && (crate::models::proxied(next.as_deref()).is_some()
+                            || crate::models::proxied(session.meta.model.as_deref()).is_some())
+                    {
+                        crate::rotate::let_go(session);
+                        session.meta.init = None;
+                    }
+                    session.meta.model = next;
+                }
                 "set_permission_mode" if set("mode").is_some() => {
                     session.meta.mode = set("mode");
                     // (Bypass Permissions picked: what's waiting for Allow or Deny allowed now, as it'd be asked

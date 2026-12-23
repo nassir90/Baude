@@ -447,7 +447,7 @@ impl Shell {
 
     /// Trash's answer: each chat moved to its host's trash, what was picked let go of.
     pub(super) fn trash(&mut self, items: Vec<HostItem>, cx: &mut Context<Self>) {
-        self.picks.picked.clear();
+        self.picks.clear();
         for item in items {
             self.host_does(item, "delete", cx, |c, id| async move { c.trash_chat(&id).await });
         }
@@ -478,18 +478,17 @@ impl Shell {
     /// A click on a row with Ctrl/⌘ or Shift: picked (true: taken, the chat not opened); a plain one lets what's picked
     /// go (and opens the chat as ever).
     pub(super) fn pick_click(&mut self, item: &HostItem, toggle: bool, run: bool, cx: &mut Context<Self>) -> bool {
-        // (the rows drawn: a folded group's aren't, unless it's searched)
-        let searching = !self.view.sidebar_query.trim().is_empty();
-        let rows: Vec<HostItem> = self
-            .frame
-            .groups
-            .iter()
-            .filter(|g| g.bots || searching || !self.view.folded_groups.contains(&g.key))
-            .flat_map(|g| g.rows.iter().map(|r| r.item()))
-            .filter(|i| !i.id.is_empty())
-            .collect();
-        let open = self.view.selected_chat.clone();
-        let changed = self.picks.click(item, &rows, open.as_ref(), toggle, run);
+        // A toggle never needs to enumerate or clone the sidebar.
+        let mut rows = Vec::new();
+        if run && !self.picks.picked.is_empty() {
+            let searching = !self.view.sidebar_query.trim().is_empty();
+            rows.extend(self.frame.groups.iter()
+                .filter(|g| g.bots || searching || !self.view.folded_groups.contains(&g.key))
+                .flat_map(|g| &g.rows)
+                .filter(|r| !r.unsaved && !r.chat.id.is_empty())
+                .map(|r| r.item()));
+        }
+        let changed = self.picks.click(item, &rows, toggle, run);
         if changed {
             cx.notify();
         }
@@ -556,6 +555,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// Snapshot a real modifier selection and a drag, without dropping or
+    /// writing any group changes. The session fixture has one top-level Bot.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn sidebar_pick_scene(&mut self, drag: bool, _window: &mut Window, cx: &mut Context<Self>) {
+
+        self.area.settings.group_names = Some(vec!["Review".into()]);
+        let rows = self.frame.groups.iter().flat_map(|g| &g.rows);
+        let Some(bot) = rows.clone().find(|r| r.bot_row()).map(|r| r.item()) else { return };
+        let chosen: Vec<_> = rows.filter(|r| !r.bot_row() && !r.unsaved)
+            .map(|r| r.item()).filter(|r| Some(r) != self.view.selected_chat.as_ref()).take(2).collect();
+        for row in &chosen {
+            self.pick_click(row, true, false, cx);
+        }
+        let Some(first) = chosen.into_iter().next().filter(|_| drag) else { return };
+        SNAPSHOT_DRAG.set(Some((first, bot)));
+    }
+
     /// The row-menu scene: the open chat's row's menu (the nth row's), opened once the row's been drawn.
     pub(super) fn scene_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(nth) = self.scene_row_menu else { return };
@@ -598,5 +614,199 @@ impl Shell {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FolderChecks {
+    checked: std::collections::BTreeMap<String, (bool, std::time::Instant)>,
+    pending: bool,
+}
+
+impl FolderChecks {
+    pub(super) fn exists(&self, path: &str) -> bool {
+        self.checked.get(path).is_some_and(|(exists, _)| *exists)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ChatDrag {
+    pub item: HostItem,
+    pub title: String,
+    pub picked: std::rc::Rc<Vec<HostItem>>,
+}
+
+impl ChatDrag {
+    fn items(&self) -> &[HostItem] {
+        if self.picked.contains(&self.item) { &self.picked } else { std::slice::from_ref(&self.item) }
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self.items().len() {
+            1 => self.title.clone(),
+            n => say("meta_chats.chats", &[("n", (n as i64).into())]),
+        }
+    }
+
+    pub(super) fn can_nest(&self, target: &HostItem, parents: &[HostItem]) -> bool {
+        !target.id.is_empty() && self.items().iter().all(|i| {
+            !i.id.is_empty() && i.host == target.host && i != target && !parents.contains(i)
+        })
+    }
+}
+
+// AppKit's Ctrl-left is translated by GPUI to Right with Control cleared.
+pub(super) fn control_click(control: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+        let down = |key| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, key);
+        control || down(0x3b) || down(0x3e)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = control; false }
+}
+
+pub(super) struct MoveBadge(pub String, pub std::rc::Rc<std::cell::Cell<bool>>, pub gpui::Point<gpui::Pixels>);
+
+impl Drop for MoveBadge {
+    fn drop(&mut self) { self.1.set(false); }
+}
+
+impl gpui::Render for MoveBadge {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().pl(self.2.x + px(12.)).pt(self.2.y + px(12.)).child(div().max_w(px(220.)).truncate().rounded(px(7.)).px(px(12.)).py(px(6.))
+            .bg(cx.theme().primary).text_color(cx.theme().primary_foreground).child(self.0.clone()))
+    }
+}
+
+impl Shell {
+    pub(super) fn check_sidebar_dirs(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_dirs.pending { return; }
+        let paths: std::collections::BTreeSet<_> = self.frame.groups.iter()
+            .filter_map(|g| g.start_in.as_ref())
+            .filter(|(host, _)| self.frame.local.as_ref() == Some(host))
+            .map(|(_, path)| path.clone()).collect();
+        self.sidebar_dirs.checked.retain(|p, _| paths.contains(p));
+        let wanted: Vec<_> = paths.into_iter().filter(|p| {
+            self.sidebar_dirs.checked.get(p).is_none_or(|(_, at)| at.elapsed().as_secs() >= 30)
+        }).collect();
+        if wanted.is_empty() { return; }
+        self.sidebar_dirs.pending = true;
+        cx.spawn(async move |weak, cx| {
+            let found = cx.background_executor().spawn(async move {
+                wanted.into_iter().map(|p| {
+                    let exists = std::path::Path::new(&p).is_dir();
+                    (p, (exists, std::time::Instant::now()))
+                }).collect::<Vec<_>>()
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.sidebar_dirs.pending = false;
+                this.sidebar_dirs.checked.extend(found);
+                this.check_sidebar_dirs(cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(super) fn drop_chats(&mut self, drag: &ChatDrag, parent: &HostItem, name: &str, ancestors: &[HostItem], cx: &mut Context<Self>) {
+        let away = drag.items().iter().filter(|i| i.host != parent.host).count();
+        if away > 0 {
+            self.failure = Some(say("sidebar.paste_other_host", &[("n", (away as i64).into()), ("bot", name.into())]));
+            cx.notify();
+            return;
+        }
+        if !drag.can_nest(parent, ancestors) { return; }
+        for item in drag.items() {
+            let under = parent.id.clone();
+            self.host_does(item.clone(), "nest", cx, move |client, id| async move {
+                client.nest_chat(&id, &under).await
+            });
+        }
+        self.picks.clear();
+        cx.notify();
+    }
+
+    pub(super) fn drop_group(&mut self, drag: &ChatDrag, group: &str, cx: &mut Context<Self>) {
+        let mut roots = vec![];
+        let mut nested = vec![];
+        for item in drag.items().iter().filter(|i| !i.id.is_empty()) {
+            let child = self.network.read(|app| app.session(item).map(|s| {
+                s.spawned_by.as_ref().and_then(Option::as_deref)
+                    .or_else(|| s.fork_from.as_ref().and_then(Option::as_deref)).is_some_and(|p| !p.is_empty())
+            }));
+            if child == Some(false) {
+                roots.push(item.id.clone());
+                continue;
+            }
+            let Some(client) = self.network.client(&item.host).filter(|_| child.is_some()) else {
+                let name = self.host_label(&item.host);
+                self.failure = Some(say("meta_prompt.host_away", &[("host", name.as_str().into())]));
+                cx.notify();
+                return;
+            };
+            nested.push((item, client));
+        }
+        for (item, client) in nested {
+            let (id, group) = (item.id.clone(), group.to_owned());
+            let task = self.runtime.spawn(async move { client.nest_chat(&id, "").await });
+            let id = item.id.clone();
+            cx.spawn(async move |weak, cx| {
+                let result = task.await;
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(Ok(_)) => this.move_to_group(&[id], &group),
+                        Ok(Err(e)) => this.failure = Some(e.to_string()),
+                        Err(e) => this.failure = Some(e.to_string()),
+                    }
+                    this.refresh(cx);
+                });
+            }).detach();
+        }
+        if !roots.is_empty() { self.move_to_group(&roots, group); }
+        self.picks.clear();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_drag_respects_selection_and_rejects_cycles_drafts_and_other_hosts() {
+        let row = |id: &str| HostItem { id: id.into(), host: "here".into() };
+        let mut drag = ChatDrag { item: row("a"), title: "A".into(), picked: std::rc::Rc::new(vec![row("a"), row("b")]) };
+        assert_eq!(drag.items(), [row("a"), row("b")]);
+        assert!(!drag.can_nest(&row("b"), &[]));
+        assert!(!drag.can_nest(&row("child"), &[row("a")]));
+        assert!(!drag.can_nest(&row(""), &[]));
+        assert!(!drag.can_nest(&HostItem { host: "away".into(), ..row("c") }, &[]));
+        assert!(drag.can_nest(&row("c"), &[]));
+        drag.item = row("unpicked");
+        assert_eq!(drag.items(), [row("unpicked")]);
+        drag.item = row("");
+        assert!(!drag.can_nest(&row("c"), &[]));
+    }
+}
+
+#[cfg(feature = "snapshot")]
+thread_local! {
+    static SNAPSHOT_DRAG: std::cell::Cell<Option<(HostItem, HostItem)>> = const { std::cell::Cell::new(None) };
+}
+
+// Send the gesture once the fixture has settled, even on a covered window
+// where on_next_frame may not run before snapshot readback.
+#[cfg(feature = "snapshot")]
+pub(super) fn snapshot_drag(window: &mut Window, cx: &mut gpui::App) {
+    let Some((first, bot)) = SNAPSHOT_DRAG.take() else { return };
+    use gpui::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent};
+    let position = |item: &HostItem| ROWS.with_borrow(|r| r.get(item).map(|b| b.center()));
+    let (Some(from), Some(to)) = (position(&first), position(&bot)) else { return };
+    let button = MouseButton::Left;
+    window.dispatch_event(MouseMoveEvent { position: from, ..Default::default() }.to_platform_input(), cx);
+    window.dispatch_event(MouseDownEvent { position: from, button, ..Default::default() }.to_platform_input(), cx);
+    for position in [from + gpui::point(px(10.), px(0.)), to] {
+        window.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }.to_platform_input(), cx);
     }
 }

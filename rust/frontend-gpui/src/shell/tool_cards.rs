@@ -154,13 +154,19 @@ const UNDER_LINE: f32 = CARD_H;
 /// key's open state flipped in the window, its list item measured again.
 pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
     let _ = shell.update(cx, |this, cx| {
-        if !this.disclosed.remove(&key) {
+        let opening = !this.disclosed.remove(&key);
+        if opening {
             this.disclosed.insert(key);
         }
         // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn
         // again with the window)
         let list = if this.aside == Some(super::Aside::Meta) { this.meta.list().clone() } else { this.list.clone() };
         if index < list.item_count() {
+            // Keep the clicked row in place as its contents grow. GPUI resumes
+            // tail following when the reader scrolls back to the bottom.
+            if opening && this.aside != Some(super::Aside::Meta) {
+                list.pause_following_tail();
+            }
             list.remeasure_items(index..index + 1);
         }
         cx.notify();

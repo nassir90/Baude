@@ -433,7 +433,7 @@ fn open_shell(
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     // (measured, not looked at: never put in front of whoever's at the screen)
-    let hidden = cycle_probe::rounds(&launch.scene).is_some();
+    let hidden = cycle_probe::rounds(&launch.scene).is_some() || frontend_gpui::snapshot::hidden(launch.snapshot.is_some());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
@@ -1599,6 +1599,12 @@ impl Shell {
                     .find(|r| r.chats.iter().any(|c| c.id == chat.id))
                 {
                     chat.host = remote.key.clone();
+                    // A launch by id resolves in place, bypassing open_chat.
+                    if self.draft_put.is_none() && self.composer.read(cx).value().is_empty()
+                        && let Some(saved) = self.drafts.get(chat)
+                    {
+                        self.draft_put = Some(saved.to_string());
+                    }
                 }
             }
             let selected = self
@@ -1951,6 +1957,11 @@ impl Shell {
                 // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value().to_string();
+                    // Consume each committed edit, even if an IME commit leaves
+                    // the visible text unchanged or a second key precedes paint.
+                    let field = input.read(cx);
+                    let (caret, edit) = (field.cursor(), field.last_edit());
+                    this.slash_list_follow(&value, caret, Some(edit), cx);
                     // (a New session's grey row retitled as its first words change, only as they change it)
                     if this.pending_parent.is_some() {
                         let title = desktop::pending_title(&value);

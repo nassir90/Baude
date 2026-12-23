@@ -53,14 +53,32 @@ class AskMediaTest {
 
     @Test fun videoCacheFileIsContentAddressedAndReused() {
         val dir = tmp.newFolder("cache")
-        val f1 = askVideoFile(dir, mp4)
+        val f1 = mediaFile(dir, mp4)
         assertTrue(f1.isFile)
         assertTrue(f1.name.endsWith(".mp4"))
         assertArrayEquals(mp4, f1.readBytes())
-        val f2 = askVideoFile(dir, mp4)
+        val f2 = mediaFile(dir, mp4)
         assertEquals(f1.path, f2.path)
-        val f3 = askVideoFile(dir, mp4 + byteArrayOf(1, 2, 3, 4))
+        val f3 = mediaFile(dir, mp4 + byteArrayOf(1, 2, 3, 4))
         assertNotEquals(f1.path, f3.path)
+    }
+
+    @Test fun aFileCutShortIsWrittenAgain() {
+        val dir = tmp.newFolder("cut")
+        val f = mediaFile(dir, mp4)
+        f.writeBytes(mp4.copyOf(4)) // (the app gone halfway through writing it)
+        assertArrayEquals(mp4, mediaFile(dir, mp4).readBytes())
+        assertEquals("no part of one left", listOf(f.name), f.parentFile!!.list()!!.toList())
+    }
+
+    @Test fun typeFromItsFirstBytes() {
+        assertEquals("image/png" to ".png", mediaType(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13)))
+        assertEquals("image/jpeg" to ".jpg", mediaType(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())))
+        assertEquals("image/webp" to ".webp", mediaType("RIFF1234WEBP".toByteArray()))
+        assertEquals("image/gif" to ".gif", mediaType(gif))
+        assertEquals("video/mp4" to ".mp4", mediaType(mp4))
+        assertEquals(null, mediaType(byteArrayOf(1, 2)))
+        assertEquals(null, mediaType(ByteArray(0)))
     }
 
     @Test fun mp4SizeFromItsTrackHeader() {

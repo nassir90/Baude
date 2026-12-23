@@ -26,6 +26,7 @@ members = [
     "sitefeed",
     "telemetry",
     "theme",
+    "bundled-themes",
     "toolnames",
     "web",
     "web/fuzz",

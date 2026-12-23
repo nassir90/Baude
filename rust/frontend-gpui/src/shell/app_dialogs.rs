@@ -569,21 +569,12 @@ impl Shell {
         self.restart_onto(None, window, cx);
     }
 
-    /// What this window keeps across a restart: its folder, chat, size and side panel, and its drafts (the box's
-    /// first: the open chat's own isn't in drafts till it's left).
-    fn restart_part(&self, kept: Kept, cx: &gpui::App) -> (restart::WindowState, Vec<(Option<client_core::state::HostItem>, String)>) {
-        let typed = self.composer.read(cx).value().to_string();
-        let mut drafts: Vec<_> = (!typed.trim().is_empty())
-            .then(|| (self.view.selected_chat.clone(), typed))
-            .into_iter()
-            .collect();
-        let open = self.view.selected_chat.clone();
-        let typed_kept = !drafts.is_empty();
-        drafts.extend(
-            self.drafts
-                .iter()
-                .filter(|(k, _)| Some(*k) != open.as_ref() || !typed_kept)
-                .map(|(k, v)| (Some(k.clone()), v.to_string())),
+    /// Capture pending host text before flushing the composer for restart.
+    fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
+        let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        drafts.window(
+            self.view.selected_chat.clone(), typed, self.pending_restart(),
+            self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
         let wells = self
@@ -605,34 +596,25 @@ impl Shell {
             active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
             inbox: self.inbox_state(),
         };
-        (window, drafts)
+        window
     }
 
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
     /// and every draft, as ☰ → Restart Baude does.
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
+        let mut drafts = restart::RestartDrafts::default();
+        let mut windows = vec![self.restart_part(kept(window), &mut drafts, cx)];
         self.leave_draft(cx);
-        let (first, mut drafts) = self.restart_part(kept(window), cx);
-        let mut windows = vec![first];
         let me = cx.entity_id();
         for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
-            // (its box kept by its host now too, as this one's)
-            other.update(cx, |s, cx| s.leave_draft(cx));
             let handle = other.read(cx).window;
             let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
-            let (state, theirs) = other.read(cx).restart_part(place, cx);
-            windows.push(state);
-            // (a chat's draft once: the first window's, if two have it)
-            for (k, v) in theirs {
-                if !drafts.iter().any(|(d, _)| *d == k) {
-                    drafts.push((k, v));
-                }
-            }
+            windows.push(other.read(cx).restart_part(place, &mut drafts, cx));
+            other.update(cx, |s, cx| s.leave_draft(cx));
         }
         let window = windows[0].clone();
-        let state = restart::RestartState { windows, drafts };
+        let state = drafts.finish(windows);
         if let Err(e) = restart::keep(&state) {
             self.toast(e.to_string(), cx);
             return;
@@ -1718,6 +1700,16 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
+}
+
+/// Only one window should replay a pending edit to the host.
+pub(super) fn take_pending(chat: &client_core::state::HostItem) -> Option<(i64, String)> {
+    RESTORED.with_borrow_mut(|state| {
+        let pending = &mut state.as_mut()?.pending;
+        let at = pending.iter().position(|(item, _, _)| item == chat)?;
+        let (_, epoch, base) = pending.swap_remove(at);
+        Some((epoch, base))
+    })
 }
 
 fn restored() -> Option<restart::RestartState> {

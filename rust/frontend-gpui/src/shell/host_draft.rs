@@ -68,6 +68,10 @@ impl Io for Effects {
 }
 
 impl Shell {
+    pub(super) fn pending_restart(&self) -> Option<(i64, String)> {
+        self.host_draft.as_ref()?.draft.pending_restart()
+    }
+
     /// The host's draft of a chat's box, as the network has it now.
     fn hosted_draft(&self, item: &HostItem) -> Option<Draft> {
         self.network.read(|app| {
@@ -159,9 +163,11 @@ impl Shell {
             static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let carried = self.carried_children.remove(&item);
-            let epoch = seen.as_ref().map_or(0, |d| d.epoch);
+            let pending = super::app_dialogs::take_pending(&item);
+            let dirty = carried || pending.is_some();
+            let (epoch, base) = pending.unwrap_or_else(|| (seen.as_ref().map_or(0, |d| d.epoch), String::new()));
             self.host_draft = Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, id, seen: seen.clone(), timer: 0, retry: 0 });
-            self.with_draft(cx, |draft, io| draft.open(io, seen, carried, epoch, ""));
+            self.with_draft(cx, |draft, io| draft.open(io, seen, dirty, epoch, &base));
             return;
         }
         // (another head's save: put in, unless what's typed here hasn't been taken yet)

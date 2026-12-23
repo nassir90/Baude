@@ -222,26 +222,40 @@ fun hostHit(item: ViewItem): Hit? {
     return PathCheck.find(ChatPlace(host, null, Mesh.conn(host)?.info?.home, emptyList()), path)
 }
 
-/** Copy and open of an image: its bytes written under the cache (a name of its hash), handed on by a FileProvider. */
-object ImageFiles {
-    private fun ext(b: ByteArray) = when {
-        b.size > 4 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> ".png"
-        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> ".jpg"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> ".gif"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" -> ".webp"
-        b.size > 8 && String(b, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> ".mp4"
-        else -> ".png"
+/** What a picture's or a video's first bytes say it is: its type and its file's ending; null if none of these. */
+internal fun mediaType(b: ByteArray): Pair<String, String>? {
+    fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
+    return when {
+        at(1, "PNG") -> "image/png" to ".png"
+        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg" to ".jpg"
+        at(0, "GIF8") -> "image/gif" to ".gif"
+        at(0, "RIFF") -> "image/webp" to ".webp"
+        at(4, "ftyp") -> "video/mp4" to ".mp4"
+        else -> null
     }
+}
 
-    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> {
-        val hash = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
-        val e = ext(bytes)
-        val dir = java.io.File(ctx.cacheDir, "images").also { it.mkdirs() }
-        val f = java.io.File(dir, hash + e)
-        if (!f.exists()) f.writeBytes(bytes)
-        val mime = when (e) { ".jpg" -> "image/jpeg"; ".gif" -> "image/gif"; ".webp" -> "image/webp"; ".mp4" -> "video/mp4"; else -> "image/png" }
-        return androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", f) to mime
+/** A picture's or a video's bytes as a file under the cache, for what reads one (another app, MediaPlayer): named by
+ * their hash, so written once, and whole or not at all. */
+internal fun mediaFile(cacheDir: java.io.File, bytes: ByteArray): java.io.File {
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
+    val dir = java.io.File(cacheDir, "images").apply { mkdirs() }
+    val target = java.io.File(dir, hash + (mediaType(bytes)?.second ?: ".png"))
+    if (target.isFile && target.length() == bytes.size.toLong()) return target
+    val tmp = java.io.File(dir, "$hash-${System.nanoTime()}.tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(target)) {
+        target.writeBytes(bytes)
+        tmp.delete()
     }
+    return target
+}
+
+/** Copy and open of an image: its file (mediaFile) handed on by a FileProvider. */
+object ImageFiles {
+    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> =
+        androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", mediaFile(ctx.cacheDir, bytes)) to
+            (mediaType(bytes)?.first ?: "image/png")
 
     suspend fun copy(ctx: Context, bytes: ByteArray?) {
         try {

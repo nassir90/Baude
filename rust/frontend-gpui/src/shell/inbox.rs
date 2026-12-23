@@ -572,7 +572,7 @@ impl Shell {
         div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
             .track_focus(&focus)
             .track_scroll(&self.inbox_inputs.selection.scroll)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| {
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                 let sel = &mut this.inbox_inputs.selection;
                 if !sel.dragging && !ev.modifiers.shift {
                     sel.clear();

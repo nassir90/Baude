@@ -69,7 +69,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     /** A result that only says it's a task started (task_from_result). */
     private fun boundBy(text: String) {
         BACKGROUND_COMMAND.find(text)?.let { bind(it.groupValues[1], "local_bash"); return }
-        if ("Async agent launched" in text) AGENT_ID.find(text)?.let { bind(it.groupValues[1], "local_agent") }
+        if ("Async agent launched" in text) findAgentId(text)?.let { bind(it, "local_agent") }
     }
 
     /** It became a background task (a command or a subagent). */
@@ -112,7 +112,6 @@ private val BACKGROUND_COMMAND = Regex("""Command (?:running in background|was m
 
 /** What Claude Code moves to the background as it runs (toolcards.BACKGROUNDABLE). */
 val BACKGROUNDABLE = setOf("Bash", "PowerShell", "Agent", "Task")
-private val AGENT_ID = Regex("""agentId: (\w+)""")
 
 private fun cut(text: String) = if (text.length < 200_000) text
     else text.take(200_000) + "\n" + Wording.ToolCalls.cutChars(n = text.length)

@@ -869,6 +869,7 @@ pub struct ChatHistory {
     streamed: usize,
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
+    revision: Option<std::sync::Arc<()>>,
     live: usize,
     /// The chat's own folder, as its messages' rows give it: a repository change there isn't pinned to a folder.
     cwd: Option<String>,
@@ -979,7 +980,9 @@ impl ChatHistory {
     /// transcript was replaced or an earlier page came.
     pub fn update(&mut self, transcript: &Transcript) -> bool {
         self.touched.clear();
-        let replaced = self.pages.iter().any(|(offset, next)| {
+        // A reconnect can refill the same number of frames between updates.
+        let changed = self.revision.as_ref().is_some_and(|old| !std::sync::Arc::ptr_eq(old, &transcript.revision));
+        let replaced = changed || self.pages.iter().any(|(offset, next)| {
             transcript
                 .chunks
                 .get(offset)
@@ -1003,6 +1006,7 @@ impl ChatHistory {
                 transcript.chunks.get(offset).is_some_and(|chunk| std::sync::Arc::ptr_eq(&chunk.bytes, &page.bytes))
             });
         }
+        self.revision = Some(transcript.revision.clone());
         let pages: Vec<_> = transcript
             .chunks
             .values()
@@ -1917,14 +1921,13 @@ mod tests {
         let raw = r#"{"type":"user","uuid":"u1","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"text","text":"old"}]}}"#;
         let mut transcript = Transcript::default();
         let first = page(0, &[raw]);
-        transcript.size = first.next;
-        transcript.chunks.insert(0, first);
+        transcript.seed_bytes(0, first.next, first.bytes.to_vec());
         let mut history = ChatHistory::read(&transcript);
         assert!(!history.update(&transcript.clone()));
         let updated = raw.replace("old", "new").replace("iVBORw==", "R0lGOA==");
         let replacement = page(0, &[&updated]);
         assert_eq!(replacement.next, transcript.size);
-        transcript.chunks.insert(0, replacement);
+        transcript.seed_bytes(0, replacement.next, replacement.bytes.to_vec());
         assert!(history.update(&transcript));
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
             if &p[0].data[..] == b"GIF8" && t == "new"));

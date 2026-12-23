@@ -423,6 +423,9 @@ pub struct Transcript {
     pub live: Vec<std::sync::Arc<Value>>,
     /// How many of live's first frames have had their spent deltas let go (settle).
     pub settled: usize,
+    /// Shared by snapshots until existing frames or persisted bytes are discarded.
+    /// Appending and settling spent deltas preserve incremental readers' positions.
+    pub revision: std::sync::Arc<()>,
 }
 
 #[cfg(test)]
@@ -537,6 +540,7 @@ impl Transcript {
             keep
         });
         debug_assert!(self.live.len() < before);
+        self.revision = Default::default();
         self.settled -= gone_before_settled;
     }
 
@@ -545,7 +549,11 @@ impl Transcript {
     /// in, and dropped, they vanished till then (owner, 2026-12-14: "messages are sent in and hidden"). The
     /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
+        let before = self.live.len();
         self.live.retain(|f| f.get("type").and_then(Value::as_str) == Some("_said"));
+        if self.live.len() != before {
+            self.revision = Default::default();
+        }
         self.settled = 0;
     }
 
@@ -601,6 +609,7 @@ impl Transcript {
             })
         {
             self.chunks.clear();
+            self.revision = Default::default();
         }
         self.size = chunk.size;
         // (a page from the middle of a line: one read from a chat's end, or the page before what's here; its cut

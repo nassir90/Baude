@@ -69,6 +69,7 @@ mod multiplex;
 mod notes;
 pub mod oneshot;
 mod outbox;
+mod patterns;
 mod ownwatch;
 mod phones;
 #[cfg(unix)]

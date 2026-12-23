@@ -96,15 +96,6 @@ pub(crate) fn normpath(p: &Path) -> PathBuf {
     out
 }
 
-fn expanduser(p: &str) -> String {
-    if p == "~" || p.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return format!("{}{}", home.to_string_lossy(), &p[1..]);
-        }
-    }
-    p.to_owned()
-}
-
 /// Normalized absolute path(s) from a link target or path string raw (relative to cwd, ~ expanded).
 fn candidates(raw: &str, cwd: Option<&str>) -> Vec<PathBuf> {
     let raw = raw.trim();
@@ -116,7 +107,7 @@ fn candidates(raw: &str, cwd: Option<&str>) -> Vec<PathBuf> {
     };
     let mut out = vec![];
     for part in spellings(&path) {
-        let p = PathBuf::from(expanduser(&part));
+        let p = crate::state::expand(&part);
         let p = if p.is_absolute() {
             p
         } else if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {

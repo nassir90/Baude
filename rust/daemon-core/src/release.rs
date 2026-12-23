@@ -96,10 +96,7 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
 /// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket/pipe, no ssh) listening
 /// within 20 s? Stopped either way, with its process group (what it started).
 fn serves(exe: &Path) -> bool {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let stamp = crate::state::timestamp();
     #[cfg(unix)]
     // (short: a socket's path is at most 104 bytes on macOS)
     let sandbox = PathBuf::from(format!("/tmp/bd-try-{}-{stamp}", std::process::id()));

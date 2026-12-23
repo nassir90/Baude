@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use regex::Regex;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -19,6 +18,7 @@ use crate::{
     given::{Kind, Scalar},
     lookupgit::{self, DbPlace, Item, ItemEntry, git},
     lookupkube::{self as kube, Chart, Release},
+    patterns::re,
     wording::{say, say_with},
 };
 
@@ -61,14 +61,6 @@ const SCOPE_MARKERS: &[&str] = &[
     "package.json",
     "tsconfig.json",
 ];
-
-fn re(pattern: &'static str) -> &'static Regex {
-    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static Regex>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache
-        .entry(pattern)
-        .or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
-}
 
 fn join(root: &str, rel: &str) -> String {
     if rel.starts_with('/') {

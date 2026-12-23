@@ -249,10 +249,6 @@ pub(crate) fn hf_hub() -> PathBuf {
         .join("hub")
 }
 
-fn expanduser(p: &str) -> PathBuf {
-    crate::state::expand(p)
-}
-
 /// The folders besides the Hugging Face cache where MLX models are looked for.
 pub(crate) fn mlx_dirs() -> Vec<PathBuf> {
     let st = settings();
@@ -267,7 +263,7 @@ pub(crate) fn mlx_dirs() -> Vec<PathBuf> {
         st.mlx_dirs
             .iter()
             .filter_map(|d| match d {
-                crate::given::Scalar::Text(d) if !d.trim().is_empty() => Some(expanduser(d)),
+                crate::given::Scalar::Text(d) if !d.trim().is_empty() => Some(crate::state::expand(d)),
                 _ => None,
             }),
     );
@@ -521,7 +517,7 @@ fn mlx_found(named: &BTreeSet<String>, mut taken: BTreeSet<String>) -> Vec<MlxEn
 
 /// Whether an MLX model's weights are here: its folder (a path), or its repo in the Hugging Face cache.
 pub(crate) fn is_downloaded(repo: &str) -> bool {
-    let path = expanduser(repo);
+    let path = crate::state::expand(repo);
     if path.is_absolute() {
         return path.is_dir();
     }

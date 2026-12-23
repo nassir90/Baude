@@ -5,7 +5,6 @@
 //! size or hide it: the gtk-rs page draws the markup on the caret's line only).
 
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -80,19 +79,12 @@ pub fn run(launch: Launch) -> ExitCode {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo("record");
             gpui_kit::init(cx);
-            let fonts: Vec<Cow<'static, [u8]>> = client_core::fonts::BUNDLED
-                .iter()
-                .map(|(_, bytes)| Cow::Borrowed(*bytes))
-                .collect();
-            if let Err(error) = cx.text_system().add_fonts(fonts) {
-                eprintln!("record: the bundled fonts: {error}");
-            }
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
             let (body, scale) = (frontend_gpui::theme::body_size(&package), frontend_gpui::theme::text_scale(&package));
             let package = std::rc::Rc::new(package);
-            if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
+            if let Err(error) = gpui_theme::apply_with_code_font(&package, mode, None, cx) {
                 eprintln!("record: the theme {}: {error}", package.name);
             }
             let dress = frontend_gpui::scene::dress(&package, theme_path.as_deref(), cx);
@@ -137,7 +129,7 @@ pub fn run(launch: Launch) -> ExitCode {
                                         _ => ThemeMode::Light,
                                     };
                                     if cx.theme().mode != mode {
-                                        let _ = gpui_theme::apply(&package, mode, Some(window), cx);
+                                        let _ = gpui_theme::apply_with_code_font(&package, mode, Some(window), cx);
                                         cx.notify();
                                     }
                                 })

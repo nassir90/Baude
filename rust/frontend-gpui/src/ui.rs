@@ -47,7 +47,7 @@ impl Metrics {
         Self {
             body: body * scale,
             caption: n("font.caption", 12.5) * scale,
-            mono: n("font.mono", 13.5) * scale,
+            mono: body * scale * crate::fonts::code_scale(&crate::settings_ui::running_code_font()),
             // (a theme's skin.json header height (IceWM's slim title bar) over the tokens' Adwaita 46)
             bar: theme
                 .artwork()

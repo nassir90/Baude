@@ -102,6 +102,7 @@ pub enum Overlay {
     RowRename {
         item: client_core::state::HostItem,
         bot: bool,
+        original: String,
         name: Entity<InputState>,
     },
     /// Add Host…: another machine's host by where ssh goes (windowremote.ask_add_host), its entry.
@@ -288,9 +289,6 @@ impl Shell {
             }
         })
         .detach();
-        // (the code font Settings has, set up as the app starts: a change is the next start's)
-        let font = frontend_gpui::settings_ui::running_code_font();
-        gpui_kit::Theme::global_mut(cx).mono_font_family = font.into();
         feedback::keep_filing();
         self.tick_area(cx);
     }

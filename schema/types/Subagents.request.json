@@ -19,6 +19,10 @@
       "type": "string",
       "description": "The session's id."
     },
+    "name": {
+      "type": "string",
+      "description": "Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them."
+    },
     "have": {
       "type": "object",
       "additionalProperties": {

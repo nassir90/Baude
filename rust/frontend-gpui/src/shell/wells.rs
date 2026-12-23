@@ -51,6 +51,7 @@ pub(super) struct Well {
     selected_chat: Option<HostItem>,
     history: Rc<ChatHistory>,
     history_key: Option<HostItem>,
+    reading_pages: Option<(HostItem, Rc<()>)>,
     list: ListState,
     /// Temporary bottom padding and the scroll offset before a card closed.
     collapse_room: Option<(f32, f32)>,
@@ -102,6 +103,7 @@ impl Shell {
         use std::mem::swap;
         swap(&mut self.view.selected_chat, &mut w.selected_chat);
         swap(&mut self.history, &mut w.history);
+        swap(&mut self.reading_pages, &mut w.reading_pages);
         swap(&mut self.history_key, &mut w.history_key);
         swap(&mut self.list, &mut w.list);
         swap(&mut self.collapse_room, &mut w.collapse_room);
@@ -203,6 +205,7 @@ impl Shell {
             selected_chat: chat,
             history: Rc::new(ChatHistory::default()),
             history_key: None,
+            reading_pages: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             collapse_room: None,
             arcs: Vec::new(),
@@ -306,7 +309,7 @@ impl Shell {
                         remote.chats.iter().find(|row| row.id == chat.id).cloned().or_else(|| remote.attached.get(&chat.id)?.session.clone())
                     })
                 });
-                this.take_history();
+                this.take_history(id, cx);
                 this.keep_attached(cx);
             });
         }

@@ -502,6 +502,7 @@ struct Shell {
     history: Rc<ChatHistory>,
     /// The chat history is of.
     history_key: Option<HostItem>,
+    reading_pages: Option<(HostItem, Rc<()>)>,
     window: gpui::AnyWindowHandle,
     list: ListState,
     /// Temporary bottom padding and the scroll offset before a card closed.
@@ -1010,6 +1011,7 @@ impl Shell {
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
+            reading_pages: None,
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             collapse_room: None,
@@ -1769,7 +1771,7 @@ impl Shell {
                 desktop::place_pending(&mut self.frame.groups, &parent, &typed);
             }
         }
-        self.take_history();
+        self.take_history(self.active_well(), cx);
         // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
         // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
         let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
@@ -1950,10 +1952,14 @@ impl Shell {
     /// The open chat's transcript taken in (only what came of it since: ChatHistory::update), and the list reshaped:
     /// opened at its end, an earlier page come in kept in place, a reply growing in place. A well's own, with its state
     /// swapped in (wells.rs), as the window's.
-    fn take_history(&mut self) {
+    fn take_history(&mut self, well: client_core::wells::WellId, cx: &mut Context<Self>) {
         let selected = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty());
-        let before = self.history.blocks.len();
-        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
+        if let Some((chat, _)) = &self.reading_pages {
+            if selected.as_ref() == Some(chat) {
+                return;
+            }
+            self.reading_pages = None;
+        }
         if let Some(chat) = selected {
             let fresh = self.history_key.as_ref() != Some(&chat);
             let empty = fresh.then(ChatHistory::default);
@@ -1971,39 +1977,87 @@ impl Shell {
             };
             if let Some(empty) = empty {
                 self.history = Rc::new(empty);
-                self.history_key = Some(chat);
+                self.history_key = Some(chat.clone());
             }
-            let grew = Rc::make_mut(&mut self.history).apply_snapshot(snapshot);
-            let now = self.history.blocks.len();
-            if fresh {
-                // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
-                // till it's scrolled up: back at its end, followed again; the list's tail following)
-                self.reshape(None);
-                self.list.set_follow_mode(gpui::FollowMode::Tail);
-            } else if self.history.rebuilds != rebuilds {
-                // (read again from the start, an earlier page come: every block may differ, but the newest are as they
-                // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
-                // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
-                // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
-                // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
-                // 50-70 ms on each older page)
-                // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
-                // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
-                // joined across the page's edge)
-                let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
-                let following = self.list.is_following_tail();
-                self.reshape_rebuilt();
-                if !following && old > 0 {
-                    let from_end = old.saturating_sub(top.item_ix);
-                    self.list.scroll_to(gpui::ListOffset {
-                        item_ix: self.shown.len().saturating_sub(from_end),
-                        offset_in_item: top.offset_in_item,
-                    });
+            if let Some(mut reader) = self.history.page_reader(&snapshot) {
+                if fresh {
+                    self.reshape(None);
+                    self.list.set_follow_mode(gpui::FollowMode::Tail);
                 }
-            } else if grew {
-                // (the blocks streaming in again too: a reply grows in place)
-                self.reshape(Some(settled.min(before).min(now)));
+                let token = Rc::new(());
+                self.reading_pages = Some((chat.clone(), token.clone()));
+                let source = Rc::downgrade(&self.history);
+                cx.spawn(async move |weak, cx| {
+                    let result = cx.background_executor().spawn(async move {
+                        reader.apply_snapshot(snapshot);
+                        reader
+                    }).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        let completed = this.with_well(well, |pane| {
+                            if !pane.reading_pages.as_ref().is_some_and(|(_, t)| Rc::ptr_eq(t, &token)) {
+                                return false;
+                            }
+                            pane.reading_pages = None;
+                            if pane.view.selected_chat.as_ref() == Some(&chat)
+                                && source.ptr_eq(&Rc::downgrade(&pane.history))
+                                && pane.network.read(|state| state.hosts.remotes.get(&chat.host)
+                                    .and_then(|host| host.transcripts.get(&chat.id))
+                                    .is_some_and(|t| result.current_revision(t)))
+                            {
+                                pane.install_history(fresh, |history| {
+                                    *history = Rc::new(result);
+                                    true
+                                });
+                            }
+                            true
+                        });
+                        // Pick up frames received while the worker was decoding.
+                        if completed == Some(true) {
+                            this.refresh(cx);
+                            cx.notify();
+                        }
+                    });
+                }).detach();
+                return;
             }
+            self.install_history(fresh, |history| Rc::make_mut(history).apply_snapshot(snapshot));
+        }
+    }
+
+    fn install_history(&mut self, fresh: bool, apply: impl FnOnce(&mut Rc<ChatHistory>) -> bool) {
+
+        let before = self.history.blocks.len();
+        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
+        let grew = apply(&mut self.history);
+        let now = self.history.blocks.len();
+        if fresh {
+            // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
+            // till it's scrolled up: back at its end, followed again; the list's tail following)
+            self.reshape(None);
+            self.list.set_follow_mode(gpui::FollowMode::Tail);
+        } else if self.history.rebuilds != rebuilds {
+            // (read again from the start, an earlier page come: every block may differ, but the newest are as they
+            // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+            // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+            // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
+            // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
+            // 50-70 ms on each older page)
+            // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
+            // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
+            // joined across the page's edge)
+            let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
+            let following = self.list.is_following_tail();
+            self.reshape_rebuilt();
+            if !following && old > 0 {
+                let from_end = old.saturating_sub(top.item_ix);
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: self.shown.len().saturating_sub(from_end),
+                    offset_in_item: top.offset_in_item,
+                });
+            }
+        } else if grew {
+            // (the blocks streaming in again too: a reply grows in place)
+            self.reshape(Some(settled.min(before).min(now)));
         }
     }
 
@@ -2111,7 +2165,7 @@ impl Shell {
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
         let db_sample = self.area.scene.as_ref().is_some_and(|(scene, _)| scene.starts_with("databases:sample"));
-        if (self.resource_window || db_sample || self.scene_host_hold || self.scene_provider || self.scene_health || ((shown || empty_ready) && !self.frame.groups.is_empty())) && scene_in {
+        if (self.resource_window || db_sample || self.scene_host_hold || self.scene_provider || self.scene_health || ((shown || empty_ready) && self.reading_pages.is_none() && !self.frame.groups.is_empty())) && scene_in {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()
@@ -2285,6 +2339,10 @@ impl Shell {
     /// image a tool read) grows nothing, so it's looked at once drawn: the page before asked for while the chat still
     /// doesn't fill its view, or is at its top.
     fn fetch_older(&mut self, cx: &mut Context<Self>) {
+        // Wait for the new top to be laid out before requesting another page.
+        if self.reading_pages.is_some() {
+            return;
+        }
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return };
         let Some(client) = self.network.client(&item.host) else { return };
         let first = self

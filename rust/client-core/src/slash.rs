@@ -60,6 +60,21 @@ pub fn from_init(init: Option<&std::collections::BTreeMap<String, serde_json::Va
         .unwrap_or_default()
 }
 
+/// Start completion only on a directly typed slash. Once open, edits to the
+/// same word keep filtering it. A pasted first word never starts completion.
+pub fn completion(
+    text: &str,
+    caret: usize,
+    open: Option<usize>,
+    typed: Option<(usize, char)>,
+) -> Option<(usize, String)> {
+    let slash = match typed {
+        Some((at, '/')) if at.checked_add(1) == Some(caret) => at,
+        _ => open?,
+    };
+    word(text, caret, Some(slash)).filter(|(at, _)| *at == slash)
+}
+
 /// The /word the caret's at the end of (its byte start, what's typed after the /, lowercase), if it's one to complete:
 /// the caret's at its end (a space, a new line or the end next), it's the prompt's first word or its / was just typed
 /// (typed: that /'s byte, if one was), and it's not in code.
@@ -150,6 +165,22 @@ pub fn local(text: &str) -> Option<Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_requires_a_typed_slash_and_tracks_the_same_word() {
+        for prefix in ["", "hi ", "文\n", "🙂 "] {
+            let at = prefix.len();
+            let start = format!("{prefix}/");
+            assert_eq!(completion(&start, start.len(), None, None), None);
+            assert_eq!(completion(&start, start.len(), None, Some((at, '/'))), Some((at, String::new())));
+            let word = format!("{prefix}/ne");
+            assert_eq!(completion(&word, word.len(), None, None), None);
+            assert_eq!(completion(&word, word.len(), Some(at), Some((at + 2, 'e'))), Some((at, "ne".into())));
+        }
+        assert_eq!(completion("x/", 2, None, Some((1, '/'))), None);
+        assert_eq!(completion("/n", 2, None, Some((1, 'n'))), None);
+        assert_eq!(completion("a /", 3, None, Some((0, '/'))), None);
+    }
 
     #[test]
     fn a_slash_word_is_one_at_the_start_or_just_typed_not_in_code_or_a_path() {

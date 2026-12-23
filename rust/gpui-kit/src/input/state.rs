@@ -329,6 +329,8 @@ pub struct InputState {
     _pending_update: bool,
     /// A flag to indicate if we should ignore the next completion event.
     pub(super) silent_replace_text: bool,
+    /// Byte offset and character of a direct single-character edit.
+    last_typed: Option<(usize, char)>,
 
     /// To remember the horizontal column (x-coordinate) of the cursor position for keep column for move up/down.
     ///
@@ -421,6 +423,7 @@ impl InputState {
             hover_popover: None,
             hover_definition: HoverDefinition::default(),
             silent_replace_text: false,
+            last_typed: None,
             size: Size::default(),
             _subscriptions,
             _context_menu_task: Task::ready(Ok(())),
@@ -1595,6 +1598,11 @@ impl InputState {
         self.replace_text_in_range_silent(None, "", window, cx);
     }
 
+    /// Last committed character, excluding paste, undo, draft restoration and IME preedit.
+    pub fn last_typed(&self) -> Option<(usize, char)> {
+        self.last_typed
+    }
+
     /// text put in as a paste is (in place of what's selected, its line breaks made ours, no completions asked for,
     /// the cursor kept in view): a paste whose words were made elsewhere (a copy's HTML as Markdown).
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2167,6 +2175,11 @@ impl EntityInputHandler for InputState {
         self.update_preferred_column();
         self.update_search(cx);
         self.mode.update_auto_grow(&self.text_wrapper);
+        let mut chars = new_text.chars();
+        self.last_typed = match (self.silent_replace_text, chars.next(), chars.next()) {
+            (false, Some(ch), None) => Some((range.start, ch)),
+            _ => None,
+        };
         if !self.silent_replace_text {
             self.handle_completion_trigger(&range, &new_text, window, cx);
         }
@@ -2209,6 +2222,7 @@ impl EntityInputHandler for InputState {
             }
         }
 
+        self.last_typed = None;
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
         }

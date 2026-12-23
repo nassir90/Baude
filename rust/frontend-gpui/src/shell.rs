@@ -517,6 +517,8 @@ struct Shell {
     disclosed: BTreeSet<(String, bool)>,
     /// Calls asked about (by id): whether their input was opened for it (folded again once answered).
     opened_to_ask: std::collections::HashMap<String, bool>,
+    /// The pending clipboard write belongs to the current chat.
+    report_copy: Option<gpui::Task<()>>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
     /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
@@ -1011,6 +1013,7 @@ impl Shell {
             collapse_room: None,
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
+            report_copy: None,
             focus_box: launch.chat.is_some() && launch.open.is_none(),
             scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
             scene_voice_widget: launch.scene.iter().find_map(|s| s.strip_prefix("voice-widget:")).map(str::to_owned),

@@ -48,6 +48,7 @@ pub struct KubeScene {
     context: Option<String>,
     page: Option<String>,
     then: Option<String>,
+    workload: Option<(String, String)>,
 }
 
 pub struct KubeView {
@@ -154,6 +155,15 @@ pub trait KubeOps: ResCore {
         cx.notify();
     }
 
+    /// Open a glossary workload on the chat host and narrow its table to the object.
+    fn kube_name(&mut self, host: String, resource: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_kube(Some(host), Some(KubeScene {
+            page: Some(resource.clone()),
+            workload: Some((resource, name)),
+            ..Default::default()
+        }), window, cx);
+    }
+
     fn kube_closed(&mut self, _cx: &mut Context<Self>) {
         if let Some(k) = self.views_mut().kube.as_mut() {
             k.stop_all_watches();
@@ -247,7 +257,20 @@ pub trait KubeOps: ResCore {
         let shown = k.context.clone().filter(|c| asked.is_none() && k.contexts.iter().any(|x| &x.name == c));
         let want = shown.clone().or_else(|| kube_view::pick_context(&k.contexts, asked.as_deref(), last.as_ref(), true));
         match (want, shown) {
-            (Some(w), Some(s)) if w == s => self.kube_load(true, false, cx),
+            (Some(w), Some(s)) if w == s => {
+                if let Some(page) = k.scene.as_mut().and_then(|s| s.page.take()) {
+                    if k.sections.is_empty() {
+                        if let Some(scene) = &mut k.scene {
+                            scene.page = Some(page);
+                        }
+                        self.kube_switch_context(&w, None, cx);
+                    } else {
+                        self.kube_pick_page(&page, cx);
+                    }
+                } else {
+                    self.kube_load(true, false, cx);
+                }
+            }
             (Some(w), _) => self.kube_switch_context(&w, None, cx),
             _ => {}
         }
@@ -1090,6 +1113,20 @@ pub trait KubeOps: ResCore {
             return None;
         }
         let theme = cx.theme().clone();
+        // Apply the query only after the requested page is known to be served.
+        let k = self.views_mut().kube.as_mut()?;
+        if let Some(scene) = &mut k.scene
+            && scene.page.is_none()
+            && let Some((resource, name)) = scene.workload.take()
+        {
+            if k.page.as_ref().is_some_and(|p| page_key(p) == resource && p.served != Some(false)) {
+                k.frame.clear_filter = false;
+                k.frame.filter.update(cx, |input, cx| input.set_value(name, window, cx));
+                self.res_refilter(Which::Kube, cx);
+            } else {
+                self.res_note(Which::Kube, &say("kube.no_page", &[("kind", resource.into()), ("name", name.into())]), cx);
+            }
+        }
         let k = self.views().kube.as_ref()?;
         let host = k.host_name.clone();
         let names: Vec<String> = k.contexts.iter().map(|c| c.name.clone()).collect();
@@ -1310,5 +1347,5 @@ impl KubeView {
 /// The scene's asks from `kube[:<context>[,<page resource>[,<then>]]]`'s argument.
 pub fn scene_ask(arg: Option<&str>) -> KubeScene {
     let mut parts = arg.unwrap_or_default().split(',').map(str::to_owned);
-    KubeScene { context: parts.next().filter(|c| !c.is_empty()), page: parts.next().filter(|p| !p.is_empty()), then: parts.next() }
+    KubeScene { context: parts.next().filter(|c| !c.is_empty()), page: parts.next().filter(|p| !p.is_empty()), then: parts.next(), workload: None }
 }

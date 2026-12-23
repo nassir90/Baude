@@ -89,7 +89,7 @@ pub trait PaletteOps: PaletteHost {
             let query = input.entity_id();
             cx.spawn(async move |weak, cx| {
                 let names = cx.background_executor().spawn(async move {
-                    ref_search::name_items(&folder, &host)
+                    ref_search::palette_names(&folder, &host)
                 }).await;
                 let _ = weak.update(cx, |this, cx| {
                     // A close and reopen may have changed the chat or folder.

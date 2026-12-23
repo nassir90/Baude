@@ -294,7 +294,7 @@ impl Shell {
                     .h(px(h_ * scale))
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .child(img(super::lightbox::image_of(&me)).size_full().rounded(px(6.)));
+                    .child(img(frontend_gpui::picture::source(&me.data)).size_full().rounded(px(6.)));
                 let key = format!("attach:{ids}:{at}");
                 chip.child(super::lightbox::interactive_among(thumb, key, me, Some(pictures.clone()), shell.clone()))
                     .child(remove)

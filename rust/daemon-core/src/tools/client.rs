@@ -510,8 +510,11 @@ fn hello(
     let got = ch.reply();
     let Some(reply) = got.as_ref().filter(|r| r.is("hello")) else {
         ch.close();
+        let silent = got.is_none();
         let said = got.map(|r| r.said()).unwrap_or_default();
-        return Err(Error::os(if said.is_empty() {
+        return Err(Error::os(if silent {
+            format!("{what} didn't answer")
+        } else if said.is_empty() {
             format!("{what} isn't a Baude host")
         } else {
             said
@@ -520,6 +523,9 @@ fn hello(
     ch.set_timeout(None);
     Ok((ch, info_of(reply)))
 }
+
+/// A member's hello has this long: it says all its models (half a megabyte of them), over whatever way there is.
+pub(crate) const HELLO: Duration = Duration::from_secs(30);
 
 /// (channel, info) for a host process wherever it is (wire.reach): as_, meta, agent say who it's from.
 pub(crate) fn reach(
@@ -566,7 +572,7 @@ pub(crate) fn reach(
                     said
                 }));
             };
-            hello(ch, timeout.max(Duration::from_secs(10)), host, false, None)
+            hello(ch, timeout.max(HELLO), host, false, None)
         }
     }
 }

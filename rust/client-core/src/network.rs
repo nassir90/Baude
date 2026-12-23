@@ -46,6 +46,10 @@ pub struct NetworkOptions {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_home() -> std::io::Result<PathBuf> {
     use etcetera::BaseStrategy;
+    // (a test's own: not this user's hosts, reached for as the test runs)
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join(format!("baude-test-{}/network", std::process::id())));
+    }
     let strategy = etcetera::choose_base_strategy().map_err(std::io::Error::other)?;
     Ok(strategy.data_dir().join("baude/network"))
 }
@@ -788,6 +792,7 @@ mod save_tests {
                 network.add(place, true).expect("added")
             })
             .collect();
+        assert!(!network.read(|state| state.hosts.remotes.values().any(|r| r.mine())), "this user's own host, found by a test");
         // (each add asked for a save: made after, on a thread of its own, the last with every host)
         let file = home.path().join("servers.json");
         let done = || {

@@ -46,9 +46,9 @@ pub fn render(
         card = card.child(lists::empty(say("side_panel.no_artifacts", &[]), &theme));
     }
     for (i, artifact) in artifacts.iter().enumerate() {
-        let path: &'static str = match artifact.icon_name() {
-            Some("baude-map-symbolic") => "baude/baude-map-symbolic.svg",
-            Some(name) => Box::leak(format!("adwaita/{name}.svg").into_boxed_str()),
+        let path: SharedString = match artifact.icon_name() {
+            Some("baude-map-symbolic") => "baude/baude-map-symbolic.svg".into(),
+            Some(name) => format!("adwaita/{name}.svg").into(),
             None => icon_path(Page::Artifacts),
         };
         let (url, url2, url3) = (

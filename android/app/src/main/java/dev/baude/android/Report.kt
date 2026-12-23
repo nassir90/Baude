@@ -11,7 +11,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
-import java.util.Base64
 import java.util.Date
 import java.util.Locale
 
@@ -59,8 +58,8 @@ private suspend fun readTranscript(hostId: String, sid: String): String {
     while (true) {
         val r = asked(hostId, Msg.Transcript(session = sid, offset = from).json())
         if (r.optString("op") != Op.TRANSCRIPT) throw Exception(Msg.Error.from(r).said.orEmpty())
+        all.write(carried(r))
         val got = Msg.TranscriptReply.from(r)
-        got.data.orEmpty().takeIf { it.isNotEmpty() }?.let { all.write(Base64.getDecoder().decode(it)) }
         val next = got.next?.toLong() ?: break
         val size = got.size?.toLong() ?: next
         if (next >= size || next <= from) break

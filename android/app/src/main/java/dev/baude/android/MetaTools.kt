@@ -526,7 +526,7 @@ object MetaTools {
         Mesh.ask(h, Msg.Transcript(session = s.id.orEmpty(),
             offset = (size - 60_000).coerceAtLeast(0)).json()) { r ->
             if (r.optString("op") != Op.TRANSCRIPT) return@ask no(Msg.Error.from(r).said.orEmpty())
-            val said = parse(bytesOf(Msg.TranscriptReply.from(r).data), cutFirst = size > 60_000).mapNotNull {
+            val said = parse(carried(r), cutFirst = size > 60_000).mapNotNull {
                 when (it.kind) {
                     "you", "bot", "note", "error" -> "[${it.kind}] ${it.text}"
                     "call" -> "[tool] " + toolLine(it.said!!)

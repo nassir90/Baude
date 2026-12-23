@@ -6,6 +6,7 @@
     "the_chat": "the chat",
     "folder_line": "- folder: {$folder}",
     "mode": "Mode",
+    "runner": "Runner",
     "context": "Context",
     "nothing_said": "(nothing said yet)",
     "session": "Session",

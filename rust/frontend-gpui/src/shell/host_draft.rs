@@ -175,6 +175,8 @@ impl Shell {
 
     /// The open chat's box let go of: what's typed in it saved now (before the box holds another chat's text).
     pub(super) fn leave_draft(&mut self, cx: &mut Context<Self>) {
+        // Cancel even if the user switches back before formatting completes.
+        self.report_copy = None;
         if self.host_draft.is_some() {
             self.with_draft(cx, |draft, io| {
                 draft.flush(io);

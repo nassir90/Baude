@@ -353,15 +353,27 @@ pub fn parts(entries: impl IntoIterator<Item = ReportEntry>, limit: usize) -> Ve
 
 /// The entries a mirrored transcript holds (its JSONL lines, in order).
 pub fn entries(transcript: &Transcript) -> Vec<ReportEntry> {
+    read(transcript).0
+}
+
+/// A reattached chat may only have its initialization in persisted history.
+pub fn read(transcript: &Transcript) -> (Vec<ReportEntry>, Init) {
+    let mut saved = None;
     let mut out = vec![];
     for chunk in transcript.chunks.values() {
         for line in chunk.bytes.split(|b| *b == b'\n') {
             if let Ok(v) = serde_json::from_slice::<ReportEntry>(line) {
+                if v.kind == "system" && v.subtype.as_deref() == Some("init")
+                    && v.is_sidechain != Some(true)
+                    && let Ok(init) = serde_json::from_slice::<Init>(line)
+                {
+                    saved = Some(init);
+                }
                 out.push(v);
             }
         }
     }
-    out
+    (out, initialization(transcript).or(saved).unwrap_or_default())
 }
 
 /// Runtime details from the chat's own initialization, never another
@@ -376,16 +388,17 @@ pub struct Init {
     pub tools: Vec<String>,
 }
 
-pub fn initialization(transcript: &Transcript) -> Init {
+fn initialization(transcript: &Transcript) -> Option<Init> {
     for frame in transcript.live.iter().rev() {
         if frame.get("type").and_then(Value::as_str) == Some("system")
             && frame.get("subtype").and_then(Value::as_str) == Some("init")
+            && frame.get("isSidechain").and_then(Value::as_bool) != Some(true)
             && let Ok(init) = Init::deserialize(frame.as_ref())
         {
-            return init;
+            return Some(init);
         }
     }
-    Init::default()
+    None
 }
 
 /// The report: head, then the transcript's parts; "(nothing said yet)" where it has none.
@@ -412,10 +425,20 @@ pub fn head(
     context: Option<&str>,
     tools: &[String],
 ) -> Vec<(String, String)> {
+    let selected = picked.unwrap_or(model);
+    let runner = match selected {
+        "apple" => "programs.apple",
+        s if s.starts_with("agent/") && s.ends_with("/apple") => "programs.apple",
+        s if ["agent/", "ollama/", "openai/", "mlx-"].iter().any(|prefix| s.starts_with(prefix)) => "programs.pi",
+        s if s.starts_with("codex/") => "programs.codex",
+        s if s.starts_with("antigravity/") => "programs.antigravity",
+        _ => "report.claude_code",
+    };
     vec![
         (say("report.app", &[]), "Baude".into()),
         (say("report.session", &[]), session.unwrap_or("new").into()),
         (say("common.model", &[]), model.into()),
+        (say("report.runner", &[]), say(runner, &[])),
         (
             say("report.picked", &[]),
             picked.filter(|p| *p != model).unwrap_or_default().into(),
@@ -451,6 +474,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reattached_report_uses_the_last_persisted_main_initialization() {
+        let bytes = br#"{"type":"system","subtype":"init","model":"old"}
+{"type":"system","subtype":"init","model":"current","tools":["Read"]}
+{"type":"system","subtype":"init","model":"child","isSidechain":true}
+"#;
+        let mut transcript = Transcript::default();
+        let size = bytes.len() as u64;
+        transcript.chunks.insert(0, crate::state::TranscriptChunk {
+            offset: 0, next: size, size, bytes: bytes.as_slice().into(),
+        });
+        let (entries, init) = read(&transcript);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(init.model.as_deref(), Some("current"));
+        assert_eq!(init.tools, ["Read"]);
+        transcript.push_live(serde_json::json!({"type":"system","subtype":"init","model":"live"}));
+        assert_eq!(read(&transcript).1.model.as_deref(), Some("live"));
+    }
+
+    #[test]
     fn report_uses_the_captured_chats_latest_initialization() {
         let mut transcript = Transcript::default();
         for model in ["first", "latest"] {
@@ -461,7 +503,7 @@ mod tests {
         }
         let snapshot = transcript.clone();
         transcript.push_live(serde_json::json!({"type":"system","subtype":"init","model":"later"}));
-        let init = initialization(&snapshot);
+        let (_, init) = read(&snapshot);
         let header = head_text(&head(
             Some("chat"), init.model.as_deref().unwrap(), Some("picked-model"), Some("high"),
             "manual", "local", None, "/tmp", init.claude_code_version.as_deref().unwrap(),

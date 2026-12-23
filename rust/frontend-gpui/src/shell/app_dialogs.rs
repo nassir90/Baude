@@ -773,7 +773,7 @@ impl Shell {
             Some((transcript, session, host))
         })?;
         Some(move || {
-            let entries = transcript_report::entries(&transcript);
+            let (entries, init) = transcript_report::read(&transcript);
             if entries.is_empty() {
                 return None;
             }
@@ -795,7 +795,6 @@ impl Shell {
                 .as_ref()
                 .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
                 .unwrap_or_default();
-            let init = transcript_report::initialization(&transcript);
             let model = init.model.as_deref().filter(|s| !s.is_empty()).or(picked).unwrap_or("default");
             let context = session.as_ref().and_then(|s| s.context.as_ref()?.as_ref())
                 .and_then(|usage| client_core::chat::context_count(usage).map(|(count, _)| count));

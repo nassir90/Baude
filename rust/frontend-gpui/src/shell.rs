@@ -516,8 +516,9 @@ struct Shell {
     disclosed: BTreeSet<(String, bool)>,
     /// Calls asked about (by id): whether their input was opened for it (folded again once answered).
     opened_to_ask: std::collections::HashMap<String, bool>,
-    /// A chat or New session just opened: the box given the cursor as it's next drawn.
+    /// The pending clipboard write belongs to the current chat.
     report_copy: Option<gpui::Task<()>>,
+    /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
     /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
     scene_queued_asleep: bool,

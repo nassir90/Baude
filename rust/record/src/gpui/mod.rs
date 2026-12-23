@@ -701,6 +701,10 @@ impl Record {
             })
             .detach();
         }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "meta-edits") {
+            me.sample_edits();
+        }
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }

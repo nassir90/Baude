@@ -119,6 +119,22 @@ impl Record {
         self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()))
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(super) fn sample_edits(&mut self) {
+        self.right_open = true;
+        self.right_page = 0;
+        for (name, args, reply) in [
+            ("propose_edit", serde_json::json!({"page":"Work/Launch","old_text":"Ship on Monday","new_text":"Ship on Friday"}), "Edit e1 to Work/Launch shown on the page, waiting for the user to accept or reject it."),
+            ("revise_edit", serde_json::json!({"id":"e1","new_text":"Ship after review"}), "Edit e1 to Work/Launch shown on the page, waiting for the user to accept or reject it."),
+            ("edit_page", serde_json::json!({"page":"Notes","old_text":"Draft","new_text":"Ready"}), "Changed Notes"),
+        ] {
+            self.meta.blocks.push(ChatBlock::Tool(client_core::history::ToolCall {
+                id: name.into(), name: format!("mcp__app__{name}"), input: args, description: name.into(),
+                body: String::new(), output: Some(reply.into()), images: vec![], failed: false, ended: true, interrupted: false,
+            }));
+        }
+    }
+
     /// The meta:TEXT scene: TEXT said to Meta once this machine's host is reached (in a minute at most).
     pub(super) fn meta_scene(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {

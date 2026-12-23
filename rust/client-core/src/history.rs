@@ -2378,6 +2378,30 @@ mod turn_tests {
     }
 
     #[test]
+    fn stopping_keeps_the_actual_api_failure_once_live_and_on_reopen() {
+        let rows = [
+            r#"{"type":"assistant","uuid":"e1","isApiErrorMessage":true,"message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"API Error: 529 overloaded"}]}}"#,
+            r#"{"type":"assistant","uuid":"e2","isApiErrorMessage":true,"message":{"id":"m2","role":"assistant","content":"API Error: Request was aborted."}}"#,
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: Request was aborted."}"#,
+        ];
+        let expected = vec![
+            ChatBlock::ApiError("API Error: 529 overloaded".into()),
+            ChatBlock::Interrupted,
+        ];
+        let mut live = Transcript::default();
+        let mut history = ChatHistory::read(&live);
+        for row in rows {
+            live.push_live(val(row));
+            history.update(&live);
+        }
+        assert_eq!(history.blocks, expected);
+        let saved = page(0, &rows);
+        let mut reopened = Transcript::default();
+        reopened.seed_bytes(0, saved.next, saved.bytes.to_vec());
+        assert_eq!(ChatHistory::read(&reopened).blocks, expected);
+    }
+
+    #[test]
     fn a_run_of_the_same_calls_is_the_one_drawn_before() {
         let call = |id: &str| std::sync::Arc::new(ChatBlock::Tool(ToolCall::new(id, "Bash", &Value::Null)));
         let blocks = vec![call("a"), call("b"), std::sync::Arc::new(ChatBlock::Reply("x".into())), call("c")];

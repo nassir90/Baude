@@ -73,14 +73,24 @@ const GALLERY_GAP: f32 = 14.;
 pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
 
+fn form_editor(text: String, window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
+    let editor = cx.new(|cx| InputState::new(window, cx).default_value(text));
+    cx.subscribe_in(&editor, window, |_, _, event: &InputEvent, _, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    }).detach();
+    editor
+}
+
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
 pub(super) struct InboxInputs {
     /// Snapshot fixture: the ask is cached but its host is not currently reachable.
     pub(super) scene_host_away: bool,
-    texts: BTreeMap<(String, usize), Entity<InputState>>,
+    texts: BTreeMap<forms::AnswerKey, Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
-    picks: BTreeMap<(String, usize), FormValue>,
+    picks: BTreeMap<forms::AnswerKey, FormValue>,
     /// The ask in front, in its tab (inboxview.AskPage; None: the list's tab), and its place in the list then.
     pub(super) open: Option<HostItem>,
     open_at: usize,
@@ -671,7 +681,7 @@ impl Shell {
         let cut_key = if in_chat { format!("chat\u{0}{id}") } else { id.clone() };
         let previews = if cutting { inboxask::previewed(&version) } else { Vec::new() };
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
-        let text = inboxask::body(ask, &version, false);
+        let text = inboxask::body(ask, &version, cutting);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
         // (a video kept: made into its looping GIF, drawn once that's there (looping_video))
         for p in &version.pictures {
@@ -843,13 +853,13 @@ impl Shell {
                 for (i, value) in inboxask::proposed_values(&fields, p).into_iter().enumerate() {
                     match value {
                         Some(FormValue::Text(text)) => {
-                            let input = self.inbox_inputs.texts.entry((id.clone(), i))
-                                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
+                            let input = self.inbox_inputs.texts.entry(forms::AnswerKey::new(&item, &fields[i]))
+                                .or_insert_with(|| form_editor(String::new(), window, cx))
                                 .clone();
                             input.update(cx, |s, cx| s.set_value(text, window, cx));
                         }
                         Some(value) => {
-                            self.inbox_inputs.picks.insert((id.clone(), i), value);
+                            self.inbox_inputs.picks.insert(forms::AnswerKey::new(&item, &fields[i]), value);
                         }
                         None => {}
                     }
@@ -857,35 +867,22 @@ impl Shell {
             }
         }
         for (i, field) in fields.iter().enumerate() {
-            let key = (id.clone(), i);
-            let label = div().text_size(px(12.)).text_color(theme.muted_foreground).child(field.title().to_owned());
-            match field.kind.as_str() {
-                "bool" | "choice" => {
-                    let now = self.inbox_inputs.picks.entry(key.clone()).or_insert_with(|| start[i].clone()).clone();
-                    let mut line = div().flex().flex_wrap().gap(px(6.)).items_center().child(label);
-                    let choices: Vec<(String, FormValue)> = match (field.kind.as_str(), &now) {
-                        ("bool", _) => vec![("✓".into(), FormValue::Bool(true)), ("✗".into(), FormValue::Bool(false))],
-                        _ => field.choices.clone().unwrap_or_default().into_iter().map(|c| (c.clone(), FormValue::Choice(c))).collect(),
-                    };
-                    for (j, (shown, value)) in choices.into_iter().enumerate() {
-                        let on = value == now;
-                        let k = key.clone();
-                        line = line.child(div().id(gpui::SharedString::from(format!("pick-{id}-{i}-{j}"))).cursor_pointer()
-                            .px(px(8.)).py(px(2.)).rounded(px(6.))
-                            .bg(if on { theme.primary.opacity(0.25) } else { theme.foreground.opacity(0.06) })
-                            .child(shown)
-                            .on_click(cx.listener(move |this, _, _, cx| { this.inbox_inputs.picks.insert(k.clone(), value.clone()); cx.notify(); })));
-                    }
-                    card = card.child(line);
-                }
-                _ => {
-                    let input = self.inbox_inputs.texts.entry(key).or_insert_with(|| {
-                        let text = match &start[i] { FormValue::Text(t) => t.clone(), _ => String::new() };
-                        cx.new(|cx| InputState::new(window, cx).default_value(text))
-                    }).clone();
-                    card = card.child(div().flex().flex_col().gap(px(4.)).child(label).child(Input::new(&input)));
-                }
-            }
+            let key = forms::AnswerKey::new(&item, field);
+            let input = match &start[i] {
+                FormValue::Text(text) => Some(self.inbox_inputs.texts.entry(key.clone()).or_insert_with(|| {
+                    form_editor(text.clone(), window, cx)
+                }).clone()),
+                _ => None,
+            };
+            let now = if let Some(editor) = &input {
+                FormValue::Text(editor.read(cx).value().to_string())
+            } else {
+                self.inbox_inputs.picks.get(&key).unwrap_or(&start[i]).clone()
+            };
+            card = card.child(super::task_field::field_row(
+                format!("ask-{id}-{i}"), field, &now, input.as_ref(), cx,
+                move |this, value| { this.inbox_inputs.picks.insert(key.clone(), value); },
+            ));
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);
@@ -912,6 +909,7 @@ impl Shell {
             }
             card = card.child(said);
         }
+        let valid = self.ask_values(&item, &fields, cx).is_some();
         let suggested = inboxask::proposed_button(ask);
         let n = version.n.as_ref().and_then(|n| n.as_i64());
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
@@ -963,10 +961,11 @@ impl Shell {
                 .when(in_grid, |d| d.w_full().flex().justify_center().text_center())
                 .when_some(badge, |d, badge| d.flex().items_center().gap(px(8.)).child(badge))
                 .child(b.label.clone())
+                .when(!valid, |el| el.opacity(0.5).cursor_default())
                 .on_click({
                     let item = item.clone();
                     cx.listener(move |this, _, _, cx| {
-                        let values = this.ask_values(&id2, &fields2, cx);
+                        let Some(values) = this.ask_values(&item, &fields2, cx) else { return };
                         let id = id2.clone();
                         this.inbox_act_then(&host, move |c| async move { c.inbox_press(&id, i, values, n).await }, Some(item.clone()), cx);
                     })
@@ -1354,15 +1353,17 @@ impl Shell {
     }
 
     /// An ask's form's values as they're sent with a press.
-    fn ask_values(&self, id: &str, fields: &[Field], cx: &Context<Self>) -> serde_json::Map<String, serde_json::Value> {
+    fn ask_values(&self, item: &HostItem, fields: &[Field], cx: &Context<Self>) -> Option<serde_json::Map<String, serde_json::Value>> {
         let start = forms::form_start(fields);
         let values: Vec<FormValue> = (0..fields.len()).map(|i| {
-            let key = (id.to_owned(), i);
+            let key = forms::AnswerKey::new(item, &fields[i]);
             if let Some(v) = self.inbox_inputs.picks.get(&key) { return v.clone(); }
             if let Some(input) = self.inbox_inputs.texts.get(&key) { return FormValue::Text(input.read(cx).value().to_string()); }
             start[i].clone()
         }).collect();
-        forms::form_inputs(fields, &values).into_iter().filter_map(|(k, v)| Some((k, serde_json::to_value(v).ok()?))).collect()
+        forms::form_valid(fields, &values).then(|| {
+            forms::form_inputs(fields, &values).into_iter().filter_map(|(k, v)| Some((k, serde_json::to_value(v).ok()?))).collect()
+        })
     }
 
     /// A chat in Pending or Running: one row to hover and click, its runs' lines inside it; its actions beside it.

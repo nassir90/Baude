@@ -154,11 +154,13 @@ fn entries_in(base: &std::path::Path) -> std::collections::HashMap<String, Entry
         for org in fs::read_dir(acct.path()).into_iter().flatten().flatten() {
             for file in fs::read_dir(org.path()).into_iter().flatten().flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
+                if name != "archived-sessions.idx" && !(name.starts_with("local_") && name.ends_with(".json")) {
+                    continue;
+                }
                 let Ok(bytes) = fs::read(file.path()) else { continue };
                 if name == "archived-sessions.idx" {
                     archived.extend(serde_json::from_slice::<ArchivedIdx>(&bytes).unwrap_or_default().archived);
-                } else if name.starts_with("local_") && name.ends_with(".json")
-                    && let Ok(entry) = serde_json::from_slice::<DesktopFile>(&bytes)
+                } else if let Ok(entry) = serde_json::from_slice::<DesktopFile>(&bytes)
                     && entry.cli_session_id.as_deref().is_some_and(|c| !c.is_empty())
                 {
                     files.push(entry);
@@ -217,20 +219,21 @@ mod tests {
 
     #[test]
     fn desktops_list_hides_archived_nests_and_orders_by_its_use() {
-        let base = std::env::temp_dir().join(format!("desktop-chats-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
         let org = base.join("acct/org");
         fs::create_dir_all(&org).unwrap();
         fs::write(org.join("local_a.json"), r#"{"sessionId":"local_a","cliSessionId":"A","title":"Top","lastActivityAt":5000,"createdAt":1000,"priorCliSessionIds":["A0"]}"#).unwrap();
         fs::write(org.join("local_b.json"), r#"{"sessionId":"local_b","cliSessionId":"B","worktreeName":"brave-fox","spawnedFrom":{"sideSession":true,"sessionId":"local_a"}}"#).unwrap();
         fs::write(org.join("local_c.json"), r#"{"sessionId":"local_c","cliSessionId":"C","title":"Old","isArchived":false}"#).unwrap();
         fs::write(org.join("archived-sessions.idx"), r#"{"archived":["local_c"]}"#).unwrap();
-        let got = entries_in(&base);
+        let got = entries_in(base);
         assert_eq!(got["A"].title.as_deref(), Some("Top"));
         assert_eq!(got["A"].used, Some(5.));
         assert_eq!(got["A"].prior, ["A0"]);
         assert_eq!(got["B"].title.as_deref(), Some("brave-fox"));
         assert_eq!(got["B"].parent.as_deref(), Some("A"));
         assert!(got["C"].archived);
-        let _ = fs::remove_dir_all(&base);
+
     }
 }

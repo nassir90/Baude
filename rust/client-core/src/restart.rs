@@ -328,7 +328,7 @@ pub fn others(state: &RestartState) -> &[WindowState] {
 
 /// Merge all windows before writing. A live composer, even one just
 /// cleared, takes precedence over a previously cached copy in any window.
-/// When the same chat is open twice, the restarting window comes first.
+/// Unsaved edits win over clean views. Break ties in window order.
 #[derive(Default)]
 pub struct RestartDrafts {
     live: BTreeMap<Option<HostItem>, String>,
@@ -345,11 +345,11 @@ impl RestartDrafts {
         cached: impl IntoIterator<Item = (HostItem, String)>,
     ) {
         if let (Some(chat), Some((epoch, base))) = (&open, pending)
-            && !self.live.contains_key(&open)
+            && !self.pending.iter().any(|(item, _, _)| item == chat)
         {
             self.pending.push((chat.clone(), epoch, base));
-        }
-        if open.is_some() || !text.trim().is_empty() {
+            self.live.insert(open, text);
+        } else if open.is_some() || !text.trim().is_empty() {
             self.live.entry(open).or_insert(text);
         }
         for (chat, text) in cached {
@@ -377,6 +377,23 @@ fn live_composers_win_over_cached_drafts_in_either_window_order() {
         }
         kept.window(Some(chat("b")), "second".into(), None, []);
         assert_eq!(kept.finish(vec![]).drafts, vec![(Some(chat("b")), "fresh".into()), (Some(chat("c")), "saved".into())]);
+    }
+}
+
+#[test]
+fn pending_live_edit_or_clear_beats_a_clean_window_in_either_order() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    for text in ["edited", ""] {
+        for first in [true, false] {
+            let mut kept = RestartDrafts::default();
+            for dirty in [first, !first] {
+                kept.window(Some(chat.clone()), if dirty { text } else { "old" }.into(),
+                    dirty.then(|| (2, "old".into())), []);
+            }
+            let state = kept.finish(vec![]);
+            assert_eq!(state.pending, vec![(chat.clone(), 2, "old".into())]);
+            assert_eq!(drafts(&state).get(&Some(chat.clone())).map(String::as_str).unwrap_or(""), text);
+        }
     }
 }
 

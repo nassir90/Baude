@@ -316,6 +316,9 @@ impl Shell {
         }
         self.meta.fresh = true;
         self.meta.send_after = false;
+        if let Some(chat) = self.meta.chat() {
+            self.network.read(|app| client_core::meta::remember_limit(app, &chat));
+        }
         self.meta.link.chat.borrow_mut().take();
         self.meta.first_said = None;
         self.meta.spent = None;

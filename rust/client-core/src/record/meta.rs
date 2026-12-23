@@ -66,7 +66,7 @@ fn ordered(pages: &BTreeMap<String, String>) -> Vec<&String> {
 
 /// What Meta's told of the notebook open (notebook_said): its host and name, each page's text (as far as NOTES_MOST:
 /// past it, its file to Read), and the folder the chat read is in (or why there's none).
-pub fn notebook_said(host: &str, notebook: &Notebook, file_of: impl Fn(&str) -> String, chat_folder: Result<&str, &str>) -> String {
+pub fn notebook_said(host: &str, notebook: &Notebook, file_of: impl Fn(&str) -> String, chat_folder: Result<&str, &str>) -> (String, String) {
     let mut parts = vec![format!(r#"<notebook host="{}" name="{}">"#, attr(host), attr(&notebook.full_name()))];
     let mut left = NOTES_MOST;
     for name in ordered(&notebook.pages) {
@@ -89,25 +89,27 @@ pub fn notebook_said(host: &str, notebook: &Notebook, file_of: impl Fn(&str) -> 
         }
     ));
     parts.push("</notebook>".into());
-    parts.join("\n")
+    let brief = [&parts[0], &parts[parts.len() - 2], &parts[parts.len() - 1]].map(String::as_str).join("\n");
+    (parts.join("\n"), brief)
 }
 
 /// What Meta's told while no notebook's open (none_open_said): that, and the notebooks there are, with their pages.
-pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> String {
+pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
     let none = format!(r#"<no-notebook-open host="{}"/>"#, attr(host));
     if notebooks.is_empty() {
-        return format!("{none} (and there are no notebooks on it yet)");
+        return (format!("{none} (and there are no notebooks on it yet)"), none);
     }
     let books = notebooks.iter().take(30).map(|n| {
         let pages: Vec<&str> = ordered(&n.pages).into_iter().take(40).map(String::as_str).collect();
         format!(r#"<notebook name="{}">{}</notebook>"#, attr(&n.full_name()), pages.join(", "))
     });
-    std::iter::once(none).chain(books).collect::<Vec<_>>().join("\n")
+    (std::iter::once(none.clone()).chain(books).collect::<Vec<_>>().join("\n"), none)
 }
 
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
-pub fn first_message(said: &str, told: &str) -> String {
-    format!("{said}\n\n{told}")
+pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
+    let full = crate::meta::fresh_prompt(settings, said, told);
+    if full == said { crate::meta::fresh_prompt(settings, said, brief) } else { full }
 }
 
 // ---- the pages: changed at once, each change saying what it was before

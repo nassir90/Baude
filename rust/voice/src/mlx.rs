@@ -183,11 +183,11 @@ fn mlx_roundtrip() {
 fn parakeet_mlx_audio() {
     let (events, _rx) = mpsc::unbounded_channel();
     let service = Service::start(&events).unwrap();
-    let wave = sherpa_onnx::Wave::read(&local::path(local::V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let wave = local::parakeet_sample();
     for _ in 0..3 {
         let start = std::time::Instant::now();
-        let text = service.endpoint.transcribe(picker::Input::ParakeetMlx, wave.samples()).unwrap();
+        let text = service.endpoint.transcribe(picker::Input::ParakeetMlx, &wave).unwrap();
         eprintln!("MLX Parakeet {:?}: {text}", start.elapsed());
-        assert!(text.split_whitespace().count() > 3);
+        local::check_parakeet_text(&text);
     }
 }

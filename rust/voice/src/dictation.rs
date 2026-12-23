@@ -1403,9 +1403,9 @@ fn cleared_caption_stays_deleted_across_silence_and_the_next_utterance() {
 #[test]
 #[ignore = "requires Parakeet v3 and Silero"]
 fn parakeet_dictation_flushes_one_phrase() {
-    let wave = sherpa_onnx::Wave::read(&local::path(local::V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let wave = local::parakeet_sample();
     let (mic, frames) = mpsc::channel(2048);
-    for chunk in wave.samples().chunks(320) {
+    for chunk in wave.chunks(320) {
         mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
     }
     drop(mic);
@@ -1424,5 +1424,5 @@ fn parakeet_dictation_flushes_one_phrase() {
     }
     eprintln!("dictation {finals:?}");
     assert_eq!(finals.len(), 1);
-    assert!(finals[0].split_whitespace().count() > 3);
+    local::check_parakeet_text(&finals[0]);
 }

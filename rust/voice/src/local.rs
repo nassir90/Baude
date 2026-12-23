@@ -642,22 +642,35 @@ async fn speak_over_reply_and_continue() {
     worker.await.unwrap().unwrap();
 }
 
+#[cfg(test)]
+pub(super) fn parakeet_sample() -> Vec<f32> {
+    let wave = Wave::read(&path(V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let mut pcm = Vec::new();
+    resample(wave.samples(), wave.sample_rate() as u32, 16000, &mut 0, |x| pcm.push(x));
+    pcm
+}
+
+#[cfg(test)]
+pub(super) fn check_parakeet_text(text: &str) {
+    let words = text.to_lowercase().chars().filter(|c| c.is_alphabetic()).collect::<String>();
+    assert_eq!(words, "asknotwhatyourcountrycandoforyouaskwhatyoucandoforyourcountry");
+}
+
 #[test]
 #[ignore = "requires downloaded Parakeet TDT test audio"]
 fn parakeet_audio() {
     use std::time::Instant;
-    let wave = Wave::read(&path(V3, "test_wavs/en.wav").unwrap()).unwrap();
-    assert_eq!(wave.sample_rate(), 16000);
-    let secs = wave.samples().len() as f64 / 16000.;
+    let wave = parakeet_sample();
+    let secs = wave.len() as f64 / 16000.;
     for input in [picker::Input::ParakeetV3, picker::Input::ParakeetV2] {
         let start = Instant::now();
         let model = asr(input).unwrap();
         eprintln!("{input:?} load {:?}", start.elapsed());
         for _ in 0..3 {
             let start = Instant::now();
-            let text = recognize(&model, wave.samples());
+            let text = recognize(&model, &wave);
             eprintln!("{input:?} {secs:.3}s audio in {:?}: {text}", start.elapsed());
-            assert!(text.split_whitespace().count() > 3);
+            check_parakeet_text(&text);
             assert!(Arc::ptr_eq(&model, &asr(input).unwrap()));
         }
     }
@@ -667,7 +680,7 @@ fn parakeet_audio() {
 #[ignore = "requires Parakeet v3, Silero and Pocket TTS"]
 async fn parakeet_call_audio() {
     use std::time::{Duration, Instant};
-    let wave = Wave::read(&path(V3, "test_wavs/en.wav").unwrap()).unwrap();
+    let wave = parakeet_sample();
     let (mic, frames) = mpsc::channel(24);
     let (send, commands) = mpsc::unbounded_channel();
     let (events, mut results) = mpsc::unbounded_channel();
@@ -685,7 +698,7 @@ async fn parakeet_call_audio() {
                 _ => {}
             }
         }
-        let end = wave.samples().iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
+        let end = wave.iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
         let mut audio = wave.samples()[..end].to_vec();
         audio.resize(end + 32000, 0.);
         let start = Instant::now();
@@ -697,7 +710,8 @@ async fn parakeet_call_audio() {
                 match event {
                     Event::Said(text) => {
                         eprintln!("call {} ms from last sound: {text}", start.elapsed().as_millis() as i64 - (end / 16) as i64);
-                        assert!(i * 320 >= end && text.split_whitespace().count() > 3);
+                        assert!(i * 320 >= end);
+                        check_parakeet_text(&text);
                         finals += 1;
                     }
                     Event::Failed(error) => panic!("{error}"),

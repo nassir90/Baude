@@ -51,6 +51,7 @@ pub struct CodeView {
     /// The first line drawn, as the rows were last drawn (where Find starts looking).
     top: Rc<std::cell::Cell<Option<usize>>>,
     wrapped: ListState,
+    measured_size: Option<f32>,
     focus: FocusHandle,
     /// A Python file's: the classes and functions around the marked line, and its class (code_context; Python's
     /// CodePage crumbs and class expander), and whether that's open.
@@ -100,6 +101,7 @@ impl CodeView {
             scrolled: (0., std::time::Instant::now()),
             rows: UniformListScrollHandle::new(),
             top: Rc::default(),
+            measured_size: None,
             wrapped: ListState::new(0, ListAlignment::Top, px(800.)),
             focus: cx.focus_handle(),
             context: (Vec::new(), None),
@@ -416,7 +418,10 @@ impl Render for CodeView {
         let dark = theme.mode.is_dark();
         self.colour(dark, cx);
         let mono: SharedString = theme.mono_font_family.clone();
-        let size = f32::from(theme.mono_font_size) * self.zoom as f32;
+        let size = f32::from(gpui_kit::scaled_code_size(theme.mono_font_size)) * self.zoom as f32;
+        if self.measured_size.replace(size).is_some_and(|old| old != size) {
+            self.wrapped.remeasure();
+        }
         let line_h = (size * 1.45).round();
         // (the marked line and the shaded range: codeview's paragraph backgrounds)
         let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {

@@ -1706,7 +1706,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let nav_dressed = |first: bool, current: bool| !skin.css(&nav_path(first, current)).is_empty();
         let nav_row = |id: &'static str, path: &'static str, label: String, first: bool, current: bool| {
             let css = skin.css(&nav_path(first, current));
-            let face = row().id(id).h(px(28.)).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
+            let face = row().id(id).min_h(px(28.).max(gpui_kit::icon_pixels(16.))).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
             if css.is_empty() {
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))

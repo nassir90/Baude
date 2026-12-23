@@ -72,7 +72,7 @@ impl Shell {
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let settings = &self.area.settings;
         let scales = (settings.scale(Scale::Text), settings.scale(Scale::Icon), settings.zoom());
-        gpui_kit::set_icon_scale(scales.1 as f32);
+        gpui_kit::set_display_scale(scales.0 as f32, scales.1 as f32);
         if self.applied_scales != Some(scales) {
             self.applied_scales = Some(scales);
             self.remeasure_wells();

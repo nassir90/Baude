@@ -83,7 +83,7 @@ pub fn run(launch: Launch) -> ExitCode {
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
-            let (body, scale) = (frontend_gpui::theme::body_size(&package), frontend_gpui::theme::text_scale(&package));
+            let scale = frontend_gpui::theme::text_scale(&package);
             let package = std::rc::Rc::new(package);
             if let Err(error) = gpui_theme::apply_with_code_font(&package, mode, None, cx) {
                 eprintln!("record: the theme {}: {error}", package.name);
@@ -117,7 +117,6 @@ pub fn run(launch: Launch) -> ExitCode {
                         let follow = (!launch.dark).then(|| package.clone());
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
-                            me.base_body = body;
                             me.scale = scale;
                             me.apply_sizes();
                             // (the system's light or dark changed while it's open: the theme's other half drawn)
@@ -258,7 +257,7 @@ pub struct Record {
     scale: f32,
     /// The text's size before Settings' Size group (Text Scale, Global Scale) is taken in, and Baude's settings.json
     /// those are kept in, shared with Baude (B-76).
-    base_body: f32,
+    base_metrics: Metrics,
     settings: Option<client_core::state::SettingsFile>,
     /// Settings open (drawn over the window, as Baude's), and its export rows (all notebooks, title, size once it's
     /// worked out).
@@ -461,7 +460,7 @@ impl Record {
             reread_all: false,
             body: 12.,
             scale: 1.,
-            base_body: 12.,
+            base_metrics: Metrics::of(package),
             settings,
             settings_open: false,
             scene_menu: None,
@@ -2264,7 +2263,7 @@ impl Record {
                 .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
                 .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path(icon).size(gpui_kit::icon_pixels(16.)))
+                .child(gpui_kit::Icon::empty().path(icon).size(gpui_kit::icon_pixels(16.).min(px(24.))))
         };
         let (find_v, wrap_v, editor_path, files_path) = (view.clone(), view.clone(), path.clone(), path.clone());
         // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
@@ -2663,8 +2662,9 @@ impl Record {
     fn apply_sizes(&mut self) {
         use client_core::prefs::Scale;
         let settings = &self.res_settings;
-        self.body = self.base_body * (settings.scale(Scale::Text) * settings.zoom_default()) as f32;
-        gpui_kit::set_icon_scale(settings.scale(Scale::Icon) as f32);
+        self.metrics = self.base_metrics.with_text_scale(settings);
+        self.body = self.metrics.body;
+        gpui_kit::set_display_scale(settings.scale(Scale::Text) as f32, settings.scale(Scale::Icon) as f32);
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
@@ -2914,7 +2914,7 @@ impl Record {
                 .opacity(0.75)
                 .cursor_pointer()
                 .hover(|s| s.bg(ink.opacity(0.08)))
-                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(gpui_kit::icon_pixels(16.)).text_color(ink))
+                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(gpui_kit::icon_pixels(16.).min(px(24.))).text_color(ink))
                 .on_click(move |_, window, cx| on_click(window, cx))
                 .into_any_element()
         };
@@ -3250,7 +3250,7 @@ impl Record {
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
                 let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
-                let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
+                let body = page_editor::view("note-text", &text, self.body * self.res_settings.zoom_default() as f32, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
@@ -3361,7 +3361,7 @@ impl Record {
                 .child(frontend_gpui::fixes_ui::view(self, window, cx))
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
-                let (weak, metrics) = (cx.entity().downgrade(), self.metrics);
+                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -3446,6 +3446,7 @@ impl Record {
                 }
                 div()
                     .id("chat")
+                    .text_size(px(metrics.body))
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat_scroll)
@@ -3736,7 +3737,7 @@ impl Render for Record {
                     .items_center()
                     .gap_1()
                     .child(host_name)
-                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(gpui_kit::icon_pixels(16.))),
+                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(gpui_kit::icon_pixels(16.).min(px(24.)))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;

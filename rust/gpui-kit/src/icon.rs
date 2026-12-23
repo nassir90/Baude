@@ -5,20 +5,6 @@ use gpui::{
     Transformation, Window,
 };
 
-thread_local! {
-    // All windows on the GPUI thread follow the same desktop preference.
-    static ICON_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) };
-}
-
-pub fn set_icon_scale(scale: f32) {
-    ICON_SCALE.set(scale);
-}
-
-/// Scale the glyph, leaving the button's hit area and row height alone.
-pub fn icon_pixels(base: f32) -> gpui::Pixels {
-    gpui::px((base * ICON_SCALE.get()).round().min(base.max(24.)))
-}
-
 /// Types implementing this trait can automatically be converted to [`Icon`].
 ///
 /// This allows you to implement a custom version of [`IconName`] that functions as a drop-in

@@ -1451,7 +1451,7 @@ pub(super) fn message_body(
                         });
                     }
                 })
-                .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, id)).into(), &line.said, window, cx)),
+                .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, id)).into(), text, window, cx)),
         )
         .when(long, |el| {
             el.child(

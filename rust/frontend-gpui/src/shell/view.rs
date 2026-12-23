@@ -725,6 +725,9 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
     match block {
+        // Sender headers often exceed the prefix used for streaming replies.
+        // Include the words so a later message cannot inherit Show more.
+        ChatBlock::User(t) if t.starts_with("<baude-sender") => t.hash(&mut h),
         ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
             t.chars().take(80).collect::<String>().hash(&mut h)
         }
@@ -734,6 +737,14 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
         _ => {}
     }
     h.finish() as usize
+}
+
+#[test]
+fn sender_expansion_distinguishes_messages_with_the_same_header() {
+    let header = format!("<baude-sender kind=\"chat\">{} </baude-sender>", "x".repeat(90));
+    let first = ChatBlock::User(format!("{header}\n\nFirst message"));
+    let next = ChatBlock::User(format!("{header}\n\nNext message"));
+    assert_ne!(block_key(&first), block_key(&next));
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.

@@ -558,8 +558,8 @@ impl Shell {
     /// Snapshot a real modifier selection and a drag, without dropping or
     /// writing any group changes. The session fixture has one top-level Bot.
     #[cfg(feature = "snapshot")]
-    pub(super) fn sidebar_pick_scene(&mut self, drag: bool, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent};
+    pub(super) fn sidebar_pick_scene(&mut self, drag: bool, _window: &mut Window, cx: &mut Context<Self>) {
+
         self.area.settings.group_names = Some(vec!["Review".into()]);
         let rows = self.frame.groups.iter().flat_map(|g| &g.rows);
         let Some(bot) = rows.clone().find(|r| r.bot_row()).map(|r| r.item()) else { return };
@@ -569,18 +569,7 @@ impl Shell {
             self.pick_click(row, true, false, cx);
         }
         let Some(first) = chosen.into_iter().next().filter(|_| drag) else { return };
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, cx| {
-                let position = |item: &HostItem| ROWS.with_borrow(|r| r.get(item).map(|b| b.center()));
-                let (Some(from), Some(to)) = (position(&first), position(&bot)) else { return };
-                let button = MouseButton::Left;
-                window.dispatch_event(MouseMoveEvent { position: from, ..Default::default() }.to_platform_input(), cx);
-                window.dispatch_event(MouseDownEvent { position: from, button, ..Default::default() }.to_platform_input(), cx);
-                for position in [from + gpui::point(px(10.), px(0.)), to] {
-                    window.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }.to_platform_input(), cx);
-                }
-            });
-        });
+        SNAPSHOT_DRAG.set(Some((first, bot)));
     }
 
     /// The row-menu scene: the open chat's row's menu (the nth row's), opened once the row's been drawn.
@@ -798,5 +787,26 @@ mod drag_tests {
         assert_eq!(drag.items(), [row("unpicked")]);
         drag.item = row("");
         assert!(!drag.can_nest(&row("c"), &[]));
+    }
+}
+
+#[cfg(feature = "snapshot")]
+thread_local! {
+    static SNAPSHOT_DRAG: std::cell::Cell<Option<(HostItem, HostItem)>> = const { std::cell::Cell::new(None) };
+}
+
+// Send the gesture once the fixture has settled, even on a covered window
+// where on_next_frame may not run before snapshot readback.
+#[cfg(feature = "snapshot")]
+pub(super) fn snapshot_drag(window: &mut Window, cx: &mut gpui::App) {
+    let Some((first, bot)) = SNAPSHOT_DRAG.take() else { return };
+    use gpui::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent};
+    let position = |item: &HostItem| ROWS.with_borrow(|r| r.get(item).map(|b| b.center()));
+    let (Some(from), Some(to)) = (position(&first), position(&bot)) else { return };
+    let button = MouseButton::Left;
+    window.dispatch_event(MouseMoveEvent { position: from, ..Default::default() }.to_platform_input(), cx);
+    window.dispatch_event(MouseDownEvent { position: from, button, ..Default::default() }.to_platform_input(), cx);
+    for position in [from + gpui::point(px(10.), px(0.)), to] {
+        window.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }.to_platform_input(), cx);
     }
 }

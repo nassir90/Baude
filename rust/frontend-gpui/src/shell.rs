@@ -355,6 +355,8 @@ fn snapshot_once_settled(
             let _ = cx.update_window(any, |_, window, _| window.resize(size));
             cx.background_executor().timer(Duration::from_millis(100)).await;
         }
+        #[cfg(feature = "snapshot")]
+        let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)

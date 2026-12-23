@@ -166,7 +166,8 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         || reply.interrupted.is_some()
         || reply.expired == Some(true);
     // (a message that couldn't be sent: the tool's error, as it said it; set_result's failure)
-    let failure = (kind == Kind::Message)
+    // A reply lost after delivery is not a failure to send the message.
+    let failure = (kind == Kind::Message && reply.lost != Some(true))
         .then(|| match (&reply.error, call.failed) {
             (Some(Failed::Why(why)), _) => Some(why.clone()),
             (_, true) => call.output.clone(),
@@ -174,7 +175,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         })
         .flatten()
         .map(|why| why.split_whitespace().collect::<Vec<_>>().join(" "));
-    let mark = if call.failed || failure.is_some() {
+    let mark = if call.failed || failure.is_some() || reply.lost == Some(true) {
         Mark::Error
     } else if call.interrupted && call.output.is_none() {
         Mark::Interrupted
@@ -223,6 +224,8 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         bits.push(say("meta.interrupted", &[]));
     } else if reply.expired == Some(true) {
         bits.push(say("mesh_card.expired", &[]));
+    } else if reply.lost == Some(true) {
+        bits.push(say("mesh_card.lost", &[]));
     } else if chat_state == Some(SessionState::Waiting) {
         bits.push(say("mesh_card.waiting", &[]));
     } else if reply.still_working == Some(true) {
@@ -230,8 +233,6 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
     } else if reply.sent == Some(true) {
     } else if let Some(code) = reply.exited {
         bits.push(say("mesh_card.exited", &[("code", code.map_or_else(String::new, |c| c.to_string()).into())]));
-    } else if reply.lost == Some(true) {
-        bits.push(say("mesh_card.lost", &[]));
     }
     let open = listed.as_ref().map(|(key, _, c)| HostItem { host: key.clone(), id: c.id.clone() });
     let has_chat = kind == Kind::Message || sid.is_some() || running;
@@ -306,6 +307,24 @@ mod tests {
         assert_eq!(l.title, "Look at this");
         assert_eq!(l.sub, "lost the connection to its host before it answered");
         assert_eq!(l.answer, Some(("half".into(), false)));
+    }
+
+    #[test]
+    fn lost_reply_is_not_a_send_failure_even_with_stale_waiting_state() {
+        let mut app = AppState::default();
+        let mut host = crate::hosts::Remote::new(0, "test".into(), Default::default(), crate::hosts::FoundBy::Local);
+        host.chats = serde_json::from_str(r#"[{"id":"s","state":"waiting"}]"#).unwrap();
+        app.hosts.remotes.insert("test".into(), host);
+        let c = call("mcp__mesh__message_chat", serde_json::json!({"session":"s","text":"Check"}),
+            Some(r#"{"session":"s","lost":true,"said_so_far":"Started","error":"disconnected"}"#));
+        let l = line(&c, None, &app).unwrap();
+        assert_eq!(l.mark, Mark::Error);
+        assert!(l.sub.ends_with("lost the connection to its host before it answered"));
+        assert!(l.failure.is_none());
+        assert_eq!(l.answer, Some(("Started".into(), false)));
+        let refused = call("mcp__mesh__message_chat", serde_json::json!({"session":"s","text":"Check"}),
+            Some(r#"{"error":"Access denied"}"#));
+        assert_eq!(line(&refused, None, &app).unwrap().failure.as_deref(), Some("Access denied"));
     }
 
     #[test]

@@ -1335,6 +1335,10 @@ impl Shell {
             shell.scene_busy = true;
         }
         shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "meta-changes") {
+            shell.meta.journal.sample_turns();
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;

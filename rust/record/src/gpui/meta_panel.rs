@@ -119,6 +119,17 @@ impl Record {
         self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()))
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(super) fn sample_changes(&mut self) {
+        self.right_open = true;
+        self.right_page = 0;
+        for label in ["Moved Plans", "Renamed Release"] {
+            self.meta.turn.push(Done::Pages { host: self.store.host.clone(), change: PagesChange {
+                label: label.to_owned(), before: Default::default(), moved: Default::default(),
+            }});
+        }
+    }
+
     /// The meta:TEXT scene: TEXT said to Meta once this machine's host is reached (in a minute at most).
     pub(super) fn meta_scene(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
@@ -404,8 +415,6 @@ impl Record {
         }
         self.meta.note = None;
         self.meta.lit.clear();
-        self.meta.turn.clear();
-        self.meta.undone = false;
         let chat = self.meta.chat();
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.own_host()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
@@ -432,9 +441,13 @@ impl Record {
         } else {
             None
         };
+        // Preserve the last turn until delivery succeeds. A new action
+        // arriving before the acknowledgement belongs to the new turn.
+        let previous = std::mem::take(&mut self.meta.turn);
+        let was_undone = std::mem::take(&mut self.meta.undone);
+        self.meta.starting = true;
         if start.is_some() {
             self.meta.about = Some(self.store.host.clone());
-            self.meta.starting = true;
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         } else {
@@ -463,6 +476,10 @@ impl Record {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.meta.starting = false;
+                if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
+                    this.meta.turn = previous;
+                    this.meta.undone = was_undone;
+                }
                 match done {
                     Ok(Ok(Some(id))) => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id }),
                     Ok(Ok(None)) => {}
@@ -606,7 +623,7 @@ impl Record {
             .flex_col()
             .gap(px(8.))
             .children(items);
-        // (this turn's changes, as Baude's changes bar: what they were, and Undo)
+        // (one Keep and Undo for the whole turn, including changes to several pages)
         let changes = (!self.meta.turn.is_empty() || self.meta.undone).then(|| {
             let said = if self.meta.undone {
                 "Undone.".to_owned()
@@ -623,6 +640,18 @@ impl Record {
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().min_w_0().text_sm().child(said))
+                .when(!self.meta.undone, |el| {
+                    el.child(
+                        Button::new("meta-keep")
+                            .ghost()
+                            .small()
+                            .label(say("meta.keep", &[]))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.meta.turn.clear();
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(!self.meta.undone && self.meta_undoable(), |el| {
                     el.child(
                         Button::new("meta-undo")

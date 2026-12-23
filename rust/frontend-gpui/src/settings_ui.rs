@@ -3,8 +3,6 @@
 //! apps' General pages share (Code wrap, Code Font, Accent Colour, Theme, Show in Applications, Auto restart,
 //! Notifications). What each row shows and writes is client-core's; the window applies what's picked.
 
-use std::time::Duration;
-
 use client_core::{
     app_list,
     copy::say,
@@ -20,13 +18,11 @@ use gpui::{
 use crate::{model_palette, prefs_kit::{self as kit, Look}};
 
 /// The window whose Settings these rows are in: settings.json (as it is now, and a change written), the drop-down
-/// open, the theme's own accent (System's), the themes this machine's host keeps, its toasts, its restart, its name.
+/// open, the themes this machine's host keeps, its toasts, its restart, its name.
 pub trait SettingsHost: Sized + 'static {
     fn settings_now(&self) -> Settings;
     fn save_settings(&mut self, change: impl FnOnce(&mut Settings));
     fn settings_drop(&mut self) -> &mut Option<String>;
-    /// The theme's own accent (what System is), once known.
-    fn theme_primary(&self) -> Option<Hsla>;
     /// The themes this machine's host keeps (Settings → Theme's list), once it's said.
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply>;
     fn settings_toast(&mut self, said: String, cx: &mut Context<Self>);
@@ -124,7 +120,7 @@ pub fn drop_row_by<H: SettingsHost>(
         } else {
             prefs::ACCENTS.get(i - 1).copied()
         };
-        dot(accent_hsla(name).unwrap_or(host.theme_primary().unwrap_or(look.accent)))
+        dot(accent_hsla(name).unwrap_or_else(|| crate::accent::system_primary(cx)))
     });
     let choice = options.len() > 1 && enabled;
     let open = host.settings_drop().as_deref() == Some(id.as_ref()) && choice;
@@ -419,7 +415,7 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
     );
     // Accent Colour
     let picked = s.accent().map(str::to_owned);
-    let system = host.theme_primary().unwrap_or(look.accent);
+    let system = crate::accent::system_primary(cx);
     let mut accents = vec![(
         "System".to_owned(),
         Some(dot(system)),
@@ -576,35 +572,6 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
         cx,
     ));
     rows
-}
-
-/// The accent drawn from what it was to what it is over 200 ms (AccentFade).
-pub fn fade_accent<T: 'static>(from: Hsla, to: Hsla, cx: &mut Context<T>) {
-    cx.spawn(async move |weak, cx| {
-        for i in 1..=12 {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-            let t = i as f32 / 12.;
-            let mix = Hsla {
-                h: from.h + (to.h - from.h) * t,
-                s: from.s + (to.s - from.s) * t,
-                l: from.l + (to.l - from.l) * t,
-                a: from.a + (to.a - from.a) * t,
-            };
-            if weak
-                .update(cx, |_, cx| {
-                    gpui_kit::Theme::global_mut(cx).primary = mix;
-                    gpui_kit::Theme::global_mut(cx).ring = mix;
-                    cx.notify();
-                })
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
-    .detach();
 }
 
 /// The code font the app started with (Code Font's: a change is the next start's).

@@ -129,6 +129,7 @@ fn apply_inner(
         .and_then(|value| value.as_str())
         == Some("classic");
     Theme::change(mode, window, cx);
+    crate::accent::theme_loaded(cx);
     Ok(())
 }
 
@@ -294,8 +295,11 @@ pub fn accent_text(cx: &App) -> Hsla {
 
 /// accent_text, of a theme in hand.
 pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
-    let mut c = theme.primary;
-    c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
+    accent_ink(theme.primary, theme.mode.is_dark())
+}
+
+pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
+    c.l = if dark { c.l.max(0.7) } else { c.l.min(0.48) };
     c
 }
 

@@ -1142,6 +1142,7 @@ mod tests {
         assert_eq!(rows[0].title, "Juniper");
         assert_eq!(rows[1].title, "Morning report");
         assert_eq!(rows[2].title, "A chat");
+        assert_eq!(rows[0].bot, Some(("local".into(), "bot".into(), "Juniper".into())));
         assert_eq!(rows[0].bot, rows[1].bot);
         assert!(rows[2].bot.is_none());
     }

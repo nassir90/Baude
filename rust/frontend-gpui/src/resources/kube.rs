@@ -156,10 +156,7 @@ pub trait KubeOps: ResCore {
 
     fn kube_closed(&mut self, _cx: &mut Context<Self>) {
         if let Some(k) = self.views_mut().kube.as_mut() {
-            k.stop_watch();
-            if let Some(f) = k.contexts_follow.take() {
-                f.abort();
-            }
+            k.stop_all_watches();
             k.contexts_seq += 1;
             k.generation += 1;
             k.open_list = None;
@@ -1220,6 +1217,13 @@ impl KubeView {
         self.rows.clear();
         self.inspected = None;
         self.ns_by_context.clear();
+    }
+
+    pub(super) fn stop_all_watches(&mut self) {
+        self.stop_watch();
+        if let Some(f) = self.contexts_follow.take() {
+            f.abort();
+        }
     }
 
     fn stop_watch(&mut self) {

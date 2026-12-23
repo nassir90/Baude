@@ -556,7 +556,19 @@ pub trait ResCore: ResourcesHost {
         cx.notify();
     }
 
-    fn res_close_terms(&mut self, terms: Vec<Entity<crate::term::Terminal>>, cx: &mut Context<Self>) {
+    fn res_release(&mut self, cx: &mut gpui::App) {
+        if let Some(k) = self.views_mut().kube.as_mut() {
+            k.stop_all_watches();
+        }
+        for kind in [Which::Docker, Which::Kube] {
+            if let Some(frame) = self.res_mut(kind) {
+                let terms = frame.forget();
+                self.res_close_terms(terms, cx);
+            }
+        }
+    }
+
+    fn res_close_terms(&mut self, terms: Vec<Entity<crate::term::Terminal>>, cx: &mut gpui::App) {
         for t in terms {
             t.update(cx, |t, cx| t.close(cx));
             crate::term_bots::bots(cx).update(cx, |b, _| b.remove(&t));
@@ -1029,7 +1041,7 @@ pub trait ResCore: ResourcesHost {
         };
         let Some(host) = host else { return };
         match self.res_open_view_window(kind, host, window, cx) {
-            Ok(()) => self.res_close(w, window, cx),
+            Ok(()) => {} // Close the source only after the new window opens.
             Err(e) => self.res_toast(e, cx),
         }
     }

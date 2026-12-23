@@ -950,7 +950,11 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
-        let start_draft = launch.chat.is_none();
+        let resource_window = launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample");
+        let start_draft = launch.chat.is_none() && !resource_window
+            && !launch.open.as_deref().is_some_and(|s| s.starts_with("databases:sample"));
+        // A native close bypasses the toolbar and Escape handlers.
+        cx.on_release(|this, cx| this.res_release(cx)).detach();
         let skin = Rc::new(skin::Skin::new(
             &package,
             &side_panel::icons(&client_core::side_panel::pages(None)),
@@ -1247,7 +1251,7 @@ impl Shell {
             remote_cwd: Default::default(),
             db_scene: None,
             res_views: Default::default(),
-            resource_window: launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample"),
+            resource_window,
             view_out: launch.view_out.clone().or_else(|| launch.scene.iter().any(|s| s == "database-window-sample").then(|| (resources::ResourceWindow::Databases { sample: true }, "local".into()))),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
@@ -3949,15 +3953,25 @@ impl Shell {
         let package = load_theme(None).map_err(|e| e.to_string())?;
         let here = window.bounds();
         let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
-        let launch = Launch { view_out: Some((kind, host)), ..Launch::default() };
+        let launch = Launch { view_out: Some((kind, host.clone())), ..Launch::default() };
         let opening = open_shell(launch, package, self.runtime.clone(), self.network.clone(), WindowBounds::Windowed(bounds), cx);
-        cx.spawn(async move |_, cx| {
-            if let Ok(window) = opening.await {
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                });
-            }
+        cx.spawn_in(window, async move |weak, cx| {
+            let opened = opening.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                use resources::{ResourceWindow, Which};
+                let target = match opened {
+                    Ok(target) => target,
+                    Err(error) => return this.toast(error.to_string(), cx),
+                };
+                match kind {
+                    ResourceWindow::Databases { .. } if this.res_views.databases.as_ref().is_some_and(|d| d.host() == host) => this.db_close(cx),
+                    ResourceWindow::Docker if this.res_views.docker.as_ref().and_then(|d| d.host.as_ref()) == Some(&host) => this.res_close(Which::Docker, window, cx),
+                    ResourceWindow::Kubernetes if this.res_views.kube.as_ref().and_then(|k| k.host.as_ref()) == Some(&host) => this.res_close(Which::Kube, window, cx),
+                    _ => {}
+                }
+                cx.activate(true);
+                let _ = target.update(cx, |_, window, _| window.activate_window());
+            });
         })
         .detach();
         Ok(())

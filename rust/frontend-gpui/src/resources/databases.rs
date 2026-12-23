@@ -94,6 +94,8 @@ pub struct DbView {
 
 impl DbView {
     /// Its cards are in (a scene's ask may go ahead).
+    pub fn host(&self) -> &str { &self.host }
+
     pub fn has_cards(&self) -> bool {
         !self.cards.is_empty()
     }
@@ -752,7 +754,7 @@ pub trait DatabasesOps: ResCore {
                         let Some(d) = this.views().databases.as_ref() else { return };
                         let kind = super::ResourceWindow::Databases { sample: d.sample };
                         match this.res_open_view_window(kind, d.host.clone(), window, cx) {
-                            Ok(()) => this.db_close(cx),
+                            Ok(()) => {} // Closed on successful window creation.
                             Err(error) => this.res_toast(error, cx),
                         }
                     })),

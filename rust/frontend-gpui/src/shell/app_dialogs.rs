@@ -1460,6 +1460,32 @@ impl Shell {
                 self.area.feedback.capturing = true;
                 cx.notify();
             }
+            #[cfg(feature = "snapshot")]
+            "menu-neon" => {
+                use client_core::{main_menu::UsageRow, subscriptions::{Limit, Read}};
+                if let Some(item) = self.view.selected_chat.as_ref() {
+                    self.network.scene_neon(item);
+                }
+                if let Some(target) = frontend_gpui::menu_ui::chat_usage_target(&self.network, self.view.selected_chat.as_ref())
+                    && target.provider == "antigravity"
+                {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+                    let limits = [("gemini_5_hour", 31., 7200.), ("gemini_7_day", 62., 285000.),
+                        ("claude_gpt_5_hour", 47., 9400.), ("claude_gpt_7_day", 76., 418000.)]
+                        .into_iter().map(|(key, percent, delay)| Limit {
+                            key: key.into(), name: key.into(), percent, resets: Some(now + delay),
+                        }).collect();
+                    let read = Read::Limits { limits, tracked: None };
+                    let row = UsageRow::Shown {
+                        name: "Antigravity".into(),
+                        lines: client_core::subscriptions::limit_lines(Some(&read), None, 1),
+                        stale: false, read: None, profile: String::new(),
+                    };
+                    self.area.menu_usage = Some((target, row, std::time::Instant::now()));
+                    self.menu = Some(super::Menu::Main);
+                    cx.notify();
+                }
+            }
             "menu" => {
                 self.menu = Some(super::Menu::Main);
                 // (menu:ACTION: that view's row's host caret opened too, its host list, e.g. menu:terminal)

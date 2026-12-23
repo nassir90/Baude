@@ -277,7 +277,7 @@ impl GroupsBefore {
     pub fn restore(self, s: &mut crate::state::Settings) {
         let groups = s.chat_groups.get_or_insert_with(Default::default);
         for id in self.members {
-            groups.insert(id, self.name.clone());
+            groups.entry(id).or_insert_with(|| self.name.clone());
         }
         if self.made {
             let made = s.group_names.get_or_insert_with(Vec::new);

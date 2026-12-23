@@ -906,6 +906,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
     /// A new chat's mode, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
+    /// The health light's list opened: an OOM kill's report shown, so its host lets it go (healthlight.fill).
+    fn health_seen(&mut self, _cx: &mut Context<Self>) {
+        use client_core::wire::types::HealthItemKind;
+        let oom = self.frame.local_health.as_ref().is_some_and(|(_, h)| h.items.iter().any(|i| i.kind == HealthItemKind::Oom));
+        let Some(client) = self.frame.local.clone().filter(|_| oom).and_then(|key| self.network.client(&key)) else { return };
+        let message = client_core::wire::types::HealthSeen { op: Default::default(), req: None, trace: None, kind: Default::default() };
+        let _ = self.runtime.spawn(async move { client.send(&message).await });
+    }
+
     pub(super) fn new_mode(&self) -> String {
         let model = self.model_value();
         if chat::permission_modes(model.as_deref()).len() == 3 {
@@ -970,10 +979,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             header_css.color.map(hsla).unwrap_or(theme.foreground)
         };
-        let title = self
-            .current()
-            .map(desktop::chat_title)
-            .unwrap_or_else(|| say("sidebar.new_session", &[]));
+        let title = if self.aside == Some(super::Aside::Meta) {
+            say("meta_settings.title", &[])
+        } else {
+            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+        };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
         } else {
@@ -1008,11 +1018,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .map(|chat| chat.fast == Some(true))
             .unwrap_or(self.draft_options.fast);
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
-        let unhealthy = !self.frame.problems.is_empty();
+        let local_items = self.frame.local_health.as_ref().map_or(0, |(_, h)| h.items.len());
+        let unhealthy = !self.frame.problems.is_empty() || local_items > 0;
         let health_tip = if unhealthy {
             say(
                 "health.tip_items",
-                &[("n", self.frame.problems.len().into())],
+                &[("n", (self.frame.problems.len() + local_items).into())],
             )
         } else {
             say("health.tip", &[])
@@ -1175,8 +1186,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
+        // (the health light 12 from the sidebar's button (BaudeInternal#561))
         let left = row()
-            .gap(px(6.))
+            .gap(px(12.))
             .pl(px(frontend_gpui::header::start_inset(fullscreen)))
             .child(wear(
                 "sidebar-toggle",
@@ -1209,7 +1221,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (in the bar's ink, as GTK's: the icon says something's wrong, not a colour)
                             ink_of(&health_look),
                         ))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_menu(Menu::Health, cx);
+                            if this.menu == Some(Menu::Health) {
+                                this.opened_health = this.frame.local_health.clone();
+                                if !this.scene_health {
+                                    this.health_seen(cx);
+                                }
+                            }
+                        })),
                 ),
                 menu_for(Menu::Health),
             ));
@@ -2205,14 +2225,67 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
-                let lines: Vec<String> = if self.frame.problems.is_empty() {
-                    self.frame.host_lines.clone()
-                } else {
-                    self.frame.problems.clone()
+                // (healthlight.fill: this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
+                // link is), the memory line, then Recent: the notices shown lately, each with its button still working)
+                let look = super::prefs_kit::Look::of(cx);
+                let row_of = |icon: &str, title: String, sub: Option<String>| {
+                    super::prefs_kit::action_row(
+                        title,
+                        sub.map(Into::into),
+                        vec![super::prefs_kit::icon(super::prefs_kit::icon_path(icon), 16.).text_color(look.fg).into_any_element()],
+                        vec![],
+                        look,
+                    )
+                    .into_any_element()
                 };
-                for line in lines {
-                    entries = entries.child(div().p(px(8.)).text_sm().child(line));
+                let mut body = column().gap(px(8.)).p(px(10.));
+                if let Some((name, health)) = self.opened_health.as_ref().or(self.frame.local_health.as_ref()).filter(|(_, h)| !h.items.is_empty()) {
+                    let rows = desktop::health_rows(health).into_iter().map(|r| row_of(r.icon, r.title, r.sub)).collect();
+                    body = body
+                        .child(super::prefs_kit::heading(say("health.title", &[("host", name.as_str().into())])))
+                        .child(super::prefs_kit::boxed(rows, look));
                 }
+                let lines = if self.frame.problems.is_empty() { &self.frame.host_lines } else { &self.frame.problems };
+                if !lines.is_empty() {
+                    let icon = if self.frame.problems.is_empty() { "network-server-symbolic" } else { "dialog-warning-symbolic" };
+                    let rows = lines.iter().map(|l| row_of(icon, l.clone(), None)).collect();
+                    body = body.child(super::prefs_kit::boxed(rows, look));
+                }
+                if let Some(line) = self.frame.local_health.as_ref().and_then(|(_, h)| desktop::health_memory_line(h)) {
+                    body = body.child(div().text_xs().text_color(look.dim).child(line));
+                }
+                body = body.child(super::prefs_kit::heading(say("health.recent", &[])));
+                if self.area.recent.is_empty() {
+                    body = body.child(div().text_color(look.dim).child(say("health.nothing_yet", &[])));
+                } else {
+                    let now = client_core::when::now();
+                    let rows = self
+                        .area
+                        .recent
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| {
+                            let button = n.button.clone().map(|(label, action)| {
+                                super::prefs_kit::text_button(SharedString::from(format!("recent-{i}")), label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.menu = None;
+                                        this.toast_action(action.clone(), window, cx)
+                                    }))
+                                    .into_any_element()
+                            });
+                            super::prefs_kit::action_row(
+                                n.text.clone(),
+                                Some(client_core::when::clock_when(n.at, now).into()),
+                                vec![],
+                                button.into_iter().collect(),
+                                look,
+                            )
+                            .into_any_element()
+                        })
+                        .collect();
+                    body = body.child(super::prefs_kit::boxed(rows, look));
+                }
+                entries = entries.child(body);
             }
             Menu::Main => {
                 for entry in self.main_entries.borrow_mut().take().unwrap_or_default() {
@@ -2397,7 +2470,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
         }
         let width = match menu {
-            Menu::Health => 320.,
+            Menu::Health => 380.,
             Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
             Menu::Account => 240.,

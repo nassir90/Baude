@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub enum SpaceAction {
     Draft(String),
     Send(String),
-    /// Sent at once: queued and sent now if the chat's busy (Space held while dictating).
+    /// Shift+Space held. Empty text promotes the last queued message.
     SendNow(String),
     Call,
     Configure,
@@ -185,7 +185,7 @@ pub struct Dictation {
     /// A send asked for while listening (Space or Shift+Space held, Enter): it goes once no phrase is mid-way
     /// (the one being said lands first), and dictation goes on listening for the next message.
     asked: bool,
-    /// Sending at once (Space held), not queued behind the turn going.
+    /// Shift+Space held requests the same queue jump as the composer.
     now: bool,
     /// Space (or Shift+Space) down while dictating: let go past hold.send, it sends (Shift: now).
     pressed: SendKey,
@@ -197,7 +197,10 @@ pub struct Dictation {
     pending_phrases: usize,
     edited_chars: usize,
     received: Arc<std::sync::atomic::AtomicBool>,
-    release: Option<channel::Sender<()>>,
+    release: Option<channel::Sender<Capture>>,
+    errors: Option<UnboundedReceiver<Event>>,
+    muted: Arc<std::sync::atomic::AtomicBool>,
+    caption: Option<(Instant, String)>,
     released: Option<Tier>,
     events: Option<UnboundedReceiver<Event>>,
     started: Instant,
@@ -226,6 +229,9 @@ impl Dictation {
             edited_chars: 0,
             received: Default::default(),
             release: None,
+            errors: None,
+            muted: Default::default(),
+            caption: None,
             released: None,
             events: None,
             started: Instant::now(),
@@ -338,7 +344,9 @@ impl Dictation {
         }
         self.asked = false;
         if self.prefix.trim().is_empty() {
-            self.now = false;
+            if std::mem::take(&mut self.now) {
+                return Some(Ok(SpaceAction::SendNow(String::new())));
+            }
             return None;
         }
         let text = self.prefix.clone();
@@ -355,7 +363,7 @@ impl Dictation {
     /// Stop listening, keeping the words in the box (the mic button, a key-up, focus moving).
     pub fn release(&mut self) {
         if let Some(stop) = self.release.take() {
-            let _ = stop.send(());
+            let _ = stop.send(Capture::Stop);
         } else if self.released.is_none() {
             self.released = Some(self.level(self.started.elapsed()));
             self.closing = Some((Instant::now(), self.expansion));
@@ -365,18 +373,65 @@ impl Dictation {
         let (release, end) = channel::channel();
         let (tx, events) = mpsc::unbounded_channel();
         let input = self.input;
-        let received = self.received.clone();
+        let (errors, failures) = mpsc::unbounded_channel();
+        let (received, muted) = (self.received.clone(), self.muted.clone());
         std::thread::Builder::new()
             .name("baude-dictation".into())
             .spawn(move || {
-                if let Err(e) = record(input, end, &tx, received) {
-                    let _ = tx.send(Event::Failed(format!("{e:#}")));
+                let record = || -> Result<()> {
+                    let (mic, frames) = mpsc::channel(64);
+                    let _capture = microphone(mic, errors.clone(), received, muted, Default::default())?;
+                    transcribe(input, end, tx, &errors, frames)
+                };
+                if let Err(e) = record() {
+                    let _ = errors.send(Event::Failed(format!("{e:#}")));
                 }
             })?;
+        self.errors = Some(failures);
         self.events = Some(events);
         self.release = Some(release);
         Ok(())
     }
+    pub fn mic_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn toggle_mute(&mut self) {
+        if !self.muted.fetch_xor(true, Ordering::Relaxed) {
+            // Pausing is not the silence that should send a hands-free draft.
+            self.due = None;
+            self.asked = false;
+            self.now = false;
+            self.spoke = false;
+            self.pressed = SendKey::default();
+        }
+    }
+
+    /// Only recognized speech belongs on the floating widget, never typed draft text.
+    pub fn recent_caption(&self) -> Option<&str> {
+        self.caption.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(4))
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// Keep one capture and decoder. Each destination owns its own ordered stream
+    /// of words. The previous one drains as a draft, never as a pending send.
+    pub fn retarget(&mut self, draft: &str) -> Option<Self> {
+        let (tx, events) = mpsc::unbounded_channel();
+        self.release.as_ref()?.send(Capture::Route(tx)).ok()?;
+        let mut next = Self::gesture(draft);
+        next.started = self.started;
+        next.input = self.input;
+        next.hands_free = self.hands_free;
+        next.released = Some(Tier::Dictate);
+        next.release = self.release.take();
+        next.errors = self.errors.take();
+        next.events = Some(events);
+        next.received = self.received.clone();
+        next.muted = self.muted.clone();
+        self.sending = false;
+        Some(std::mem::replace(self, next))
+    }
+
     pub fn gesture(text: &str) -> Self {
         // Resolve preferences only for a released Dictate hold, never during typing.
         let mut gesture = Self::press(picker::Input::Streaming);
@@ -589,6 +644,13 @@ impl Dictation {
             let (label, fill, expansion) = self.pressed.hint().unwrap_or(("", 0., 0.));
             (self.label, self.fill, self.expansion) = (label, fill, expansion);
         }
+        if let Some(errors) = self.errors.as_mut() {
+            while let Ok(event) = errors.try_recv() {
+                if let Event::Failed(message) = event {
+                    return Some(Err(message));
+                }
+            }
+        }
         loop {
             match self.events.as_mut().unwrap().try_recv() {
                 Ok(Event::SpeechStarted) => {
@@ -598,11 +660,13 @@ impl Dictation {
                 Ok(Event::Partial(s)) => {
                     // (speaking again: the hands-free send waits for the next pause)
                     self.due = None;
+                    self.caption = Some((Instant::now(), s.clone()));
                     self.preview.partial(s)
                 }
                 Ok(Event::Said(s)) => {
                     self.pending_phrases = self.pending_phrases.saturating_sub(1);
                     self.preview.clear();
+                    self.caption = Some((Instant::now(), s.clone()));
                     let text = self.compose(s.trim());
                     let edited = std::mem::take(&mut self.edited_chars) > 0;
                     // Stopped (Space or the mic button): phrases still decoding keep arriving
@@ -623,7 +687,7 @@ impl Dictation {
                     }
                     // A phrase goes into the box. Only Space or Enter sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
-                    if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
+                    if self.hands_free && !self.mic_muted() && !self.input_only && !text.trim_start().starts_with('/') {
                         self.due = Some(Instant::now() + send_after(&text, timings().pause));
                         self.spoke = true;
                     }
@@ -666,25 +730,23 @@ impl Dictation {
     }
 }
 
-fn record(
-    input: picker::Input,
-    end: channel::Receiver<()>,
-    tx: &Events,
-    received: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<()> {
-    let (mic, frames) = mpsc::channel(64);
-    let capture = microphone(mic, tx.clone(), received, Default::default(), Default::default())?;
-    let result = transcribe(input, end, tx, frames);
-    drop(capture);
-    result
+enum Capture {
+    Stop,
+    Route(Events),
+}
+
+enum Decode {
+    Frame(streaming::Input),
+    Route(Events),
 }
 
 // Capture and VAD never wait for a decoder. A single worker serializes
 // partials and finals so a late preview cannot overwrite the next draft.
 fn decode(
     input: picker::Input,
-    mut frames: UnboundedReceiver<streaming::Input>,
-    tx: &Events,
+    mut frames: UnboundedReceiver<Decode>,
+    mut tx: Events,
+    errors: &Events,
 ) -> Result<()> {
     use streaming::Input;
     let mut captions = if streaming::installed() {
@@ -701,14 +763,21 @@ fn decode(
     // and VAD continue. No dependency on Whisper for Parakeet captions.
     let mut model = input.transducer().map(|_| local::asr(input)).transpose()?;
     let mut mlx = if input == picker::Input::ParakeetMlx {
-        Some(mlx::Service::start(tx)?)
+        Some(mlx::Service::start(errors)?)
     } else {
         None
     };
     let mut audio = Vec::new();
     let mut preview_at = 0;
     while let Some(frame) = frames.blocking_recv() {
-        if tx.is_closed() {
+        let frame = match frame {
+            Decode::Route(next) => {
+                tx = next;
+                continue;
+            }
+            Decode::Frame(frame) => frame,
+        };
+        if errors.is_closed() {
             break;
         }
         let done = matches!(frame, Input::End);
@@ -734,7 +803,7 @@ fn decode(
         }
         let text = if done && input.mlx() {
             if mlx.is_none() {
-                mlx = Some(mlx::Service::start(tx)?);
+                mlx = Some(mlx::Service::start(errors)?);
             }
             mlx.as_ref().unwrap().endpoint.transcribe(input, &audio)?
         } else {
@@ -766,16 +835,18 @@ fn decode(
 
 fn transcribe(
     input: picker::Input,
-    end: channel::Receiver<()>,
-    tx: &Events,
+    end: channel::Receiver<Capture>,
+    mut tx: Events,
+    errors: &Events,
     mut frames: mpsc::Receiver<Vec<f32>>,
 ) -> Result<()> {
     let (live, rx) = mpsc::unbounded_channel();
-    let sink = tx.clone();
+    let sink = errors.clone();
+    let first = tx.clone();
     std::thread::Builder::new()
         .name("dictation-decode".into())
         .spawn(move || {
-            if let Err(e) = decode(input, rx, &sink) {
+            if let Err(e) = decode(input, rx, first, &sink) {
                 let _ = sink.send(Event::Failed(format!("{e:#}")));
             }
         })?;
@@ -784,12 +855,15 @@ fn transcribe(
     let mut preroll = Vec::new();
     let mut speaking = false;
     loop {
-        let stop = match end.recv_timeout(Duration::from_millis(10)) {
-            Ok(()) => true,
+        let command = match end.recv_timeout(Duration::from_millis(10)) {
+            Ok(command) => Some(command),
             Err(channel::RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(_) => false,
+            Err(_) => None,
         };
-        while let Ok(frame) = frames.try_recv() {
+        // Bound this batch to what had already arrived at the route boundary.
+        // Samples arriving during a slow VAD pass belong to the next batch.
+        for _ in 0..frames.len() {
+            let Ok(frame) = frames.try_recv() else { break };
             pending.extend(frame.chunks_exact(3).map(|s| (s[0] + s[1] + s[2]) / 3.));
             while pending.len() >= 512 {
                 detector.accept_waveform(&pending[..512]);
@@ -799,7 +873,7 @@ fn transcribe(
                     let _ = tx.send(Event::SpeechStarted);
                 }
                 if speaking {
-                    live.send(streaming::Input::Audio(std::mem::take(&mut preroll)))
+                    live.send(Decode::Frame(streaming::Input::Audio(std::mem::take(&mut preroll))))
                         .context("Recognition stopped")?;
                 } else if preroll.len() > 8192 {
                     // Retain about half a second before onset, even after long silences.
@@ -807,18 +881,29 @@ fn transcribe(
                 }
                 if !detector.is_empty() {
                     detector.pop();
-                    live.send(streaming::Input::End)
+                    live.send(Decode::Frame(streaming::Input::End))
                         .context("Recognition stopped")?;
                     speaking = false;
                 }
             }
         }
-        if stop || frames.is_closed() {
+        if command.is_some() || frames.is_closed() {
             if speaking {
-                live.send(streaming::Input::Audio(pending))
+                live.send(Decode::Frame(streaming::Input::Audio(std::mem::take(&mut pending))))
                     .context("Recognition stopped")?;
-                live.send(streaming::Input::End)
+                live.send(Decode::Frame(streaming::Input::End))
                     .context("Recognition stopped")?;
+            }
+            if let Some(Capture::Route(next)) = command {
+                // A route change is a phrase boundary even mid-word. Neither the
+                // detector's history nor its pre-roll may cross into the new chat.
+                detector.reset();
+                pending.clear();
+                preroll.clear();
+                speaking = false;
+                tx = next;
+                live.send(Decode::Route(tx.clone())).context("Recognition stopped")?;
+                continue;
             }
             return Ok(());
         }
@@ -1203,7 +1288,7 @@ fn recorded_speech_sends_twice_or_stays_editable() {
                 d.send();
             }
             drop(mic);
-            transcribe(input, end, &tx, frames).unwrap();
+            transcribe(input, end, tx.clone(), &tx, frames).unwrap();
             drop(tx);
             for _ in 0..count {
                 let action = loop {
@@ -1410,9 +1495,9 @@ fn parakeet_dictation_flushes_one_phrase() {
     }
     drop(mic);
     let (stop, end) = channel::channel();
-    stop.send(()).unwrap();
+    stop.send(Capture::Stop).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    transcribe(picker::Input::ParakeetV3, end, &tx, frames).unwrap();
+    transcribe(picker::Input::ParakeetV3, end, tx.clone(), &tx, frames).unwrap();
     drop(tx);
     let mut finals = Vec::new();
     while let Some(event) = rx.blocking_recv() {
@@ -1425,4 +1510,129 @@ fn parakeet_dictation_flushes_one_phrase() {
     eprintln!("dictation {finals:?}");
     assert_eq!(finals.len(), 1);
     local::check_parakeet_text(&finals[0]);
+}
+
+#[test]
+fn shift_hold_with_empty_draft_requests_one_queue_jump_after_speech_settles() {
+    let (d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::SpeechStarted).unwrap();
+    let mut d = let_go(d, timings().send, true);
+    assert_eq!(d.poll_editor(""), None);
+    tx.send(Event::Said(String::new())).unwrap();
+    assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::SendNow(String::new()))));
+    assert_eq!(d.poll_editor(""), None);
+    assert!(d.listening());
+}
+
+#[test]
+fn switching_drafts_isolates_delayed_finals_and_cancels_old_sends() {
+    let (mut d, first) = recording(Dictation::hands_free("old"));
+    let (control, rx) = channel::channel();
+    d.release = Some(control);
+    first.send(Event::Partial("live".into())).unwrap();
+    assert_eq!(d.poll_editor("old"), None);
+    assert_eq!(d.recent_caption(), Some("live"));
+    d.send();
+    let mut old = d.retarget("new").unwrap();
+    assert!(d.listening() && d.is_hands_free());
+    assert_eq!(d.recent_caption(), None);
+    let Capture::Route(second) = rx.recv().unwrap() else { panic!() };
+    first.send(Event::Said("final".into())).unwrap();
+    drop(first);
+    second.send(Event::Said("here".into())).unwrap();
+    assert_eq!(old.poll(), Some(Ok(SpaceAction::Draft("old final".into()))));
+    assert_eq!(d.poll_editor("new"), None);
+    assert_eq!(d.rendered(), "new here");
+    assert_eq!(d.recent_caption(), Some("here"));
+}
+
+#[test]
+fn configure_keeps_existing_drafts_including_trailing_spaces() {
+    for mut d in [Dictation::gesture("draft  "), Dictation::input_only("draft  ", false)] {
+        d.started -= Duration::from_millis(1800);
+        assert_eq!(d.poll_editor("draft   "), None);
+        assert_eq!(d.rendered(), "draft  ");
+        assert_eq!(d.label, "Configure");
+        d.release();
+        d.closing.as_mut().unwrap().0 -= Duration::from_millis(150);
+        assert_eq!(d.poll_editor("draft  "), Some(Ok(SpaceAction::Configure)));
+        assert!(!d.recording());
+    }
+}
+
+#[test]
+fn floating_caption_expires_without_changing_the_editor_or_exposing_typed_text() {
+    let (mut d, tx) = recording(Dictation::input_only("private", false));
+    tx.send(Event::Said("spoken".into())).unwrap();
+    assert_eq!(d.poll_editor("private"), None);
+    assert_eq!(d.recent_caption(), Some("spoken"));
+    d.caption.as_mut().unwrap().0 -= Duration::from_secs(5);
+    assert_eq!(d.recent_caption(), None);
+    assert_eq!(d.rendered(), "private spoken");
+}
+
+#[test]
+#[ignore = "requires Silero, NeMo streaming and the Whisper sample WAV"]
+fn recorded_speech_routes_through_one_decoder() {
+    let wave = sherpa_onnx::Wave::read(&local::path(local::ASR, "test_wavs/0.wav").unwrap()).unwrap();
+    let (mic, frames) = mpsc::channel(2048);
+    let (control, commands) = channel::channel();
+    let (tx, mut first) = mpsc::unbounded_channel();
+    let (errors, mut failures) = mpsc::unbounded_channel();
+    let worker = std::thread::spawn(move || {
+        transcribe(picker::Input::Streaming, commands, tx, &errors, frames).unwrap();
+    });
+    let speak = || {
+        for chunk in wave.samples().chunks(320) {
+            mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
+        }
+    };
+    let drain = |events: &mut UnboundedReceiver<Event>| {
+        let start = Instant::now();
+        let mut phrases = Vec::new();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            match events.try_recv() {
+                Ok(Event::Said(words)) => phrases.push(words),
+                Ok(_) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert_eq!(phrases.len(), 1);
+        assert!(phrases[0].to_lowercase().contains("early"), "{phrases:?}");
+    };
+    speak();
+    let (next, mut second) = mpsc::unbounded_channel();
+    control.send(Capture::Route(next)).unwrap();
+    drain(&mut first);
+    assert!(second.is_empty());
+    speak();
+    control.send(Capture::Stop).unwrap();
+    drain(&mut second);
+    worker.join().unwrap();
+    assert!(failures.try_recv().is_err());
+}
+
+#[test]
+fn pause_suppresses_hands_free_sends_and_survives_switches() {
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    let (control, rx) = channel::channel();
+    d.release = Some(control);
+    tx.send(Event::Said("draft".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    waited(&mut d);
+    d.toggle_mute();
+    tx.send(Event::Said("final".into())).unwrap();
+    assert_eq!(d.poll_editor("draft"), None);
+    assert_eq!(d.rendered(), "draft final");
+    assert!(d.due.is_none());
+    let _old = d.retarget("other").unwrap();
+    let Capture::Route(next) = rx.recv().unwrap() else { panic!() };
+    assert!(d.mic_muted());
+    d.toggle_mute();
+    next.send(Event::Said("words".into())).unwrap();
+    assert_eq!(d.poll_editor("other"), None);
+    waited(&mut d);
+    assert_eq!(d.poll_editor("other words"), Some(Ok(SpaceAction::Send("other words".into()))));
 }

@@ -958,6 +958,10 @@ impl Element for TextElement {
         self.state.update(cx, |state, cx| {
             state.text_wrapper.set_font(font, text_size, cx);
             state.text_wrapper.prepare_if_need(&state.text, cx);
+            if state.follow_transcript && state.mode.is_multi_line() {
+                let height = state.text_wrapper.len() as f32 * window.line_height();
+                state.deferred_scroll_offset = Some(point(px(0.), (bounds.size.height - height).min(px(0.))));
+            }
         });
 
         let state = self.state.read(cx);
@@ -1489,6 +1493,9 @@ impl Element for TextElement {
             state.last_layout = Some(prepaint.last_layout.clone());
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
+            // The first paint (or a resize) establishes the wrapping width.
+            // Re-evaluate the tail once with the resulting visual row count.
+            state.follow_transcript &= state.input_bounds.size.width != input_bounds.size.width;
             state.set_input_bounds(input_bounds, cx);
             state.last_selected_range = Some(selected_range);
             state.scroll_size = prepaint.scroll_size;

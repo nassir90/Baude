@@ -34,6 +34,13 @@ use super::{
 };
 use baude_theme::stylesheet::Node;
 
+pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)> {
+    let query = query.trim();
+    (!query.is_empty()).then(|| {
+        (query.to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
+    })
+}
+
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
@@ -559,7 +566,7 @@ impl Render for Shell {
             .children(self.row_menu_view(cx))
             .children(self.link_menu_view(cx))
             .children(self.sel_menu_view(cx))
-            .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, &cx.theme().clone())))
+            .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
@@ -1924,9 +1931,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
         let searching = !self.view.sidebar_query.trim().is_empty();
-        let found = searching.then(|| {
-            (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
-        });
+        let found = session_highlight(&self.view.sidebar_query, cx);
         use super::row_menu::{ChatDrag, MoveBadge};
         let picked_rows = Rc::new(self.picks.picked.clone());
         let target_ink = theme.primary.opacity(0.32);

@@ -200,7 +200,6 @@ pub struct Dictation {
     release: Option<channel::Sender<Capture>>,
     errors: Option<UnboundedReceiver<Event>>,
     muted: Arc<std::sync::atomic::AtomicBool>,
-    level: Arc<std::sync::atomic::AtomicU32>,
     caption: Option<(Instant, String)>,
     released: Option<Tier>,
     events: Option<UnboundedReceiver<Event>>,
@@ -232,7 +231,6 @@ impl Dictation {
             release: None,
             errors: None,
             muted: Default::default(),
-            level: Default::default(),
             caption: None,
             released: None,
             events: None,
@@ -376,13 +374,13 @@ impl Dictation {
         let (tx, events) = mpsc::unbounded_channel();
         let input = self.input;
         let (errors, failures) = mpsc::unbounded_channel();
-        let (received, muted, level) = (self.received.clone(), self.muted.clone(), self.level.clone());
+        let (received, muted) = (self.received.clone(), self.muted.clone());
         std::thread::Builder::new()
             .name("baude-dictation".into())
             .spawn(move || {
                 let record = || -> Result<()> {
                     let (mic, frames) = mpsc::channel(64);
-                    let _capture = microphone(mic, errors.clone(), received, muted, level)?;
+                    let _capture = microphone(mic, errors.clone(), received, muted, Default::default())?;
                     transcribe(input, end, tx, &errors, frames)
                 };
                 if let Err(e) = record() {
@@ -394,16 +392,19 @@ impl Dictation {
         self.release = Some(release);
         Ok(())
     }
-    pub fn mic_level(&self) -> f32 {
-        f32::from_bits(self.level.load(Ordering::Relaxed))
-    }
-
     pub fn mic_muted(&self) -> bool {
         self.muted.load(Ordering::Relaxed)
     }
 
-    pub fn toggle_mute(&self) {
-        self.muted.fetch_xor(true, Ordering::Relaxed);
+    pub fn toggle_mute(&mut self) {
+        if !self.muted.fetch_xor(true, Ordering::Relaxed) {
+            // Pausing is not the silence that should send a hands-free draft.
+            self.due = None;
+            self.asked = false;
+            self.now = false;
+            self.spoke = false;
+            self.pressed = SendKey::default();
+        }
     }
 
     /// Only recognized speech belongs on the floating widget, never typed draft text.
@@ -427,7 +428,6 @@ impl Dictation {
         next.events = Some(events);
         next.received = self.received.clone();
         next.muted = self.muted.clone();
-        next.level = self.level.clone();
         self.sending = false;
         Some(std::mem::replace(self, next))
     }
@@ -687,7 +687,7 @@ impl Dictation {
                     }
                     // A phrase goes into the box. Only Space or Enter sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
-                    if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
+                    if self.hands_free && !self.mic_muted() && !self.input_only && !text.trim_start().starts_with('/') {
                         self.due = Some(Instant::now() + send_after(&text, timings().pause));
                         self.spoke = true;
                     }
@@ -1612,4 +1612,27 @@ fn recorded_speech_routes_through_one_decoder() {
     drain(&mut second);
     worker.join().unwrap();
     assert!(failures.try_recv().is_err());
+}
+
+#[test]
+fn pause_suppresses_hands_free_sends_and_survives_switches() {
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    let (control, rx) = channel::channel();
+    d.release = Some(control);
+    tx.send(Event::Said("draft".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    waited(&mut d);
+    d.toggle_mute();
+    tx.send(Event::Said("final".into())).unwrap();
+    assert_eq!(d.poll_editor("draft"), None);
+    assert_eq!(d.rendered(), "draft final");
+    assert!(d.due.is_none());
+    let _old = d.retarget("other").unwrap();
+    let Capture::Route(next) = rx.recv().unwrap() else { panic!() };
+    assert!(d.mic_muted());
+    d.toggle_mute();
+    next.send(Event::Said("words".into())).unwrap();
+    assert_eq!(d.poll_editor("other"), None);
+    waited(&mut d);
+    assert_eq!(d.poll_editor("other words"), Some(Ok(SpaceAction::Send("other words".into()))));
 }

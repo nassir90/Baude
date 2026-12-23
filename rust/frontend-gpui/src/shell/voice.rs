@@ -82,6 +82,19 @@ impl Voice {
             ..Default::default()
         }
     }
+    pub(super) fn widget_active(&self, epoch: u64) -> bool {
+        self.epoch == epoch && self.floating
+            && (self.call.is_some() || self.dictation.as_ref().is_some_and(|d| d.listening()))
+    }
+
+    pub(super) fn widget_target(&self) -> Option<&HostItem> {
+        if self.call.is_some() {
+            self.owner.as_ref().filter(|_| !self.meta)
+        } else {
+            self.dictation_owner.as_ref().filter(|_| !self.dictating_meta && self.draft_target.is_none())
+        }
+    }
+
     fn clear_dictation(&mut self) {
         self.dictation = None;
         self.draft_target = None;
@@ -417,10 +430,10 @@ impl Shell {
         true
     }
 
-    fn move_dictation(&mut self, owner: Option<HostItem>, cx: &mut Context<Self>) {
+    fn move_dictation(&mut self, owner: Option<HostItem>, field: Option<Entity<InputState>>, cx: &mut Context<Self>) {
         let draft = self.composer.read(cx).value();
         if let Some(old) = self.voice.dictation.as_mut().and_then(|d| d.retarget(&draft)) {
-            self.finish_previous(old, cx);
+            self.finish_previous(old, field, cx);
             self.voice.dictation_owner = owner;
         } else {
             self.voice.clear_dictation();
@@ -429,8 +442,9 @@ impl Shell {
     }
 
     /// Finalize only the preview we left behind. A later edit or send wins.
-    fn finish_previous(&mut self, mut old: baude_voice::Dictation, cx: &mut Context<Self>) {
-        let Some(chat) = self.voice.dictation_owner.clone() else { return };
+    fn finish_previous(&mut self, mut old: baude_voice::Dictation, field: Option<Entity<InputState>>, cx: &mut Context<Self>) {
+        let chat = self.voice.widget_target().cloned();
+        if field.is_none() && chat.is_none() { return; }
         let expected = old.rendered().to_owned();
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
@@ -442,6 +456,13 @@ impl Shell {
             if text == expected { return; }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
+                    if let Some(field) = field {
+                        if field.read(cx).value() == expected.as_str() {
+                            field.update(cx, |i, cx| i.set_transcript(text, window, cx));
+                        }
+                        return;
+                    }
+                    let Some(chat) = chat else { return };
                     let shown = this.with_chat_well(&chat, |s| {
                         if s.composer.read(cx).value() == expected.as_str() && s.draft_put.is_none() {
                             s.composer.update(cx, |i, cx| i.set_transcript(text.clone(), window, cx));
@@ -496,10 +517,20 @@ impl Shell {
         let gesture = if editor { baude_voice::Dictation::input_only(&draft, click) }
             else if hands_free { baude_voice::Dictation::hands_free(&draft) }
             else { baude_voice::Dictation::gesture(&draft) };
-        let mut ready = false;
-        let started = gesture.started();
         self.voice.dictation = Some(gesture);
         self.voice.space_down = !click;
+        self.watch_dictation(composer, window, cx);
+        // Let the editor insert the first space. Only a hold reclaims it.
+        false
+    }
+
+    fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gesture) = &self.voice.dictation else { return };
+        let mut ready = false;
+        let started = gesture.started();
+        let epoch = self.voice.epoch;
+        let editor = self.voice.draft_target.is_some();
+        let meta = self.voice.dictating_meta;
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -507,7 +538,7 @@ impl Shell {
                     .await;
                 if !weak
                     .update_in(cx, |this, window, cx| {
-                        let Some(active) = this.voice.dictation.as_ref().filter(|d| d.started() == started) else {
+                        let Some(active) = this.voice.dictation.as_ref().filter(|d| this.voice.epoch == epoch && d.started() == started) else {
                             return false;
                         };
                         let chat = !editor && !meta;
@@ -525,11 +556,11 @@ impl Shell {
                             || (!active.recording() && !active.needs_input() && (!foreground || !focused || moved))
                             || (foreground && !focused && (editor || meta));
                         if moved && !cancel && active.listening() {
-                            this.move_dictation(owner, cx);
+                            this.move_dictation(owner, None, cx);
                         } else if moved || cancel {
                             if active.recording() && chat && let Some(mut old) = this.voice.dictation.take() {
                                 old.release();
-                                this.finish_previous(old, cx);
+                                this.finish_previous(old, None, cx);
                             }
                             this.voice.clear_dictation();
                             cx.notify();
@@ -622,8 +653,6 @@ impl Shell {
             }
         })
         .detach();
-        // Let the editor insert the first space. Only a hold reclaims it.
-        false
     }
 
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1276,6 +1305,18 @@ mod tests {
         }
     }
     #[test]
+    fn auxiliary_dictation_never_marks_the_open_chat_as_its_destination() {
+        let chat = HostItem { host: "studio".into(), id: "one".into() };
+        let mut voice = Voice { dictation_owner: Some(chat.clone()), ..Default::default() };
+        assert_eq!(voice.widget_target(), Some(&chat));
+        voice.dictating_meta = true;
+        assert_eq!(voice.widget_target(), None);
+        voice.clear_dictation();
+        assert_eq!(voice.widget_target(), None);
+        assert!(!voice.widget_active(voice.epoch));
+    }
+
+    #[test]
     fn skips_code() {
         assert_eq!(baude_voice::prose("Done.\n```sh\ncommand\n```"), "Done.")
     }
@@ -1512,39 +1553,41 @@ struct VoiceWidget {
     owner: gpui::WeakEntity<Shell>,
     epoch: u64,
 }
-/// What the widget's buttons do: on the call of the window it's of.
+/// A button or picker from an earlier recording cannot act on a later one.
 struct WidgetActs {
     owner: gpui::WeakEntity<Shell>,
+    epoch: u64,
 }
+
 impl super::voice_widget::Act for WidgetActs {
-    fn mute(&self, cx: &mut gpui::App) {
+    fn pause(&self, cx: &mut App) {
         let _ = self.owner.update(cx, |s, cx| {
+            if !s.voice.widget_active(self.epoch) { return; }
             if let Some(call) = &s.voice.call {
                 call.set_mic_muted(!call.mic_muted());
-            } else if let Some(d) = &s.voice.dictation {
+            } else if let Some(d) = &mut s.voice.dictation {
                 d.toggle_mute();
             }
             cx.notify();
         });
     }
-    /// Baude's window brought to the front on the call's chat (the widget goes as the call's shown there).
-    fn open(&self, cx: &mut gpui::App) {
-        let Some(shell) = self.owner.upgrade() else { return };
-        let (handle, chat) = {
-            let s = shell.read(cx);
-            let meta = s.voice.meta || s.voice.dictating_meta;
-            let handle = if meta { s.voice.drawer_frame.unwrap_or(s.window) } else { s.window };
-            (handle, s.voice.owner.clone())
-        };
-        let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
-            if let Some(chat) = chat {
-                shell.update(cx, |s, cx| s.open_chat(chat, window, cx));
-            }
+
+    fn choose(&self, window: &mut Window, cx: &mut App) {
+        let owner = self.owner.clone();
+        let epoch = self.epoch;
+        let pick = Rc::new(move |item, cx: &mut App| {
+            let Some(shell) = owner.upgrade() else { return };
+            let handle = shell.read(cx).window;
+            let _ = handle.update(cx, |_, window, cx| {
+                shell.update(cx, |s, cx| s.switch_voice(epoch, item, window, cx));
+            });
         });
+        super::voice_widget::open_sessions(self.owner.clone(), epoch, pick, window, cx);
     }
-    fn end(&self, cx: &mut gpui::App) {
+
+    fn end(&self, cx: &mut App) {
         let _ = self.owner.update(cx, |s, cx| {
+            if !s.voice.widget_active(self.epoch) { return; }
             if let Some(d) = &mut s.voice.dictation {
                 d.release();
                 s.float_voice(false, cx);
@@ -1556,39 +1599,95 @@ impl super::voice_widget::Act for WidgetActs {
 }
 
 impl Shell {
-    /// Render the active microphone and its destination, even while the main window is hidden.
+    pub(super) fn voice_destination(&self, item: &HostItem, session: &Session) -> bool {
+        session.archived != Some(true)
+            && session.draft != Some(true)
+            && session.account_disabled != Some(true)
+            && !client_core::main_menu::active_elsewhere(Some(session))
+            && !client_core::main_menu::read_only(&self.area.settings, &item.id)
+            && (self.voice.call.is_some() || self.attachments.get(&Some(item.clone())).is_none_or(Vec::is_empty))
+    }
+
+    /// The main composer changes without raising its window. Use the same
+    /// capture boundary as a sidebar click, or the call's normal handoff.
+    fn switch_voice(&mut self, epoch: u64, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.voice.widget_active(epoch) || self.voice.widget_target() == Some(&item)
+            || self.pending || !self.network.read(|app| {
+                app.hosts.remotes.get(&item.host).is_some_and(|host| host.alive())
+                    && app.session(&item).is_some_and(|chat| self.voice_destination(&item, chat))
+            })
+        {
+            return;
+        }
+        let field = if self.voice.dictating_meta {
+            Some(self.meta.input.clone())
+        } else {
+            self.voice.draft_target.and_then(|id| self.inbox_inputs.writes.values()
+                .chain(self.area.feedback.note.iter()).find(|e| e.entity_id() == id).cloned())
+        };
+        let call = self.voice.call.as_ref().map(|c| (c.manual(), c.mic_muted()));
+        if call.is_some() {
+            self.keep_heard();
+            self.put_heard(window, cx);
+        }
+        self.open_chat(item.clone(), window, cx);
+        if let Some((manual, paused)) = call {
+            self.voice.drawer = false;
+            self.voice.drawer_frame = None;
+            self.voice.manual_call = manual;
+            self.start_voice(false, cx);
+            self.voice.manual_call = false;
+            if let Some(call) = &self.voice.call { call.set_mic_muted(paused); }
+        } else {
+            let auxiliary = self.voice.dictating_meta || self.voice.draft_target.is_some();
+            self.move_dictation(Some(item), field, cx);
+            if auxiliary && self.voice.dictation.is_some() {
+                // Meta may have been in a detached frame. Resume polling
+                // in the main window and retire the old window's timer.
+                self.voice.epoch += 1;
+                self.voice.floating = false;
+                self.voice.dictating_meta = false;
+                self.voice.draft_target = None;
+                self.watch_dictation(self.composer.clone(), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn widget_look(&self) -> Option<super::voice_widget::Look> {
-        use super::voice_widget::{Look, State};
-        if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening()) {
-            let name = if self.voice.dictating_meta {
+        let (paused, caption) = if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening()) {
+            (d.mic_muted(), d.recent_caption().unwrap_or_default())
+        } else {
+            (self.voice.call.as_ref()?.mic_muted(), self.voice.controls.preview.text())
+        };
+        let target = self.voice.widget_target();
+        let (name, face, picture) = self.network.read(|app| {
+            let item = target?;
+            let chat = app.session(item)?;
+            let name = desktop::chat_title(chat);
+            // A child can belong to a Bot on another host. Use the same
+            // host resolution as its Memory page and the sidebar image cache.
+            let bot = client_core::side_panel::memory::memory_of(app, item, chat)
+                .map(|b| HostItem { host: b.host, id: b.session });
+            let identity = bot.as_ref().and_then(|b| Some((b, app.session(b)?)));
+            let face = identity.map(|(_, bot)| desktop::chat_title(bot))
+                .or_else(|| chat.bot_of.as_ref()?.as_ref()?.name.clone().flatten())
+                .unwrap_or_else(|| name.clone());
+            let picture = identity.and_then(|(id, bot)| super::voice_widget::picture(self, id, bot));
+            Some((name, face, picture))
+        }).unwrap_or_else(|| {
+            let name = if self.voice.meta || self.voice.dictating_meta {
                 "Meta".into()
             } else if let Some(id) = self.voice.draft_target {
                 if self.area.feedback.note.iter().any(|e| e.entity_id() == id) { "Feedback" } else { "Inbox" }.into()
             } else {
-                self.network.read(|app| app.session(self.voice.dictation_owner.as_ref()?).map(client_core::desktop::chat_title))
-                    .unwrap_or_else(|| "New chat".into())
+                say("sidebar.new_session", &[])
             };
-            return Some(Look {
-                name, state: State::Dictating, level: d.mic_level(), muted: d.mic_muted(),
-                caption: d.recent_caption().unwrap_or_default().into(),
-            });
-        }
-        let call = self.voice.call.as_ref()?;
-        let name = if self.voice.meta {
-            "Meta".into()
-        } else {
-            self.network
-                .read(|app| app.session(self.voice.owner.as_ref()?).map(client_core::desktop::chat_title))
-                .unwrap_or_else(|| "Baude".into())
-        };
-        let state = if call.speaking() {
-            State::Speaking
-        } else if self.voice.controls.stopping || self.voice.responding {
-            State::Thinking
-        } else {
-            State::Listening
-        };
-        Some(Look { name, state, level: call.mic_level(), muted: call.mic_muted(), caption: self.voice.controls.preview.text().into() })
+            (name.clone(), name, None)
+        });
+        Some(super::voice_widget::Look {
+            name, face, picture, paused, caption: caption.into(), radius: view::Metrics::of(&self.package).composer,
+        })
     }
 }
 
@@ -1607,13 +1706,10 @@ impl gpui::Render for VoiceWidget {
             window.remove_window();
             return div().into_any_element();
         };
-        // (its waves moving: drawn again each frame while the call goes on)
-        window.request_animation_frame();
-        let theme = cx.theme().clone();
-        let acts: std::rc::Rc<dyn super::voice_widget::Act> = std::rc::Rc::new(WidgetActs { owner: self.owner.clone() });
-        super::voice_widget::card(&look, &theme, false, Some(acts))
-            // (dragged by anywhere that isn't a button, to anywhere on the screen)
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+        // A final caption expires even while Baude's window is covered.
+        if !look.caption.is_empty() { window.request_animation_frame(); }
+        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch });
+        super::voice_widget::card(look, cx.theme(), Some(acts))
             .into_any_element()
     }
 }

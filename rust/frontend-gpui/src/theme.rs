@@ -75,8 +75,11 @@ fn apply_inner(
     if let Some(name) = code_font {
         static CODE: std::sync::Once = std::sync::Once::new();
         CODE.call_once(|| {
-            for face in crate::fonts::code_fonts(name) {
-                if let Err(error) = cx.text_system().add_fonts(vec![face]) {
+            // Keep the startup faces for the process. GPUI can load borrowed
+            // data directly through Core Graphics, including generated faces.
+            static FACES: std::sync::OnceLock<Vec<Cow<'static, [u8]>>> = std::sync::OnceLock::new();
+            for face in FACES.get_or_init(|| crate::fonts::code_fonts(name)) {
+                if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(face.as_ref())]) {
                     eprintln!("baude: code font {name}: {error}");
                 }
             }

@@ -85,18 +85,10 @@ pub fn instances(bytes: &[u8]) -> Vec<Vec<u8>> {
 // Fira Code and Source Code Pro have light default instances. Give
 // platforms which only read the default face an actual regular weight.
 pub(crate) fn code_fonts(name: &str) -> Vec<Cow<'static, [u8]>> {
-    // Core Text accepts the original variable fonts, but rejects some
-    // generated static instances. Linux uses fontdb's static face weights.
-    code_fonts_for(name, cfg!(target_os = "linux"))
-}
-
-fn code_fonts_for(name: &str, static_weights: bool) -> Vec<Cow<'static, [u8]>> {
     let mut fonts = Vec::new();
     for &bytes in code_faces(name) {
         fonts.push(Cow::Borrowed(bytes));
-        if static_weights {
-            fonts.extend(instances_at(bytes, &[400.]).into_iter().map(Cow::Owned));
-        }
+        fonts.extend(instances_at(bytes, &[400.]).into_iter().map(Cow::Owned));
     }
     fonts
 }
@@ -219,7 +211,7 @@ mod tests {
     fn every_offered_code_family_has_a_bundled_regular_face() {
         for name in client_core::prefs::CODE_FONTS {
             let mut db = fontdb::Database::new();
-            for bytes in super::code_fonts_for(name, true) {
+            for bytes in super::code_fonts(name) {
                 db.load_font_data(bytes.to_vec());
             }
             db.load_font_data(client_core::fonts::JETBRAINS_MONO.to_vec());

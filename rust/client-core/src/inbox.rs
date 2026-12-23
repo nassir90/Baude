@@ -897,6 +897,39 @@ mod next_tests {
     }
 
     #[test]
+    fn pending_includes_permissions_and_interrupted_chats_but_not_running_rows() {
+        let mut app = AppState::default();
+        let mut host = crate::hosts::Remote::new(0, "test".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        host.chats = serde_json::from_str(r#"[
+            {"id":"cut","state":"stopped","cut":10},
+            {"id":"permission","state":"waiting","asks":[{"request_id":"r","tool":"Bash","input":{"description":"Build preview"}}]},
+            {"id":"running","state":"working","model":"claude-opus-4-6"},
+            {"id":"old","state":"waiting","archived":true}
+        ]"#).unwrap();
+        app.hosts.remotes.insert("test".into(), host);
+        let all = BTreeSet::new();
+        let view = inbox(&app, &Filters { query: "", hosts: &all, bots: &all }, 11.);
+        assert_eq!(waiting_count(&app), 2);
+        assert_eq!(view.pending.len(), 2);
+        let permission = view.pending.iter().find(|row| row.chat.id == "permission").unwrap();
+        assert_eq!(permission.permission.as_ref().unwrap().request_id, "r");
+        assert!(permission.tag.contains("Build preview"));
+        assert!(view.pending.iter().any(|row| row.chat.id == "cut" && row.permission.is_none()));
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(view.running[0].chat.id, "running");
+    }
+
+    #[test]
+    fn restart_preserves_tab_order_and_selection_across_hosts() {
+        use crate::restart::{InboxState, WindowState};
+        let item = |host: &str| HostItem { host: host.into(), id: "ask".into() };
+        let inbox = InboxState { shown: true, asks: vec![item("two"), item("one")], ask: Some(item("one")) };
+        let window = WindowState { inbox: Some(inbox.clone()), ..Default::default() };
+        let restored: WindowState = serde_json::from_slice(&serde_json::to_vec(&window).unwrap()).unwrap();
+        assert_eq!(restored.inbox, Some(inbox));
+    }
+
+    #[test]
     fn the_next_open_one_never_a_stale_one() {
         let item = |id: &str| HostItem { host: "h".into(), id: id.into() };
         // (b answered, the list read again: c, its next, answered meanwhile on another head; d's next)

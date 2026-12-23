@@ -1177,6 +1177,44 @@ mod tests {
         assert_eq!(Settings::load(&path).unwrap().full_width, Some(false));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn shared_settings_follow_atomic_saves_in_both_directions() {
+        use crate::prefs::{GeneralSettings, Scale};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let baude = SettingsFile::open(path.clone()).unwrap();
+        let record = SettingsFile::open(path).unwrap();
+        let mut in_record = record.subscribe();
+        let mut in_baude = baude.subscribe();
+        baude.update(|s| {
+            s.zoom = Some(1.7);
+            s.text_scale = Some(1.2);
+            s.icon_scale = Some(1.3);
+            s.accent = Some("green".into());
+            s.code_font = Some("Inconsolata".into());
+            s.auto_update = Some(true);
+            s.meta_model = Some("sample".into());
+            s.meta_effort = Some("high".into());
+        }).unwrap();
+        let expected = baude.current();
+        tokio::time::timeout(Duration::from_secs(5), in_record.wait_for(|s| *s == expected))
+            .await.unwrap().unwrap();
+        record.update(|s| {
+            Scale::Text.step(s, true);
+            Scale::Icon.step(s, false);
+            Scale::Zoom.step(s, true);
+        }).unwrap();
+        let mut expected = expected;
+        expected.text_scale = Some(1.3);
+        expected.icon_scale = Some(1.2);
+        expected.zoom_default = Some(1.1);
+        assert_eq!(record.current(), expected);
+        tokio::time::timeout(Duration::from_secs(5), in_baude.wait_for(|s| *s == expected))
+            .await.unwrap().unwrap();
+        assert_eq!(baude.current().zoom(), 1.7);
+    }
+
     #[test]
     fn settings_keep_other_apps_keys_and_shapes_they_dont_read() {
         let text = r#"{"theme":"christmas","record_font":"Serif","text_scale":"big","sidebar_group":"date",

@@ -10,10 +10,12 @@ import java.io.File
  * and its connections while it's put away; this is what's on screen as it comes back, till its hosts are reached again. */
 object LinkCache {
     private const val CHATS = 12          // (the chats kept: those last open)
+    private const val KEEP_S = 15L        // (its sessions written this long after one changes)
     const val MOST = 4_000_000            // (a chat's transcript kept: its last this many bytes at most)
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val later = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private var latest: Map<String, List<Msg.Session>> = emptyMap()
+    private var written: Map<String, List<Msg.Session>>? = null // (what sessions.json has, written since the app started)
     private var root: File? = null
     private var sessionsDue = false
 
@@ -34,14 +36,21 @@ object LinkCache {
     /** The sessions each of hosts last listed (none kept: none). */
     fun sessions(hosts: Collection<String>): Map<String, List<Msg.Session>> {
         val f = File(root ?: return emptyMap(), "sessions.json")
-        val o = try { JSONObject(f.readText()) } catch (_: Exception) { return emptyMap() }
-        return hosts.filter { o.has(it) }.associateWith { h ->
-            o.optJSONArray(h).list().mapNotNull { try { Msg.Session.from(it) } catch (_: Exception) { null } }
+        val b = try { f.readBytes() } catch (_: Exception) { return emptyMap() }
+        val out = LinkedHashMap<String, List<Msg.Session>>()
+        JsonBytes.fields(b, 0, b.size) { key, keyEnd, value, end -> // (one session made at a time, not the file whole)
+            val h = JsonBytes.plain(b, key - 1, keyEnd + 1)
+            if (h != null && h in hosts) out[h] = ArrayList<Msg.Session>().also { l ->
+                JsonBytes.items(b, value, end) { from, to ->
+                    try { l.add(Msg.Session.from(JSONObject(String(b, from, to - from, Charsets.UTF_8)))) } catch (_: Exception) {}
+                }
+            }
         }
+        return out
     }
 
-    /** The sessions the hosts list now, kept (once every couple of seconds at most: they're listed again as any
-     * changes). */
+    /** The sessions the hosts list now, kept: every quarter of a minute at most as they change (they're listed again as
+     * any does), and as the app's left (keepNow), since Android may end it from then on. */
     fun keepSessions(now: Map<String, List<Msg.Session>>) {
         root ?: return
         synchronized(this) {
@@ -49,15 +58,33 @@ object LinkCache {
             if (sessionsDue) return
             sessionsDue = true
         }
-        later.schedule({
-            val kept = synchronized(this) { sessionsDue = false; latest }
-            try {
-                val o = JSONObject()
-                for ((h, l) in kept) o.put(h, JSONArray(l.map { it.json() }))
-                write(File(root, "sessions.json"), o.toString().toByteArray())
-            } catch (_: Exception) {
+        later.schedule(::writeSessions, KEEP_S, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    /** What's waiting to be kept, kept now. */
+    fun keepNow() {
+        if (synchronized(this) { sessionsDue }) later.execute(::writeSessions)
+    }
+
+    private fun writeSessions() {
+        val kept = synchronized(this) { sessionsDue = false; latest }
+        val was = written
+        if (was != null && was.keys == kept.keys && kept.all { (h, l) -> was[h] === l }) return // (as it's written)
+        try {
+            replace(File(root, "sessions.json")) { out -> // (one session's text at a time)
+                val w = out.bufferedWriter()
+                w.write("{")
+                kept.entries.forEachIndexed { i, (h, l) ->
+                    w.write((if (i > 0) "," else "") + JSONObject.quote(h) + ":[")
+                    l.forEachIndexed { k, s -> if (k > 0) w.write(","); w.write(s.json().toString()) }
+                    w.write("]")
+                }
+                w.write("}")
+                w.flush()
             }
-        }, 2, java.util.concurrent.TimeUnit.SECONDS)
+            written = kept
+        } catch (_: Exception) {
+        }
     }
 
     private fun file(key: String): File? = root?.let { File(File(it, "chats"), name(key)) }
@@ -178,6 +205,7 @@ object LinkCache {
     fun forget(hostId: String) {
         val dir = File(root ?: return, "chats")
         synchronized(this) { latest = latest - hostId }
+        later.execute { written = null }
         io.execute {
             try {
                 val f = File(root, "sessions.json")

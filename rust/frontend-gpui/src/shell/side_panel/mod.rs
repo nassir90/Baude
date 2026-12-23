@@ -337,7 +337,9 @@ impl Shell {
         };
         let panel = frame::panel(panel_width, switcher, body, skin, cx);
         if shown == Page::Browser {
-            panel.gap(px(frontend_gpui::browser_pane::BAR_GAP))
+            // The default switcher already supplies the 4 px below its pill.
+            let gap = if skin.switcher().is_none() { 0. } else { frontend_gpui::browser_pane::BAR_GAP };
+            panel.gap(px(gap))
         } else {
             panel
         }

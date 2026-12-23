@@ -1325,7 +1325,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &fast_look,
                     false,
                     icon_button("fast-button")
-                        .tooltip(say("chat_header.fast_tip", &[]))
+                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
+                            "chat_header.codex_fast_tip"
+                        } else {
+                            "chat_header.fast_tip"
+                        }, &[]))
                         .child(tinted(
                             "baude/baude-fast-symbolic.svg",
                             if fast {
@@ -3045,7 +3049,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .or(self.cwd.clone())
             .unwrap_or_default();
         let cwd = desktop::pretty_path(&cwd, self.home.as_deref());
-        let cost = self.history.cost.unwrap_or(0.);
+        let cost = self.history.cost;
         let context = self
             .current()
             .and_then(|chat| chat.context.clone().flatten());
@@ -3141,7 +3145,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
-            .child(client_core::chat::cost_text(Some(cost), model.as_deref()))
+            .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty();
         let unplaced = self.unplaced_ask_cards(metrics, cx);

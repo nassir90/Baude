@@ -54,6 +54,9 @@ pub struct FixesPage {
     images: HashMap<String, Slot>,
     /// Reading again while it's shown (fixes_poll), and a read a moment after something's done.
     polling: bool,
+    watching: Option<gpui::Task<()>>,
+    notes: Vec<fp::LocalNote>,
+    notes_epoch: u64,
     again: bool,
 }
 
@@ -80,6 +83,52 @@ pub trait FixesHost: Sized + 'static {
     fn fixes_open_picture(&mut self, data: Arc<[u8]>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>);
     /// + : Send Feedback.
     fn fixes_send_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+
+fn merge_notes(f: &mut FixesPage) {
+    f.items = fp::with_notes(&f.issues, &f.notes, f.repo.as_deref());
+    // (what's selected kept; nothing (or gone), the first listed)
+    let listed: Vec<String> =
+        fp::listed(&f.items, f.show_all, f.selected.as_deref()).into_iter().map(|i| i.key.clone()).collect();
+    if f.selected.as_ref().is_none_or(|s| !listed.contains(s)) {
+        let first = listed.first().cloned();
+        // (what was typed was about the one gone)
+        if first != f.selected {
+            f.reply_clear = true;
+        }
+        f.selected = first;
+    }
+}
+
+/// Called as the window changes tabs. The task owns both the watcher and
+/// its receiver, so a hidden page does no work on local edits.
+pub fn watch_notes<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
+    if !this.fixes_shown() {
+        this.fixes().watching = None;
+        return;
+    }
+    if this.fixes().watching.is_some() {
+        return;
+    }
+    let runtime = this.fixes_runtime();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let watch = runtime.spawn_blocking(move || fp::NotesWatch::start(tx));
+    this.fixes().watching = Some(cx.spawn(async move |weak, cx| {
+        let Ok(Some(_watch)) = watch.await else { return };
+        loop {
+            let Ok(notes) = runtime.spawn_blocking(fp::local_notes).await else { break };
+            if weak.update(cx, |this, cx| {
+                let f = this.fixes();
+                f.notes_epoch = f.notes_epoch.wrapping_add(1);
+                f.images.retain(|key, _| !key.starts_with("file:"));
+                f.notes = notes;
+                merge_notes(f);
+                cx.notify();
+            }).is_err() || rx.recv().await.is_none() {
+                break;
+            }
+        }
+    }));
 }
 
 /// ☰ → Ongoing Feedback: the page shown, read at once and again while it's shown.
@@ -125,6 +174,7 @@ fn fixes_refresh<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
         return;
     }
     let client = this.fixes_client();
+    let epoch = this.fixes().notes_epoch;
     this.fixes().loading = true;
     // (an image that couldn't be read tried again: its host reached since, a capture marked since)
     this.fixes().images.retain(|_, slot| !matches!(slot, Slot::Failed));
@@ -159,18 +209,10 @@ fn fixes_refresh<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
                 }
                 Err(why) => Some(why),
             };
-            f.items = fp::with_notes(&f.issues, &notes, f.repo.as_deref());
-            // (what's selected kept; nothing (or gone), the first listed)
-            let listed: Vec<String> =
-                fp::listed(&f.items, f.show_all, f.selected.as_deref()).into_iter().map(|i| i.key.clone()).collect();
-            if f.selected.as_ref().is_none_or(|s| !listed.contains(s)) {
-                let first = listed.first().cloned();
-                // (what was typed was about the one gone)
-                if first != f.selected {
-                    f.reply_clear = true;
-                }
-                f.selected = first;
+            if f.notes_epoch == epoch {
+                f.notes = notes;
             }
+            merge_notes(f);
             cx.notify();
         });
     })
@@ -270,6 +312,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
     }
     this.fixes().images.insert(key.clone(), Slot::Loading);
     let client = this.fixes_client();
+    let epoch = this.fixes().notes_epoch;
     let at = key.clone();
     let task = this.fixes_runtime().spawn(async move {
         if let Some(path) = at.strip_prefix("host:") {
@@ -286,6 +329,9 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
     cx.spawn(async move |weak, cx| {
         let data = task.await.ok().flatten();
         let _ = weak.update(cx, |this, cx| {
+            if key.starts_with("file:") && epoch != this.fixes().notes_epoch {
+                return;
+            }
             let slot = match data {
                 Some(data) if !data.is_empty() => {
                     let image = Arc::new(gpui::Image::from_bytes(crate::picture::format_of(&data), data.clone()));

@@ -451,7 +451,18 @@ impl Shell {
     /// earlier versions under Show thread history. Gone from the list (answered here, on another head, by a Bot), it's
     /// still shown as last drawn, said to be no longer waiting, its buttons gone. None: never drawn, the list instead.
     fn ask_page(&mut self, item: HostItem, inbox: &inbox::Inbox, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned();
+        // Filters hide list rows, not their already open tabs. A missing row
+        // is not proof of an answer: check the host before using a stale copy.
+        let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned().or_else(|| {
+            if self.view.inbox_query.is_empty() && self.view.inbox_hosts.is_empty() && self.view.inbox_bots.is_empty() {
+                return None;
+            }
+            self.network.read(|app| {
+                let all = Default::default();
+                let unfiltered = inbox::inbox(app, &Filters { query: "", hosts: &all, bots: &all }, client_core::rt::now());
+                unfiltered.asks.into_iter().chain(unfiltered.replied).find(|a| a.item() == item)
+            })
+        });
         let (ask, gone) = match found {
             Some(ask) => {
                 // (one of those answered and not yet taken: from the list's end, the nearest waiting above)

@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 pub struct LineReader<R> {
     input: R,
     line: Vec<u8>,
+    lines: u64,
     closed: bool,
 }
 
@@ -17,14 +18,22 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
         Self {
             input,
             line: Vec::new(),
+            lines: 0,
             closed: false,
         }
+    }
+
+    /// How far it's read: (lines, bytes of the next). It moves with each byte that comes, so a long line still coming
+    /// over a slow link can be told from an end that's gone quiet.
+    pub fn progress(&self) -> (u64, usize) {
+        (self.lines, self.line.len())
     }
 
     /// The partial line stays buffered if the read is cancelled.
     pub async fn read(&mut self) -> io::Result<Option<Value>> {
         while !self.closed {
             let count = self.input.read_until(b'\n', &mut self.line).await?;
+            self.lines += 1;
             if self.line.is_empty() && count == 0 {
                 break;
             }

@@ -62,6 +62,17 @@ pub struct Field {
     pub required: Option<bool>,
 }
 
+/// Preserve a draft across reordering, but never reuse an old editor for a
+/// different field or a different kind in a revised ask.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct AnswerKey(crate::state::HostItem, String, String);
+
+impl AnswerKey {
+    pub fn new(item: &crate::state::HostItem, field: &Field) -> Self {
+        Self(item.clone(), field.name.clone(), field.kind.clone())
+    }
+}
+
 impl Field {
     /// A form's field as the wire has it (a task's run form, an ask's form).
     pub fn from_wire(f: &TaskField) -> Self {
@@ -1751,6 +1762,37 @@ impl TasksView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revised_checkbox_ignores_the_previous_text_editor() {
+        let item = crate::state::HostItem { host: "here".into(), id: "ask".into() };
+        let mut field: Field = serde_json::from_str(r#"{"type":"text","name":"publish"}"#).unwrap();
+        let drafts = BTreeMap::from([(AnswerKey::new(&item, &field), FormValue::Text("old".into()))]);
+        field.kind = "bool".into();
+        let start = form_start(std::slice::from_ref(&field));
+        let answer = drafts.get(&AnswerKey::new(&item, &field)).unwrap_or(&start[0]);
+        assert_eq!(form_inputs(&[field], std::slice::from_ref(answer))["publish"], TaskValue::Bool(false));
+    }
+
+    #[test]
+    fn run_and_ask_fields_keep_their_types_after_changes() {
+        let fields: Vec<Field> = serde_json::from_str(r#"[
+            {"name":"tests","type":"bool","default":true},
+            {"name":"target","type":"choice","choices":["Linux","macOS"]},
+            {"name":"jobs","type":"number","default":2},
+            {"name":"notes","type":"text"}
+        ]"#).unwrap();
+        let mut values = form_start(&fields);
+        assert_eq!(values[0], FormValue::Bool(true));
+        values[0] = FormValue::Bool(false);
+        values[1] = FormValue::Choice("macOS".into());
+        values[3] = FormValue::Text("Preview".into());
+        let inputs = form_inputs(&fields, &values);
+        assert_eq!(inputs["tests"], TaskValue::Bool(false));
+        assert_eq!(inputs["target"], TaskValue::Text("macOS".into()));
+        assert!(matches!(inputs["jobs"], TaskValue::Number(_)));
+        assert_eq!(inputs["notes"], TaskValue::Text("Preview".into()));
+    }
 
     #[test]
     fn triggers_said() {

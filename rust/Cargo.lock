@@ -1046,6 +1046,7 @@ version = "0.1.0"
 dependencies = [
  "baude-theme",
  "baude-wire",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "zip 8.6.0",

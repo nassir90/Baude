@@ -50,6 +50,21 @@ mod tests {
                 baude_theme::Theme::load(&path, baude_wire::constants::VERSION as i64).unwrap();
             assert_eq!(theme.name, name);
             assert!(theme.artwork().is_some(), "{name}");
+            let phone: serde_json::Value =
+                serde_json::from_slice(theme.artwork().unwrap().asset("colours.json").unwrap())
+                    .unwrap();
+            for (key, mode) in [
+                ("light", baude_theme::Mode::Light),
+                ("dark", baude_theme::Mode::Dark),
+            ] {
+                let desktop: std::collections::BTreeMap<_, _> = theme
+                    .palette(mode)
+                    .overrides
+                    .iter()
+                    .map(|(path, color)| (path, color.css()))
+                    .collect();
+                assert_eq!(phone[key], serde_json::json!(desktop), "{name} {key}");
+            }
             let look = theme.look();
             match name {
                 "Claude" => {
@@ -65,10 +80,17 @@ mod tests {
                 }
                 "XP" => {
                     use baude_theme::Mode;
-                    assert_eq!(
-                        theme.palette(Mode::Light).overrides,
-                        theme.palette(Mode::Dark).overrides
-                    );
+                    let light = &theme.palette(Mode::Light).colors;
+                    let dark = &theme.palette(Mode::Dark).colors;
+                    for key in [
+                        "libadwaita.window_bg_color",
+                        "libadwaita.view_bg_color",
+                        "libadwaita.sidebar_bg_color",
+                        "libadwaita.window_fg_color",
+                        "baude.frame",
+                    ] {
+                        assert_eq!(light[key], dark[key], "{key}");
+                    }
                     let pane = theme.option_css(&Default::default());
                     let tree = theme.option_css(&[("sidebar".into(), "tree".into())].into());
                     assert!(!pane.is_empty() && !tree.is_empty() && pane != tree);

@@ -15,3 +15,4 @@ zip = { version = "8", default-features = false, features = ["deflate-flate2-zli
 [dev-dependencies]
 baude-theme.workspace = true
 baude-wire.workspace = true
+serde_json.workspace = true

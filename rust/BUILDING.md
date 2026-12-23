@@ -192,9 +192,10 @@ the version when publishing a change. Keep the font notices with them.
 The package builder sorts entries and fixes ZIP timestamps. No Python,
 Pillow, GTK, external checkout or download is required for these assets.
 
-Run `cargo test -p baude-bundled-themes` in rust/. The resulting
-`*.baudetheme files under target/debug/build/baude-bundled-themes*/` can
-also be opened individually. Desktop apps and the daemon embed them.
+In rust/, run `cargo run -p baude-bundled-themes --example colours` after
+editing tokens, then `cargo test -p baude-bundled-themes`. The resulting
+`*.baudetheme` files under `target/debug/build/baude-bundled-themes*/`
+can also be opened individually. Desktop apps and the daemon embed them.
 They materialize on demand under the themes directory in a hidden
 `.bundled` cache by content hash. Installed packages and loose CSS or
 token themes with the same name take precedence. Removing an override

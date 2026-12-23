@@ -1753,6 +1753,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_and_ask_fields_keep_their_types_after_changes() {
+        let fields: Vec<Field> = serde_json::from_str(r#"[
+            {"name":"tests","type":"bool","default":true},
+            {"name":"target","type":"choice","choices":["Linux","macOS"]},
+            {"name":"jobs","type":"number","default":2},
+            {"name":"notes","type":"text"}
+        ]"#).unwrap();
+        let mut values = form_start(&fields);
+        assert_eq!(values[0], FormValue::Bool(true));
+        values[0] = FormValue::Bool(false);
+        values[1] = FormValue::Choice("macOS".into());
+        values[3] = FormValue::Text("Preview".into());
+        let inputs = form_inputs(&fields, &values);
+        assert_eq!(inputs["tests"], TaskValue::Bool(false));
+        assert_eq!(inputs["target"], TaskValue::Text("macOS".into()));
+        assert!(matches!(inputs["jobs"], TaskValue::Number(_)));
+        assert_eq!(inputs["notes"], TaskValue::Text("Preview".into()));
+    }
+
+    #[test]
     fn triggers_said() {
         let t = |s: &str| serde_json::from_str::<Trigger>(s).unwrap();
         assert!(trigger_said(&t(r#"{"kind": "schedule", "every": 120}"#), None).contains('2'));

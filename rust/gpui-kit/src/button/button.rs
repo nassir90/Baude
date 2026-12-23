@@ -430,6 +430,9 @@ impl RenderOnce for Button {
         let normal_style = style.normal(self.outline, cx);
         let icon_size = match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
+            // These buttons are pixel-sized even when the theme uses a 12 px rem.
+            Size::Small => Size::Size(gpui::px(14.)),
+            Size::Medium => Size::Size(gpui::px(16.)),
             _ => self.size,
         };
 
@@ -470,7 +473,7 @@ impl RenderOnce for Button {
                     match self.size {
                         Size::Size(px) => this.size(px),
                         Size::XSmall => this.size_5(),
-                        Size::Small => this.size_6(),
+                        Size::Small => this.size(gpui::px(28.)),
                         // (Baude: in pixels, as Adwaita's: the rem's the theme's text size, 12 on a Mac, and an icon
                         // button 2 rem was 24 where GTK's flat ones are 34)
                         Size::Large | Size::Medium => this.size(gpui::px(34.)),
@@ -480,7 +483,7 @@ impl RenderOnce for Button {
                     match self.size {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1(),
-                        Size::Small => this.h_6().px_3().when(self.compact, |this| this.px_1p5()),
+                        Size::Small => this.h(gpui::px(28.)).px(gpui::px(9.)).when(self.compact, |this| this.px(gpui::px(5.))),
                         // (Baude: 34 tall, 12 either side of its words, as Adwaita's buttons; 2 rem was 24 here)
                         _ => this.h(gpui::px(34.)).px(gpui::px(12.)).when(self.compact, |this| this.px(gpui::px(8.))),
                     }

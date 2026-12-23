@@ -712,11 +712,11 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
     if everything {
         more.push("--all");
     }
-    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t)
+    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t, &docker())
 }
 
 /// docker ps's output as the page's rows.
-fn containers_of(out: &str, args: &[String], cols: Columns, t: f64) -> Listed {
+fn containers_of(out: &str, args: &[String], cols: Columns, t: f64, executable: &str) -> Listed {
     let mut rows = Vec::new();
     for c in objects::<ContainerLine>(out)? {
         let (cid, state, status) = (f(&c.id), f(&c.state).to_lowercase(), f(&c.status));
@@ -744,7 +744,7 @@ fn containers_of(out: &str, args: &[String], cols: Columns, t: f64) -> Listed {
             &["stop", "remove"]
         };
         let shell = if running {
-            std::iter::once(docker())
+            std::iter::once(executable.to_owned())
                 .chain(args.iter().cloned())
                 .chain(["exec", "-it", &cid].map(str::to_owned))
                 .chain(SHELL.map(str::to_owned))
@@ -1547,7 +1547,7 @@ mod pinned {
         let compose = r#"[{"Name":"site","Status":"running(2)","ConfigFiles":"/a/compose.yml, /b/c.yml"},{"Name":"half","Status":"running(1), exited(1)"},{"Name":"off","Status":"exited(2)"}]"#;
         let args = vec!["--context".to_owned(), "colima".to_owned()];
         let lists = json!([
-            listed(containers_of(&containers, &args, cols(), T)),
+            listed(containers_of(&containers, &args, cols(), T, "docker")),
             listed(images_of(images, cols(), T)),
             listed(volumes_of(volumes, cols())),
             listed(networks_of(networks, cols(), T)),
@@ -1595,6 +1595,19 @@ mod pinned {
         .collect();
         json!({"lists": lists, "faults": faults, "yaml": yaml(&inspected, 0), "commands": commands,
             "unsafe": unsafe_fields, "objects": objects::<serde_json::Map<String, Value>>("[{\"a\":1}, 2, {\"b\":2}]").unwrap_or_default()})
+    }
+
+    #[test]
+    fn status_keeps_health_and_exit_codes_while_filters_use_the_state() {
+        let output = r#"{"ID":"one","State":"running","Status":"Up 2 hours (healthy)"}
+{"ID":"two","State":"exited","Status":"Exited (12) a minute ago"}"#;
+        let (_, rows) = containers_of(output, &[], vec![], 0., "/test/bin/docker").ok().unwrap();
+        for (row, label, filter) in [(&rows[0], "Running (healthy)", "Running"), (&rows[1], "Exited (12)", "Exited")] {
+            assert_eq!(row.cells.as_ref().unwrap()[2], label);
+            assert_eq!(row.filters.as_ref().unwrap()[2], filter);
+        }
+        assert_eq!(rows[0].shell.as_ref().unwrap()[0], "/test/bin/docker");
+        assert!(rows[1].shell.as_ref().unwrap().is_empty());
     }
 
     #[test]

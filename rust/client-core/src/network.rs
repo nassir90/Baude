@@ -331,12 +331,9 @@ impl Network {
         }
     }
 
-    /// A Send now's messages, taken out of the queue and given the chat's agent (queue::sent_now): shown at once as
-    /// said, as a message sent straight is, till the transcript has them. A host keeping its chat's transcript (Codex,
-    /// pi) tells one sent mid-turn only once its agent takes it in, and till then it was in neither the queue nor the
-    /// chat (BaudeInternal#694). Its host's own word of it, and the transcript's copy, are left out as they come: by
-    /// uuid, or for a run of several (sent with a uuid of the host's own) by its text.
-    pub fn said_now(&self, host: &str, session: &str, runs: &[(Option<String>, String)]) {
+    /// Queue runs whose host UUID is known. Never synthesize a second ID
+    /// for a joined message: the host supplies its actual ID and content.
+    pub fn said_now(&self, host: &str, session: &str, runs: &[(String, String)]) {
         if runs.is_empty() {
             return;
         }
@@ -344,11 +341,7 @@ impl Network {
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             for (uuid, text) in runs {
-                let frame = match uuid {
-                    Some(uuid) => serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": text}}),
-                    None => serde_json::json!({"type": "_said", "uuid": uuid::Uuid::new_v4().to_string(), "_local": true,
-                        "message": {"role": "user", "content": text}}),
-                };
+                let frame = serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": text}});
                 entry.push_live(frame);
             }
             self.shared.changed(&mut inner);

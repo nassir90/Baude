@@ -29,6 +29,16 @@ use super::{Shell, chat_select, find, host_draft, markdown_input, palette, view:
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
 
+/// A splice only makes sense against the rows the well previously
+/// displayed. A changed backing count invalidates the measured ranges.
+pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize, tail: usize) {
+    if list.item_count() != old || (head == 0 && tail == 0) {
+        list.reset(new);
+    } else {
+        list.splice(head..old - tail, new - tail - head);
+    }
+}
+
 /// A well's own state: what the window's fields hold while it's the active one.
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.
@@ -414,3 +424,27 @@ impl Shell {
 /// A well's narrowest: its box's buttons' width, about 116 px (as GTK's: not none, its other parts clip at its edge
 /// rather than hold it open).
 pub(super) const MIN_WIDTH: f32 = 116.;
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn well_rows_preserve_the_tail_across_paging_and_recover_a_stale_count() {
+        let list = ListState::new(4, ListAlignment::Top, px(800.));
+        list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(3.) });
+        splice_rows(&list, 4, 16, 0, 4);
+        assert_eq!(list.item_count(), 16);
+        assert_eq!(list.logical_scroll_top().item_ix, 14);
+        splice_rows(&list, 16, 15, 14, 1);
+        assert_eq!(list.item_count(), 15);
+        list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        list.scroll_to(gpui::ListOffset { item_ix: 14, offset_in_item: px(0.) });
+        assert_eq!(list.logical_scroll_top().item_ix, 14);
+        // The pane's source now has fewer rows than GPUI measured.
+        splice_rows(&list, 3, 4, 2, 0);
+        assert_eq!(list.item_count(), 4);
+        splice_rows(&list, 12, 2, 0, 2);
+        assert_eq!(list.item_count(), 2);
+    }
+}

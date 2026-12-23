@@ -1928,6 +1928,11 @@ impl Shell {
                 let transcript = state.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
                 Some(reader.snapshot(transcript))
             }) else {
+                if fresh && self.history_key.is_some() {
+                    self.history = Rc::new(ChatHistory::default());
+                    self.history_key = None;
+                    self.reshape(None);
+                }
                 return;
             };
             if let Some(empty) = empty {
@@ -2174,11 +2179,7 @@ impl Shell {
         // (what's the same at the start, then at the end, by identity: the rest spliced)
         let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
         let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        if head == 0 && tail == 0 {
-            self.list.reset(new.len());
-        } else {
-            self.list.splice(head..old.len() - tail, new.len() - tail - head);
-        }
+        wells::splice_rows(&self.list, old.len(), new.len(), head, tail);
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
             self.list.reset(blocks.len());
@@ -2213,7 +2214,7 @@ impl Shell {
             self.list.reset(new.len());
         } else {
             let same = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-            self.list.splice(same..old.len(), new.len() - same);
+            wells::splice_rows(&self.list, old.len(), new.len(), same, 0);
         }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {

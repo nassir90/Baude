@@ -945,6 +945,12 @@ impl ChatHistory {
 }
 
 impl ChatHistory {
+    /// Queue replies and live frames arrive independently. Match only
+    /// the very same ID, never merely a repeated message.
+    pub fn shows_turn(&self, id: &str) -> bool {
+        !id.is_empty() && self.seen.contains(id) && (self.said_at.contains_key(id) || self.user_marks.values().any(|u| u == id))
+    }
+
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
@@ -1035,6 +1041,7 @@ impl ChatHistory {
 
     fn update_from(&mut self, transcript: &Transcript, start: usize) -> bool {
         self.touched.clear();
+        let cold = self.revision.is_none();
         let rebuild = start == 0 && self.needs_rebuild(transcript);
         let live_end = start + transcript.live.len();
         // A fresh Send now can occupy a discarded frame's old slot. Only replay
@@ -1121,7 +1128,7 @@ impl ChatHistory {
         for raw in transcript.live.iter().skip(self.live - start) {
             if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
                 self.replaying = row.local == Some(true)
-                    && row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id));
+                    && (cold || row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id)));
                 self.take(row, true);
             }
         }
@@ -1283,6 +1290,29 @@ impl ChatHistory {
         true
     }
 
+    fn mark_turn(&mut self, at: usize, uuid: &str) {
+        if !uuid.is_empty() && matches!(self.blocks.get(at), Some(ChatBlock::User(_))) {
+            self.user_marks.entry(at).or_insert_with(|| uuid.to_owned());
+            self.ends.entry(uuid.to_owned()).or_insert(at + 1);
+            self.touched.insert(at);
+        }
+    }
+
+    /// A queued_command is itself the committed turn. Its source UUID
+    /// identifies the same row as the earlier live echo.
+    fn commit_echo(&mut self, uuid: &str) -> bool {
+        if uuid.is_empty() { return false; }
+        let pending = self.said.iter().position(|u| u == uuid);
+        if let Some(at) = pending {
+            self.said.remove(at);
+        }
+        if let Some(block) = self.said_at.remove(uuid) {
+            self.mark_turn(block, uuid);
+            return true;
+        }
+        pending.is_some()
+    }
+
     /// A message sent while a turn ran (an attachment, queued_command): drawn as what was said, once (its echo, shown
     /// as it was sent, is it); not one of Claude Code's own, a command's, or a task's ending.
     fn queued(&mut self, row: &TranscriptRow) {
@@ -1293,12 +1323,11 @@ impl ChatHistory {
         {
             return;
         }
-        let uuid = a.source_uuid.clone().or_else(|| row.uuid.clone()).unwrap_or_default();
-        if let Some(at) = self.said.iter().position(|u| !uuid.is_empty() && *u == uuid) {
-            self.said.remove(at);
+        let uuid = a.source_uuid.clone().filter(|u| !u.is_empty()).or_else(|| row.uuid.clone()).unwrap_or_default();
+        if self.commit_echo(&uuid) {
             return;
         }
-        if !uuid.is_empty() && !self.seen.insert(uuid) {
+        if !uuid.is_empty() && !self.seen.insert(uuid.clone()) {
             return;
         }
         if let Some(text) = match &a.prompt {
@@ -1306,7 +1335,10 @@ impl ChatHistory {
             Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
             None => None,
         } {
-            if self.local_copy(&text).is_some() {
+            if let Some(at) = self.local_copy(&text) {
+                if let Some(at) = at.filter(|_| !uuid.is_empty()) {
+                    self.mark_turn(at, &uuid);
+                }
                 return;
             }
             self.taken(&text);
@@ -1333,6 +1365,7 @@ impl ChatHistory {
             });
             return;
         }
+        let start = self.blocks.len();
         match &a.prompt {
             Some(RowContent::Text(text)) => self.blocks.extend(said(text)),
             Some(RowContent::Blocks(blocks)) => {
@@ -1342,6 +1375,11 @@ impl ChatHistory {
                 }
             }
             None => {}
+        }
+        if !uuid.is_empty()
+            && let Some(at) = (start..self.blocks.len()).find(|&at| matches!(self.blocks[at], ChatBlock::User(_)))
+        {
+            self.mark_turn(at, &uuid);
         }
     }
 
@@ -1476,7 +1514,10 @@ impl ChatHistory {
                 }
                 return;
             }
-            if self.local_copy(&text).is_some() {
+            if let Some(at) = self.local_copy(&text) {
+                if let Some(at) = at {
+                    self.said_at.insert(uuid, at);
+                }
                 return;
             }
             self.said.push(uuid.clone());
@@ -1524,20 +1565,7 @@ impl ChatHistory {
             .uuid
             .as_deref()
             .or_else(|| row.message.as_ref().and_then(|m| m.id.as_deref()));
-        // (a message already shown as it was said: the transcript's copy, by its uuid, left out)
-        if let Some(at) = self
-            .said
-            .iter()
-            .position(|uuid| row.uuid.as_deref() == Some(uuid.as_str()))
-        {
-            let uuid = self.said.remove(at);
-            // (the block it put: the record's now, to revert)
-            if row.kind == "user"
-                && let Some(block) = self.said_at.remove(&uuid)
-                && matches!(self.blocks.get(block), Some(ChatBlock::User(_)))
-            {
-                self.user_marks.entry(block).or_insert(uuid);
-            }
+        if row.kind == "user" && row.uuid.as_deref().is_some_and(|id| self.commit_echo(id)) {
             return;
         }
         // (the transcript's copy of a Send now's run said here: by its text, its uuid the host's own)
@@ -2634,6 +2662,10 @@ mod turn_tests {
             assert_eq!(users(&history), 1, "{:?}", history.blocks);
             assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(r)) if r == "reply 11"));
         }
+        // A new pane has no previous seen set when it replays the tail.
+        let cold = ChatHistory::read(&transcript);
+        assert_eq!(users(&cold), 1);
+        assert_eq!(cold.user_uuids(), [Some("h1".into())]);
         // A fresh send can take the previous send's slot before the next refresh.
         transcript.unsay(&["l1".to_owned()]);
         // (the same words sent with Send now again, later: shown at once, not taken for the earlier one's copy)
@@ -2684,6 +2716,33 @@ mod turn_tests {
         assert_eq!(users(&[joined, transcript_copy]), ["first\n\nsecond"]);
         // (its host's word come first: the one said here left out)
         assert_eq!(users(&[host_word, joined, transcript_copy]), ["first\n\nsecond"]);
+    }
+
+    #[test]
+    fn host_echo_and_queue_attachment_keep_the_committed_revert_target() {
+        let local = serde_json::json!({"type":"_said","_local":true,"uuid":"temporary","message":{"content":"joined"}});
+        let host = serde_json::json!({"type":"_said","uuid":"real","message":{"content":"joined"}});
+        let queued = serde_json::json!({"type":"attachment","uuid":"event","attachment":{"type":"queued_command","source_uuid":"real","prompt":"joined"}});
+        for frames in [vec![local.clone(), host.clone()], vec![host.clone(), queued.clone()], vec![queued.clone()], vec![local, queued]] {
+            let mut t = Transcript::default();
+            let mut h = ChatHistory::default();
+            for frame in frames {
+                t.push_live(frame);
+                h.update(&t);
+            }
+            assert!(h.shows_turn("real"));
+            assert!(!h.shows_turn("other"));
+            let committed = t.live.iter().any(|frame| frame["type"] == "attachment");
+            assert_eq!(h.user_uuids(), [committed.then(|| "real".to_owned())]);
+            assert_eq!(ChatHistory::read(&t).user_uuids(), h.user_uuids());
+            for id in ["real", "real", "other"] {
+                t.push_live(serde_json::json!({"type":"user","uuid":id,"message":{"role":"user","content":"joined"}}));
+                h.update(&t);
+            }
+            assert_eq!(h.user_uuids(), [Some("real".into()), Some("other".into())]);
+            h.rewind(Some("real"));
+            assert_eq!(h.user_uuids(), [Some("real".into())]);
+        }
     }
 
     #[test]

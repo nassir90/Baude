@@ -560,6 +560,7 @@ impl Shell {
     #[cfg(feature = "snapshot")]
     pub(super) fn sidebar_pick_scene(&mut self, drag: bool, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent};
+        self.area.settings.group_names = Some(vec!["Review".into()]);
         let rows = self.frame.groups.iter().flat_map(|g| &g.rows);
         let Some(bot) = rows.clone().find(|r| r.bot_row()).map(|r| r.item()) else { return };
         let chosen: Vec<_> = rows.filter(|r| !r.bot_row() && !r.unsaved)
@@ -665,7 +666,19 @@ impl ChatDrag {
     }
 }
 
-pub(super) struct MoveBadge(pub String, pub std::rc::Rc<std::cell::Cell<bool>>);
+// AppKit's Ctrl-left is translated by GPUI to Right with Control cleared.
+pub(super) fn control_click(control: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+        let down = |key| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, key);
+        control || down(0x3b) || down(0x3e)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = control; false }
+}
+
+pub(super) struct MoveBadge(pub String, pub std::rc::Rc<std::cell::Cell<bool>>, pub gpui::Point<gpui::Pixels>);
 
 impl Drop for MoveBadge {
     fn drop(&mut self) { self.1.set(false); }
@@ -673,8 +686,8 @@ impl Drop for MoveBadge {
 
 impl gpui::Render for MoveBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().max_w(px(220.)).truncate().rounded(px(7.)).px(px(12.)).py(px(6.))
-            .bg(cx.theme().primary).text_color(cx.theme().primary_foreground).child(self.0.clone())
+        div().pl(self.2.x + px(12.)).pt(self.2.y + px(12.)).child(div().max_w(px(220.)).truncate().rounded(px(7.)).px(px(12.)).py(px(6.))
+            .bg(cx.theme().primary).text_color(cx.theme().primary_foreground).child(self.0.clone()))
     }
 }
 
@@ -727,16 +740,25 @@ impl Shell {
 
     pub(super) fn drop_group(&mut self, drag: &ChatDrag, group: &str, cx: &mut Context<Self>) {
         let mut roots = vec![];
+        let mut nested = vec![];
         for item in drag.items().iter().filter(|i| !i.id.is_empty()) {
-            let nested = self.network.read(|app| app.session(item).is_some_and(|s| {
+            let child = self.network.read(|app| app.session(item).map(|s| {
                 s.spawned_by.as_ref().and_then(Option::as_deref)
                     .or_else(|| s.fork_from.as_ref().and_then(Option::as_deref)).is_some_and(|p| !p.is_empty())
             }));
-            if !nested {
+            if child == Some(false) {
                 roots.push(item.id.clone());
                 continue;
             }
-            let Some(client) = self.network.client(&item.host) else { continue };
+            let Some(client) = self.network.client(&item.host).filter(|_| child.is_some()) else {
+                let name = self.host_label(&item.host);
+                self.failure = Some(say("meta_prompt.host_away", &[("host", name.as_str().into())]));
+                cx.notify();
+                return;
+            };
+            nested.push((item, client));
+        }
+        for (item, client) in nested {
             let (id, group) = (item.id.clone(), group.to_owned());
             let task = self.runtime.spawn(async move { client.nest_chat(&id, "").await });
             let id = item.id.clone();

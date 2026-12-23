@@ -2147,9 +2147,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(marked, |el| el.text_color(theme.primary))
                     // (its place kept only for the row-menu scene)
                     .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
-                    .on_drag(drag, move |drag: &ChatDrag, _, _, cx| {
+                    .on_drag(drag, move |drag: &ChatDrag, offset, _, cx| {
                         live_drag.set(true);
-                        gpui::AppContext::new(cx, |_| MoveBadge(drag.label(), live_drag.clone()))
+                        gpui::AppContext::new(cx, |_| MoveBadge(drag.label(), live_drag.clone(), offset))
                     })
                     .when(!chat_row.dead, |el| el
                         .drag_over::<ChatDrag>(move |style, drag, _, _| {
@@ -2162,7 +2162,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            if cfg!(target_os = "macos") && ev.modifiers.control {
+                            if super::row_menu::control_click(ev.modifiers.control) {
                                 this.pick_click(&menu_item, true, ev.modifiers.shift, cx);
                             } else {
                                 this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
@@ -2336,7 +2336,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when(self.chat_drag.get() && cx.has_active_drag(), |bar| {
                 let mut targets = column().id("chat-group-drops").max_h(px(150.)).overflow_y_scroll()
                     .flex_shrink_0().border_t_1().border_color(theme.border).py(px(4.));
-                for group in &self.frame.all_groups {
+                let mut groups = self.network.read(|app| client_core::row_menu::move_groups(app, &self.area.settings));
+                groups.push(String::new());
+                for group in &groups {
                     let key = group.clone();
                     targets = targets.child(row().id(SharedString::from(format!("drop-group-{key}")))
                         .h(px(tree::ROW)).flex_shrink_0().items_center().mx(px(tree::MARGIN))

@@ -216,6 +216,22 @@ pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<
         r.chats.iter().find(|c| c.id == item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
     });
     let now = assigned.get(&item.id).cloned().or(started).unwrap_or_default();
+    let groups = move_groups(app, settings);
+    let mut known: Vec<Entry> = groups
+        .into_iter()
+        .map(|g| Entry::Group { ticked: g == now, action: RowAction::MoveToGroup(g.clone()), label: g })
+        .collect();
+    known.push(Entry::Group {
+        label: say("sidebar.no_group_item", &[]),
+        action: RowAction::MoveToGroup(String::new()),
+        ticked: now.is_empty(),
+    });
+    vec![known, vec![Entry::Item { label: format!("{}…", say("sidebar.new_group_ellipsis", &[])), action: RowAction::NewGroup, enabled: true }]]
+}
+
+/// Writable chat groups shared by the move menu and drag targets.
+pub fn move_groups(app: &AppState, settings: &Settings) -> Vec<String> {
+    let assigned = settings.chat_groups.as_ref();
     let owns: BTreeSet<String> = app.hosts.remotes.values().filter_map(|r| r.info.as_ref().and_then(|i| i.group.clone())).collect();
     let mut groups: BTreeSet<String> = app
         .hosts
@@ -228,19 +244,10 @@ pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<
         .filter(|g| !owns.contains(g))
         .collect();
     groups.extend(settings.group_names.clone().unwrap_or_default());
-    groups.extend(assigned.values().filter(|g| !g.is_empty()).cloned());
+    groups.extend(assigned.into_iter().flat_map(|m| m.values()).filter(|g| !g.is_empty()).cloned());
     let mut groups: Vec<String> = groups.into_iter().collect();
     groups.sort_by_key(|g| g.to_lowercase());
-    let mut known: Vec<Entry> = groups
-        .into_iter()
-        .map(|g| Entry::Group { ticked: g == now, action: RowAction::MoveToGroup(g.clone()), label: g })
-        .collect();
-    known.push(Entry::Group {
-        label: say("sidebar.no_group_item", &[]),
-        action: RowAction::MoveToGroup(String::new()),
-        ticked: now.is_empty(),
-    });
-    vec![known, vec![Entry::Item { label: format!("{}…", say("sidebar.new_group_ellipsis", &[])), action: RowAction::NewGroup, enabled: true }]]
+    groups
 }
 
 /// A group's name as it's kept: its words one space apart; None if it's blank.

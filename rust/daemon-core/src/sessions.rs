@@ -736,14 +736,18 @@ pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
     dir.join("senders").join(format!("{sid}.json"))
 }
 
-fn valid_nest<'a>(child: &str, under: &'a str, parent: impl Fn(&str) -> Option<&'a str>) -> bool {
+// A hidden parent can make the sidebar fall back to the fork source.
+// Check both chains so a move cannot close a cycle in either view.
+fn valid_nest<'a>(child: &str, under: &'a str, parents: impl Fn(&str) -> [Option<&'a str>; 2]) -> bool {
+    let mut pending = vec![under];
     let mut seen = BTreeSet::new();
-    let mut next = Some(under);
-    while let Some(id) = next.filter(|id| !id.is_empty()) {
-        if id == child || !seen.insert(id) {
-            return false;
+    while let Some(id) = pending.pop() {
+        if id == child { return false; }
+        if id.is_empty() || !seen.insert(id) { continue; }
+        let [spawned, fork] = parents(id);
+        if spawned != Some("") {
+            pending.extend([spawned, fork].into_iter().flatten());
         }
-        next = parent(id);
     }
     true
 }
@@ -1153,8 +1157,8 @@ fn session_request(
                     return Ok(Some(Outgoing::from(denied(req_of(msg), "manage_write"))));
                 }
                 if !valid_nest(&sid, &under, |id| {
-                    let meta = &server.sessions.get(id)?.meta;
-                    meta.spawned_by.as_deref().or(meta.fork_from.as_deref())
+                    let Some(parent) = server.sessions.get(id) else { return [None, None] };
+                    [parent.meta.spawned_by.as_deref(), parent.meta.fork_from.as_deref()]
                 }) {
                     return bad("A chat cannot be moved under itself or its descendants");
                 }
@@ -1163,7 +1167,9 @@ fn session_request(
             // An explicit root on a fork overrides its display parent
             // without discarding its fork provenance.
             session.meta.spawned_by = (!under.is_empty() || session.meta.fork_from.is_some()).then(|| under.clone());
-            session.meta.bot_of = new_of.clone();
+            session.meta.bot_of = new_of;
+            // A moved Bot still owns its own chats, even as a sub-Bot.
+            let descendant_owner = crate::bot::bot_of(server, session);
             let mut children = vec![sid.clone()];
             let mut updated = BTreeSet::from([sid.clone()]);
             while let Some(parent) = children.pop() {
@@ -1174,7 +1180,7 @@ fn session_request(
                 {
                     if updated.insert(child.session_id().to_owned()) {
                         children.push(child.session_id().to_owned());
-                        child.meta.bot_of = new_of.clone();
+                        child.meta.bot_of = descendant_owner.clone();
                         child.save(&server.dir)?;
                     }
                 }
@@ -3404,6 +3410,23 @@ pub(crate) fn resolve_asks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_nesting_checks_both_parent_paths() {
+        let parents = |id: &str| match id {
+            "leaf" => [Some("middle"), None],
+            "middle" => [Some("root"), None],
+            "fork" => [Some("hidden"), Some("root")],
+            "detached" => [Some(""), Some("root")],
+            _ => [None, None],
+        };
+        assert!(!valid_nest("root", "leaf", parents));
+        assert!(!valid_nest("leaf", "leaf", parents));
+        assert!(!valid_nest("root", "fork", parents));
+        assert!(valid_nest("root", "detached", parents));
+        assert!(valid_nest("leaf", "root", parents));
+        assert!(valid_nest("leaf", "", parents));
+    }
 
     #[test]
     fn a_messages_content_is_queued_as_it_was_sent() {

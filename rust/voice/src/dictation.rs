@@ -193,6 +193,8 @@ pub struct Dictation {
     due: Option<Instant>,
     /// Hands-free: a phrase went into the box since the last send (a noise blip then re-arms `due`).
     spoke: bool,
+    /// VAD starts can precede both the first caption and a previous final.
+    pending_phrases: usize,
     edited_chars: usize,
     received: Arc<std::sync::atomic::AtomicBool>,
     release: Option<channel::Sender<()>>,
@@ -220,6 +222,7 @@ impl Dictation {
             pressed: SendKey::default(),
             due: None,
             spoke: false,
+            pending_phrases: 0,
             edited_chars: 0,
             received: Default::default(),
             release: None,
@@ -330,7 +333,7 @@ impl Dictation {
 
     /// A send asked for while listening, once no phrase is mid-way: what's in the box, if anything.
     fn asked_send(&mut self) -> Option<Result<SpaceAction, String>> {
-        if !self.asked || !self.preview.text().is_empty() || self.release.is_none() {
+        if !self.asked || self.pending_phrases != 0 || !self.preview.text().is_empty() || self.release.is_none() {
             return None;
         }
         self.asked = false;
@@ -588,12 +591,17 @@ impl Dictation {
         }
         loop {
             match self.events.as_mut().unwrap().try_recv() {
+                Ok(Event::SpeechStarted) => {
+                    self.pending_phrases += 1;
+                    self.due = None;
+                }
                 Ok(Event::Partial(s)) => {
                     // (speaking again: the hands-free send waits for the next pause)
                     self.due = None;
                     self.preview.partial(s)
                 }
                 Ok(Event::Said(s)) => {
+                    self.pending_phrases = self.pending_phrases.saturating_sub(1);
                     self.preview.clear();
                     let text = self.compose(s.trim());
                     let edited = std::mem::take(&mut self.edited_chars) > 0;
@@ -643,7 +651,7 @@ impl Dictation {
                     if let Some(sent) = self.asked_send() {
                         return Some(sent);
                     }
-                    if self.due.is_some_and(|at| Instant::now() >= at)
+                    if self.pending_phrases == 0 && self.due.is_some_and(|at| Instant::now() >= at)
                         && self.preview.text().is_empty()
                         && self.release.is_some()
                     {
@@ -786,7 +794,10 @@ fn transcribe(
             while pending.len() >= 512 {
                 detector.accept_waveform(&pending[..512]);
                 preroll.extend(pending.drain(..512));
-                speaking |= detector.detected() || !detector.is_empty();
+                if !speaking && (detector.detected() || !detector.is_empty()) {
+                    speaking = true;
+                    let _ = tx.send(Event::SpeechStarted);
+                }
                 if speaking {
                     live.send(streaming::Input::Audio(std::mem::take(&mut preroll)))
                         .context("Recognition stopped")?;
@@ -964,6 +975,29 @@ fn endings_set_the_hands_free_wait() {
     assert!(t.finished < t.unsure && t.unsure < t.unfinished);
     assert_eq!(t.unfinished, Duration::from_secs(12));
     assert_eq!(send_after("fix the", t.pause), t.unfinished - t.pause);
+}
+
+#[test]
+fn offline_sends_wait_for_every_started_phrase_without_captions() {
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::SpeechStarted).unwrap();
+    d.send();
+    assert_eq!(d.poll_editor(""), None);
+    assert!(d.asked);
+    tx.send(Event::Said("ready".into())).unwrap();
+    assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::Send("ready".into()))));
+
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    tx.send(Event::SpeechStarted).unwrap();
+    tx.send(Event::SpeechStarted).unwrap();
+    tx.send(Event::Said("first".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.due = Some(Instant::now());
+    assert_eq!(d.poll_editor("first"), None);
+    tx.send(Event::Said("second".into())).unwrap();
+    assert_eq!(d.poll_editor("first"), None);
+    d.due = Some(Instant::now());
+    assert_eq!(d.poll_editor("first second"), Some(Ok(SpaceAction::Send("first second".into()))));
 }
 
 #[test]

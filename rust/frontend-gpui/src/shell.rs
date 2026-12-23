@@ -53,6 +53,7 @@ mod host_draft;
 mod host_list;
 mod host_folder;
 mod inbox;
+mod jump;
 mod task_field;
 mod lightbox;
 mod main_tabs;
@@ -927,6 +928,9 @@ impl Shell {
         Self::activate_on_focus(&composer, wells::MAIN, window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            if !this.window_active {
+                this.cancel_jump(cx);
+            }
             // (come to the front: what's open looked at now, its dot cleared)
             cx.notify();
         })
@@ -1209,7 +1213,7 @@ impl Shell {
                 .iter()
                 .find_map(|s| s.strip_prefix("jump-hold:"))
                 .and_then(|f| f.parse::<f32>().ok())
-                .map(|f| JumpHold { at: std::time::Instant::now(), frozen: Some(f.clamp(0., 1.)) }),
+                .map(|f| JumpHold { at: std::time::Instant::now(), owner: None, fired: false, frozen: Some(f.clamp(0., 1.)) }),
             jumping: false,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
@@ -1881,6 +1885,9 @@ impl Shell {
             // (a well's box but the active one's: its events the active one's once it's clicked)
             if input.entity_id() != this.composer.entity_id() {
                 return;
+            }
+            if matches!(event, InputEvent::Blur) {
+                this.cancel_jump(cx);
             }
             // (⌘↵ in a busy chat: held, sent now; a repeat of the held key does nothing more)
             if matches!(event, InputEvent::PressEnter { secondary: true }) {
@@ -3414,8 +3421,10 @@ impl Shell {
     /// enough (queue_jump).
     fn start_jump_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = std::time::Instant::now();
-        self.jump_hold = Some(JumpHold { at, frozen: None });
-        let hold = std::time::Duration::from_millis(client_core::review::HOLD_MS);
+        self.jump_hold = Some(JumpHold { at, owner: self.box_key(), frozen: None, fired: false });
+        if !self.advance_jump(window, cx) {
+            return;
+        }
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
@@ -3425,13 +3434,7 @@ impl Shell {
                         if this.jump_hold.as_ref().is_none_or(|h| h.at != at) {
                             return false;
                         }
-                        if at.elapsed() >= hold {
-                            this.jump_hold = None;
-                            this.queue_jump(window, cx);
-                            return false;
-                        }
-                        cx.notify();
-                        true
+                        this.advance_jump(window, cx)
                     })
                     .unwrap_or(false);
                 if !go_on {
@@ -3445,9 +3448,12 @@ impl Shell {
 
     /// ⌘↵ (or ⌘) let go before the hold filled: what's in the box queued, as ⌘↵ does.
     pub(super) fn key_up_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.jump_hold.as_ref().is_some_and(|h| h.frozen.is_none()) {
+        if let Some(h) = self.jump_hold.as_ref().filter(|h| h.frozen.is_none()) {
+            let queue = !h.fired && self.jump_focused(window, cx);
             self.jump_hold = None;
-            self.send(window, cx);
+            if queue {
+                self.send(window, cx);
+            }
             cx.notify();
         }
     }
@@ -3468,10 +3474,14 @@ impl Shell {
     }
 
     /// The ⌘↵ hold's chip's fill, and how far it's grown out (as Space's does).
-    pub(super) fn jump_fill(&self) -> Option<(f32, f32)> {
+    pub(super) fn jump_fill(&self, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
+        if self.drawing_inactive { return None; }
         let h = self.jump_hold.as_ref()?;
         if let Some(f) = h.frozen {
             return Some((f, 1.));
+        }
+        if h.fired || !self.jump_focused(window, cx) || !jump::chord(window, cx).down() {
+            return None;
         }
         let held = h.at.elapsed().as_secs_f32();
         let grown = (held / 0.17).min(1.);
@@ -4248,6 +4258,8 @@ impl Shell {
 
 /// ⌘↵ held in a busy chat's box (Shell::start_jump_hold): since when; frozen, the scene's fill.
 pub(crate) struct JumpHold {
+    owner: Option<HostItem>,
+    fired: bool,
     at: std::time::Instant,
     frozen: Option<f32>,
 }

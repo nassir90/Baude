@@ -617,7 +617,7 @@ impl Record {
             .flex_col()
             .gap(px(8.))
             .children(items);
-        // (this turn's changes, as Baude's changes bar: what they were, and Undo)
+        // (one Keep and Undo for the whole turn, including changes to several pages)
         let changes = (!self.meta.turn.is_empty() || self.meta.undone).then(|| {
             let said = if self.meta.undone {
                 "Undone.".to_owned()
@@ -634,6 +634,18 @@ impl Record {
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().min_w_0().text_sm().child(said))
+                .when(!self.meta.undone, |el| {
+                    el.child(
+                        Button::new("meta-keep")
+                            .ghost()
+                            .small()
+                            .label(say("meta.keep", &[]))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.meta.turn.clear();
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(!self.meta.undone && self.meta_undoable(), |el| {
                     el.child(
                         Button::new("meta-undo")

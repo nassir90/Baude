@@ -772,10 +772,11 @@ impl Shell {
         };
         // (over the box, while changes Meta made in the left bar aren't kept: how many, Keep and Undo; each call's own
         // on its card: meta_batch_controls)
-        let unkept = self.meta.journal.unkept();
+        let unkept = self.meta.journal.pending_sidebar_turn();
         let actions = column().children((!unkept.is_empty()).then(|| {
             let ids: Vec<String> = unkept.iter().map(|a| a.id.clone()).collect();
             let kept = ids.clone();
+            let summary = unkept.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(" · ");
             let word = |id: &'static str, text: String| {
                 div().id(id).px(px(10.)).py(px(4.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(text)
             };
@@ -788,7 +789,9 @@ impl Shell {
                 .rounded(px(frontend_gpui::theme::number_or("changes-bar-radius", 8., cx)))
                 .bg(theme.primary.opacity(frontend_gpui::theme::number_or("changes-bar-alpha", 0.12, cx)))
                 .text_size(px(metrics.caption))
-                .child(div().flex_1().min_w_0().child(say("meta.changes", &[("n", client_core::copy::Arg::Number(unkept.len() as f64))])))
+                .child(div().flex_1().min_w_0().truncate()
+                    .child(say("meta.changes", &[("n", client_core::copy::Arg::Number(1.))]))
+                    .child(format!(" · {summary}")))
                 .child(word("meta-keep-all", say("meta.keep", &[])).on_click(cx.listener(move |this, _, _, cx| {
                     this.meta.journal.keep(&kept);
                     cx.notify();

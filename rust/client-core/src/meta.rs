@@ -549,14 +549,21 @@ impl Journal {
         self.actions.borrow().clone()
     }
 
-    /// The actions a call made (its call_key), oldest first.
+    /// Settings stay on their tool cards. Sidebar actions have a single
+    /// control for the turn, independent of how many calls produced them.
     pub fn batch(&self, key: &str) -> Vec<Action> {
-        self.actions.borrow().iter().filter(|a| a.call.as_deref() == Some(key)).cloned().collect()
+        self.actions.borrow().iter()
+            .filter(|a| matches!(a.change, Change::Setting { .. }) && a.call.as_deref() == Some(key))
+            .cloned().collect()
     }
 
-    /// Changes done and not kept yet: what the changes bar counts.
-    pub fn unkept(&self) -> Vec<Action> {
-        self.actions.borrow().iter().filter(|a| !a.undone && !a.kept).cloned().collect()
+    /// The most recent pending sidebar turn, in application order. Resolving
+    /// it reveals the previous turn without accepting or undoing it.
+    pub fn pending_sidebar_turn(&self) -> Vec<Action> {
+        let actions = self.actions.borrow();
+        let pending = |a: &&Action| !a.undone && !a.kept && !matches!(a.change, Change::Setting { .. });
+        let Some(last) = actions.iter().rev().find(pending) else { return Vec::new() };
+        actions.iter().filter(pending).filter(|a| a.turn == last.turn).cloned().collect()
     }
 
     /// Those actions kept: out of the changes bar.
@@ -572,6 +579,32 @@ impl Journal {
         actions.push(Action { id: id.clone(), label, turn: *self.turn.borrow(), undone: false, call, kept: false, change });
         id
     }
+}
+
+#[test]
+fn one_sidebar_decision_per_turn_independent_of_settings_and_repeated_calls() {
+    let journal = Journal::default();
+    let rename = || journal.record(Some("same".into()), "Renamed".into(), Change::Rename {
+        chat: HostItem { host: "test".into(), id: "s".into() }, before: "a".into(), after: "b".into(),
+    });
+    let first = rename();
+    journal.next_turn();
+    let second = rename();
+    let setting = journal.record(Some("setting".into()), "Setting".into(), Change::Setting {
+        name: "test", before: "a".into(), after: Value::String("b".into()),
+    });
+    let third = journal.record(Some("archive".into()), "Archived".into(), Change::Archive { chats: vec![], archived: true });
+    let ids = || journal.pending_sidebar_turn().into_iter().map(|a| a.id).collect::<Vec<_>>();
+    assert_eq!(ids(), [second, third]);
+    assert!(journal.batch("same").is_empty());
+    assert_eq!(journal.batch("setting")[0].id, setting);
+    journal.actions.borrow_mut().last_mut().unwrap().undone = true;
+    assert_eq!(ids().len(), 1);
+    journal.keep(&ids());
+    assert_eq!(ids(), [first]);
+    journal.keep(&ids());
+    assert!(ids().is_empty());
+    assert!(!journal.batch("setting")[0].kept);
 }
 
 /// A tool's arguments, as Meta gave them (the tool's own fields; anything missing its default).

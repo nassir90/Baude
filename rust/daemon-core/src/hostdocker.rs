@@ -101,12 +101,8 @@ impl Fault {
     }
 }
 
-fn docker() -> String {
-    deps::program("docker").map_or("docker".to_owned(), |p| p.to_string_lossy().into_owned())
-}
-
 fn argv_of(args: &[String]) -> Vec<String> {
-    std::iter::once(docker())
+    std::iter::once(deps::docker())
         .chain(args.iter().cloned())
         .collect()
 }
@@ -712,7 +708,7 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
     if everything {
         more.push("--all");
     }
-    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t, &docker())
+    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t, &deps::docker())
 }
 
 /// docker ps's output as the page's rows.

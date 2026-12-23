@@ -249,22 +249,6 @@ fn metrics(page: &Page, ctx: &Mctx) -> Option<bool> {
     }
 }
 
-/// paths.tilde: a path as people say it.
-fn tilde(path: &str) -> String {
-    let home = crate::state::home()
-        .to_string_lossy()
-        .trim_end_matches('/')
-        .to_string();
-    if !home.is_empty()
-        && !path.is_empty()
-        && (path == home || path.starts_with(&format!("{home}/")))
-    {
-        format!("~{}", &path[home.len()..])
-    } else {
-        path.to_string()
-    }
-}
-
 /// The kubeconfig's contexts (contexts: those read, else read now), and where it is.
 fn contexts(contexts: Option<&[KubeContext]>) -> (Vec<wire::KubeContext>, String) {
     let all;
@@ -285,7 +269,7 @@ fn contexts(contexts: Option<&[KubeContext]>) -> (Vec<wire::KubeContext>, String
             local: Some(lk::kube_local(c.server.as_deref())),
         })
         .collect();
-    let paths: Vec<String> = lk::kubeconfig_paths().iter().map(|p| tilde(p)).collect();
+    let paths: Vec<String> = lk::kubeconfig_paths().iter().map(|p| crate::lookup::tilde(p)).collect();
     let place = if paths.is_empty() {
         say("kube.no_kubeconfig", &[])
     } else {

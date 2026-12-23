@@ -106,7 +106,7 @@ fn short_page(name: &str) -> &str {
 }
 
 /// The page a name means: its name, any case, or its own name past its parents'.
-fn page_named<'a>(pages: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+pub(crate) fn page_named<'a>(pages: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
     let name = name.trim();
     if let Some((p, _)) = pages.get_key_value(name) {
         return Some(p);

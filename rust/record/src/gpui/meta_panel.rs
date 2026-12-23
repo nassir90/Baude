@@ -623,7 +623,7 @@ impl Record {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
             _ => self.meta.blocks.clone(),
         };
-        let mut edits = record_meta::EditCards::default();
+        let mut edits = record_meta::EditCards::for_blocks(&shown);
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
             let el = match block {

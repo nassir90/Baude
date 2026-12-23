@@ -547,10 +547,38 @@ pub struct EditCard {
 
 #[derive(Default)]
 pub struct EditCards {
+    latest: BTreeMap<String, String>,
     proposals: BTreeMap<String, (String, String)>,
 }
 
 impl EditCards {
+    /// Only the last successful call for a proposal owns the live controls.
+    /// Two revisions can have identical text, and a host can merge proposals.
+    pub fn for_blocks(blocks: &[crate::history::ChatBlock]) -> Self {
+        use crate::history::ChatBlock;
+        let mut cards = Self::default();
+        let mut remember = |call: &crate::history::ToolCall| {
+            let name = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
+            if matches!(name, "propose_edit" | "revise_edit") && !call.failed && !call.interrupted
+                && let Some(id) = Self::result_id(call)
+            {
+                cards.latest.insert(id.to_owned(), call.id.clone());
+            }
+        };
+        for block in blocks {
+            match block {
+                ChatBlock::Tool(call) => remember(call),
+                ChatBlock::Tools(run) => run.calls().for_each(&mut remember),
+                _ => {}
+            }
+        }
+        cards
+    }
+
+    fn result_id(call: &crate::history::ToolCall) -> Option<&str> {
+        call.output.as_deref()?.strip_prefix("Edit ")?.split_once(" to ").map(|(id, _)| id)
+    }
+
     pub fn read(&mut self, call: &crate::history::ToolCall, waiting: &[wire::Edit]) -> Option<EditCard> {
         let tool = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
         if !matches!(tool, "propose_edit" | "revise_edit" | "edit_page") || call.failed || call.interrupted {
@@ -561,8 +589,7 @@ impl EditCards {
         // edit_said includes the stable edit id in the transcript.
         let id = match tool {
             "revise_edit" => Some(args.id.as_str()),
-            "propose_edit" => call.output.as_deref().and_then(|s| s.strip_prefix("Edit "))
-                .and_then(|s| s.split_once(" to ")).map(|(id, _)| id),
+            "propose_edit" => Self::result_id(call),
             _ => None,
         };
         let open = id.and_then(|id| waiting.iter().find(|e| e.id == id));
@@ -574,7 +601,14 @@ impl EditCards {
         if let Some(id) = id && call.output.is_some() {
             self.proposals.insert(id.to_owned(), (page.clone(), old.clone()));
         }
-        let pending = open.filter(|e| e.old == old && e.new == args.new_text && e.page == page).map(|e| e.id.clone());
+        if let Some(e) = open.filter(|e| self.latest.get(&e.id) == Some(&call.id)) {
+            return Some(EditCard {
+                page: short(&e.page).to_owned(),
+                hunk: crate::tool_view::Hunk::of(&e.old, &e.new),
+                pending: Some(e.id.clone()),
+            });
+        }
+        let pending = None;
         Some(EditCard { page: short(&page).to_owned(), hunk: crate::tool_view::Hunk::of(&old, &args.new_text), pending })
     }
 }
@@ -589,11 +623,23 @@ fn revision_recovers_its_own_original_and_page() {
         description: String::new(), body: String::new(), images: vec![], failed: false, ended: true, interrupted: false,
     };
     assert_eq!(cards.read(&call, &[]).unwrap().page, "Launch");
+    let original = call.clone();
+    call.id = "r".into();
     call.name = "revise_edit".into();
     call.input = serde_json::json!({"id":"e1","new_text":"Tuesday"});
     let card = cards.read(&call, &[]).unwrap();
     assert_eq!(card.hunk.old, ["Monday"]);
     assert_eq!(card.hunk.new, ["Tuesday"]);
+    call.input = serde_json::json!({"id":"e1","new_text":"Friday"});
+    let pending = [wire::Edit { id: "e1".into(), page: "Work:LAUNCH".into(), old: "Monday\n".into(),
+        new: "Friday and Saturday".into(), ..Default::default() }];
+    use crate::history::ChatBlock;
+    let mut latest = EditCards::for_blocks(&[ChatBlock::Tool(original.clone()), ChatBlock::Tool(call.clone())]);
+    assert!(latest.read(&original, &pending).unwrap().pending.is_none());
+    let live = latest.read(&call, &pending).unwrap();
+    assert_eq!(live.pending.as_deref(), Some("e1"));
+    assert_eq!(live.page, "LAUNCH");
+    assert_eq!(live.hunk.new, ["Friday and Saturday"]);
     call.input = serde_json::json!({"id":"other","new_text":"Thursday"});
     assert!(cards.read(&call, &[]).is_none());
     call.name = "edit_page".into();

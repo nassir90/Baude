@@ -250,7 +250,7 @@ pub fn run(launch: Launch) -> ExitCode {
                     titlebar: Some(TitleBar::title_bar_options()),
                     window_decorations: Some(WindowDecorations::Client),
                     app_id: Some(APP_ID.into()),
-                    show: !launch.agent,
+                    show: !launch.agent && !crate::snapshot::hidden(launch.snapshot.is_some()),
                     ..Default::default()
                 },
                 move |window, cx| {

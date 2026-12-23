@@ -27,7 +27,7 @@
 {"id": "B-27", "pr": null, "area": "desktop", "feature": "Send Feedback (⌘.) takes a note and marked screen captures and files it as a GitHub issue (a private repository when you can see it)", "overridden_by": null, "schema_ui": "SendFeedback.dialog"}
 {"id": "B-28", "pr": null, "area": "desktop", "feature": "Ongoing Feedback: the filed issues and where each stands; Fix here has claude fix one and open a PR", "overridden_by": null, "schema_ui": "OngoingFeedback.page"}
 {"id": "B-29", "pr": null, "area": "desktop", "feature": "Text size: Ctrl +/−/0 zooms the chat; Full-width text drops the reading width", "overridden_by": null, "schema_ui": "Shortcuts.region"}
-{"id": "B-30", "pr": null, "area": "desktop", "feature": "Updates: the app pulls its checkout and restarts onto the new version once idle (auto-update off by default)", "overridden_by": null, "schema_ui": "UpdateBar.region"}
+{"id": "B-30", "pr": null, "area": "desktop", "feature": "Updates: the app pulls its checkout and restarts onto the new version once idle (auto-update off by default)", "overridden_by": 1398, "schema_ui": "UpdateBar.region"}
 {"id": "B-31", "pr": null, "area": "desktop", "feature": "Restart Baude brings every window back as it was, drafts too", "overridden_by": null, "schema_ui": "MainMenu.menu"}
 {"id": "B-32", "pr": null, "area": "desktop", "feature": "Read-only session hides the input box for a chat you only watch", "overridden_by": null, "schema_ui": "MenuActions.dialog"}
 {"id": "B-33", "pr": null, "area": "desktop", "feature": "Settings (Ctrl+, / ⌘,) kept in ~/.config/baude/settings.json", "overridden_by": null, "schema_ui": "Settings.dialog"}
@@ -255,7 +255,7 @@
 {"id": "P189-1", "pr": 189, "area": "desktop", "feature": "The same model on two hosts is one entry; picking its other provider moves the chat's model there", "overridden_by": null, "schema_ui": "ModelPicker.menu"}
 {"id": "P190-1", "pr": 190, "area": "desktop", "feature": "Scrolling stays smooth: out-of-sight history fill and reply relinking wait until seen (sidebar, chat, Meta)", "overridden_by": null, "schema_ui": null}
 {"id": "P188-1", "pr": 188, "area": "daemon", "feature": "@ list for a chat on another host is built by that host (files, branches, kube, running, PRs/issues), arriving incrementally", "overridden_by": null, "schema_ui": "MentionCompleter.menu"}
-{"id": "P191-1", "pr": 191, "area": "desktop", "feature": "Toast when the local daemon is older than the client: \"Daemon is older than client\" with Restart Daemon", "overridden_by": null, "schema_ui": "Banners.region"}
+{"id": "P191-1", "pr": 191, "area": "desktop", "feature": "Toast when the local daemon is older than the client: \"Daemon is older than client\" with Restart Daemon", "overridden_by": 280, "schema_ui": "Banners.region"}
 {"id": "P192-1", "pr": 192, "area": "desktop", "feature": "A provider picked mid-turn moves the chat after the turn ends, said once (\"model → …\"); an error already said is not repeated", "overridden_by": null, "schema_ui": "ModelPicker.menu"}
 {"id": "P194-1", "pr": 194, "area": "daemon", "feature": "Ollama models are matched across hosts by digest too; same-name different models are told apart by window, version or short digest", "overridden_by": null, "schema_ui": "ModelPicker.menu"}
 {"id": "P193-1", "pr": 193, "area": "desktop", "feature": "A code block's copy corner in the side panel is filled with the panel's/card's own colour and feathered in, not the chat's", "overridden_by": null, "schema_ui": "CodeBlock.element"}
@@ -281,7 +281,7 @@
 {"id": "P211-1", "pr": 211, "area": "Record", "feature": "Another host's notebooks follow its changes live (stamps, digests); both sides' edits to one page are merged three-way; Meta works on any host's notebooks; host right-click", "overridden_by": null, "schema_ui": "RecordNotebooks.region"}
 {"id": "P211-2", "pr": 211, "area": "Record", "feature": "Right-click Record's host dropdown (another machine's host) for its host menu", "overridden_by": null, "schema_ui": "RecordHostMenu.menu"}
 {"id": "P211-3", "pr": 211, "area": "Record", "feature": "Record's host menu: Deactivate / Activate (kept), toasting and saying \"{host} is deactivated\" over the notebooks", "overridden_by": null, "schema_ui": "RecordHostMenu.menu"}
-{"id": "P214-1", "pr": 214, "area": "desktop", "feature": "The update bar restarts straight away when nothing would be stopped and is labelled \"Update\"", "overridden_by": null, "schema_ui": "UpdateBar.region"}
+{"id": "P214-1", "pr": 214, "area": "desktop", "feature": "The update bar restarts straight away when nothing would be stopped and is labelled \"Update\"", "overridden_by": 1642, "schema_ui": "UpdateBar.region"}
 {"id": "P214-2", "pr": 214, "area": "desktop", "feature": "Update with something running asks \"Restart now?\" listing what would stop", "overridden_by": 955, "schema_ui": "UpdateBar.region"}
 {"id": "P213-1", "pr": 213, "area": "desktop", "feature": "Side questions are asked from a composer box at the top of the page (in its own pill); Enter makes a new side question open under its line", "overridden_by": null, "schema_ui": "SideQuestions.panel"}
 {"id": "P218-1", "pr": 218, "area": "desktop", "feature": "The revert button fades in and out (150ms ease-out) with the pointer", "overridden_by": null, "schema_ui": "UserTurn.element"}
@@ -869,7 +869,7 @@
 {"id": "P751-1", "pr": 751, "area": "theme", "feature": "Theme skin glass.pane: an opened Inbox ask (and on desktop the Inbox list) sit on frosted glass", "overridden_by": null, "schema_ui": null}
 {"id": "P752-1", "pr": 752, "area": "theme", "feature": "Phone Inbox list is clear over the scene; only an opened ask is frosted", "overridden_by": null, "schema_ui": null}
 {"id": "P753-1", "pr": 753, "area": "daemon", "feature": "Bot child sessions on remote hosts: Antigravity gets the mesh/chat/emission/multiplex MCP servers; a remote Bot's Home.md is prefetched for its child", "overridden_by": null, "schema_ui": null}
-{"id": "P754-1", "pr": 754, "area": "desktop", "feature": "The subscription-disabled banner has a Subscriptions button opening Settings → Subscriptions (chat, Meta, phone)", "overridden_by": null, "schema_ui": "Banners.region"}
+{"id": "P754-1", "pr": 754, "area": "desktop", "feature": "The subscription-disabled banner has a Subscriptions button opening Settings → Subscriptions (chat, Meta, phone)", "overridden_by": 1756, "schema_ui": "Banners.region"}
 {"id": "P755-1", "pr": 755, "area": "phone-only", "feature": "Phone Bot Memory opens directly editable (no view/edit toggle), pending Bot hunks inline", "overridden_by": null, "schema_ui": "Memory.panel"}
 {"id": "P756-1", "pr": 756, "area": "Record", "feature": "Record's folded sidebar sections release their vertical space", "overridden_by": 836, "schema_ui": "RecordNotebooks.region"}
 {"id": "P757-1", "pr": 757, "area": "desktop", "feature": "The review bar's hold fill covers the whole Accept/Reject button flush, clipped to its radius", "overridden_by": null, "schema_ui": "Memory.panel"}

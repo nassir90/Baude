@@ -21,6 +21,7 @@ use crate::{
         Delta, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
     },
     jsonfields::{Loose, Said, Truthy, present},
+    state::now,
     wording::say,
 };
 
@@ -71,12 +72,6 @@ fn rstrip(s: &str) -> &str {
 
 fn strip(s: &str) -> &str {
     str::trim(s)
-}
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 // ---- reading what Codex sends: its fields as they're used

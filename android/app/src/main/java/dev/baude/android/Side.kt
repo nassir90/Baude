@@ -44,9 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.util.Base64
 
 // ------------------------------------------------------------------------------------------------- boxed lists --
 
@@ -200,7 +201,6 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
     val lines = remember(a) { mutableStateListOf<Line>() }
     val calls = remember(a) { ChatCalls() }
     val held = remember(a) { HashMap<String, Pair<Long, Long>>() } // (a file's: its size and mtime, as held here)
-    val text = remember(a) { StringBuilder() }
     val nested = remember(a) { HashMap<String, String>() } // (a subagent call's id: its agent's id)
     LaunchedEffect(a, a.agentId.value) {
         val id = a.agentId.value ?: return@LaunchedEffect
@@ -213,29 +213,27 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
             val got = Msg.SubagentsReply.from(r)
             for (f in got.files.orEmpty()) {
                 val n = f.name.orEmpty()
-                val data = f.data.orEmpty()
-                if (n == name && data.isNotEmpty()) {
+                if (n == name && !f.data.isNullOrEmpty()) {
                     val offset = f.offset?.toLong() ?: 0L
-                    if (offset == 0L) text.setLength(0)
                     if (offset == 0L || offset == (held[n]?.first ?: 0L)) {
-                        text.append(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
                         val open = calls.byId.mapValues { it.value.inputOpen to it.value.outputOpen }
-                        lines.clear()
-                        calls.byId.clear()
-                        nested.clear()
-                        for (l in parse(text.toString(), cutFirst = false, sidechain = true)) when (l.kind) {
+                        if (offset == 0L) { // (read anew; else it's whole lines more of it, put after those read)
+                            lines.clear()
+                            calls.byId.clear()
+                            nested.clear()
+                        }
+                        for (l in withContext(Dispatchers.Default) { parse(bytesOf(f.data), sidechain = true) }) when (l.kind) {
                             "call", "result", "task", "stopped" -> {
                                 took(calls, lines, l)
-                                if (l.kind == "result") try {
-                                    val o = JSONObject(l.text)
+                                if (l.kind == "result") l.said?.let { o ->
                                     if (calls.byId[o.optString("id")]?.base?.let { isAgent(it) } == true)
                                         Regex("agentId: ([A-Za-z0-9_-]+)").find(o.optString("text"))?.groupValues?.get(1)
                                             ?.let { nested[o.optString("id")] = it }
-                                } catch (_: Exception) {}
+                                }
                             }
                             "you", "bot", "note", "error" -> lines.add(l)
                         }
-                        for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
+                        if (offset == 0L) for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
                         if (a.status.value != "running") settle(calls, "idle")
                     }
                 }

@@ -102,6 +102,7 @@ pub fn run(launch: Launch) -> ExitCode {
             };
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
+            let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
@@ -110,6 +111,8 @@ pub fn run(launch: Launch) -> ExitCode {
                         titlebar: Some(TitleBar::title_bar_options()),
                         window_decorations: Some(WindowDecorations::Client),
                         app_id: Some(crate::APP_ID.into()),
+                        show: !hidden,
+                        focus: !hidden,
                         ..Default::default()
                     },
                     move |window, cx| {

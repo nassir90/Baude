@@ -56,6 +56,18 @@ impl PaletteHost for Shell {
         self.palette.as_ref()
     }
 
+    fn initial_palette(&self) -> (Vec<RefItem>, String, Option<String>) {
+        let open = self.view.selected_chat.clone();
+        self.network.read(|app| ref_search::initial_space(app, open.as_ref()))
+    }
+
+    fn palette_progress(&self, since: std::time::Instant, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use client_core::dots::{Dots, STEP};
+        let shown = Dots::Working(1 + (since.elapsed().as_millis() / STEP.as_millis() % 3) as u8);
+        self.tick_dots(shown, cx);
+        Some(super::view::dots_row(shown, cx).into_any_element())
+    }
+
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
         self.open_ref_item(item, window, cx);
     }
@@ -117,7 +129,7 @@ impl Shell {
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
         // (and the / list, from the same change)
-        self.slash_list_follow(&value, caret, before.as_deref(), cx);
+        self.slash_list_follow(&value, caret, None, cx);
         // (another chat's box: its list isn't this one's)
         if self.at_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
             self.at_list = None;
@@ -263,16 +275,12 @@ pub(super) struct SlashList {
 impl Shell {
     /// The / list followed as the box changes: a /word typed (the first word, or a / just typed at a word's start)
     /// starts it, what's typed after the / its search; the word left, or pasted in, ends it.
-    pub(super) fn slash_list_follow(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn slash_list_follow(&mut self, value: &str, caret: usize, edit: Option<(usize, Option<char>)>, cx: &mut Context<Self>) {
         if self.slash_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
             self.slash_list = None;
         }
-        // (one character typed: a list opens on typing, not on what's pasted in)
-        let typed_one = before.is_some_and(|b| b.len() + value.len().saturating_sub(b.len()) == value.len() && value.chars().count() == b.chars().count() + 1);
-        let just_slash = caret.checked_sub(1).filter(|&at| value.get(at..caret) == Some("/") && typed_one);
         let keep = self.slash_list.as_ref().map(|l| l.at);
-        let found = client_core::slash::word(value, caret, keep.or(just_slash));
-        let Some((at, q)) = found.filter(|(at, _)| keep == Some(*at) || typed_one) else {
+        let Some((at, q)) = client_core::slash::completion(value, caret, keep, edit) else {
             self.slash_list = None;
             return;
         };
@@ -282,8 +290,8 @@ impl Shell {
         // (the agent's commands as its host lists them (its claude's init), Baude's own before them)
         let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
         let agents = self.network.read(|app| {
-            let init = host.as_ref().and_then(|h| app.hosts.remotes.get(h)?.info.as_ref()?.init.clone().flatten());
-            client_core::slash::from_init(init.as_ref())
+            let init = host.as_ref().and_then(|h| app.hosts.remotes.get(h)?.info.as_ref()?.init.as_ref()?.as_ref());
+            client_core::slash::from_init(init)
         });
         let all = client_core::slash::commands(&agents);
         let shown = client_core::slash::matches(&all, &q);

@@ -352,7 +352,8 @@ pub(crate) fn tidy(text: &str, length: usize) -> String {
 
 pub(crate) fn expand(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(path) => home().join(path),
+        // (~//x is ~/x: joined as it is, /x would take the place of home)
+        Some(path) => home().join(path.trim_start_matches('/')),
         None if path == "~" => home(),
         None => PathBuf::from(path),
     }
@@ -1220,6 +1221,15 @@ fn plain(text: &str) -> String {
 #[cfg(test)]
 mod title_tests {
     use super::*;
+
+    #[test]
+    fn a_path_from_home_stays_in_it() {
+        assert_eq!(expand("~"), home());
+        assert_eq!(expand("~/x"), home().join("x"));
+        assert_eq!(expand("~//x"), home().join("x"));
+        assert_eq!(expand("/x"), PathBuf::from("/x"));
+        assert_eq!(expand("~other/x"), PathBuf::from("~other/x"));
+    }
 
     #[test]
     fn a_transcripts_title_is_pythons() {

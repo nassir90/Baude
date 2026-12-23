@@ -33,6 +33,18 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The running executable is fixed until restart. Resolve it on the update
+/// worker before publishing an offer, never on every sidebar redraw.
+fn running_build() -> &'static app_update::BuildInfo {
+    static BUILD: std::sync::OnceLock<app_update::BuildInfo> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| app_update::build_info(App::Gpui))
+}
+
+fn look() -> Found {
+    running_build();
+    app_update::look(App::Gpui)
+}
+
 /// What the last look found.
 pub(super) fn found() -> Found {
     FOUND.with_borrow(Clone::clone)
@@ -53,7 +65,7 @@ fn ready_program() -> Option<PathBuf> {
     FOUND.with_borrow(|f| {
         let ready = f.ready()?;
         // (what the restart goes for, written down first: checked once it's started again, BaudeInternal#701)
-        let _ = app_update::record_update_intent(App::Gpui, &app_update::build_info(App::Gpui), ready);
+        let _ = app_update::record_update_intent(App::Gpui, running_build(), ready);
         Some(ready.program.clone())
     })
 }
@@ -86,7 +98,7 @@ impl Shell {
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             loop {
-                let found = cx.background_executor().spawn(async { app_update::look(App::Gpui) }).await;
+                let found = cx.background_executor().spawn(async { look() }).await;
                 FOUND.set(found);
                 let _ = cx.update(|cx| cx.refresh_windows());
                 for _ in 0..app_update::LOOK_EVERY_S / 10 {
@@ -134,7 +146,7 @@ impl Shell {
         }
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let found = cx.background_executor().spawn(async { app_update::look(App::Gpui) }).await;
+            let found = cx.background_executor().spawn(async { look() }).await;
             FOUND.set(found.clone());
             CHECKING.set(false);
             let _ = weak.update(cx, |this, cx| {
@@ -159,7 +171,7 @@ impl Shell {
     /// it didn't go.
     fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
-        let _ = app_update::record_update_intent(App::Gpui, &app_update::build_info(App::Gpui), &ready);
+        let _ = app_update::record_update_intent(App::Gpui, running_build(), &ready);
         self.restart_onto(Some(ready.program.clone()), window, cx);
         app_update::forget_update_intent(App::Gpui);
         cx.notify();
@@ -174,7 +186,7 @@ impl Shell {
             return div().into_any_element();
         };
         let ready = ready.clone();
-        let built = app_update::build_info(App::Gpui);
+        let built = running_build();
         let field = |label: String, value: AnyElement| {
             kit::row()
                 .w_full()
@@ -324,7 +336,7 @@ impl Shell {
             Found::Ready(ready) => {
                 // (what it moves to under it, muted: its new commits for a checkout's build, else that its download
                 // was checked; its tooltip from what to what)
-                let from = app_update::build_info(App::Gpui).label();
+                let from = running_build().label();
                 let tip = format!("{from} → {}", ready.label());
                 // (its new commits, muted; a checksum that couldn't be checked, in red; a checked one, nothing)
                 let sub = match (ready.commits_ahead, ready.sha256.is_some()) {
@@ -343,7 +355,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .child(div().text_color(theme.primary).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
+                    .child(div().text_color(theme.foreground).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
                     .children(sub.map(|(s, color)| div().text_xs().text_color(color).child(s)))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_update(asked.clone(), cx)))
                     .into_any_element()

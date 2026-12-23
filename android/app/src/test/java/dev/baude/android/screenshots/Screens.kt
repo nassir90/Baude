@@ -1795,7 +1795,7 @@ abstract class Screens(private val theme: String) {
 
     /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
     private fun posterFor(clip: ByteArray) {
-        val path = dev.baude.android.askVideoFile(activity.cacheDir, clip).path
+        val path = dev.baude.android.mediaFile(activity.cacheDir, clip).path
         val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(b)
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -2614,9 +2614,9 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
-        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m1")
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", "", said = org.json.JSONObject().put("id", "m1")
             .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
-                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false)).toString()))
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false))))
         chat.calls.byId.getValue("m1").result("{\"sent\": true}", false, emptyList())
         chat.lines.add(Line("you", "Can you re-run the nightly build with profiling on and send me the slowest five steps? ".repeat(10), "u1"))
         chat.senders["u1"] = Msg.StoredSender(kind = "bot", name = "Juniper", host = "h1", session = other)
@@ -2629,9 +2629,9 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
-        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m2")
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", "", said = org.json.JSONObject().put("id", "m2")
             .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
-                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?")).toString()))
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?"))))
         chat.calls.byId.getValue("m2").result("lost the connection to the host before it answered", true, emptyList())
         render("10i-chat-agent-message-failed") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
     }
@@ -2644,7 +2644,7 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         fun call(id: String, name: String, input: org.json.JSONObject) = dev.baude.android.took(chat.calls, chat.lines,
-            Line("call", org.json.JSONObject().put("id", id).put("name", name).put("input", input).toString()))
+            Line("call", "", said = org.json.JSONObject().put("id", id).put("name", name).put("input", input)))
         chat.lines.add(Line("you", "Which of my tasks ran today? Post it to the team channel."))
         call("ts", "ToolSearch", org.json.JSONObject().put("query", "select:mcp__mesh__tasks,mcp__mesh__task_run").put("max_results", 2))
         call("mt", "mcp__mesh__tasks", org.json.JSONObject().put("bot", "a1b2c3"))

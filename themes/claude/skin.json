@@ -1,0 +1,48 @@
+{
+ "fonts": {
+  "ui": "fonts/Figtree.ttf",
+  "heading": "fonts/SourceSerif4.ttf",
+  "reply": "fonts/SourceSerif4.ttf",
+  "headingWeight": 500
+ },
+ "welcome": {
+  "picture": "skin/mark@2x.png",
+  "size": 36
+ },
+ "working": {
+  "picture": "skin/mark@2x.png",
+  "motion": "spin pulse",
+  "period": 2.4
+ },
+ "buttons": {
+  "primary": "ink",
+  "send": {
+   "fill": "#d97757",
+   "ink": "#ffffff",
+   "hover": "#ba5b3c"
+  }
+ },
+ "avatars": {
+  "colors": [
+   "#c4613f",
+   "#4f8271",
+   "#6b66a8",
+   "#ba5b3c",
+   "#8a5a44",
+   "#5e5e5e"
+  ],
+  "ink": "#ffffff"
+ },
+ "shapes": {
+  "control": 8,
+  "card": 12,
+  "composer": 16
+ },
+ "accent": "#d97757",
+ "gutters": false,
+ "sidebar": {
+  "height": "full",
+  "search": "row"
+ },
+ "status": "accent"
+}

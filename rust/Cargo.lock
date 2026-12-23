@@ -1041,6 +1041,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-bundled-themes"
+version = "0.1.0"
+dependencies = [
+ "baude-theme",
+ "baude-wire",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "baude-clears"
 version = "0.1.0"
 
@@ -1881,6 +1893,7 @@ dependencies = [
  "aes-gcm",
  "backon",
  "base64 0.22.1",
+ "baude-bundled-themes",
  "baude-clears",
  "baude-mcp",
  "baude-notesync",
@@ -2653,6 +2666,7 @@ dependencies = [
  "backtrace",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-bundled-themes",
  "baude-clears",
  "baude-glossary",
  "baude-mcp",

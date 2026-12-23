@@ -92,15 +92,17 @@ fn apply_inner(
             .filter(|font| !font.families.is_empty())
             .map(|font| Cow::Owned(font.bytes.to_vec()))
             .collect();
-        // (and a variable one's weights as static faces: crate::fonts)
-        let weights: Vec<_> = fonts
-            .iter()
-            .flat_map(|font| crate::fonts::instances(font))
-            .map(Cow::Owned)
-            .collect();
-        fonts.extend(weights);
-        // (each on its own: one the text system can't read (a variable font's weight made static, as Core Text can't
-        // read some) left out and said, not the whole theme lost to it: Claude's Figtree and Source Serif 4 were)
+        // Core Text draws the original variable weights and rejects synthetic
+        // static faces from Claude's Figtree and Source Serif 4.
+        if !cfg!(target_os = "macos") {
+            let weights: Vec<_> = fonts
+                .iter()
+                .flat_map(|font| crate::fonts::instances(font))
+                .map(Cow::Owned)
+                .collect();
+            fonts.extend(weights);
+        }
+        // Register each face independently so one bad font cannot drop a family.
         let text = cx.text_system().clone();
         for (n, error) in add_each(fonts, |font| text.add_fonts(vec![font]).map_err(|e| e.to_string())) {
             eprintln!("baude: the theme {}'s font {n}: {error}", package.name);

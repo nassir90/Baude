@@ -68,6 +68,28 @@ pub fn indent(text: &str, first: usize, last: usize, step: i32) -> Option<String
     changed.then(|| out.join("\n"))
 }
 
+/// Indent the selected lines, mapping the editor's UTF-8 byte offsets to
+/// the same content afterwards. A selection ending at column zero excludes
+/// that last line.
+pub fn indent_selection(text: &str, range: std::ops::Range<usize>, step: i32) -> Option<(String, std::ops::Range<usize>)> {
+    let before = text.get(..range.start)?;
+    let selection = text.get(range.clone())?;
+    let first = before.matches('\n').count();
+    let last = first + selection.strip_suffix('\n').unwrap_or(selection).matches('\n').count();
+    let edited = indent(text, first, last, step)?;
+    let mapped = |offset: usize| {
+        let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[..start].matches('\n').count();
+        let new_start = edited.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
+        let leading = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+        let old_indent = leading(&text[start..]);
+        let new_indent = leading(&edited[new_start..]);
+        new_start + (offset - start + new_indent).saturating_sub(old_indent)
+    };
+    let kept = mapped(range.start)..mapped(range.end);
+    Some((edited, kept))
+}
+
 /// Enter at the caret: on a list item, the next item (its number the next), or, on an empty item, its marker taken
 /// away. The new text and caret, or None where the caret isn't on a list item (a plain new line then).
 pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
@@ -109,6 +131,17 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
 #[cfg(test)]
 mod continue_list_tests {
     use super::continue_list;
+
+    #[test]
+    fn indent_retains_multibyte_selection_and_excludes_the_next_line() {
+        let text = "• café\n- 二\n- next";
+        let end = text.find("- next").unwrap();
+        let (next, kept) = indent_selection(text, 0..end, 1).unwrap();
+        assert_eq!(next, "  • café\n  - 二\n- next");
+        assert_eq!(&next[kept.clone()], "• café\n  - 二\n");
+        assert_eq!(indent_selection(&next, kept, -1), Some((text.into(), 0..end)));
+        assert!(indent_selection("plain", 2..2, 1).is_none());
+    }
 
     #[test]
     fn enter_on_an_item_starts_the_next_and_on_an_empty_one_ends_the_list() {

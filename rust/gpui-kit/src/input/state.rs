@@ -700,6 +700,16 @@ impl InputState {
         cx.notify();
     }
 
+    /// Restore a byte selection after a programmatic edit, keeping its active end.
+    pub fn restore_selection(&mut self, range: Range<usize>, reversed: bool, cx: &mut Context<Self>) {
+        self.selected_range = range.into();
+        self.selection_reversed = reversed;
+        self.selected_word_range = None;
+        self.update_preferred_column();
+        self.pause_blink_cursor(cx);
+        cx.notify();
+    }
+
     /// Whether an input method's composing text (a marked range) is in it now.
     pub fn is_composing(&self) -> bool {
         self.ime_marked_range.is_some()

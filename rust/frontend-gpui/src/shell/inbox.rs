@@ -73,6 +73,23 @@ const GALLERY_GAP: f32 = 14.;
 pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
 
+fn indent_reply(input: &Entity<InputState>, step: i32, window: &mut Window, cx: &mut Context<Shell>) {
+    let editor = input.read(cx);
+    if editor.is_composing() {
+        return;
+    }
+    let text = editor.value().to_string();
+    let selection = editor.selection_range();
+    let reversed = !selection.is_empty() && editor.cursor() == selection.start;
+    if let Some((next, kept)) = client_core::composer::indent_selection(&text, selection, step) {
+        input.update(cx, |editor, cx| {
+            editor.replace_range(0..text.len(), next, window, cx);
+            editor.restore_selection(kept, reversed, cx);
+        });
+        cx.stop_propagation();
+    }
+}
+
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
 pub(super) struct InboxInputs {
@@ -1901,9 +1918,20 @@ impl Shell {
             // line via gpui_kit::input::ShiftEnter, as Meta's box)
             .child(div().flex_1().min_w_0()
                 .capture_action({
+                    let input = write.clone();
+                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| indent_reply(&input, 1, window, cx))
+                })
+                .capture_action({
+                    let input = write.clone();
+                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| indent_reply(&input, -1, window, cx))
+                })
+                .capture_action({
                     let (input, item) = (write.clone(), item.clone());
-                    cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
-                        if !input.read(cx).is_composing() {
+                    cx.listener(move |this, enter: &gpui_kit::input::Enter, window, cx| {
+                        if input.read(cx).is_composing() {
+                            return;
+                        }
+                        if enter.secondary || !frontend_gpui::page_editor::enter_continues_list(&input, window, cx) {
                             this.send_reply(&input, item.clone(), window, cx);
                         }
                         cx.stop_propagation();

@@ -457,6 +457,12 @@ mod tests {
         assert!(heading.contains("Release planning"));
         assert!(body.contains("Studio"));
         assert!(body.ends_with(&say("trash.codex_copy", &[])));
+        chat.bot = Some(Some(crate::wire::types::BotListing {
+            name: "Juniper".into(), since: None, picture: None,
+        }));
+        let (heading, _) = TrashDetails::from_session(&chat).prompt("", None);
+        assert!(heading.contains("Juniper") && !heading.contains("Release planning"));
+        chat.bot = None;
         chat.model = Some(Some("opus".into()));
         chat.title = None;
         let (heading, body) = TrashDetails::from_session(&chat).prompt("New session", None);

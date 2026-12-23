@@ -85,16 +85,12 @@ fn last_line(said: &str) -> Option<String> {
         .map(|l| (*l).to_owned())
 }
 
-fn docker_exe() -> String {
-    deps::program("docker").map_or("docker".to_owned(), |p| p.to_string_lossy().into_owned())
-}
-
 /// docker's output, or a RuntimeError's text: the last line it said (lookupkube._docker).
 fn docker(args: &[&str], timeout: u64) -> R<String> {
     if deps::hidden_has("docker") {
         return Err("docker: not found".into());
     }
-    let exe = docker_exe();
+    let exe = deps::docker();
     let out = procs::run(
         Command::new(&exe).args(args),
         None,
@@ -519,7 +515,7 @@ fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str) -> R<T> {
     let mut argv: Vec<String> = match server.exec.as_ref().filter(|e| !e.is_empty()) {
         Some(exec) => exec.clone(),
         None => vec![
-            docker_exe(),
+            deps::docker(),
             "exec".into(),
             "-i".into(),
             server.container.clone(),

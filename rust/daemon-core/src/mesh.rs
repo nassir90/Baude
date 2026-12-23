@@ -574,10 +574,7 @@ impl Mesh {
     async fn network(host: std::sync::Weak<crate::ownwatch::ServerLock>) {
         const NET_S: u64 = 5;
         let gap = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64())
-                - crate::backoff::uptime()
+            crate::state::now() - crate::backoff::uptime()
         };
         let look = || async {
             tokio::task::spawn_blocking(crate::backoff::local_address)

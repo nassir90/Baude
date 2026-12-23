@@ -52,8 +52,8 @@ struct State {
     scene: Option<Vec<String>>,
     /// The panel's width, as last drawn.
     width: f32,
-    /// Authors' pictures, decoded once.
-    pictures: std::collections::HashMap<String, Arc<gpui::Image>>,
+    /// Authors' pictures' files.
+    pictures: std::collections::HashMap<String, Arc<[u8]>>,
 }
 
 /// How the page's requests reach a host: the request sent to the host named, its reply as a future (run on the
@@ -567,9 +567,9 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 
 /// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
-pub fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
+pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElement {
     match picture {
-        Some(picture) => shaded(gpui::img(picture).size_full().rounded_full(), size_px),
+        Some(picture) => shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
         None => initials(name, size_px),
     }
 }
@@ -584,23 +584,15 @@ pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
     crate::faces::shaded(inside, size_px)
 }
 
-/// Someone's picture, if it's been read (decoded once).
-fn picture(state: &mut State, email: &str) -> Option<Arc<gpui::Image>> {
+/// Someone's picture's file, if it's been read.
+fn picture(state: &mut State, email: &str) -> Option<Arc<[u8]>> {
     let email = email.to_lowercase();
     if let Some(p) = state.pictures.get(&email) {
         return Some(Arc::clone(p));
     }
-    let data = core::avatars::picture_of(&email)?;
-    let format = if data.starts_with(b"\x89PNG") {
-        gpui::ImageFormat::Png
-    } else if data.starts_with(b"GIF8") {
-        gpui::ImageFormat::Gif
-    } else {
-        gpui::ImageFormat::Jpeg
-    };
-    let image = Arc::new(gpui::Image::from_bytes(format, data.to_vec()));
-    state.pictures.insert(email, Arc::clone(&image));
-    Some(image)
+    let data: Arc<[u8]> = Arc::from(core::avatars::picture_of(&email)?.as_slice());
+    state.pictures.insert(email, Arc::clone(&data));
+    Some(data)
 }
 
 /// The authors' pictures not known yet read, off the window's thread; drawn as they come.

@@ -382,3 +382,23 @@ pub(crate) struct Each<T>(#[serde(deserialize_with = "each")] pub Vec<T>);
 pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     T::deserialize(serde_json::from_slice::<Value>(bytes).ok()?).ok()
 }
+
+/// What a JSON value says, nulls, falses and empties left out (what reads as none either way).
+#[cfg(test)]
+pub(crate) fn what_it_says(value: &Value) -> Value {
+    match value {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), what_it_says(v)))
+                .filter(|(_, v)| {
+                    !matches!(v, Value::Null | Value::Bool(false))
+                        && v.as_object().is_none_or(|o| !o.is_empty())
+                        && v.as_array().is_none_or(|a| !a.is_empty())
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(what_it_says).collect()),
+        Value::Number(n) => serde_json::json!(n.as_f64()),
+        other => other.clone(),
+    }
+}

@@ -13,7 +13,7 @@ use std::{
 use crate::looping_video;
 use gpui::{
     AnyImageCache, App, AppContext as _, Asset, Entity, ImageCache, ImageCacheError, ImageCacheProvider, ImageSource,
-    ImgResourceLoader, RenderImage, Resource, Window, WindowId,
+    ImgResourceLoader, Pixels, RenderImage, Resource, Window, WindowId,
 };
 
 /// Whether the bytes are an SVG's (text, an <svg> in its first kilobyte).
@@ -40,19 +40,22 @@ pub fn format_of(data: &[u8]) -> gpui::ImageFormat {
 }
 
 /// The decoded pixels held at most, what's in view aside, so a picture just scrolled past is there at once (each held on
-/// the GPU too). gpui keeps every gpui::Image it has drawn decoded till the app quits: a screenshot's 6 to 10 MB.
-const HELD: usize = 32 * 1024 * 1024;
+/// the GPU too). gpui keeps every gpui::Image it has drawn decoded till the app quits: a screenshot's 6 to 10 MB, or 3 as
+/// a chat shows it (source_in).
+const HELD: usize = 16 * 1024 * 1024;
 
 /// A picture's file, told from another by what's in it: a chat read again has its pictures' bytes afresh.
 #[derive(Clone)]
 struct File {
     data: Arc<[u8]>,
     digest: u64,
+    /// Decoded to be at most this many pixels tall (None: its own size).
+    tall: Option<u32>,
 }
 
 impl Hash for File {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.digest.hash(state);
+        (self.digest, self.tall).hash(state);
     }
 }
 
@@ -66,9 +69,40 @@ impl Asset for Decode {
         let svg = cx.svg_renderer();
         async move {
             let image = gpui::Image::from_bytes(format_of(&file.data), file.data.to_vec());
-            image.to_image_data(svg).map_err(Into::into)
+            let decoded = image.to_image_data(svg)?;
+            Ok(file.tall.and_then(|tall| shrunk(&decoded, tall)).unwrap_or(decoded))
         }
     }
+}
+
+/// A still picture taller than tall made that tall, its shape kept. None: it's as it should be (one that moves too).
+fn shrunk(image: &RenderImage, tall: u32) -> Option<Arc<RenderImage>> {
+    let (w, h) = (u32::try_from(image.size(0).width.0).ok()?, u32::try_from(image.size(0).height.0).ok()?);
+    if image.frame_count() != 1 || h <= tall || tall == 0 {
+        return None;
+    }
+    let wide = (f64::from(w) * f64::from(tall) / f64::from(h)).round().max(1.) as u32;
+    let pixels = image::RgbaImage::from_raw(w, h, image.as_bytes(0)?.to_vec())?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(resized(&pixels, wide, tall))])))
+}
+
+/// A picture at another size, as sharp as it's drawn from its own. A strip at a time, its height and then its width: whole,
+/// the resizer's working copy is four times the picture, and the system keeps that much set aside after.
+fn resized(from: &image::RgbaImage, wide: u32, tall: u32) -> image::RgbaImage {
+    use image::imageops::{FilterType::CatmullRom, crop_imm, replace, resize};
+    const STRIP: u32 = 64;
+    let (w, h) = from.dimensions();
+    let mut short = image::RgbaImage::new(w, tall);
+    for x in (0..w).step_by(STRIP as usize) {
+        let strip = STRIP.min(w - x);
+        replace(&mut short, &resize(&*crop_imm(from, x, 0, strip, h), strip, tall, CatmullRom), x.into(), 0);
+    }
+    let mut out = image::RgbaImage::new(wide, tall);
+    for y in (0..tall).step_by(STRIP as usize) {
+        let strip = STRIP.min(tall - y);
+        replace(&mut out, &resize(&*crop_imm(&short, 0, y, w, strip), wide, strip, CatmullRom), 0, y.into());
+    }
+    out
 }
 
 /// What a decoded picture's of.
@@ -84,7 +118,7 @@ enum Of {
 impl Of {
     fn same(&self, other: &Of) -> bool {
         match (self, other) {
-            (Of::File(a), Of::File(b)) => a.digest == b.digest,
+            (Of::File(a), Of::File(b)) => (a.digest, a.tall) == (b.digest, b.tall),
             (Of::Resource(a), Of::Resource(b)) => a == b,
             (Of::Video(a), Of::Video(b)) => a == b,
             _ => false,
@@ -133,15 +167,20 @@ struct Held {
 
 impl Held {
     /// The file these bytes are, as it was told before (its digest not worked out each frame).
-    fn file(&self, data: &Arc<[u8]>) -> File {
-        self.all
-            .iter()
-            .rev()
-            .find_map(|e| match &e.of {
-                Of::File(file) if Arc::ptr_eq(&file.data, data) => Some(file.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| File { data: Arc::clone(data), digest: digest(data) })
+    fn file(&self, data: &Arc<[u8]>, tall: Option<u32>) -> File {
+        let told = self.all.iter().rev().find_map(|e| match &e.of {
+            Of::File(file) if Arc::ptr_eq(&file.data, data) => Some(file.digest),
+            _ => None,
+        });
+        File { data: Arc::clone(data), digest: told.unwrap_or_else(|| digest(data)), tall }
+    }
+
+    /// file's picture as it was decoded smaller for somewhere else, if that's held.
+    fn smaller(&self, file: &File) -> Option<File> {
+        self.all.iter().rev().find_map(|e| match &e.of {
+            Of::File(f) if f.digest == file.digest && f.tall.is_some() && e.bytes.is_some_and(|b| b > 0) => Some(f.clone()),
+            _ => None,
+        })
     }
 
     /// of's picture drawn in window now: its place the newest.
@@ -225,12 +264,26 @@ fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(
     decoded
 }
 
-/// The picture whose file's bytes these are, for img: decoded off the window's thread as it's first drawn, and again if
-/// it's been let go of since.
+/// The picture whose file's bytes these are, for img, at its own size: decoded off the window's thread as it's first
+/// drawn, and again if it's been let go of since. Till it's decoded, it's drawn from the one a chat shows, if that's here.
 pub fn source(data: &Arc<[u8]>) -> ImageSource {
     let data = Arc::clone(data);
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
-        let file = PICTURES.with_borrow(|p| p.file(&data));
+        let file = PICTURES.with_borrow(|p| p.file(&data, None));
+        drawn::<Decode>(&Of::File(file.clone()), &file, window, cx).or_else(|| {
+            let smaller = PICTURES.with_borrow(|p| p.smaller(&file))?;
+            drawn::<Decode>(&Of::File(smaller.clone()), &smaller, window, cx)
+        })
+    }))
+}
+
+/// source, for where it's never drawn taller than most (a chat's cards): decoded no larger than that takes on the
+/// window's screen.
+pub fn source_in(data: &Arc<[u8]>, most: Pixels) -> ImageSource {
+    let data = Arc::clone(data);
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+        let tall = (f32::from(most) * window.scale_factor()).ceil() as u32;
+        let file = PICTURES.with_borrow(|p| p.file(&data, Some(tall)));
         drawn::<Decode>(&Of::File(file.clone()), &file, window, cx)
     }))
 }
@@ -320,7 +373,7 @@ mod tests {
     }
 
     fn draw(held: &mut Held, window: WindowId, n: u8, mb: usize) {
-        let of = Of::File(held.file(&data(n)));
+        let of = Of::File(held.file(&data(n), None));
         held.drawn(&of, window);
         held.decoded(&of, mb * MB);
     }
@@ -378,7 +431,7 @@ mod tests {
     fn one_left_before_its_decoded_is_still_counted() {
         let (mut held, w) = (Held::default(), WindowId::from(1));
         held.next_frame(w, &[w]);
-        let (slow, broken) = (Of::File(held.file(&data(1))), Of::File(held.file(&data(2))));
+        let (slow, broken) = (Of::File(held.file(&data(1), None)), Of::File(held.file(&data(2), None)));
         held.drawn(&slow, w);
         held.drawn(&broken, w);
         held.next_frame(w, &[w]);
@@ -397,9 +450,52 @@ mod tests {
     fn the_same_picture_read_again_is_the_same_one() {
         let (mut held, w) = (Held::default(), WindowId::from(1));
         draw(&mut held, w, 7, 1);
-        let again = Of::File(held.file(&data(7)));
+        let again = Of::File(held.file(&data(7), None));
         held.drawn(&again, w);
         assert_eq!((held.all.len(), held.all[0].bytes), (1, Some(MB)));
+    }
+
+    #[test]
+    fn a_picture_shown_smaller_stands_in_for_its_own_size() {
+        let (mut held, w) = (Held::default(), WindowId::from(1));
+        let (small, whole) = (held.file(&data(3), Some(720)), held.file(&data(3), None));
+        held.drawn(&Of::File(small.clone()), w);
+        // (not while it's being decoded itself)
+        assert!(held.smaller(&whole).is_none());
+        held.decoded(&Of::File(small.clone()), 3 * MB);
+        assert_eq!(held.smaller(&whole).and_then(|f| f.tall), Some(720));
+        // (two pictures as far as what's held goes)
+        held.drawn(&Of::File(whole.clone()), w);
+        held.decoded(&Of::File(whole), 6 * MB);
+        assert_eq!(held.all.iter().map(|e| e.bytes).collect::<Vec<_>>(), [Some(3 * MB), Some(6 * MB)]);
+        assert!(held.smaller(&held.file(&data(4), None)).is_none());
+    }
+
+    #[test]
+    fn a_tall_picture_is_shrunk_and_a_short_one_left() {
+        let image = RenderImage::new([image::Frame::new(image::RgbaImage::from_pixel(1568, 980, image::Rgba([1, 2, 3, 255])))]);
+        let small = shrunk(&image, 720).unwrap();
+        assert_eq!((small.size(0).width.0, small.size(0).height.0), (1152, 720));
+        assert_eq!(small.as_bytes(0).unwrap()[..4], [1, 2, 3, 255]);
+        assert!(shrunk(&image, 980).is_none());
+        let moving = RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(4, 40)), image::Frame::new(image::RgbaImage::new(4, 40))]);
+        assert!(shrunk(&moving, 20).is_none());
+    }
+
+    #[test]
+    fn a_strip_at_a_time_is_the_same_picture() {
+        // (slopes and hard lines, strips that don't come out even; its greys away from black and white, where what the
+        // filter makes past them is cut off once more than it is whole)
+        let from = image::RgbaImage::from_fn(331, 207, |x, y| {
+            let line = if (x / 3 + y / 2) % 2 == 0 { 90 } else { 160 };
+            image::Rgba([70 + (x * 100 / 331) as u8, 70 + (y * 100 / 207) as u8, line, 255])
+        });
+        let whole = image::imageops::resize(&from, 230, 144, image::imageops::FilterType::CatmullRom);
+        let strips = resized(&from, 230, 144);
+        assert_eq!(strips.dimensions(), (230, 144));
+        // (rounded once more, between the two)
+        let far = whole.as_raw().iter().zip(strips.as_raw()).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far <= Some(2), "{far:?}");
     }
 
     #[test]

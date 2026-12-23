@@ -103,23 +103,9 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val close = { MetaShell.open.value = false; pulled = 0f }
-    CloseDictationWith(MetaShell) // (put away mid-dictation: stopped, its words kept in the draft)
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var afterMic by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val mic = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) afterMic?.invoke() else toast(Wording.Voice.microphoneDenied)
-        afterMic = null
-    }
-    val sendRef = remember { arrayOf<() -> Unit>({}) } // (send, made below: dictation's, hands-free)
-    fun dictate() {
-        val go: () -> Unit = { Dictation(ctx, MetaShell, text = { text }, write = { text = it }, send = { sendRef[0]() }) { why -> why?.let { toast(it) } }.start(); focus.requestFocus() }
-        if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED) go()
-        else { afterMic = go; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
-    }
     androidx.activity.compose.BackHandler { close() } // (Back puts it away, before it goes back a screen)
-    val send = {
+    val voice = rememberVoiceInput(MetaShell, Meta.chat, "Meta", text = { text },
+        write = { text = it }, restoreFocus = { focus.requestFocus() }) {
         val t = text.trim()
         if (t.isNotEmpty() && Meta.host.value == null) toast(Wording.MetaShell.noHost)
         else if (t.isNotEmpty()) {
@@ -129,7 +115,8 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
             more = false
         }
     }
-    sendRef[0] = send
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text)) }
+    if (text != field.text) field = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
     // (as GPUI's: no card over the page, nothing greyed, no rounded corners: the foot of the screen, on the frame, the
     // page lifted above it; the keyboard's or the navigation bar's room taken here, whichever's more)
     // (no handle: a drag up anywhere on it, as a scroll up, grows it under the finger into Meta in full; down, away)
@@ -162,31 +149,31 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
         // (Meta couldn't start or send: said over the box, as a chat's)
         Meta.chat.said.value?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = 14.dp)) }
         // (the box: Meta's mark at its left; what you sent dim with the dots till it answers)
-        Row(Modifier.fillMaxWidth().padding(10.dp).clip(RoundedCornerShape(Gap.composerRadius)).background(c.card)
-            .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Adwaita.Meta, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
-            Box(Modifier.weight(1f)) {
-                val sent = MetaShell.sent.value
-                if (text.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (working && sent != null) sent else Wording.MetaShell.ask, style = Type.body, color = c.dim,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (working) { Spacer(Modifier.width(6.dp)); WorkingDots(true) }
+        Column(Modifier.fillMaxWidth().padding(10.dp).clip(RoundedCornerShape(Gap.composerRadius)).background(c.card)
+            .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Adwaita.Meta, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+                Box(Modifier.weight(1f)) {
+                    val sent = MetaShell.sent.value
+                    if (text.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (working && sent != null) sent else Wording.MetaShell.ask, style = Type.body, color = c.dim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (working) { Spacer(Modifier.width(6.dp)); WorkingDots(true) }
+                    }
+                    BasicTextField(field, { field = it; text = it.text }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.fg),
+                        maxLines = 6, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { voice.submit() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->
+                            // (Enter sends, Shift+Enter a line, as GPUI's shell)
+                            if (e.key == androidx.compose.ui.input.key.Key.Enter && !e.isShiftPressed) {
+                                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) voice.submit(); true
+                            } else false
+                        })
                 }
-                BasicTextField(text, { text = it }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.fg),
-                    maxLines = 6, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->
-                        // (Enter sends, Shift+Enter a line, as GPUI's shell)
-                        if (e.key == androidx.compose.ui.input.key.Key.Enter && !e.isShiftPressed) {
-                            if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) send(); true
-                        } else false
-                    })
+                if (voice.active == null) HoldSend(voice, enabled = text.isNotBlank() && Meta.host.value != null,
+                    tint = c.fg, fill = c.fg.copy(alpha = 0.10f))
             }
-            HoldSend(enabled = text.isNotBlank() && Meta.host.value != null, tint = c.fg, fill = c.fg.copy(alpha = 0.10f),
-                dictating = Dictating.now.value != null, send = { send() }, stopDictating = { Dictating.now.value?.stop() },
-                canCall = false, released = { tier -> if (tier == Hold.Dictate) dictate() },
-                sendDictated = { _ -> Dictating.now.value?.finish { send() } })
+            voice.active?.let { Box(Modifier.align(Alignment.End)) { DictatingChip(it) } }
         }
     }
 }

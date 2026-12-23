@@ -433,7 +433,7 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let icons: Vec<&'static str> = std::iter::once(meta_panel::tab().icon)
+        let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
             .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
             .collect();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
@@ -1099,7 +1099,7 @@ impl Record {
         self.hosted_error = None;
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
-            if let Some(face) = frontend_gpui::faces::decode(&png) {
+            if let Some(face) = frontend_gpui::skin::decode(&png) {
                 self.bot_faces.insert((session, stamp), face);
             }
         }

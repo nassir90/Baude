@@ -28,7 +28,7 @@ use crate::ui::{column, icon, row};
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
 enum Slot {
     Loading,
-    Ready(Arc<[u8]>, Arc<gpui::Image>),
+    Ready(Arc<[u8]>),
     Failed,
 }
 
@@ -333,10 +333,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
                 return;
             }
             let slot = match data {
-                Some(data) if !data.is_empty() => {
-                    let image = Arc::new(gpui::Image::from_bytes(crate::picture::format_of(&data), data.clone()));
-                    Slot::Ready(Arc::from(data), image)
-                }
+                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data)),
                 _ => Slot::Failed,
             };
             this.fixes().images.insert(key, slot);
@@ -662,14 +659,14 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
     fixes_image(this, key.clone(), cx);
     let theme = cx.theme().clone();
     match this.fixes().images.get(&key) {
-        Some(Slot::Ready(data, image)) => {
+        Some(Slot::Ready(data)) => {
             let data = Arc::clone(data);
             div()
                 .id(SharedString::from(format!("fix-shot:{id}")))
                 .border_1()
                 .border_color(theme.border)
                 .cursor(gpui_kit::text::PICTURE_CURSOR)
-                .child(gpui::img(gpui::ImageSource::Image(Arc::clone(image))).w_full().max_h(px(360.)).object_fit(gpui::ObjectFit::Contain))
+                .child(gpui::img(crate::picture::source_in(&data, px(360.))).w_full().max_h(px(360.)).object_fit(gpui::ObjectFit::Contain))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.fixes_open_picture(Arc::clone(&data), name.clone(), path.clone(), window, cx);
                 }))

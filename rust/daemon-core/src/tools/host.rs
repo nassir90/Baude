@@ -264,15 +264,6 @@ fn normpath(p: &Path) -> PathBuf {
     out
 }
 
-fn expanduser(p: &str) -> String {
-    if p == "~" || p.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return format!("{}{}", home.to_string_lossy(), &p[1..]);
-        }
-    }
-    p.to_owned()
-}
-
 /// Glob match on a name (*, ?, [seq], [!seq]); a pattern glob can't parse matches only literally.
 fn matches_glob(name: &str, pattern: &str) -> bool {
     let options = glob::MatchOptions {
@@ -334,7 +325,7 @@ struct Tools {
 impl Tools {
     fn path(&self, p: Option<&str>) -> Result<PathBuf, Error> {
         let p = p.ok_or_else(|| Error::value("no path given"))?;
-        Ok(normpath(&self.cwd.join(expanduser(p))))
+        Ok(normpath(&self.cwd.join(crate::state::expand(p))))
     }
 
     /// A tool's call, its arguments read as Args.
@@ -592,8 +583,8 @@ fn pathdiff(p: &Path, base: &Path) -> String {
 
 /// `tools --cwd <folder> [--only <names>]`: the host tools' MCP server till stdin ends.
 pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
-    let cwd = expanduser(cwd);
-    let cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| normpath(Path::new(&cwd)));
+    let cwd = crate::state::expand(cwd);
+    let cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| normpath(&cwd));
     let tools = Arc::new(Tools {
         cwd,
         only: wanted(only.as_deref()),

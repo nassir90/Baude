@@ -433,21 +433,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))
         overBox?.invoke()
-        // (↵ held: Dictate, Call or Configure; the microphone asked for first where it's needed)
-        val ctx = androidx.compose.ui.platform.LocalContext.current
-        var voiceOptions by remember(chat) { mutableStateOf(false) }
-        var afterMic by remember { mutableStateOf<(() -> Unit)?>(null) }
-        val mic = androidx.activity.compose.rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) afterMic?.invoke() else toast(Wording.Voice.microphoneDenied)
-            afterMic = null
-        }
-        fun withMic(then: () -> Unit) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED) then()
-            else { afterMic = then; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
-        }
-        val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
         // (the box's focus as the hold began: the keyboard given back after it if it was up, though the microphone's
         // prompt or the system took it meanwhile; never brought up if it wasn't)
@@ -457,18 +442,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             focus.requestFocus()
             keyboard?.show()
         }
-        val sendRef = remember { arrayOf<() -> Unit>({}) } // (the box's send, made further down: dictation's, hands-free)
-        fun held(tier: Hold) = when (tier) {
-            Hold.Dictate -> withMic {
-                Dictation(ctx, chat, text = { text }, write = { text = it }, send = { sendRef[0]() }) { why -> why?.let { toast(it) } }.start()
-                keyboardBack()
-            }
-            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through(), auto = false); keyboardBack() } else Unit
-            Hold.Configure -> voiceOptions = true
-            Hold.Tap -> Unit
-        }
-        CloseDictationWith(chat)
-        Popover(voiceOptions, { voiceOptions = false }) { SpeechOptions(chat, through()) { voiceOptions = false } }
         // the composer: rounded 12, a ring of the rule, its files over what's written, + and send/stop beside it; a
         // line tall, it's wrapped close round them (their inset above and below), and grows with what's written
         if (!readOnly) Column(
@@ -496,7 +469,15 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 reverting?.asked != true
             val sendable = ready || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
-            val send: () -> Unit = {
+            val reply = Replying.of(chat)
+            val ordinary = host && reply == null && reverting == null
+            val voice = rememberVoiceInput(reply ?: reverting ?: chat, chat, name, follows = ordinary,
+                text = { text }, write = { text = it; chat.typed = it }, restoreFocus = { keyboardBack() }) send@{ now ->
+                if (text.isBlank() && files.isEmpty()) {
+                    if (now && ordinary) chat.queued.lastOrNull()?.let { Queue.sendNow(chat, it) }
+                    return@send
+                }
+                if (!sendable || reply !== Replying.of(chat)) return@send
                 val typed = text.trim()
                 val local = host && localCommand(chat, typed, busy, { Mesh.boxSent(chat); text = ""; marks.at = -1 }, openPage, open)
                 if (!local) {
@@ -511,15 +492,16 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         text = ""
                     } else if (r != null) commitRevert(chat, r, markdown, files.toList()) { ok -> if (ok) text = "" }
                     else {
-                        Queue.submit(chat, busy || paused, markdown, files.toList())
+                        Queue.submit(chat, isWorking(chat) || paused, markdown, files.toList(), now && ordinary && !paused)
                         Mesh.boxSent(chat) // (a send of its own: its host's draft emptied, and nothing from before it back)
                         text = ""
                         files.clear()
                     }
                 }
             }
-            sendRef[0] = send
+            val dictation = voice.active
             fun key(e: androidx.compose.ui.input.key.KeyEvent): Boolean { // (the lists' keys, the box's, then Ctrl+Enter sends)
+                if (voice.sendShortcut(e.nativeKeyEvent)) return true
                 if (e.type != KeyEventType.KeyDown) return false
                 val sends = e.key == Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
                 val steps = mapOf(Key.DirectionUp to -1, Key.DirectionDown to 1, Key.PageUp to -10, Key.PageDown to 10)
@@ -554,14 +536,61 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     }
                 }
                 composerKey(e, field, composer)?.let { apply(it); return true }
-                if (sends && (text.isNotBlank() || files.isNotEmpty()) && sendable) send() // (while a turn runs it queues)
+                if (sends && sendable) voice.submit() // (while a turn runs it queues)
                 return sends
+            }
+            // Anchor voice updates at the bottom even when the keyboard is hidden.
+            // Scroll offsets measured from the end also survive reflow on rotation.
+            val scroll = rememberScrollState()
+            var followTail by remember(chat) { mutableStateOf(false) }
+            LaunchedEffect(dictation, text) {
+                if (dictation != null) {
+                    followTail = true
+                    scroll.scrollTo(0)
+                } else if (text.isEmpty()) followTail = false
+            }
+            @Composable fun actions() {
+                Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
+                        pick.launch(arrayOf("*/*"))
+                    }
+                    val empty = text.isBlank() && files.isEmpty()
+                    val stopping = busy && stop != null && empty
+                    val mic = ordinary && empty && !stopping
+                    val calling = Voice.call?.chat === chat
+                    val own = LocalSkin.current?.send
+                    val ink = when {
+                        stopping -> c.destructive
+                        mic -> if (calling) c.accent else c.dim
+                        else -> own?.ink ?: c.fg
+                    }
+                    HoldSend(voice, enabled = stopping || mic || (sendable && !empty),
+                        pressed = { typing = boxFocused }, tint = ink, canCall = ordinary,
+                        fill = if (stopping || mic) ink.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f),
+                        label = when {
+                            stopping -> Wording.Composer.stop
+                            mic -> if (calling) Wording.Voice.stopTip else Wording.Voice.startTip
+                            else -> Wording.Common.send
+                        },
+                        icon = when {
+                            stopping -> Adwaita.MediaPlaybackStop
+                            mic -> Adwaita.AudioInputMicrophone
+                            else -> Adwaita.Return
+                        }) {
+                        when {
+                            stopping -> stop()
+                            mic && calling -> Voice.stop()
+                            mic -> voice.request(Hold.Tap)
+                            else -> voice.submit()
+                        }
+                    }
+                }
             }
             ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
                     .padding(vertical = pad)) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)
                             val names = slash?.matches?.map { it.optString("name") }.orEmpty()
                             when {
@@ -597,29 +626,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 })
                     }
                 }
-                Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) { pick.launch(arrayOf("*/*")) }
-                    // (GPUI's one slot: Stop while it works and nothing's written, the microphone with nothing written
-                    // (or while a call's on), else ↵, held for dictation, a call or voice's options)
-                    val empty = text.isBlank() && files.isEmpty()
-                    val dictation = Dictating.now.value
-                    when {
-                        busy && stop != null && empty && dictation == null ->
-                            IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
-                                background = c.destructive.copy(alpha = 0.22f), side = Gap.composerButton, onClick = stop)
-                        chat.sender == null && dictation == null && empty -> VoiceButton(chat) // (a call's ended from it too)
-                        else -> { // (a skin's buttons.send: its fill and ink; never Stop's)
-                            val own = LocalSkin.current?.send
-                            HoldSend(enabled = sendable && !empty, pressed = { typing = boxFocused }, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
-                                dictating = dictation != null, send = { send() }, stopDictating = { dictation?.stop() },
-                                // (the Dictating chip: its last words in, the box sent (queued if it's at work); held, at
-                                // once, the turn going stopped (#1522's Space and held Space))
-                                sendDictated = { now -> dictation?.finish { if (now && busy) stop?.invoke(); send() } },
-                                released = { tier -> held(tier) }, canCall = chat.sender == null)
-                        }
-                    }
-                }
+                if (dictation == null) actions()
             }
+            if (dictation != null) Box(Modifier.align(Alignment.End)) { actions() }
         }
         VoiceStatus(chat)
         foot?.invoke()
@@ -636,14 +645,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
     val key = "picked:" + System.identityHashCode(f)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (f.mime.startsWith("image/")) {
-            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(thumbnails.get(key), f) {
-                if (value != null) return@produceState
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    try {
-                        pictureAt(f.bytes, px, ::minOf)?.also { thumbnails.put(key, it) }
-                    } catch (_: Exception) { null }
-                }
-            }
+            val bmp = drawnPicture(thumbnails, key, px, ::minOf) { f.bytes }?.picture
             bmp?.let {
                 androidx.compose.foundation.Image(it, f.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(Tokens.Composer.thumb).clip(RoundedCornerShape(6.dp)).clickable { view() })
@@ -1112,9 +1114,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
  * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
 private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0) return null
+    val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
         when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
             android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
@@ -1126,21 +1126,12 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     } catch (_: Exception) {
         0f
     }
-    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(bounds.outWidth, bounds.outHeight) <= MAX_EDGE &&
+    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(wide, high) <= MAX_EDGE &&
         bytes.size <= MAX_BYTES) return mime to bytes
-    var sample = 1 // (decoded at a fraction of its size where it's far bigger: a 50 MP photo isn't held whole)
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
-    var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    var bmp = decodeAt(bytes, MAX_EDGE, ::maxOf) ?: return null // (a 50 MP photo isn't held whole)
     if (turn != 0f) {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
             android.graphics.Matrix().apply { postRotate(turn) }, true)
-    }
-    val edge = maxOf(bmp.width, bmp.height)
-    if (edge > MAX_EDGE) {
-        val k = MAX_EDGE.toFloat() / edge
-        bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt().coerceAtLeast(1),
-            (bmp.height * k).toInt().coerceAtLeast(1), true)
     }
     if (bmp.hasAlpha()) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }

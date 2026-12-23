@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -75,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -385,10 +387,8 @@ object Inbox {
      * view decodes its own; null if they aren't a picture. */
     fun decoded(bytes: ByteArray): android.graphics.Bitmap? {
         val screen = android.content.res.Resources.getSystem().displayMetrics
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0 || o.outHeight <= 0) return null
-        return decodeAt(bytes, askPictureWidth(o.outWidth, o.outHeight, screen.widthPixels, screen.heightPixels)) { w, _ -> w }
+        val (wide, high) = pictureSize(bytes) ?: return null
+        return decodeAt(bytes, askPictureWidth(wide, high, screen.widthPixels, screen.heightPixels)) { w, _ -> w }
     }
 
     // ---- what's kept of them: those on screen, whatever they come to, and of the rest the last seen, BITMAPS of
@@ -400,6 +400,8 @@ object Inbox {
 
     init {
         MemorySnap.hold("inbox.pictures") { MemorySnap.Held(pictures.size.toLong(), pictures.values.sumOf { pixels(it) + it.bytes.size }) }
+        PictureMemory.add(fetched = false) { trim(bitmaps = 0) }
+        PictureMemory.add(fetched = true) { trim(bitmaps = 0, bytes = 0) }
     }
 
     private fun pixels(p: AskPicture): Long = p.bitmap?.let { it.width.toLong() * it.height * 4 } ?: 0L
@@ -951,10 +953,10 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
     val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
     var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val across = with(LocalDensity.current) { PEEK_W.roundToPx() }
     LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
         if (got != null && jpeg == null) page = null
-        jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
-            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
+        jpeg?.let { unbase64(it) }?.let { b -> withContext(Dispatchers.Default) { pictureAt(b, across, ::minOf) } }?.let { page = it }
     }
     val term = got?.optJSONArray("terminal")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
@@ -966,7 +968,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
         }
         page?.let {
             androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier.size(72.dp, 45.dp).clip(RoundedCornerShape(6.dp)))
+                modifier = Modifier.size(PEEK_W, 45.dp).clip(RoundedCornerShape(6.dp)))
         }
         if (term.isNotEmpty())
             Text(term.takeLast(3).joinToString("\n"), style = Type.caption.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -977,6 +979,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
     }
 }
 
+private val PEEK_W = 72.dp
 private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */

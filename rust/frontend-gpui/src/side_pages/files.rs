@@ -37,7 +37,7 @@ struct State {
     wanted: Vec<String>,
     ignored: BTreeSet<String>,
     asked_ignored: HashSet<String>,
-    thumbs: HashMap<(String, u32), Option<Arc<gpui::Image>>>,
+    thumbs: HashMap<(String, u32), Option<Arc<[u8]>>>,
     gallery_entries: Option<(String, Vec<Entry>, Vec<(Entry, f32, bool)>)>,
     reading: Option<String>,
     /// A row's menu open: its path, where it was asked for.
@@ -151,14 +151,14 @@ impl Render for FilesPage {
 }
 
 /// An icon's asset path: Adwaita's where it's here, else the generic file's.
-fn icon_asset(name: &str) -> &'static str {
+fn icon_asset(name: &str) -> SharedString {
     let path = format!("adwaita/{name}.svg");
     if crate::assets::icon(&path).is_some() {
-        Box::leak(path.into_boxed_str())
+        path.into()
     } else if name.starts_with("video") {
-        "adwaita/image-x-generic-symbolic.svg"
+        "adwaita/image-x-generic-symbolic.svg".into()
     } else {
-        "adwaita/text-x-generic-symbolic.svg"
+        "adwaita/text-x-generic-symbolic.svg".into()
     }
 }
 
@@ -183,7 +183,7 @@ fn thumb(
     path: &str,
     px: u32,
     cx: &mut Context<FilesPage>,
-) -> Option<Arc<gpui::Image>> {
+) -> Option<Arc<[u8]>> {
     let key = (path.to_owned(), px);
     if let Some(hit) = page.state.thumbs.get(&key) {
         return hit.clone();
@@ -200,10 +200,7 @@ fn thumb(
     );
     cx.spawn(async move |weak, cx| {
         if let Ok(Some(t)) = rx.await {
-            let image = Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                t.png.clone(),
-            ));
+            let image: Arc<[u8]> = Arc::from(t.png.as_slice());
             let _ = weak.update(cx, |this, cx| {
                 this.state.thumbs.insert(key, Some(image));
                 cx.notify();
@@ -573,7 +570,7 @@ fn tree_view(
         } else if thumbs::wanted(&path)
             && let Some(image) = thumb(page, &path, core::THUMB * 2, cx)
         {
-            img(image)
+            img(crate::picture::source(&image))
                 .size(px(core::THUMB as f32))
                 .rounded(px(3.))
                 .into_any_element()
@@ -617,7 +614,7 @@ fn tree_view(
                             .gap(px(6.))
                             .when_some(big.clone(), |el, image| {
                                 el.child(
-                                    img(image)
+                                    img(crate::picture::source(&image))
                                         .max_w(px(core::PREVIEW as f32))
                                         .max_h(px(core::PREVIEW as f32)),
                                 )
@@ -740,7 +737,7 @@ fn gallery_view(
                         .size(px(32.))
                         .text_color(theme.muted_foreground);
                     let face: AnyElement = match picture {
-                        Some(image) => img(image)
+                        Some(image) => img(crate::picture::source(&image))
                             .w(px(tile.width))
                             .h(px(tile.height))
                             .object_fit(gpui::ObjectFit::Cover)

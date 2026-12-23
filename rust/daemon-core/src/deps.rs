@@ -505,6 +505,11 @@ print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfi
     )
 }
 
+/// docker as it's run here: where it was found, else by its name.
+pub(crate) fn docker() -> String {
+    program("docker").map_or("docker".to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Is it hidden (BAUDE_HIDE_DEPS: fault injection, as if it weren't there)?
 pub(crate) fn hidden_has(key: &str) -> bool {
     hidden().iter().any(|h| h == key)

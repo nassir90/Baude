@@ -1,21 +1,51 @@
 package dev.baude.android
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Base64
+
+/** The caches of pictures, let go of as Android asks: what's drawn is its page's own, and stays. */
+object PictureMemory {
+    private val quick = ArrayList<() -> Unit>() // (made again from what the app has)
+    private val asked = ArrayList<() -> Unit>() // (asked of a host or the web again)
+
+    @Synchronized
+    fun add(fetched: Boolean, letGo: () -> Unit) { (if (fetched) asked else quick).add(letGo) }
+
+    /** (onTrimMemory) The app's left the screen: what's made again from what it has goes. It has a service in front, so
+     * it's rarely told it's in the background; told that, or that memory's nearly out: what's fetched again goes too. */
+    @Synchronized
+    fun trim(level: Int) {
+        val short = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (short || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) quick.forEach { it() }
+        if (short) asked.forEach { it() }
+    }
+}
 
 /** Pictures decoded to be drawn, kept to be drawn again: at most [most] bytes of pixels, the least lately drawn let go
- * first, counted in a memory snapshot as [name]. One on screen is its page's own as long as it's drawn. */
-class PictureCache(name: String, most: Int) {
+ * first, counted in a memory snapshot as [name]; [fetched]: asked of a host again once let go, so only when memory's
+ * short (PictureMemory). One on screen is its page's own as long as it's drawn. */
+class PictureCache(name: String, most: Int, fetched: Boolean = false) {
     private val kept = object : LruCache<String, ImageBitmap>(most) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().byteCount
     }
 
     init {
         MemorySnap.hold(name) { MemorySnap.Held(kept.snapshot().size.toLong(), kept.size().toLong()) }
+        PictureMemory.add(fetched) { kept.evictAll() }
     }
 
     fun get(key: String): ImageBitmap? = kept.get(key)
@@ -38,13 +68,18 @@ internal fun shrunk(w: Int, h: Int, across: Int, most: Int): Pair<Int, Int> {
     return maxOf(1, Math.round(w * k).toInt()) to maxOf(1, Math.round(h * k).toInt())
 }
 
+/** A picture's size, from its header (its first bytes do), or null if it isn't one. */
+fun pictureSize(bytes: ByteArray): Pair<Int, Int>? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    return if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
+}
+
 /** A picture's bytes decoded no bigger than it's drawn: [across] of its size (its longer side, say) made [most] pixels
  * if it's more. Null if they aren't a picture. */
 fun decodeAt(bytes: ByteArray, most: Int, across: (Int, Int) -> Int): Bitmap? {
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    if (o.outWidth <= 0 || o.outHeight <= 0) return null
-    val from = across(o.outWidth, o.outHeight)
+    val (wide, high) = pictureSize(bytes) ?: return null
+    val from = across(wide, high)
     var sample = 1
     while (from / (sample * 2) >= most) sample *= 2
     val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
@@ -55,3 +90,33 @@ fun decodeAt(bytes: ByteArray, most: Int, across: (Int, Int) -> Int): Bitmap? {
 
 /** The same, to be drawn by Compose. */
 fun pictureAt(bytes: ByteArray, most: Int, across: (Int, Int) -> Int): ImageBitmap? = decodeAt(bytes, most, across)?.asImageBitmap()
+
+/** Base64 decoded off the main thread, or null if it isn't any. */
+suspend fun unbase64(data: String?): ByteArray? = withContext(Dispatchers.Default) {
+    try { Base64.getDecoder().decode(data.orEmpty()) } catch (_: IllegalArgumentException) { null }
+}
+
+/** A host's file's bytes, [most] of them (read_file): all of it, or null; its first ones too if not [whole]. */
+suspend fun hostFile(hostId: String, path: String, most: Int = 20_000_000, whole: Boolean = true): ByteArray? {
+    val r = asked(hostId, Msg.ReadFile(path = path, limit = most).json())
+    val f = Msg.File.from(r)
+    if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank() || whole && f.truncated == true) return null
+    return unbase64(f.data)
+}
+
+/** What came of a picture: none if it couldn't be had, or isn't one. */
+class Decoded(val picture: ImageBitmap?)
+
+/** A picture as a page draws it: [cache]'s, else its [bytes] (asked for on the main thread) decoded off it, no bigger
+ * than it's drawn (decodeAt), and kept there. Null till it's come. */
+@Composable
+fun drawnPicture(cache: PictureCache, key: String, most: Int, across: (Int, Int) -> Int, bytes: suspend () -> ByteArray?): Decoded? {
+    val at = "$key@$most" // (one shown at two sizes is two)
+    var got by remember(at) { mutableStateOf(cache.get(at)?.let(::Decoded)) }
+    LaunchedEffect(at) {
+        if (got != null) return@LaunchedEffect
+        val b = bytes()
+        got = Decoded(withContext(Dispatchers.Default) { b?.let { pictureAt(it, most, across) } }?.also { cache.put(at, it) })
+    }
+    return got
+}

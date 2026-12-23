@@ -17,7 +17,6 @@ mod bot;
 mod catalogue;
 mod claude_models;
 mod claudetrust;
-mod clear_relay;
 pub mod cli;
 mod circumvent;
 mod codex;
@@ -70,6 +69,7 @@ mod multiplex;
 mod notes;
 pub mod oneshot;
 mod outbox;
+mod patterns;
 mod ownwatch;
 mod phones;
 #[cfg(unix)]

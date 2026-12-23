@@ -25,11 +25,10 @@ pub fn queued(app: &AppState, item: &HostItem) -> Vec<QueuedMessage> {
     turns
 }
 
-/// What a Send now took out of a chat's queue (before: its queue as it was pressed; upto: the message pressed; after:
-/// its queue as its host answered): the messages given its agent, in the runs its host sends them as (those of one
-/// sender joined, "\n\n" between, daemon-core's send_queue), each run's text and, for a run of one, its id (the uuid its
-/// host sends it with); a run of several goes with a uuid of its host's own.
-pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<(Option<String>, String)> {
+/// Only singleton runs retain a known UUID. Joined runs get a new ID
+/// and possibly sender markup. The host broadcasts their actual _said to
+/// all live viewers including the sender (send_queue calls input as conn 0).
+pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<(String, String)> {
     let Some(at) = before.iter().position(|t| t.id == upto) else { return Vec::new() };
     let going = &before[..=at];
     // (still queued: not sent (an older host, or a program that takes nothing mid-turn: it goes as the turn ends))
@@ -38,10 +37,8 @@ pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<
     }
     going
         .chunk_by(|a, b| a.sender == b.sender)
-        .map(|run| {
-            let text = run.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n\n");
-            ((run.len() == 1).then(|| run[0].id.clone()), text)
-        })
+        .filter(|run| run.len() == 1)
+        .map(|run| (run[0].id.clone(), run[0].text.clone()))
         .collect()
 }
 
@@ -106,13 +103,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_send_now_takes_those_up_to_it_in_its_hosts_runs() {
+    fn send_now_only_echoes_runs_with_a_known_host_id() {
         // (BaudeInternal#694: what a Send now gave the agent, to show as said; none while it's still queued)
         let (a, b, c) = (message("first"), message("second"), message("third"));
         let before = vec![a.clone(), b.clone(), c.clone()];
         let left = |turns: Vec<QueuedMessage>| ChatQueue { turns, ..Default::default() };
-        assert_eq!(sent_now(&before, &a.id, &left(vec![b.clone(), c.clone()])), [(Some(a.id.clone()), "first".to_owned())]);
-        assert_eq!(sent_now(&before, &b.id, &left(vec![c.clone()])), [(None, "first\n\nsecond".to_owned())]);
+        assert_eq!(sent_now(&before, &a.id, &left(vec![b.clone(), c.clone()])), [(a.id.clone(), "first".to_owned())]);
+        assert!(sent_now(&before, &b.id, &left(vec![c.clone()])).is_empty());
         assert!(sent_now(&before, &b.id, &left(before.clone())).is_empty());
         assert!(sent_now(&before, "gone", &left(vec![])).is_empty());
     }

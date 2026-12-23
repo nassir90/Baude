@@ -18,7 +18,7 @@ use baude_wire::Outgoing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, BufReader},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot},
     time::{interval, timeout},
 };
@@ -27,11 +27,12 @@ use crate::{
     access::{self, Access},
     agent,
     mesh::Mesh,
+    outbox::Line,
     sessions,
     state::*,
 };
 
-pub(crate) type Sender = mpsc::UnboundedSender<Value>;
+pub(crate) use crate::outbox::Sender;
 pub(crate) type Host = Arc<crate::ownwatch::ServerLock>;
 
 /// Cached commit timestamps (`git show -s --format=%ct`) so Server::heads() never spawns git under the host lock.
@@ -157,14 +158,16 @@ struct PublishTo {
 }
 
 impl Publish {
-    /// Each head sent its message, made off the lock: those that see the same, one message made once.
+    /// Each head sent its message, made off the lock: those that see the same, one line written out once.
     fn send(self, listing: &[wire::Session]) {
-        let mut made: Vec<((bool, bool), Value)> = Vec::new();
+        let mut made: Vec<(bool, Arc<[u8]>)> = Vec::new();
         for to in self.to {
-            let line = if !to.sessions {
-                Outgoing::from(wire::Sessions { server: Some(self.info.clone()), ..Default::default() }).to_json()
-            } else if to.visible.is_none()
-                && let Some((_, line)) = made.iter().find(|(k, _)| *k == (to.archived, true))
+            if !to.sessions {
+                let _ = to.tx.send(Outgoing::from(wire::Sessions { server: Some(self.info.clone()), ..Default::default() }).to_json());
+                continue;
+            }
+            let line = if to.visible.is_none()
+                && let Some((_, line)) = made.iter().find(|(archived, _)| *archived == to.archived)
             {
                 line.clone()
             } else {
@@ -174,18 +177,20 @@ impl Publish {
                     .filter(|s| to.archived || s.archived != Some(true))
                     .cloned()
                     .collect();
-                let line = Outgoing::from(wire::Sessions {
-                    sessions: Some(sessions),
-                    server: Some(self.info.clone()),
-                    ..Default::default()
-                })
-                .to_json();
+                let line = line_of(
+                    Outgoing::from(wire::Sessions {
+                        sessions: Some(sessions),
+                        server: Some(self.info.clone()),
+                        ..Default::default()
+                    })
+                    .to_json(),
+                );
                 if to.visible.is_none() {
-                    made.push(((to.archived, true), line.clone()));
+                    made.push((to.archived, line.clone()));
                 }
                 line
             };
-            let _ = to.tx.send(line);
+            let _ = to.tx.send_listing(line);
         }
     }
 }
@@ -1546,7 +1551,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let mut input = LineReader::new(BufReader::new(input));
-    let (tx, mut outgoing) = mpsc::unbounded_channel();
+    let (tx, mut outgoing) = crate::outbox::channel();
     let conn = {
         let mut server = host.lock().unwrap();
         let id = server.token();
@@ -1574,8 +1579,10 @@ where
             biased;
             message = outgoing.recv() => {
                 let Some(message) = message else { break };
-                crate::hostsetup::errored(&host, conn, &asked, &message);
-                if !send(&mut output, &message).await { break; }
+                if let Line::Message(message) = &message {
+                    crate::hostsetup::errored(&host, conn, &asked, message);
+                }
+                if !send_queued(&mut output, message).await { break; }
             }
             _ = &mut silent => break,
             message = input.read(), if handoff.is_none() => {
@@ -1611,8 +1618,8 @@ where
                     Dispatch::Stop => {}
                     mode => {
                         handoff = Some(mode);
-                        while let Ok(message) = outgoing.try_recv() {
-                            if !send(&mut output, &message).await { break; }
+                        while let Some(message) = outgoing.try_recv() {
+                            if !send_queued(&mut output, message).await { break; }
                         }
                         break;
                     }
@@ -1636,6 +1643,27 @@ pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value
         timeout(SILENT, write_line(output, message)).await,
         Ok(Ok(()))
     )
+}
+
+/// A message's line as it's written: its bytes, the line's end with them (nulls left out as send leaves them).
+fn line_of(message: Value) -> Arc<[u8]> {
+    let mut line = baude_wire::unnull::unnulled(message).to_string().into_bytes();
+    line.push(b'\n');
+    line.into()
+}
+
+/// What a connection's outbox gave, written to it.
+async fn send_queued(output: &mut (impl AsyncWrite + Unpin), line: Line) -> bool {
+    match line {
+        Line::Message(message) => send(output, &message).await,
+        Line::Listing(line) => {
+            let write = async {
+                output.write_all(&line).await?;
+                output.flush().await
+            };
+            matches!(timeout(SILENT, write).await, Ok(Ok(())))
+        }
+    }
 }
 
 enum SignalEvent {

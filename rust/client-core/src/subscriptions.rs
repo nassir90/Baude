@@ -434,6 +434,8 @@ pub struct Cell {
 pub enum Lines {
     Said(String),
     Bars {
+        /// Used for both the last cell's span and the renderer's row breaks.
+        columns: usize,
         groups: Vec<(Option<String>, Vec<Cell>)>,
         notes: Vec<String>,
     },
@@ -492,7 +494,7 @@ pub fn limit_lines(read: Option<&Read>, as_of: Option<f64>, columns: usize) -> L
             &[("ago", when::time_ago(at).into())],
         ));
     }
-    Lines::Bars { groups, notes }
+    Lines::Bars { columns, groups, notes }
 }
 
 /// A number as Python's {:g} says it: 25, 12.5.

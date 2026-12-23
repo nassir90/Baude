@@ -643,6 +643,7 @@ impl Paragraph {
     fn render(
         &self,
         node_cx: &NodeContext,
+        in_table: bool,
         _window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -714,7 +715,7 @@ impl Paragraph {
                             links.clone(),
                             highlights.clone(),
                         )
-                        .mono(monos.clone())
+                        .table_cell(in_table).mono(monos.clone())
                         .into_any_element(),
                     );
                 }
@@ -828,7 +829,7 @@ impl Paragraph {
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
         }
 
         div().id(span.unwrap_or_default()).children(child_nodes)
@@ -1208,7 +1209,7 @@ impl Node {
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {
                 let align = table.column_align(ix);
-                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, window, cx));
+                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, window, cx));
                 // (its own width, given up in proportion to it where the chat's narrower, down to its least; where it's
                 // wider, the room left shared out by how long the column's text is: the table always the chat's width)
                 let mut cell = div().flex_basis(rems(*width)).flex_shrink(1.).min_w(rems(least[ix]));
@@ -1378,7 +1379,7 @@ impl Node {
             Node::Paragraph(paragraph) => div()
                 .id("p")
                 .pb(mb)
-                .child(paragraph.render(node_cx, window, cx))
+                .child(paragraph.render(node_cx, false, window, cx))
                 .into_any_element(),
             Node::Heading { level, children } => {
                 let (text_size, font_weight) = match level {
@@ -1402,7 +1403,7 @@ impl Node {
                     .whitespace_normal()
                     .text_size(text_size)
                     .font_weight(font_weight)
-                    .child(children.render(node_cx, window, cx))
+                    .child(children.render(node_cx, false, window, cx))
                     .into_any_element()
             }
             Node::Blockquote { children } => div()

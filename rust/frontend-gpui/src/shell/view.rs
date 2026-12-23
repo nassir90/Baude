@@ -2680,8 +2680,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
-        // (the list's count can be a frame behind the chat's blocks after a switch: an index past them draws nothing,
-        // and the next refresh resets the list to the count)
+        // Do not hand GPUI indices measured for a different pane snapshot.
+        if self.list.item_count() != shown.len() {
+            self.list.reset(shown.len());
+        }
         let item_skin = Rc::clone(skin);
         // (the open chat's permission asks, put in its running calls' cards)
         let asks = Rc::new(self.chat_asks());
@@ -2692,6 +2694,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // it, measured again as they change)
         let queued_chat = self.view.selected_chat.clone();
         let mut queued = queued_chat.as_ref().map(|chat| self.network.read(|app| client_core::queue::queued(app, chat))).unwrap_or_default();
+        // A live send can beat the queue reply. The transcript owns that
+        // ID as soon as it has a row, even before revert becomes available.
+        queued.retain(|turn| !self.history.shows_turn(&turn.id));
         queued.extend(self.scene_queued.iter().cloned());
         // (and what its host holds for it, over them: held answers, P314-1)
         let held = Rc::new(self.held_shown());
@@ -2776,14 +2781,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 return div().into_any_element();
             };
             if let Some((uuid, text)) = own.get(&index).cloned() {
-                let group = SharedString::from(format!("own-turn-{index}"));
+                let group = SharedString::from(format!("own-turn-{well}-{uuid}"));
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
                 // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
                 // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
                 let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
                 let button = div()
-                            .id(("revert", index))
+                            .id(("revert", keys.get(index).copied().unwrap_or(index)))
                             .size(px(24.))
                             .mb(px(foot))
                             .flex_shrink_0()

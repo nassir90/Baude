@@ -150,6 +150,10 @@ fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Ve
         .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_alphanumeric() || c == '/'))
         .map(|m| Found { start: m.start(), end: m.end(), target: Target::Web(m.as_str().to_owned()) })
         .collect();
+    // Regex matches are ordered and disjoint within each iterator. Only
+    // URLs can overlap a path, so advance through those once.
+    let urls = found.len();
+    let mut url = 0;
     for caps in PATH.captures_iter(text) {
         let (Some(whole), Some(raw)) = (caps.get(0), caps.get(1)) else { continue };
         let before = text[..whole.start()].chars().next_back();
@@ -157,7 +161,10 @@ fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Ve
         // (not inside a word, an address or another path; nor running on into one)
         let bounded = !before.is_some_and(|c| c.is_alphanumeric() || "_/.:~@-".contains(c))
             && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '/');
-        if !bounded || raw.as_str().len() < 3 || found.iter().any(|f| f.start < whole.end() && whole.start() < f.end) {
+        while url < urls && found[url].end <= whole.start() {
+            url += 1;
+        }
+        if !bounded || raw.as_str().len() < 3 || (url < urls && found[url].start < whole.end()) {
             continue;
         }
         let path = absolute(raw.as_str(), base);

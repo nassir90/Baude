@@ -1250,15 +1250,6 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
                     .on_click(move |_, window, cx| open_link(window, cx)),
             )
             .child(rest);
-        // (its words cut MESSAGE_CUT down, Show more under them where they're long)
-        let more_key = (format!("{}:more", tool.id), false);
-        let more = c.disclosed.contains(&more_key);
-        // (long: its words laid out taller than the cut, as last drawn (GTK's vadjustment.upper > CUT); measured again
-        // as it's drawn, its item measured again where that's changed)
-        let tall_key = tool.id.clone();
-        let long = MESSAGE_TALL.with_borrow(|t| t.get(&tall_key).copied().unwrap_or(false));
-        let (shell, index) = (c.shell.clone(), c.index);
-        let (measure_shell, measure_index) = (c.shell.clone(), c.index);
         let bubble = column()
             .max_w(gpui::relative(0.86))
             .gap(px(6.))
@@ -1274,38 +1265,8 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
                     .gap(px(6.))
                     .children(super::view::sender_face(c.shell, Some(line.title.as_str()), line.open.as_ref(), false, cx))
                     .child(head),
-            )
-            .child(
-                div()
-                    .when(!more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())
-                    .on_children_prepainted(move |bounds, _, cx| {
-                        let Some(words) = bounds.first() else { return };
-                        let tall = f32::from(words.size.height) > MESSAGE_CUT + 1.;
-                        let was = MESSAGE_TALL.with_borrow_mut(|t| t.insert(tall_key.clone(), tall));
-                        if was != Some(tall) {
-                            let shell = measure_shell.clone();
-                            cx.defer(move |cx| {
-                                let _ = shell.update(cx, |this, cx| {
-                                    if measure_index < this.list.item_count() {
-                                        this.list.remeasure_items(measure_index..measure_index + 1);
-                                    }
-                                    cx.notify();
-                                });
-                            });
-                        }
-                    })
-                    .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, tool.id)).into(), &line.said, window, cx)),
-            )
-            .when(long, |el| {
-                el.child(
-                    div()
-                        .id(SharedString::from(format!("mesh-more:{}", tool.id)))
-                        .text_color(theme.link)
-                        .cursor_pointer()
-                        .child(say(if more { "inbox.show_less" } else { "git.show_more" }, &[]))
-                        .on_click(move |_, _, cx| toggle(&shell, more_key.clone(), index, cx)),
-                )
-            });
+            );
+        let bubble = message_body(bubble, &tool.id, &line.said, c, window, cx);
         return Some(
             column()
                 .w_full()
@@ -1415,6 +1376,59 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
 
 /// A message's words, at most this tall till Show more (GTK's CUT).
 const MESSAGE_CUT: f32 = 160.;
+
+/// Keep the same measured height and expansion control at both ends of a message.
+pub(super) fn message_body(
+    bubble: gpui::Div,
+    id: &str,
+    text: &str,
+    c: &Ctx,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let theme = cx.theme().clone();
+    // (its words cut MESSAGE_CUT down, Show more under them where they're long)
+    let more_key = (format!("{}:more", id), false);
+    let more = c.disclosed.contains(&more_key);
+    // (long: its words laid out taller than the cut, as last drawn (GTK's vadjustment.upper > CUT); measured again
+    // as it's drawn, its item measured again where that's changed)
+    let tall_key = id.to_owned();
+    let long = MESSAGE_TALL.with_borrow(|t| t.get(&tall_key).copied().unwrap_or(false));
+    let (shell, index) = (c.shell.clone(), c.index);
+    let (measure_shell, measure_index) = (c.shell.clone(), c.index);
+    bubble
+        .child(
+            div()
+                .when(!more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())
+                .on_children_prepainted(move |bounds, _, cx| {
+                    let Some(words) = bounds.first() else { return };
+                    let tall = f32::from(words.size.height) > MESSAGE_CUT + 1.;
+                    let was = MESSAGE_TALL.with_borrow_mut(|t| t.insert(tall_key.clone(), tall));
+                    if was.unwrap_or(false) != tall {
+                        let shell = measure_shell.clone();
+                        cx.defer(move |cx| {
+                            let _ = shell.update(cx, |this, cx| {
+                                if measure_index < this.list.item_count() {
+                                    this.list.remeasure_items(measure_index..measure_index + 1);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }
+                })
+                .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, id)).into(), text, window, cx)),
+        )
+        .when(long, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("mesh-more:{}", id)))
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .child(say(if more { "inbox.show_less" } else { "git.show_more" }, &[]))
+                    .on_click(move |_, _, cx| toggle(&shell, more_key.clone(), index, cx)),
+            )
+        })
+}
 
 thread_local! {
     /// The messages' words laid out taller than MESSAGE_CUT, by their call's id, as last drawn: their Show more's.

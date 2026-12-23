@@ -2745,10 +2745,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             return;
                         }
                         let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
-                        let limit = f32::from(this.list.max_offset_for_scrollbar().y);
-                        let below = limit - top.min(anchor);
-                        if top <= 0. || below >= 1. || padding < room {
-                            let left = padding - below;
+                        // Scrollbar offsets omit list padding. Measure the actual
+                        // gap instead, accounting for the eight-pixel top inset.
+                        let gap = this.list.item_count().checked_sub(1)
+                            .and_then(|last| this.list.bounds_for_item(last))
+                            .map_or(0., |last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
+                        let left = (gap - (top - anchor).max(0.)).min(padding);
+                        if top <= 0. || room - left >= 0.5 {
                             this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
                             cx.notify();
                         }

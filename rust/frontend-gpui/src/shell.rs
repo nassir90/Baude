@@ -526,8 +526,7 @@ struct Shell {
     focus_box: bool,
     /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
     scene_queued_asleep: bool,
-    /// The voice-widget:STATE scene: the call's widget drawn over the window's corner (listening, speaking, thinking,
-    /// muted), as it floats on its own.
+    /// The floating voice card or its session picker, drawn over the window for snapshots.
     scene_voice_widget: Option<String>,
     /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell); and when
     /// a telling last failed (the next tried a few seconds on, not every frame).
@@ -1336,6 +1335,10 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
+        #[cfg(feature = "snapshot")]
+        if shell.scene_voice_widget.as_deref() == Some("sessions") {
+            shell.model_search.update(cx, |search, cx| search.set_value("transcription", window, cx));
+        }
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
@@ -1345,6 +1348,19 @@ impl Shell {
             shell.voice.dictating_meta = meta;
             shell.voice.dictation = Some(gesture);
             shell.scene_busy = !meta && launch.chat.is_some();
+        }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:long-draft") {
+            shell.composer.update(cx, |input, cx| {
+                let text = (1..=16).map(|i| format!("Line {i}. Please keep the notes in their original order."))
+                    .collect::<Vec<_>>().join("\n");
+                input.set_transcript(text, window, cx);
+            });
+        }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:typed-configure") {
+            shell.composer.update(cx, |input, cx| input.set_transcript("Keep this draft when I change models.".into(), window, cx));
+            shell.voice.menu = true;
         }
         if launch.scene.iter().any(|s| s == "voice:hold-configure") {
             shell.voice.menu = true;
@@ -3702,7 +3718,7 @@ impl Shell {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
-            self.queue_message(chat, text.trim(), self.voice.dictated_now || self.jumping, cx);
+            self.queue_message(chat, text.trim(), self.jumping, cx);
             return;
         }
         self.telemetry_turn_sent(cx);

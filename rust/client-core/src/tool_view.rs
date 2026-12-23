@@ -417,8 +417,12 @@ fn waiting_ask<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Opti
         let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
         asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
             (Value::String(a), Some(Value::String(t))) => {
-                let a = a.trim_end_matches('…');
-                t.starts_with(a) || a.starts_with(t.as_str())
+                // Only the host's approval preview is shortened. A complete
+                // command must not match another command with extra arguments.
+                a == t || a.strip_suffix('…').is_some_and(|prefix| {
+                    prefix.chars().count() == baude_wire::ASK_PREVIEW_CHARS
+                        && prefix.len() < t.len() && t.starts_with(prefix)
+                })
             }
             (a, Some(t)) => a == t,
             (_, None) => false,
@@ -602,13 +606,43 @@ mod tests {
     }
 
     #[test]
+    fn permission_requires_the_full_command_unless_the_preview_was_shortened() {
+        let running = |command: &str| ToolCall {
+            ended: false,
+            ..call("Bash", serde_json::json!({"command":command}))
+        };
+        let request = |command: &str| -> crate::wire::types::Ask {
+            serde_json::from_value(serde_json::json!({
+                "request_id":command, "tool":"Bash", "input":{"command":command}
+            })).unwrap()
+        };
+        let short = running("cargo test");
+        let long = running("cargo test --release");
+        let asks = [request("cargo test"), request("cargo test --release")];
+        assert_eq!(ask_for(&short, &asks).unwrap().request_id, "cargo test");
+        assert_eq!(ask_for(&long, &asks).unwrap().request_id, "cargo test --release");
+        assert!(ask_for(&long, &asks[..1]).is_none());
+        assert!(ask_for(&short, &asks[1..]).is_none());
+        assert!(ask_for(&long, &[request("cargo test --r…")]).is_none());
+        assert!(ask_for(&running("echo …"), &[request("echo …")]).is_some());
+        assert!(ask_for(&running("echo hello"), &[request("echo …")]).is_none());
+        assert!(ask_for(&short, &[request("cargo test --r…")]).is_none());
+        assert!(ask_for(&long, &[request("…")]).is_none());
+        let shown = [std::sync::Arc::new(crate::history::ChatBlock::Tool(short))];
+        let pending = unplaced_asks(&shown, &asks);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id, "cargo test --release");
+    }
+
+    #[test]
     fn a_running_call_finds_the_ask_it_waits_on() {
-        let mut bash = call("Bash", serde_json::json!({"command": "rm -rf build/and/a/long/path"}));
+        let prefix = format!("echo {}", "é".repeat(395));
+        let mut bash = call("Bash", serde_json::json!({"command": format!("{prefix}tail")}));
         bash.ended = false;
         let ask = |tool: &str, input: Value| -> crate::wire::types::Ask {
             serde_json::from_value(serde_json::json!({"request_id": "r", "tool": tool, "input": input})).unwrap()
         };
-        let asks = [ask("Bash", serde_json::json!({"command": "rm -rf build/and…"}))];
+        let asks = [ask("Bash", serde_json::json!({"command": format!("{prefix}…")}))];
         assert!(ask_for(&bash, &asks).is_some());
         assert!(ask_for(&bash, &[ask("Bash", serde_json::json!({"command": "ls"}))]).is_none());
         assert!(ask_for(&bash, &[ask("Edit", serde_json::json!({}))]).is_none());

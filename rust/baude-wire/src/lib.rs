@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
+/// Maximum characters of a string in a permission input preview before the trailing ellipsis.
+pub const ASK_PREVIEW_CHARS: usize = 400;
+
 /// Whether a message is a request, reply, event or mesh frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

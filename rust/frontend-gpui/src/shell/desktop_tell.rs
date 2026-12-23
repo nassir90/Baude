@@ -29,8 +29,9 @@ impl Shell {
         }
         // (as the window last said: refresh runs inside the window's own updates too, where it can't be asked)
         let active = self.window_active;
-        let meta_visible = (active && self.aside == Some(super::Aside::Meta))
-            || (self.voice.drawer && self.voice.drawer_frame.map_or(active, |frame| cx.active_window() == Some(frame)));
+        let meta_page = active && self.aside == Some(super::Aside::Meta);
+        // The drawer shows the last reply, but no permission cards.
+        let drawer = self.voice.drawer && self.voice.drawer_frame.map_or(active, |frame| cx.active_window() == Some(frame));
         let chat_shown = !self.view.inbox_open && self.aside.is_none();
         // (a chat shown in another of the window's wells is looked at too)
         let mut panes = self.wells_in(None);
@@ -38,7 +39,7 @@ impl Shell {
         let in_pane: Vec<_> = panes.into_iter().filter(|id| *id != self.active_well()).filter_map(|id| self.well_chat(id)).collect();
         for tell in tells {
             let is_meta = meta.as_ref() == Some(&tell.item);
-            if is_meta && meta_visible {
+            if is_meta && (meta_page || (drawer && !tell.waiting)) {
                 continue;
             }
             if active && ((chat_shown && open.as_ref() == Some(&tell.item)) || in_pane.contains(&tell.item)) {

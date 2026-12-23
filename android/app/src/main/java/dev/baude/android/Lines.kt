@@ -1,0 +1,185 @@
+package dev.baude.android
+
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
+import java.util.Base64
+
+/** What a line carried as base64 in its data field, decoded as it was read: a transcript's bytes, never made text on the
+ * way. As text (what reads it as any other field) it's that base64 again. */
+class Carried(val bytes: ByteArray) {
+    override fun toString(): String = Base64.getEncoder().encodeToString(bytes)
+}
+
+/** The bytes a reply carries as its data, taken out of it (what's left of it is small). */
+fun carried(r: JSONObject): ByteArray = when (val data = r.remove("data")) {
+    is Carried -> data.bytes
+    is String -> bytesOf(data)
+    else -> ByteArray(0)
+}
+
+/** A stream's lines, read as bytes in one buffer (bytes, from from to to: the line next came to, till the next): what's
+ * made of a line is made of it there. A line longer than the buffer makes it bigger for as long as it's being read.
+ * One longer than most isn't a host's: an error. */
+class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALUE - 8) {
+    var bytes = ByteArray(KEPT)
+        private set
+    var from = 0
+        private set
+    var to = 0
+        private set
+    private var next = 0 // (where what's not taken as a line's yet starts)
+    private var have = 0
+
+    /** On to the next line: false once the stream's ended. */
+    fun next(): Boolean {
+        if (bytes.size > KEPT && have - next <= KEPT) { // (a long line's buffer, let go of before what's next is waited for)
+            bytes = ByteArray(KEPT).also { bytes.copyInto(it, 0, next, have) }
+            have -= next
+            next = 0
+        }
+        var look = next
+        while (true) {
+            while (look < have && bytes[look] != JsonBytes.NL) look++
+            if (look < have) return line(look, look + 1)
+            if (have == bytes.size || next == have) {
+                if (next > 0) { // (room made: what's before it is done with)
+                    bytes.copyInto(bytes, 0, next, have)
+                    look -= next
+                    have -= next
+                    next = 0
+                }
+                if (have == bytes.size) {
+                    if (have >= most) throw IOException("a line longer than ${most shr 20} MB")
+                    bytes = bytes.copyOf(minOf(have * 2L, most.toLong()).toInt())
+                }
+            }
+            val n = input.read(bytes, have, bytes.size - have)
+            if (n < 0) return if (next == have) false else line(have, have) // (its last, with no end)
+            have += n
+        }
+    }
+
+    private fun line(end: Int, after: Int): Boolean {
+        from = next
+        to = if (end > next && bytes[end - 1] == '\r'.code.toByte()) end - 1 else end
+        next = after
+        return true
+    }
+
+    /** The line as JSON, null if it isn't an object (a shell's greeting, say); a transcript's data Carried. */
+    fun json(): JSONObject? = try {
+        transcript() ?: JSONObject(String(bytes, from, to - from, Charsets.UTF_8))
+    } catch (_: Exception) {
+        null
+    }
+
+    /** What op a line is, "" if it doesn't say plainly. */
+    fun op(): String {
+        var op: String? = null
+        JsonBytes.fields(bytes, from, to) { key, keyEnd, value, end ->
+            if (JsonBytes.same(bytes, key, keyEnd, OP)) op = JsonBytes.plain(bytes, value, end)
+        }
+        return op.orEmpty()
+    }
+
+    private fun transcript(): JSONObject? {
+        if (to - from < LONG || op() != Op.TRANSCRIPT) return null
+        var at = -1
+        var past = -1
+        JsonBytes.fields(bytes, from, to) { key, keyEnd, value, end ->
+            if (JsonBytes.same(bytes, key, keyEnd, DATA)) { at = value + 1; past = end - 1 }
+        }
+        if (at < 0 || bytes[at - 1] != '"'.code.toByte()) return null
+        val n = past - at
+        val room = java.nio.ByteBuffer.wrap(bytes, at, n)
+        val data = try { Base64.getDecoder().decode(room) } catch (_: IllegalArgumentException) { return null }
+        val whole = if (data.remaining() == data.array().size) data.array() else ByteArray(data.remaining()).also { data.get(it) }
+        return JSONObject(String(bytes, from, at - from, Charsets.UTF_8) + String(bytes, past, to - past, Charsets.UTF_8))
+            .put("data", Carried(whole))
+    }
+
+    companion object {
+        private const val KEPT = 1 shl 16
+        private const val LONG = 1 shl 14
+        private val OP = "op".toByteArray()
+        private val DATA = "data".toByteArray()
+    }
+}
+
+/** A host's listing (op sessions) as a head has it: what of it is the same as it was last time is what was made of it
+ * then. A host says all its sessions again as any of them changes, a megabyte for a thousand of them, and all but one
+ * or two are as they were. One a connection, on its thread. */
+class Listing {
+    private var kept: androidx.collection.LongObjectMap<Msg.Session> = androidx.collection.MutableLongObjectMap()
+    private var last: List<Msg.Session>? = null
+    private var server: Pair<Long, Msg.Info>? = null
+
+    /** The listing on this line; null if it isn't plainly one (read as any other line, then). */
+    fun read(l: Lines): Listed? {
+        val b = l.bytes
+        var sessions: List<Msg.Session>? = null
+        var info: Msg.Info? = null
+        var odd = false
+        val whole = JsonBytes.fields(b, l.from, l.to) { key, keyEnd, value, end ->
+            when {
+                JsonBytes.same(b, key, keyEnd, SESSIONS) -> sessions = rows(b, value, end).also { if (it == null) odd = true }
+                JsonBytes.same(b, key, keyEnd, SERVER) -> {
+                    val mark = mark(b, value, end)
+                    val was = server
+                    if (was != null && was.first == mark) info = was.second
+                    else json(b, value, end)?.let { info = Msg.Info.from(it).also { i -> server = mark to i } } ?: run { odd = true }
+                }
+                JsonBytes.same(b, key, keyEnd, REQ) -> if (b[value] != 'n'.code.toByte()) odd = true // (a request's answer)
+            }
+        }
+        return if (!whole || odd) null else Listed(Msg.Sessions(sessions = sessions, server = info))
+    }
+
+    private fun rows(b: ByteArray, from: Int, to: Int): List<Msg.Session>? {
+        val now = androidx.collection.MutableLongObjectMap<Msg.Session>(kept.size + 1)
+        val list = ArrayList<Msg.Session>(kept.size + 1)
+        var bad = false
+        val whole = JsonBytes.items(b, from, to) { at, end ->
+            val mark = mark(b, at, end)
+            val s = kept[mark] ?: json(b, at, end)?.let { Msg.Session.from(it) }
+            if (s == null) bad = true
+            else {
+                now[mark] = s
+                list.add(s)
+            }
+        }
+        if (!whole || bad) return null
+        kept = now
+        val was = last
+        if (was != null && was.size == list.size && list.indices.all { was[it] === list[it] }) return was // (nothing to draw)
+        return list.also { last = it }
+    }
+
+    private fun json(b: ByteArray, from: Int, to: Int): JSONObject? =
+        try { JSONObject(String(b, from, to - from, Charsets.UTF_8)) } catch (_: Exception) { null }
+
+    /** What tells some bytes from others (64 bits of them: FNV-1a, their length mixed in). */
+    private fun mark(b: ByteArray, from: Int, to: Int): Long {
+        var h = -3750763034362895579L
+        for (i in from until to) h = (h xor (b[i].toLong() and 0xff)) * 1099511628211L
+        h = (h xor (to - from).toLong()) * 1099511628211L
+        return h xor (h ushr 32)
+    }
+
+    private companion object {
+        val SESSIONS = "sessions".toByteArray()
+        val SERVER = "server".toByteArray()
+        val REQ = "req".toByteArray()
+    }
+}
+
+/** A listing as it's heard: a message whose sessions and server are made already (said). */
+class Listed(val said: Msg.Sessions) : JSONObject() {
+    init { put("op", Op.SESSIONS) }
+
+    companion object {
+        /** What a listing says, made already or not. */
+        fun of(msg: JSONObject): Msg.Sessions = (msg as? Listed)?.said ?: Msg.Sessions.from(msg)
+    }
+}

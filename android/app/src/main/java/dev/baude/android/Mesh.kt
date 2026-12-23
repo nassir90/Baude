@@ -608,7 +608,7 @@ object Mesh {
         main.post {
             if (conns[c.id] !== c) return@post
             if (!started) { // (a link SeenJob made, the app not started: only what's been seen heard)
-                if (msg.optString("op") == Op.SESSIONS) Msg.Sessions.from(msg).sessions?.let { now -> // (none: its info alone)
+                if (msg.optString("op") == Op.SESSIONS) Listed.of(msg).sessions?.let { now -> // (none: its info alone)
                     sessions[c.id] = now
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
@@ -618,7 +618,7 @@ object Mesh {
             for (l in listeners.toList()) l(c.id, msg)
             when (msg.optString("op")) {
                 Op.SESSIONS -> {
-                    val listing = Msg.Sessions.from(msg)
+                    val listing = Listed.of(msg)
                     val before = sessions[c.id]
                     val now = listing.sessions ?: before.orEmpty() // (none: its info alone, its sessions as they were)
                     val was = opened(c.id).filter { isWorking(it) }
@@ -632,11 +632,11 @@ object Mesh {
                     resend(c, now) // (permission answers whose connection went: sent again, if still asked)
                     Shares.look() // (its Bots, in the share sheet)
                     listing.server?.let { // (its mesh as it is now)
-                        val restart = c.info?.restart?.json()?.toString()
-                        val health = c.info?.health?.json()?.toString()
+                        val was = c.info
                         c.info = it
                         UsageAlerts.listed(c.id, it) // (a subscription near a limit: said once, BaudeInternal#543)
-                        if (it.restart?.json()?.toString() != restart || it.health?.json()?.toString() != health) tick.value++ // (a pending restart's waits or host health, drawn as they are now)
+                        if (it !== was && (it.restart?.json()?.toString() != was?.restart?.json()?.toString() ||
+                                it.health?.json()?.toString() != was?.health?.json()?.toString())) tick.value++ // (a pending restart's waits or host health, drawn as they are now)
                         if (c.place is Place.Direct) {
                             infos[c.id] = it
                             meshed()
@@ -976,7 +976,7 @@ object Mesh {
             PhoneLink.resume()
             tick.value++
             main.postDelayed({ tick.value++ }, LEEWAY_MS + 100)
-        }
+        } else LinkCache.keepNow() // (Android may end the app while it's away)
         opened.forEach { attach(it) }
     }
 
@@ -1202,8 +1202,8 @@ object Mesh {
         if (chat.offset < 0 && sessions[chat.hostId] == null) return // (its size not known yet: read once it is)
         chat.reading = true
         c.request(Msg.Transcript(session = chat.sid, offset = from).json()) { r ->
+            val bytes = carried(r)
             val got = Msg.TranscriptReply.from(r)
-            val bytes = bytesOf(got.data)
             val at = got.offset?.toLong() ?: from // (where it read from: the start, if from's past its end)
             val next = got.next?.toLong() ?: at
             val more = next < (got.size?.toLong() ?: next)
@@ -1326,8 +1326,8 @@ object Mesh {
             c.request(Msg.Transcript(session = chat.sid, offset = at, limit = until - at).json()) { r ->
                 if (chat.era != era) return@request
                 val ok = r.optString("op") == Op.TRANSCRIPT
+                val bytes = if (ok) carried(r) else ByteArray(0)
                 val reply = Msg.TranscriptReply.from(r)
-                val bytes = if (ok) bytesOf(reply.data) else ByteArray(0)
                 val next = reply.next?.toLong() ?: at
                 val n = minOf(bytes.size.toLong(), until - at).toInt() // (whole lines: the last may go past until)
                 got = if (got.isEmpty() && n == bytes.size) bytes else got + bytes.copyOf(n)
@@ -1695,7 +1695,7 @@ object Mesh {
     private fun last(c: Connection, sid: String, size: Long, end: Msg.TurnEnd?) {
         val contact = contact(c.id, sid) ?: return
         c.request(Msg.Transcript(session = sid, offset = (size - 64_000).coerceAtLeast(0)).json()) { r ->
-            val last = parse(bytesOf(Msg.TranscriptReply.from(r).data), cutFirst = true).lastOrNull { it.kind == "bot" || it.kind == "error" }?.text ?: return@request
+            val last = parse(carried(r), cutFirst = true).lastOrNull { it.kind == "bot" || it.kind == "error" }?.text ?: return@request
             main.post { notify(contact, last, end) }
         }
     }

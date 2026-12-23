@@ -1165,6 +1165,18 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn first_launch_width_can_be_disabled_on_first_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let file = SettingsFile::open(path.clone()).unwrap();
+        assert!(file.current().full_width());
+        file.update(|settings| settings.full_width = Some(false)).unwrap();
+        assert_eq!(file.current().full_width, Some(false));
+        assert_eq!(Settings::load(&path).unwrap().full_width, Some(false));
+    }
+
     #[test]
     fn settings_keep_other_apps_keys_and_shapes_they_dont_read() {
         let text = r#"{"theme":"christmas","record_font":"Serif","text_scale":"big","sidebar_group":"date",

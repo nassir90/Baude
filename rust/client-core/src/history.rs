@@ -992,10 +992,12 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        // (live frames read before: those an attach again kept (said here) or all of them, read again from the start)
-        let read_before = if transcript.live.len() < self.live { transcript.live.len() } else { self.live };
+        // A fresh Send now can occupy a discarded frame's old slot. Only replay
+        // local sends whose UUIDs were actually seen before this rebuild.
+        let mut previously_seen = BTreeSet::new();
         if replaced || earlier {
             // (the pages decoded kept: those still there, the same bytes, read again from them)
+            previously_seen = std::mem::take(&mut self.seen);
             let decoded = std::mem::take(&mut self.decoded);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
@@ -1071,9 +1073,10 @@ impl ChatHistory {
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for (at, raw) in transcript.live.iter().enumerate().skip(self.live) {
+        for raw in transcript.live.iter().skip(self.live) {
             if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
-                self.replaying = at < read_before;
+                self.replaying = row.local == Some(true)
+                    && row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id));
                 self.take(row, true);
             }
         }
@@ -2549,6 +2552,8 @@ mod turn_tests {
             assert_eq!(users(&history), 1, "{:?}", history.blocks);
             assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(r)) if r == "reply 11"));
         }
+        // A fresh send can take the previous send's slot before the next refresh.
+        transcript.unsay(&["l1".to_owned()]);
         // (the same words sent with Send now again, later: shown at once, not taken for the earlier one's copy)
         transcript.push_live(v(r#"{"type":"_said","uuid":"l2","_local":true,"message":{"role":"user","content":"one\n\ntwo"}}"#));
         history.update(&transcript);

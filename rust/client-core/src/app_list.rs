@@ -217,6 +217,18 @@ pub fn baude_logo(accent: Option<&str>) -> String {
     logo("baude", accent)
 }
 
+/// Keep the file alive until notify-send --wait returns. Show in Applications
+/// is optional, so the desktop may have no hicolor icon for Baude.
+pub fn notification_logo(accent: Option<&str>) -> io::Result<Option<tempfile::NamedTempFile>> {
+    use std::io::Write;
+    if launchers(&APPS[0], false).get(1).is_some_and(|icon| icon.is_file()) {
+        return Ok(None);
+    }
+    let mut file = tempfile::Builder::new().suffix(".svg").tempfile()?;
+    file.write_all(baude_logo(accent).as_bytes())?;
+    Ok(Some(file))
+}
+
 fn app_logo(app: &App, accent: Option<&str>) -> String {
     if app.follows_accent {
         logo(app.icon, accent)

@@ -131,10 +131,13 @@ object Viewer {
         val out = ArrayList<ViewItem>()
         val place = place(chat)
         for (f in chat.files) if (f.mime.startsWith("image/")) out.add(ViewItem("picked:" + System.identityHashCode(f), f.bytes, null, null, f.name, null))
+        // (its bytes made when it's shown, not all the chat's at once as one's opened)
+        fun load(base64: String): suspend () -> ByteArray? = {
+            withContext(Dispatchers.Default) { try { Base64.getDecoder().decode(base64) } catch (_: Exception) { null } }
+        }
         fun yours(line: Line) {
             line.files.forEachIndexed { i, f ->
-                if (f.kind == "image" && f.data != null) out.add(ViewItem("you:${line.uuid}:$i", try { Base64.getDecoder().decode(f.data) } catch (_: Exception) { null },
-                    null, null, f.name, null))
+                if (f.kind == "image" && f.data != null) out.add(ViewItem("you:${line.uuid}:$i", null, null, null, f.name, null, load = load(f.data)))
             }
         }
         for (line in chat.lines) when (line.kind) {
@@ -142,8 +145,7 @@ object Viewer {
             "call" -> chat.calls.byId[line.text]?.let { call ->
                 val path = call.input.optString("file_path").takeIf { call.base == "Read" && it.isNotBlank() }
                 call.images.forEachIndexed { i, d ->
-                    out.add(ViewItem("call:${call.id}:$i", try { Base64.getDecoder().decode(d) } catch (_: Exception) { null }, chat.hostId,
-                        path?.let { PathCheck.absolute(place, it) }, null, null))
+                    out.add(ViewItem("call:${call.id}:$i", null, chat.hostId, path?.let { PathCheck.absolute(place, it) }, null, null, load = load(d)))
                 }
             }
             "bot" -> for (b in cachedBlocks(line.text).filterIsInstance<Block.Image>()) {

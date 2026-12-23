@@ -79,7 +79,7 @@ impl PanelHost for Shell {
 pub use frontend_gpui::side_pages::icon_path;
 
 /// The icons of pages, in order: the shelf's presents are dealt over them.
-pub fn icons(pages: &[Page]) -> Vec<&'static str> {
+pub fn icons(pages: &[Page]) -> Vec<gpui::SharedString> {
     pages.iter().copied().map(icon_path).collect()
 }
 

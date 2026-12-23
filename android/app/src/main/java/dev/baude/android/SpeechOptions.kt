@@ -27,22 +27,22 @@ private class SpeechRow(val group: String, val icon: ImageVector?, val label: St
  * Model, and the voices (Voice · Codex account, or this phone's Voice), each row its icon, name and tick; a pick there
  * at once. */
 @Composable
-internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: Chat, through: String, dismiss: () -> Unit) {
+internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: Chat?, through: String, calls: Boolean, dismiss: () -> Unit) {
     val c = LocalBaude.current
     val context = LocalContext.current
     val settings = Voice.prefs(context, chat)
     val local = remember { onDevice(context) }
-    var realtime by remember(chat) { mutableStateOf(Voice.realtime(context, chat)) }
+    var realtime by remember(chat) { mutableStateOf(calls && chat != null && Voice.realtime(context, chat)) }
     var offline by remember(chat) { mutableStateOf(settings.getBoolean("offline", local)) }
     var picked by remember(chat) { mutableStateOf(settings.getString("voice", null)) }
     var host by remember { mutableStateOf(Voice.host(context)) }
     var query by remember { mutableStateOf("") }
     val codexLogo = modelLogo("codex/gpt", "GPT")
-    val codex = Voice.codex(chat) && realtime
+    val codex = calls && chat != null && Voice.codex(chat) && realtime
     // (this phone's own voices, as Android has them, read once the picker's up)
     var engineName by remember { mutableStateOf("Android text to speech") }
     var voices by remember { mutableStateOf<List<String>?>(null) }
-    DisposableEffect(context) {
+    if (calls && !codex) DisposableEffect(context) {
         var alive = true
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context.applicationContext) { result ->
@@ -61,6 +61,18 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
     }
     val account = if (codex) codexVoices(through) else null
     val rows = buildList {
+        fun inputs(group: String) {
+            if (local) add(SpeechRow(group, Adwaita.Phone, "On-device speech", offline) {
+                offline = true; settings.edit().putBoolean("offline", true).apply()
+            })
+            add(SpeechRow(group, Adwaita.AudioInputMicrophone, "System speech service", !offline) {
+                offline = false; settings.edit().putBoolean("offline", false).apply()
+            })
+        }
+        if (!calls || chat == null) {
+            inputs("Dictation")
+            return@buildList
+        }
         // Provider: the chat's host (Codex through it), each other host with Codex, this phone (its own speech)
         if (Voice.codex(chat)) {
             add(SpeechRow("Provider", codexLogo, "Chat host · " + Mesh.label(chat.hostId), codex && host == null) {
@@ -79,6 +91,7 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
         if (codex) {
             add(SpeechRow("Output Model", codexLogo, "Codex Realtime", true))
             add(SpeechRow("Input Model", codexLogo, "Codex Realtime", true))
+            inputs("Dictation")
             when {
                 account == null || account.busy -> add(SpeechRow("Voice · Codex account", codexLogo, "Loading voices…", false))
                 account.problem != null -> add(SpeechRow("Voice · Codex account", codexLogo, account.problem, false, account.retry))
@@ -87,12 +100,7 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
             }
         } else {
             add(SpeechRow("Output Model", Adwaita.AudioXGeneric, engineName, true))
-            if (local) add(SpeechRow("Input Model", Adwaita.Phone, "On-device speech", offline) {
-                offline = true; settings.edit().putBoolean("offline", true).apply()
-            })
-            add(SpeechRow("Input Model", Adwaita.AudioInputMicrophone, "System speech service", !offline) {
-                offline = false; settings.edit().putBoolean("offline", false).apply()
-            })
+            inputs("Input Model")
             add(SpeechRow("Voice", Adwaita.AudioInputMicrophone, "System default", picked == null) {
                 picked = null; settings.edit().remove("voice").apply(); dismiss()
             })
@@ -103,7 +111,7 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
         }
     }
     Column(Modifier.width(290.dp).padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (Voice.call?.chat === chat) Text("Applies to the next call", style = Type.caption, color = c.dim,
+        if (calls && chat != null && Voice.call?.chat === chat) Text("Applies to the next call", style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
         SearchField(query, { query = it }, Wording.ModelPicker.search, Modifier.fillMaxWidth())
         val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }

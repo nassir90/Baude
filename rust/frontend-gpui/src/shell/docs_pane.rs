@@ -17,7 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use frontend_gpui::page_lines::{self, INDENT, PageHost, PageLines, Row};
+use frontend_gpui::sidebar_tree as tree;
+use frontend_gpui::page_lines::{self, PageHost, PageLines, Row};
 use client_core::{
     copy::say,
     docs::{Ask, DocsTarget, DocsView},
@@ -831,12 +832,12 @@ impl Render for DocsPane {
             let shown_page = self.core.shown_page().to_owned();
             let names: Vec<String> = self.core.pages().to_vec();
             let mut list = column().w(px(self.pages_width.max(pages_w))).py(px(2.));
+            let depths: Vec<_> = names.iter().map(|name| name.matches(':').count()).collect();
             for (i, name) in names.iter().enumerate() {
-                let depth = name.matches(':').count();
                 let file = self.core.has_file(name);
                 let mark = self.core.mark(name).map(str::to_owned);
                 let picked = *name == shown_page;
-                let guides = page_lines::page_guides(&names, i, 6. + 5., theme.foreground.opacity(0.3));
+                let guides = tree::Geometry::pages(&depths, i).segments(tree::ROW, theme.foreground.opacity(0.3));
                 let mut label = div().truncate().child(short_page(name).to_owned());
                 if !file {
                     label = label.text_color(theme.muted_foreground);
@@ -850,25 +851,17 @@ impl Render for DocsPane {
                     }
                 }
                 let pick = name.clone();
-                list = list.child(
-                    div()
+                list = list.child(tree::wrap(
+                    tree::line(depths[i])
                         .id(SharedString::from(format!("page:{name}")))
-                        .relative()
-                        .mx(px(6.))
-                        .my(px(1.))
-                        .h(px(26.))
                         .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .pl(px(6. + depth as f32 * INDENT))
-                        .pr(px(4.))
                         .cursor_pointer()
                         .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                         .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                        .children(guides)
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick(pick.clone(), cx))),
-                );
+                        .child(label.flex_1().min_w_0())
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick(pick.clone(), cx))).into_any_element(),
+                    guides,
+                ));
             }
             div()
                 .w(px(pages_w))

@@ -254,6 +254,53 @@ pub fn round_word(state: &str) -> String {
     say(key, &[])
 }
 
+/// Watch the whole tree so replacing a note atomically and creating a new
+/// feedback folder both trigger a read. Dropping the guard stops delivery.
+pub struct NotesWatch { _guard: notify_debouncer_mini::Debouncer<notify::RecommendedWatcher> }
+
+impl NotesWatch {
+    pub fn start(changed: tokio::sync::mpsc::Sender<()>) -> Option<Self> {
+        Self::at(&crate::feedback::feedback_dir()?, changed)
+    }
+
+    fn at(root: &Path, changed: tokio::sync::mpsc::Sender<()>) -> Option<Self> {
+        use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
+        std::fs::create_dir_all(root).ok()?;
+        let mut watcher = new_debouncer(std::time::Duration::from_millis(100), move |_: DebounceEventResult| {
+            let _ = changed.try_send(());
+        }).ok()?;
+        watcher.watcher().watch(root, notify::RecursiveMode::Recursive).ok()?;
+        Some(Self { _guard: watcher })
+    }
+}
+
+#[test]
+fn notes_follow_new_folders_and_replacements() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let watch = NotesWatch::at(dir.path(), tx).unwrap();
+    let folder = dir.path().join("note");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("feedback.md");
+    for title in ["first", "second"] {
+        let temp = folder.join("new");
+        std::fs::write(&temp, format!("# Note\n{title}")).unwrap();
+        std::fs::rename(temp, &path).unwrap();
+        let start = std::time::Instant::now();
+        while rx.try_recv().is_err() {
+            assert!(start.elapsed().as_secs() < 5, "no change delivered");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(local_notes_in(dir.path())[0].text, title);
+    }
+    drop(watch);
+    let start = std::time::Instant::now();
+    while !rx.is_closed() {
+        assert!(start.elapsed().as_secs() < 5, "watcher still active");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// The notes saved on this machine, newest first (feedback.feedback_items).
 pub fn local_notes() -> Vec<LocalNote> {
     let Some(root) = crate::feedback::feedback_dir() else { return Vec::new() };

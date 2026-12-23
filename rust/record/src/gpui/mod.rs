@@ -3512,6 +3512,7 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)
         if let Some(wanted) = self.files.update(cx, |files, _| files.take_code()) {

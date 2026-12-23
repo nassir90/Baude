@@ -121,11 +121,18 @@ pub(super) fn open_link(url: &str, window: &mut Window, cx: &mut App) -> bool {
     done
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SharedSelection {
+    pub anchor: Point<Pixels>,
+    pub head: Point<Pixels>,
+    pub include_margin_line: bool,
+}
+
 thread_local! {
     /// A selection over many text views (Baude's chat: chatfind.ChatSelection): where it starts and ends, in window
     /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
     /// top, its text) in the order painted.
-    static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
+    static SHARED: RefCell<std::collections::HashMap<WindowId, SharedSelection>> = RefCell::default();
     /// (each piece: its top, its text, and whether it's a line of the lines around it (a code box's, a diff's rows):
     /// joined to the one before it by a newline, not a blank line)
     static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String, bool)>>> = RefCell::default();
@@ -224,9 +231,18 @@ pub(super) fn word_found(window: WindowId, ends: (Point<Pixels>, Point<Pixels>))
 /// A window's shared selection now (None: none), set before the views under it are drawn; what they selected last is
 /// let go. Each window its own.
 pub fn set_shared_selection(window: WindowId, selection: Option<(Point<Pixels>, Point<Pixels>)>) {
+    set_selection(window, selection, false);
+}
+
+/// A chat press beside the text includes its line when dragged upward.
+pub fn set_chat_selection(window: WindowId, selection: Option<(Point<Pixels>, Point<Pixels>)>) {
+    set_selection(window, selection, true);
+}
+
+fn set_selection(window: WindowId, selection: Option<(Point<Pixels>, Point<Pixels>)>, include_margin_line: bool) {
     SHARED.with_borrow_mut(|s| match selection {
-        Some(sel) => {
-            s.insert(window, sel);
+        Some((anchor, head)) => {
+            s.insert(window, SharedSelection { anchor, head, include_margin_line });
         }
         None => {
             s.remove(&window);
@@ -267,7 +283,7 @@ pub(super) fn shared_lane(window: WindowId) -> Option<(Pixels, Pixels)> {
     LANE.with_borrow(|l| l.get(&window).copied())
 }
 
-pub(super) fn shared_selection(window: WindowId) -> Option<(Point<Pixels>, Point<Pixels>)> {
+pub(super) fn shared_selection(window: WindowId) -> Option<SharedSelection> {
     SHARED.with_borrow(|s| s.get(&window).copied())
 }
 

@@ -760,6 +760,7 @@ struct Shell {
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
     host_press: Option<gpui::Task<()>>,
+    host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     host_held: bool,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
@@ -1237,6 +1238,7 @@ impl Shell {
             picks: Default::default(),
             row_menu_open: None,
             host_press: None,
+            host_button_bounds: Default::default(),
             host_held: false,
             scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {

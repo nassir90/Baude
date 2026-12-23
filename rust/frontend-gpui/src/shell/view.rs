@@ -886,7 +886,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         });
     }
 
-    // Dropping the timer on release or pointer exit cancels the long press.
+    // Release cancels the timer. Check the pointer against the button itself because GPUI suppresses hover while pressed.
     fn begin_host_press(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.host_held = false;
         if self.menu == Some(Menu::Host) { return; }
@@ -894,7 +894,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                if this.sidebar && key == this.host_for_new() {
+                let inside = window.is_window_active() && this.host_button_bounds.get()
+                    .is_some_and(|b| b.contains(&window.mouse_position()));
+                if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
                     this.host_held = true;
                     this.show_host_actions(at, window, cx);
                 }
@@ -920,8 +922,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     let (shell, network, runtime) = (shell.clone(), network.clone(), runtime.clone());
                     menu.item(PopupMenuItem::new(say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])).on_click(move |_, _, cx| {
                         if sample { return; }
-                        // (as it is when it's picked; activating starts its connection: inside the runtime)
-                        let deactivated = network.read(|app| app.hosts.remotes.get(&key).map(|r| r.deactivated)).unwrap_or(deactivated);
+                        // Another window may have changed the host since the menu opened.
+                        if !network.read(|app| app.hosts.remotes.get(&key)
+                            .is_some_and(|r| !r.is_local() && r.deactivated == deactivated)) {
+                            return;
+                        }
                         let _inside = runtime.enter();
                         network.deactivate(&key, !deactivated);
                         let said = if deactivated { "hosts.now_activated" } else { "hosts.now_deactivated" };
@@ -1777,7 +1782,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     )
                     .child(hang(
                         {
-                            div().id("new-host-menu").child(flat("new-host")
+                            let bounds = self.host_button_bounds.clone();
+                            div().id("new-host-menu")
+                            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+                            .child(flat("new-host")
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
                                 .child(row().gap(px(6.)).child(host)
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
@@ -1791,9 +1799,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 }))
                                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
                                 .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
-                                .on_hover(cx.listener(|this, inside: &bool, _, _| {
-                                    if !*inside { this.host_press = None; }
-                                }))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if std::mem::take(&mut this.host_held) { return; }
                                     this.toggle_menu(Menu::Host, cx);

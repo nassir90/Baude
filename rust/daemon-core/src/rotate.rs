@@ -118,7 +118,7 @@ pub(crate) fn settle(dir: &Path, sessions: &mut BTreeMap<String, Session>) {
 }
 
 /// Its agent between turns let go of, as a new one starts with its next message.
-fn let_go(session: &mut Session) {
+pub(crate) fn let_go(session: &mut Session) {
     if let Some(mut proc) = session.process.take() {
         proc.stop(false, false);
         session.track.forget();

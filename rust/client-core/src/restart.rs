@@ -619,6 +619,26 @@ mod rebuilt_tests {
 }
 
 #[test]
+fn restart_round_trip_preserves_windows_and_their_host_specific_drafts() {
+    let mut kept = RestartDrafts::default();
+    let mut windows = Vec::new();
+    for host in ["one", "two"] {
+        let chat = HostItem { host: host.into(), id: "shared-id".into() };
+        kept.window(Some(chat.clone()), format!("draft on {host}"), None, []);
+        windows.push(WindowState { cwd: format!("/{host}"), ..Default::default() });
+    }
+    let bytes = serde_json::to_vec(&kept.finish(windows)).unwrap();
+    let restored: RestartState = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.windows[0].cwd, "/one");
+    assert_eq!(others(&restored)[0].cwd, "/two");
+    let restored_drafts = drafts(&restored);
+    for host in ["one", "two"] {
+        let chat = HostItem { host: host.into(), id: "shared-id".into() };
+        assert_eq!(restored_drafts[&Some(chat)], format!("draft on {host}"));
+    }
+}
+
+#[test]
 fn every_window_after_the_first_is_opened_again() {
     let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
     let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![], pending: vec![] };

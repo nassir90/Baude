@@ -823,6 +823,91 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
     Some(line.into_any_element())
 }
 
+/// The linked scenes, of the garden in the chat's folder (photos/, plans/): `linked`, replies that link pictures, a
+/// video, a sound, a PDF and a folder; `linked-run`, folded runs that read them.
+pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::history::ChatBlock>>> {
+    use client_core::history::{ChatBlock, ToolCall, ToolImage, ToolRun};
+    let user = |t: &str| Arc::new(ChatBlock::User(t.into()));
+    let reply = |t: &str| Arc::new(ChatBlock::Reply(t.into()));
+    let call = |id: &str, name: &str, path: &str| {
+        let folder = std::env::current_dir().unwrap_or_default();
+        let data = (Kind::of(path) == Some(Kind::Image)).then(|| std::fs::read(folder.join(path)).ok()).flatten();
+        let media_type = if path.ends_with(".png") { "image/png" } else { "image/jpeg" };
+        Arc::new(ChatBlock::Tool(ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({ if name == "Bash" { "command" } else { "file_path" }: path }),
+            description: String::new(),
+            body: String::new(),
+            output: None,
+            failed: false,
+            ended: true,
+            interrupted: false,
+            images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::from(d) }).collect(),
+        }))
+    };
+    if scene.iter().any(|s| s == "linked-run") {
+        let run = |calls| Arc::new(ChatBlock::Tools(ToolRun(calls)));
+        return Some(vec![
+            user("Look through the photos and pick three to print."),
+            run(vec![
+                call("c0", "Bash", "ls photos"),
+                call("c1", "Read", "photos/dawn.jpg"),
+                call("c2", "Read", "photos/west-path.jpg"),
+                call("c3", "Read", "photos/dusk.jpg"),
+                call("c4", "Read", "photos/seedlings.mp4"),
+                call("c5", "Read", "plans/bed-plan.png"),
+            ]),
+            reply("Dawn, the west path and dusk. The plan needs its labels larger before it's printed."),
+            run(vec![call("d0", "Read", "photos/seedlings.mp4"), call("d1", "Bash", "lp plans/bed-plan.png")]),
+            reply("Sent the plan to the printer."),
+        ]);
+    }
+    scene.iter().any(|s| s == "linked").then(|| {
+        vec![
+            user("How's the north bed coming along?"),
+            reply("I drew the beds in `plans/bed-plan.png`, six of them, with the marigolds at the end nearest the path. Tomatoes go beside the basil, and the carrots get the deeper soil."),
+            reply("The time-lapse of the seedlings is at [seedlings](photos/seedlings.mp4): eight days in eight seconds."),
+            reply("Everything's in the `photos/` folder. The three I'd print:\n\n- `photos/dawn.jpg`, from the gate\n- `photos/west-path.jpg`\n- `photos/dusk.jpg`, the best of them\n\nThe birds at six are in `photos/birdsong.m4a`, and what to sow when is in `plans/planting-guide.pdf`."),
+        ]
+    })
+}
+
+#[cfg(feature = "snapshot")]
+impl Shell {
+    /// `linked-open:NAME`: the file so named opened large once its preview's come; `linked-files:PATH`: Files at it;
+    /// `linked-menu:PATH`: its link's menu.
+    pub(super) fn scene_linked(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        thread_local!(static ASKS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) });
+        let args: Vec<String> = std::env::args().collect();
+        let asks = ASKS.with_borrow_mut(|a| {
+            std::mem::take(a.get_or_insert_with(|| args.windows(2).filter(|w| w[0] == "--scene" && w[1].starts_with("linked-")).map(|w| w[1].clone()).collect()))
+        });
+        let mut left = Vec::new();
+        for ask in asks {
+            let done = if let Some(name) = ask.strip_prefix("linked-open:") {
+                let found = self.pictures().into_iter().find(|s| s.name == name && s.media.as_ref().is_some_and(|f| known(f).is_some()));
+                found.map(|s| self.open_picture(&s, None, window, cx)).is_some()
+            } else if let Some(path) = ask.strip_prefix("linked-files:") {
+                self.current().is_some() && {
+                    let folder = path.ends_with('/');
+                    self.open_in_files(&PathBuf::from(self.current().and_then(|c| c.cwd.clone().flatten()).unwrap_or_default()).join(path), folder, cx);
+                    true
+                }
+            } else if let Some(path) = ask.strip_prefix("linked-menu:") {
+                md_links::Linked::of(path).map(|l| self.link_menu = Some((l, gpui::point(px(620.), px(420.))))).is_some()
+            } else {
+                true
+            };
+            if !done {
+                left.push(ask);
+                window.request_animation_frame();
+            }
+        }
+        ASKS.with_borrow_mut(|a| *a = Some(left));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

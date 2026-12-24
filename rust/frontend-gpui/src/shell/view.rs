@@ -224,6 +224,8 @@ impl Render for Shell {
             self.scene_lightbox = false;
             self.open_picture(&last, None, window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        self.scene_linked(window, cx);
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
         self.put_draft(window, cx);

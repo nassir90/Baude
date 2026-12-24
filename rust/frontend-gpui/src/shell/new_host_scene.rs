@@ -46,7 +46,12 @@ impl Shell {
             if matches!(case, "then-new" | "gone") { let _ = owner.update_in(cx, |s, _, cx| press(s, cx)); wait(cx, 700).await; }
             if case != "typed" { let _ = owner.update_in(cx, write); wait(cx, 100).await; }
             let _ = owner.update_in(cx, |s, window, cx| s.send(window, cx));
-            wait(cx, if case == "gone" { 30_000 } else { 4000 }).await;
+            wait(cx, 4000).await;
+            // (given up on by now, or soon)
+            for _ in 0..200 {
+                if !owner.update(cx, |s, _| s.pending).unwrap_or(false) { break; }
+                wait(cx, 100).await;
+            }
             let _ = owner.update(cx, |s, cx| {
                 let named = |host: &str| s.network.read(|app| app.hosts.remotes.get(host).and_then(|r| r.label().map(str::to_owned))).unwrap_or_default();
                 let landed: Vec<String> = s.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| {

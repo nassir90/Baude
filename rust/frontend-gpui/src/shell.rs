@@ -2463,9 +2463,7 @@ impl Shell {
     pub(super) fn pick_new_host(&mut self, key: String, cx: &mut Context<Self>) {
         let local = self.frame.local.as_ref() == Some(&key);
         // (its name; one not listed yet keeps the name it was kept with)
-        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string())
-            .or_else(|| self.kept_host().filter(|(k, _)| *k == key).map(|(_, n)| n))
-            .unwrap_or_default();
+        let name = self.new_host_name(&key);
         let kept = if local { String::new() } else { key.clone() };
         self.save_setting(move |s| {
             s.new_session_host = Some(kept);

@@ -21,7 +21,7 @@ pub(super) fn picture(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Re
         let alpha = match image.format() {
             Format::ARgb32 => true,
             Format::Rgb24 => false,
-            other => return Err(format!("Unsupported browser surface format {other:?}")),
+            _ => return fallback(&image, within),
         };
         // Map only on GTK's thread. Hand off one owned copy, never the WebKit
         // surface or its borrowed bytes. Both supported formats use 32-bit words.
@@ -35,6 +35,25 @@ pub(super) fn picture(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Re
             .await
             .map_err(|e| e.to_string())?
     })
+}
+
+// Keep GDK's format conversion for uncommon Cairo surfaces on the GTK thread.
+fn fallback(image: &gtk3::cairo::ImageSurface, within: Option<(u32, u32)>) -> Result<Picture, String> {
+    let (w, h) = (image.width(), image.height());
+    // GDK handles Cairo's native byte order and premultiplied alpha.
+    let buf = gtk3::gdk::pixbuf_get_from_surface(image, 0, 0, w, h).ok_or("Could not read the browser surface")?;
+    let buf = if buf.has_alpha() { buf } else { buf.add_alpha(false, 0, 0, 0).map_err(|e| e.to_string())? };
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    for row in buf.read_pixel_bytes().chunks(buf.rowstride() as usize) {
+        rgba.extend_from_slice(&row[..w as usize * 4]);
+    }
+    let mut pixels = RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("Incomplete browser surface")?;
+    if let Some((mw, mh)) = within
+        && (pixels.width() > mw || pixels.height() > mh)
+    {
+        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
+    }
+    Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() })
 }
 
 fn convert(
@@ -82,6 +101,14 @@ fn convert(
 
 #[test]
 fn cairo_rows_are_tight_straight_rgba() {
+    let edge = [0xffff0000u32, 0].into_iter().flat_map(u32::to_ne_bytes).collect();
+    assert_eq!(convert(edge, 2, 1, 8, true, Some((1, 1))).unwrap().rgba, [255, 0, 0, 128]);
+    let surface = gtk3::cairo::ImageSurface::create(gtk3::cairo::Format::Rgb30, 2, 1).unwrap();
+    let ctx = gtk3::cairo::Context::new(&surface).unwrap();
+    ctx.set_source_rgb(1.0, 0.0, 0.0);
+    ctx.paint().unwrap();
+    assert_eq!(fallback(&surface, Some((1, 1))).unwrap().rgba, [255, 0, 0, 255]);
+
     let words = [0x80004080u32, 0xdeadbeef, 0x00000000, 0xdeadbeef];
     let bytes = words.into_iter().flat_map(u32::to_ne_bytes).collect::<Vec<_>>();
     let image = convert(bytes.clone(), 1, 2, 8, true, None).unwrap();

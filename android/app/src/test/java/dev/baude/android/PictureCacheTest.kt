@@ -2,6 +2,12 @@ package dev.baude.android
 
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.baude.android.screenshots.settle
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.baude.android.screenshots.freshCompose
 import org.junit.Assert.assertEquals
@@ -67,6 +73,22 @@ class PictureCacheTest {
         assertNotNull(c.get("a"))
         PictureMemory.trim(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         assertNull(c.get("a"))
+    }
+
+    @Test fun stripRequestsOnlyVisiblePictures() {
+        freshCompose()
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+        val requested = mutableSetOf<Int>()
+        activity.setContent {
+            Box(Modifier.size(210.dp, 96.dp)) {
+                PictureStrip(300, 6.dp) { index, visible ->
+                    if (visible) LaunchedEffect(index) { requested.add(index) }
+                    Box(Modifier.size(96.dp))
+                }
+            }
+        }
+        settle()
+        assertEquals(setOf(0, 1, 2), requested)
     }
 
     @Test fun drawnOnceForEachPictureAndSize() {

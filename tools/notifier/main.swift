@@ -94,6 +94,7 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: picture), to: copy)
                 content.attachments = [try UNNotificationAttachment(identifier: "picture", url: copy)]
             } catch {
+                FileHandle.standardError.write(Data("baude: the notifier: the picture: \(error)\n".utf8))
                 try? FileManager.default.removeItem(at: copy)
             }
         }

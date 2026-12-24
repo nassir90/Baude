@@ -246,7 +246,7 @@ fn start(
 }
 
 fn serve(program: &Path, run: u64, back: mpsc::Sender<Do>) -> io::Result<ChildStdin> {
-    let mut child = Command::new(program).arg("--serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut child = Command::new(program).arg("--serve").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     let (Some(stdin), Some(stdout)) = (stdin, stdout) else { return Err(io::Error::other("no pipes")) };
     std::thread::spawn(move || {
@@ -450,7 +450,7 @@ echo '{"event":"posted","n":1}'; echo '{"event":"later"}'; echo '{"event":"click
             clicked(chat("b"), cx);
             clicked(chat("a"), cx);
         });
-        cx.update_window(windows[0], |_, window, _| window.remove_window()).unwrap();
+        cx.update(|cx| windows[0].update(cx, |_, window, _| window.remove_window())).unwrap();
         cx.update(|cx| {
             clicked(chat("a"), cx);
             clicked(chat("from an earlier run"), cx);

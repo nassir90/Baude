@@ -2167,7 +2167,7 @@ impl Record {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         self.save_now();
-        let Some(program) = client_core::restart::program_path() else {
+        let Some(program) = client_core::app_update::companion_restart("record") else {
             return self.toast("no executable", window, cx);
         };
         let mut command = std::process::Command::new(program);

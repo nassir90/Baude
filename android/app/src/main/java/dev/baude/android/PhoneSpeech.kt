@@ -39,6 +39,7 @@ internal class PhoneSpeech(
     private val offline: Boolean,
     private val voiceName: String?,
     private val status: (String) -> Unit,
+    private val started: () -> Unit,
     private val partial: (String) -> Unit,
     private val submit: (String) -> Unit,
     private val failure: (String) -> Unit
@@ -51,6 +52,7 @@ internal class PhoneSpeech(
     private var generation = 0
     private var speaking = false
     private var retries = 0
+    private var inPhrase = false
 
     fun start() {
         output = TextToSpeech(context) { result -> Mesh.post {
@@ -97,6 +99,7 @@ internal class PhoneSpeech(
             return
         }
         speaking = true
+        inPhrase = false
         input?.cancel()
         status("Speaking")
         val id = (++generation).toString()
@@ -119,23 +122,36 @@ internal class PhoneSpeech(
     override fun onResults(results: Bundle?) {
         if (closed || speaking) return
         retries = 0
+        inPhrase = false
         submit(words(results))
         resume(180)
     }
     override fun onPartialResults(results: Bundle?) {
-        if (!closed && !speaking) partial(words(results))
+        if (closed || speaking) return
+        val text = words(results)
+        if (text.isNotBlank()) onBeginningOfSpeech()
+        partial(text)
     }
     private fun words(data: Bundle?) = data?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
     override fun onError(error: Int) {
         if (closed || speaking) return
         partial("")
+        if (inPhrase) {
+            inPhrase = false
+            // Resume the previous turn's timer if a false start interrupted it.
+            submit("")
+        }
         when (error) {
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> resume(300)
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (++retries < 3) resume(600) else failure("Microphone busy")
             else -> failure("Android speech recognition failed ($error)")
         }
     }
-    override fun onBeginningOfSpeech() {}
+    override fun onBeginningOfSpeech() {
+        if (closed || speaking || inPhrase) return
+        inPhrase = true
+        started()
+    }
     override fun onReadyForSpeech(params: Bundle?) {}
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}

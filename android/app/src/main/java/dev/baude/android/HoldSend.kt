@@ -150,7 +150,7 @@ internal fun HoldSend(
     }
 }
 
-/** Capture, automatic sending and explicit sending are independent actions. */
+/** Pause and Stop keep the draft. Only Send submits it. */
 @Composable
 internal fun DictatingChip(d: Dictation, draftOnly: Boolean = false) {
     val c = LocalBaude.current
@@ -165,9 +165,6 @@ internal fun DictatingChip(d: Dictation, draftOnly: Boolean = false) {
             Text(if (d.paused) "Resume" else "Pause", style = Type.caption, color = c.accent, maxLines = 1)
         }
         if (!draftOnly) {
-            Text("Auto", style = Type.caption, color = if (d.auto) c.accentFg else c.accent, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (d.auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
-                    .clickable { d.toggleAuto() }.padding(horizontal = 6.dp, vertical = 3.dp))
             Box(Modifier.size(Gap.composerButton)
                 .semantics {
                     contentDescription = Wording.Common.send

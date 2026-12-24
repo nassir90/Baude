@@ -33,13 +33,35 @@ struct RawFrame {
     crc: u32,
 }
 
-enum WatcherCmd {
-    State(Arc<WatchState>),
-    Frame(Arc<RawFrame>),
+/// The newest frame a watcher hasn't taken yet, the one before it let go of: a frame's a whole window's pixels (18 MB
+/// at 2560x1800), and a watcher that stops reading isn't given up on for ten seconds.
+#[derive(Default)]
+struct Newest {
+    frame: Mutex<Option<Arc<RawFrame>>>,
+    come: tokio::sync::Notify,
+}
+
+impl Newest {
+    fn put(&self, frame: Arc<RawFrame>) {
+        if let Ok(mut held) = self.frame.lock() {
+            *held = Some(frame);
+        }
+        self.come.notify_one();
+    }
+
+    async fn take(&self) -> Arc<RawFrame> {
+        loop {
+            if let Some(frame) = self.frame.lock().ok().and_then(|mut held| held.take()) {
+                return frame;
+            }
+            self.come.notified().await;
+        }
+    }
 }
 
 struct WatcherHandle {
-    tx: mpsc::UnboundedSender<WatcherCmd>,
+    tx: mpsc::UnboundedSender<Arc<WatchState>>,
+    newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
 }
@@ -90,14 +112,16 @@ impl WatchHub {
         let bounds = Arc::new(Mutex::new((max_w, max_h)));
         let alive = Arc::new(AtomicBool::new(true));
         let kicked = Arc::clone(&self.kicked);
+        let newest = Arc::new(Newest::default());
         let handle = WatcherHandle {
             tx,
+            newest: Arc::clone(&newest),
             bounds: Arc::clone(&bounds),
             alive: Arc::clone(&alive),
         };
         self.watchers.push(handle);
         self.kick();
-        crate::lines::runtime().spawn(run_watcher(stream, leftover, rx, bounds, alive, kicked));
+        crate::lines::runtime().spawn(run_watcher(stream, leftover, rx, newest, bounds, alive, kicked));
     }
 
     /// Remove closed watchers. Returns `true` when the last watcher just left.
@@ -118,7 +142,7 @@ impl WatchHub {
     pub fn push_state(&mut self, state: WatchState) {
         let state = Arc::new(state);
         for w in &self.watchers {
-            let _ = w.tx.send(WatcherCmd::State(Arc::clone(&state)));
+            let _ = w.tx.send(Arc::clone(&state));
         }
     }
 
@@ -157,7 +181,7 @@ impl WatchHub {
         }
         let frame = Arc::new(RawFrame { pic, view, crc });
         for w in &self.watchers {
-            let _ = w.tx.send(WatcherCmd::Frame(Arc::clone(&frame)));
+            w.newest.put(Arc::clone(&frame));
         }
     }
 
@@ -190,7 +214,8 @@ impl WatchHub {
 async fn run_watcher(
     stream: tokio::net::UnixStream,
     leftover: Vec<u8>,
-    mut rx: mpsc::UnboundedReceiver<WatcherCmd>,
+    mut rx: mpsc::UnboundedReceiver<Arc<WatchState>>,
+    newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
     kicked: Arc<AtomicBool>,
@@ -244,40 +269,34 @@ async fn run_watcher(
                     }
                 }
             }
-            cmd = rx.recv() => {
-                let Some(cmd) = cmd else { break };
-                match cmd {
-                    WatcherCmd::State(state) => {
-                        if sent_state.as_deref() != Some(state.as_ref()) {
-                            let msg = WatchMessage::State { state: (*state).clone() };
-                            if !write_msg(&mut write, &msg).await {
-                                break;
-                            }
-                            sent_state = Some(state);
-                        }
+            state = rx.recv() => {
+                let Some(state) = state else { break };
+                if sent_state.as_deref() != Some(state.as_ref()) {
+                    let msg = WatchMessage::State { state: (*state).clone() };
+                    if !write_msg(&mut write, &msg).await {
+                        break;
                     }
-                    WatcherCmd::Frame(frame) => {
-                        if Some(frame.crc) == sent_crc {
-                            pending = None;
-                            continue;
-                        }
-                        if let Some(since) = waiting_since
-                            && since.elapsed() > ACK_TIMEOUT
-                        {
-                            waiting_since = None;
-                        }
-                        if waiting_since.is_some() {
-                            pending = Some(frame);
-                            continue;
-                        }
-                        pending = None;
-                        if !send_frame(&mut write, &frame, max_w, max_h, &mut seq).await {
-                            break;
-                        }
-                        sent_crc = Some(frame.crc);
-                        waiting_since = Some(Instant::now());
-                    }
+                    sent_state = Some(state);
                 }
+            }
+            frame = newest.take() => {
+                if Some(frame.crc) == sent_crc {
+                    pending = None;
+                    continue;
+                }
+                if waiting_since.is_some_and(|since| since.elapsed() > ACK_TIMEOUT) {
+                    waiting_since = None;
+                }
+                if waiting_since.is_some() {
+                    pending = Some(frame);
+                    continue;
+                }
+                pending = None;
+                if !send_frame(&mut write, &frame, max_w, max_h, &mut seq).await {
+                    break;
+                }
+                sent_crc = Some(frame.crc);
+                waiting_since = Some(Instant::now());
             }
         }
     }
@@ -348,6 +367,19 @@ async fn send_frame(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn a_watcher_not_reading_holds_only_the_newest_frame() {
+        let newest = Newest::default();
+        let frame = |crc| Arc::new(RawFrame { pic: Picture { width: 1, height: 1, rgba: vec![0; 4] }, view: None, crc });
+        let old = frame(1);
+        let gone = Arc::downgrade(&old);
+        newest.put(old);
+        newest.put(frame(2));
+        assert!(gone.upgrade().is_none());
+        assert_eq!(crate::lines::runtime().block_on(newest.take()).crc, 2);
+        assert!(newest.frame.lock().unwrap().is_none());
+    }
 
     #[test]
     fn watcher_streams_state_and_flow_controlled_frames() {

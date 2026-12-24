@@ -8,9 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  APK_CERT,
   DAEMON_TARGETS,
   type DaemonEntry,
   type DaemonFeed,
+  publishApk,
   publishDaemon,
   stageDaemon,
 } from "./build_shots.ts";
@@ -352,5 +354,36 @@ describe("daemon site feed (GitHub Release URLs)", () => {
     assert.equal(published.daemons[0].size, tarBytes.length);
     assert.equal(published.daemons[0].sha256, sha256Hex(tarBytes));
     assert.deepEqual(fs.readdirSync(outDir).sort(), [tarName, "baude-daemon.json"]);
+  });
+});
+
+describe("publishApk", () => {
+  function built(): { apk: string; out: string } {
+    const dir = makeTmp("baude-site-apk-");
+    const apk = path.join(dir, "app-release.apk");
+    fs.writeFileSync(apk, "an app");
+    const meta = { elements: [{ versionCode: 7, versionName: "0123abcde" }] };
+    fs.writeFileSync(path.join(dir, "output-metadata.json"), JSON.stringify(meta));
+    return { apk, out: makeTmp("baude-site-out-") };
+  }
+
+  it("publishes an app signed as the phones' are", async () => {
+    const { apk, out } = built();
+    await publishApk(apk, out, null, () => APK_CERT);
+    const feed = JSON.parse(fs.readFileSync(path.join(out, "baude-android.json"), "utf8"));
+    assert.equal(feed.versionCode, 7);
+    assert.equal(feed.sha256, sha256Hex("an app"));
+  });
+
+  it("publishes nothing signed with another certificate", async () => {
+    const { apk, out } = built();
+    await assert.rejects(publishApk(apk, out, null, () => "ab".repeat(32)), /no phone that has it could update/);
+    assert.deepEqual(fs.readdirSync(out), []);
+  });
+
+  it("publishes nothing whose certificate can't be read", async () => {
+    const { apk, out } = built(); // (not an APK: apksigner, if there is one, says so)
+    await assert.rejects(publishApk(apk, out, null), /not publishing the Android app/);
+    assert.deepEqual(fs.readdirSync(out), []);
   });
 });

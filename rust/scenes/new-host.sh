@@ -13,7 +13,7 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$root/target}/debug
 app=${BAUDE_GPUI_BIN:-$target/frontend-gpui} daemon=${BAUDE_DAEMON_BIN:-$target/baude-daemon}
-case=${1:?a CASE: draft, typed, then-new, new-then, gone}
+case=${1:?a CASE: draft, typed, at-once, then-new, new-then, gone}
 
 try() (
     box=$(mktemp -d /tmp/nsh.XXXXXX); pids=()

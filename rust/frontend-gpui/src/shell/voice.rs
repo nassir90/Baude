@@ -160,6 +160,13 @@ impl Voice {
             self.stop();
         }
     }
+    /// The chat a call's in begun again as another (a New session moved to another host): its call goes with it.
+    pub fn moved(&mut self, old: &HostItem, new: &HostItem) {
+        if self.owner.as_ref() == Some(old) {
+            self.owner = Some(new.clone());
+            self.cursor = 0;
+        }
+    }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
         if self.dictation.is_some() && self.dictation_owner.is_none() {
             self.dictation_owner = Some(chat.clone());

@@ -128,6 +128,8 @@ impl Shell {
         let reply = reply.filter(|(_, ask)| !attached || !ask.ask.question.as_ref().is_some_and(Option::is_some));
         if reply.is_none() {
             if !speaking && self.command(&text, Some(window), cx) { return; }
+            // (another host's picked for this New session: it goes there first)
+            if self.send_moves(cx) { return; }
             // (a chat being started or moved: what's typed waits for it in the box, unless it's what starts it)
             if self.pending && owner.is_some() { return; }
             // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
@@ -355,6 +357,11 @@ impl Shell {
     /// The new chat well's page was starting couldn't be: what was written for it given back.
     pub(super) fn new_not_started(&mut self, well: WellId, cx: &mut Context<Self>) {
         for m in self.outbox.not_started(|p| p.well == well) { self.give_back(m, None, cx); }
+    }
+
+    /// Whether something typed is waiting for the new chat well's page is starting.
+    pub(super) fn new_written(&self, well: WellId) -> bool {
+        self.outbox.iter().any(|m| m.to == To::New && m.with.well == well && !m.with.spoken)
     }
 
     /// The new chat well's page was starting is there: what was written for it goes to it.

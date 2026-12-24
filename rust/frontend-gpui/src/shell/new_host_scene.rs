@@ -1,8 +1,9 @@
 //! Regression scene for BaudeInternal#751: a host picked beside New session, then a message sent, and which host it
 //! was that got the session. `--scene new-host:CASE:HOST` (a mesh of throwaway hosts, no agent of anybody's: the fake
 //! claude), what came of it on stderr. CASE: draft (picked with the launch's own New session open), typed (its words
-//! written before the pick), then-new (picked, then New session pressed), new-then (New session pressed, then picked),
-//! gone (as then-new, the host stopped by whoever runs it once "new-host picking" is said).
+//! written before the pick), at-once (sent in the same breath as the pick),
+//! then-new (picked, then New session pressed), new-then (New session pressed, then picked),
+//! gone (as then-new, the host stopped by whoever runs it once "new-host picking" is said; sent again after it's refused).
 
 use std::time::Duration;
 
@@ -42,15 +43,20 @@ impl Shell {
             if case == "new-then" { let _ = owner.update_in(cx, |s, _, cx| press(s, cx)); wait(cx, 700).await; }
             if case == "gone" { eprintln!("new-host picking"); wait(cx, 3000).await; }
             let _ = owner.update_in(cx, |s, _, cx| { s.pick_new_host(key.clone(), cx); s.refresh(cx); });
-            wait(cx, 700).await;
+            if case != "at-once" { wait(cx, 700).await; }
             if matches!(case, "then-new" | "gone") { let _ = owner.update_in(cx, |s, _, cx| press(s, cx)); wait(cx, 700).await; }
-            if case != "typed" { let _ = owner.update_in(cx, write); wait(cx, 100).await; }
+            if case != "typed" { let _ = owner.update_in(cx, write); }
+            if case != "at-once" { wait(cx, 100).await; }
             let _ = owner.update_in(cx, |s, window, cx| s.send(window, cx));
-            wait(cx, 4000).await;
-            // (given up on by now, or soon)
-            for _ in 0..200 {
-                if !owner.update(cx, |s, _| s.pending).unwrap_or(false) { break; }
-                wait(cx, 100).await;
+            for again in [case == "gone", false] {
+                wait(cx, 4000).await;
+                // (given up on by now, or soon)
+                for _ in 0..200 {
+                    if !owner.update(cx, |s, _| s.pending).unwrap_or(false) { break; }
+                    wait(cx, 100).await;
+                }
+                if !again { break; }
+                let _ = owner.update_in(cx, |s, window, cx| s.send(window, cx));
             }
             let _ = owner.update(cx, |s, cx| {
                 let named = |host: &str| s.network.read(|app| app.hosts.remotes.get(host).and_then(|r| r.label().map(str::to_owned))).unwrap_or_default();

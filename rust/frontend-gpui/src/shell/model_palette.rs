@@ -2,7 +2,8 @@
 //! does; Settings → Meta's and Circumvent's over the same palette.
 
 use client_core::copy::say;
-use gpui::{AnyElement, AppContext, Context};
+use client_core::state::HostItem;
+use gpui::{AnyElement, AppContext, Context, Window};
 
 use super::Shell;
 
@@ -144,6 +145,9 @@ impl Shell {
         let (network, to, named) = (self.network.clone(), host.clone(), self.new_host_name(&host));
         self.pending = true;
         self.failure = None;
+        // (moved for another reason, a model's say: no longer to the host picked for it)
+        self.draft_to.take_if(|p| p.state != super::Moving::Going);
+        let well = self.active_well();
         let window = self.window.clone();
         let task = self.runtime.spawn(async move {
             let retry = request.cwd.is_some() && request.cwd != at_home.cwd;
@@ -160,43 +164,90 @@ impl Shell {
             let result = task.await;
             let _ = cx.update_window(window, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.pending = false;
+                    let _ = this.with_well(well, |this| this.pending = false);
+                    let pick = this.draft_to.take_if(|p| p.state == super::Moving::Going);
+                    this.draft_replaced(well, child, old, from, host, pick, result.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())), window, cx);
                     this.pump(&client_core::outbox::To::New, cx);
                     cx.notify();
-                    let session = match result {
-                        Ok(Ok(session)) => session,
-                        Ok(Err(e)) => { this.failure = Some(e.to_string()); return; }
-                        Err(e) => { this.failure = Some(e.to_string()); return; }
-                    };
-                    if let Some((parent, _)) = &child && this.child_drafts.parent(&old).as_ref() != Some(parent) { return; }
-                    let chat = client_core::state::HostItem { host, id: session.id };
-                    let text = if this.view.selected_chat.as_ref() == Some(&old) {
-                        this.draft_put.clone().map(Into::into).unwrap_or_else(|| this.composer.read(cx).value())
-                    } else {
-                        this.drafts.get(&old).cloned().unwrap_or_default()
-                    };
-                    this.carried_children.remove(&old);
-                    this.carried_children.insert(chat.clone());
-                    let parent = child.map(|(parent, mut next)| {
-                        next.chat = chat.clone();
-                        this.child_drafts.remember(parent.clone(), next);
-                        parent
-                    });
-                    client_core::chat::transfer_draft(&mut this.drafts, &mut this.attachments, &old, &chat, text);
-                    if this.view.selected_chat == from {
-                        if parent.is_some() {
-                            this.pending_parent = parent;
-                            this.pending_chat = Some(chat.clone());
-                        }
-                        // (the chat open moved: a page over it, the Inbox or an aside, stays)
-                        let over = (from.as_ref() == Some(&old)).then(|| (this.view.inbox_open, this.aside));
-                        this.open_chat(chat, window, cx);
-                        if let Some(over) = over { (this.view.inbox_open, this.aside) = over; }
-                        this.drafts.remove(&old);
-                    }
                 });
             });
         }).detach();
         cx.notify();
+    }
+
+    /// What came of replace_draft, in the well it was asked for in: the draft there now the new one, with what was
+    /// typed, attached and said in it; or why it couldn't be, the old one as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn draft_replaced(
+        &mut self,
+        well: client_core::wells::WellId,
+        child: Option<(HostItem, client_core::chat::ChildDraft)>,
+        old: HostItem,
+        from: Option<HostItem>,
+        host: String,
+        pick: Option<super::DraftTo>,
+        result: Result<client_core::wire::types::Session, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = match result {
+            Ok(session) => session,
+            Err(why) => {
+                let _ = self.with_well(well, |this| this.failure = Some(why));
+                match pick {
+                    Some(pick) => self.draft_to = Some(super::DraftTo { state: super::Moving::Failed, send: false, ..pick }),
+                    // (another picked meanwhile: that one's tried)
+                    None => { self.bind_pick(&old); self.follow_pick(cx); }
+                }
+                return;
+            }
+        };
+        if let Some((parent, _)) = &child && self.child_drafts.parent(&old).as_ref() != Some(parent) { return; }
+        // (something sent in it meanwhile, by a call say: it stays)
+        if self.outbox.iter().any(|m| matches!(&m.to, client_core::outbox::To::Chat(c) if *c == old))
+            || self.network.read(|app| app.hosts.remotes.get(&old.host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == old.id)).is_some_and(|c| c.draft != Some(true)))
+        {
+            return;
+        }
+        let chat = HostItem { host, id: session.id };
+        self.bind_pick(&chat);
+        let text = self.with_chat_well(&old, |this| {
+            this.draft_put.clone().map(Into::into).unwrap_or_else(|| this.composer.read(cx).value())
+        }).unwrap_or_else(|| self.drafts.get(&old).cloned().unwrap_or_default());
+        self.carried_children.remove(&old);
+        self.carried_children.insert(chat.clone());
+        let parent = child.map(|(parent, mut next)| {
+            next.chat = chat.clone();
+            self.child_drafts.remember(parent.clone(), next);
+            parent
+        });
+        client_core::chat::transfer_draft(&mut self.drafts, &mut self.attachments, &old, &chat, text);
+        self.voice.moved(&old, &chat);
+        if well != self.active_well() {
+            // (another well clicked meanwhile: this one's chat changed where it is, its box as it stands)
+            let _ = self.with_well(well, |this| {
+                if this.view.selected_chat != from { return; }
+                this.leave_draft(cx);
+                this.view.selected_chat = Some(chat.clone());
+                this.history = std::rc::Rc::new(client_core::history::ChatHistory::default());
+                this.history_key = None;
+                this.reshape(None);
+            });
+            self.drafts.remove(&old);
+            return self.refresh(cx);
+        }
+        if self.view.selected_chat == from {
+            if parent.is_some() {
+                self.pending_parent = parent;
+                self.pending_chat = Some(chat.clone());
+            }
+            // (the chat open moved: a page over it, the Inbox or an aside, stays)
+            let over = (from.as_ref() == Some(&old)).then(|| (self.view.inbox_open, self.aside));
+            self.open_chat(chat, window, cx);
+            if let Some(over) = over { (self.view.inbox_open, self.aside) = over; }
+            self.drafts.remove(&old);
+            if pick.is_some_and(|p| p.send) { self.send(window, cx); }
+        }
     }
 }

@@ -566,8 +566,8 @@ struct Shell {
     cwd: Option<String>,
     home: Option<String>,
     new_host: Option<String>,
-    /// The host the open New session, nothing sent in it yet, is to move to: the one picked beside it (follow_pick).
-    draft_to: Option<String>,
+    /// Where the open New session, nothing sent in it yet, is to move to: the host picked beside it (follow_pick).
+    draft_to: Option<DraftTo>,
     /// Baude was started in a folder of this machine's (--cwd): its own new chat stays here.
     folder_given: bool,
     frame: Frame,
@@ -967,6 +967,31 @@ struct Shell {
     find: Option<find::Find>,
     /// What's typed into the Inbox's asks.
     inbox_inputs: inbox::InboxInputs,
+}
+
+/// The host picked beside a New session that's open.
+struct DraftTo {
+    /// The New session; None: the one being started as it was picked.
+    chat: Option<HostItem>,
+    host: String,
+    state: Moving,
+    /// Its box was sent meanwhile: sent once it's there.
+    send: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moving {
+    /// Its own host hasn't listed it, or the one picked isn't reached yet.
+    Waiting,
+    Going,
+    /// The host picked couldn't start it: tried again only as something's sent.
+    Failed,
+}
+
+impl DraftTo {
+    fn new(chat: Option<HostItem>, host: String) -> Self {
+        Self { chat, host, state: Moving::Waiting, send: false }
+    }
 }
 
 impl Shell {
@@ -2033,7 +2058,7 @@ impl Shell {
             self.launch_start = true;
             self.start(self.cwd.clone(), cx);
             self.new_host = picked;
-            self.draft_to = self.picked_new_host().filter(|_| !self.folder_given);
+            self.draft_to = self.picked_new_host().filter(|_| !self.folder_given).map(|host| DraftTo::new(None, host));
         }
         self.follow_pick(cx);
         self.finish_provider_moves(cx);
@@ -2505,25 +2530,65 @@ impl Shell {
             s.new_session_host_name = Some(name);
         });
         self.new_host = Some(key.clone());
-        self.draft_to = Some(key);
+        // (a start under way: what that starts)
+        let chat = self.view.selected_chat.clone().filter(|_| !self.pending);
+        self.draft_to = Some(DraftTo::new(chat, key));
         self.follow_pick(cx);
     }
 
     /// The open New session moved to the host picked for it, once it can be: listed by its own host, no other start
-    /// under way, that host reached. Something sent in it, or another chat opened: it stays where it is.
+    /// under way, that host reached (or something sent in it: then it's tried, and why it can't be is said). Something
+    /// sent in it already: it stays where it is.
     fn follow_pick(&mut self, cx: &mut Context<Self>) {
-        use client_core::outbox::To;
-        let Some(host) = self.draft_to.clone() else { return };
-        if self.pending { return; }
-        let what = match &self.view.selected_chat {
-            Some(chat) if !self.outbox.iter().any(|m| m.to == To::Chat(chat.clone())) => {
-                self.network.read(|app| desktop::draft_move(app, chat, &host))
+        let Some(pick) = &self.draft_to else { return };
+        if self.pending || pick.state != Moving::Waiting || pick.chat.is_none() || pick.chat != self.view.selected_chat { return; }
+        let (host, send) = (pick.host.clone(), pick.send);
+        match self.pick_move() {
+            desktop::DraftMove::Stay => self.draft_to = None,
+            desktop::DraftMove::Wait if !send => {}
+            _ => {
+                if let Some(pick) = self.draft_to.as_mut() { pick.state = Moving::Going; }
+                self.move_draft(host, cx);
             }
-            _ => desktop::DraftMove::Stay,
+        }
+    }
+
+    /// What becomes of the chat a host's been picked for, as things are.
+    fn pick_move(&self) -> desktop::DraftMove {
+        use client_core::outbox::To;
+        let Some((chat, host)) = self.draft_to.as_ref().and_then(|p| Some((p.chat.as_ref()?, &p.host))) else {
+            return desktop::DraftMove::Stay;
         };
-        if what == desktop::DraftMove::Wait { return; }
-        self.draft_to = None;
-        if what == desktop::DraftMove::Move { self.move_draft(host, cx); }
+        if self.outbox.iter().any(|m| matches!(&m.to, To::Chat(c) if c == chat)) {
+            return desktop::DraftMove::Stay;
+        }
+        self.network.read(|app| desktop::draft_move(app, chat, host))
+    }
+
+    /// Whether the open chat's to be on another host, the one picked for it, and isn't yet.
+    fn pick_unmet(&self) -> bool {
+        self.draft_to.as_ref().is_some_and(|p| p.chat.is_some() && p.chat == self.view.selected_chat)
+            && self.pick_move() != desktop::DraftMove::Stay
+    }
+
+    /// A host picked while chat was being started (or moved) is picked for it.
+    fn bind_pick(&mut self, chat: &HostItem) {
+        if let Some(pick) = self.draft_to.as_mut().filter(|p| p.chat.is_none()) {
+            pick.chat = Some(chat.clone());
+        }
+    }
+
+    /// A send in a New session still to move to the host picked for it: it moves first, and what's in the box goes
+    /// there with it (not to the host it's on). false: nothing's in the way.
+    pub(super) fn send_moves(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.pick_unmet() { return false; }
+        if let Some(pick) = self.draft_to.as_mut() {
+            pick.send = true;
+            if pick.state == Moving::Failed { pick.state = Moving::Waiting; }
+        }
+        self.follow_pick(cx);
+        cx.notify();
+        true
     }
 
     /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
@@ -3499,6 +3564,7 @@ impl Shell {
         }
         let well = sent.unwrap_or_else(|| self.active_well());
         let left = move |this: &Self| sent.is_some() && (!this.has_well(well) || this.well_chat(well).is_some());
+        self.draft_to = None;
         // (any other start takes a grey row away; this one's own shows once it goes ahead)
         if !left(self) {
             self.pending_parent = None;
@@ -3510,6 +3576,7 @@ impl Shell {
         // (a right-click → New session's, its chat's own there, kept)
         let cwd = if parent.is_none() { self.new_chat_cwd(&host, cwd) } else { cwd };
         let remote = !self.is_here(&host);
+        let wanted = host.clone();
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
         // (one a message starts: what's in the box by now is written after it)
@@ -3560,6 +3627,7 @@ impl Shell {
                             host,
                             id: session.id,
                         };
+                        this.bind_pick(&chat);
                         if parent.is_some() && this.pending_parent != parent {
                             this.pump(&To::New, cx);
                             return;
@@ -3605,6 +3673,11 @@ impl Shell {
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
                         this.reshape(None);
+                        // (another host's been picked for it meanwhile: what was sent goes there with it, not here)
+                        if takes && this.pick_unmet() && this.new_written(well) {
+                            this.new_not_started(well, cx);
+                            if let Some(pick) = this.draft_to.as_mut() { pick.send = true; }
+                        }
                         this.refresh(cx);
                         if takes { this.new_started(well, &chat, cx); }
                     }
@@ -3617,9 +3690,17 @@ impl Shell {
                         if left(this) { this.toast(why, cx); } else {
                             this.failure = Some(why);
                             this.pending_parent = None;
-                            // (the chat still open: what was in its box back in it)
-                            if left_open.is_some() && left_open == this.view.selected_chat && this.composer.read(cx).value().is_empty() {
-                                this.draft_put = left_open.as_ref().and_then(|c| this.drafts.get(c)).map(|t| t.to_string());
+                            // (the chat still open: what was in its box back in it, before anything typed since)
+                            if let Some(open) = left_open.filter(|c| this.view.selected_chat.as_ref() == Some(c)) {
+                                let saved = this.drafts.get(&open).map(|t| t.to_string()).unwrap_or_default();
+                                let typed = this.draft_put.clone().unwrap_or_else(|| this.composer.read(cx).value().to_string());
+                                if !saved.is_empty() {
+                                    this.draft_put = Some(if typed.is_empty() { saved } else { voice::joined_words(&saved, &typed) });
+                                }
+                                // (what's sent in it is meant for the host New session was to start on: tried there
+                                // again, not sent to the one it's on)
+                                this.draft_to.get_or_insert(DraftTo { state: Moving::Failed, ..DraftTo::new(None, wanted) });
+                                this.bind_pick(&open);
                             }
                         }
                         this.voice.failed_start(voice_epoch);

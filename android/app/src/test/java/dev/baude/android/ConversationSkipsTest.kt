@@ -1,9 +1,11 @@
 package dev.baude.android
 
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -11,6 +13,7 @@ import androidx.compose.ui.semantics.getOrNull
 import dev.baude.android.screenshots.FixtureConnection
 import dev.baude.android.screenshots.freshCompose
 import dev.baude.android.screenshots.settle
+import java.time.Duration
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -22,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** A chat's page composes its conversation again only for what's changed in it: not for what's typed in the box, and
@@ -97,6 +101,28 @@ class ConversationSkipsTest {
         chat.lines.add(Line("bot", "Line 6"))
         drawn()
         assertTrue("what's said is still drawn: ${texts()}", "Line 6" in texts())
+    }
+
+    /** A long chat's end is the first of it drawn, whether its lines are there already or come once the page is up. */
+    @Test fun opensAtItsEnd() {
+        for (late in listOf(false, true)) {
+            chat = Chat("h1", "a")
+            fun fill() = repeat(200) { chat.lines.add(Line(if (it % 2 == 0) "you" else "bot", "Line $it")) }
+            if (!late) fill()
+            activity.setContent { BaudeTheme { ChatPage(chat, "Tidy up") } }
+            if (late) { drawn(); fill(); Snapshot.sendApplyNotifications() }
+            val seen = LinkedHashSet<String>() // (every line laid out on the way, a frame at a time)
+            var frames = 0
+            while (frames++ < 100 && "Line 199" !in seen) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                roots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
+                seen += texts().filter { it.startsWith("Line ") }
+            }
+            assertTrue("late $late: its last line drawn: $seen", "Line 199" in seen)
+            assertTrue("late $late: and none far above it: $seen", seen.all { it.removePrefix("Line ").toInt() > 100 })
+            drawn()
+            assertTrue("late $late: still there: ${texts()}", "Line 199" in texts())
+        }
     }
 
     @Test fun permissionKeepsUpWithItsHost() {

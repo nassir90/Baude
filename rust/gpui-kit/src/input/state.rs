@@ -350,6 +350,7 @@ pub struct InputState {
     pub(super) menu_prefix: Option<MenuPrefix>,
     pub(super) styler: Option<Styler>,
     page_inserts: Option<Rc<std::cell::RefCell<Vec<(usize, super::Insert)>>>>,
+    page_rooms: Option<Rc<std::cell::RefCell<Vec<(usize, Pixels)>>>>,
     page_delta: Option<(Range<usize>,usize)>,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
@@ -378,6 +379,8 @@ pub struct PageLine {
     /// The space above and below the line, against the box's font size.
     pub above: f32,
     pub below: f32,
+    /// Space under it left clear, for what its page draws there (InputState::set_page_rooms).
+    pub room: Pixels,
     /// How many bytes at its start hang in the inset, before its words (a list's bullet).
     pub hang: usize,
     pub mark: LineMark,
@@ -409,6 +412,7 @@ impl Default for PageLine {
             right: px(0.),
             above: 0.,
             below: 0.,
+            room: px(0.),
             hang: 0,
             mark: LineMark::None,
             spans: super::LineSpans::default(),
@@ -506,6 +510,7 @@ impl InputState {
             styler: None,
             page_delta: None,
             page_inserts: None,
+            page_rooms: None,
             page_changes: None,
             format_paste: None,
         }
@@ -888,6 +893,39 @@ impl InputState {
         self.refresh_page_layout(cx);
     }
 
+    /// Space left clear under lines of the page (by row), for what's drawn there beside its text: see line_spot.
+    pub fn set_page_rooms(&mut self, rooms: Vec<(usize, Pixels)>, cx: &mut Context<Self>) {
+        if let Some(current) = &self.page_rooms {
+            if *current.borrow() == rooms { return; }
+            current.replace(rooms);
+        } else {
+            if rooms.is_empty() { return; }
+            let Some(layout) = self.text_wrapper.page_layout.clone() else { return };
+            let current = Rc::new(std::cell::RefCell::new(rooms));
+            self.page_rooms = Some(current.clone());
+            self.text_wrapper.page_layout = Some(Rc::new(move |text, shown, cx| {
+                let mut lines = layout(text, shown, cx);
+                for (row, room) in current.borrow().iter() {
+                    if let Some(line) = lines.get_mut(*row) {
+                        line.room += *room;
+                    }
+                }
+                lines
+            }));
+        }
+        self.refresh_page_layout(cx);
+    }
+
+    /// Where a line of the page is, from the top of the box's content: its top, and its words' foot, where the room
+    /// under it starts. None till it's been drawn.
+    pub fn line_spot(&self, row: usize) -> Option<(Pixels, Pixels)> {
+        let line_height = self.last_layout.as_ref()?.line_height;
+        let lines = &self.text_wrapper.lines;
+        let line = lines.get(row)?;
+        let top: Pixels = lines.iter().take(row).map(|l| l.height(line_height)).sum();
+        Some((top, top + line.height(line_height) - line.room()))
+    }
+
     pub fn has_review_space(&self) -> bool {
         self.page_inserts.as_ref().is_some_and(|s| !s.borrow().is_empty())
     }
@@ -930,9 +968,17 @@ impl InputState {
 
     /// Apply a reviewed change separately from typing before and after it.
     pub fn apply_review(&mut self, range: Range<usize>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (a decision's, not typing: made in a box that's only read too, as set_value is)
+        let was_disabled = std::mem::take(&mut self.disabled);
         self.history.break_group();
         self.replace_range(range, text, window, cx);
         self.history.break_group();
+        self.disabled = was_disabled;
+    }
+
+    /// Nothing before now can be undone (the text's another's, or another page's).
+    pub fn forget_history(&mut self) {
+        self.history.clear();
     }
 
     /// Where the text at byte `offset` was last drawn (window coordinates): a line's height tall, no wider.
@@ -1722,6 +1768,9 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         let mut offset = offset.unwrap_or(self.scroll_handle.offset());
+        if self.outer_scroll.is_some() && self.mode.is_auto_grow() {
+            offset = Default::default();
+        }
 
         let safe_y_range =
             (-self.scroll_size.height + self.input_bounds.size.height).min(px(0.0))..px(0.);

@@ -27,6 +27,7 @@ pub(super) struct PageItem {
     scale: f32,
     above: Pixels,
     below: Pixels,
+    room: Pixels,
     /// What it draws other than its source, and each row's bytes of that (wrapped_lines are their source's).
     pub(super) map: Option<(Rc<DisplayMap>, Vec<Range<usize>>)>,
 }
@@ -46,10 +47,16 @@ impl LineItem {
 
     /// Get the height of this line item with given line height.
     pub(super) fn height(&self, line_height: Pixels) -> Pixels {
-        self.preview.unwrap_or_else(|| {
+        let words = self.preview.unwrap_or_else(|| {
             let rows = self.lines_len() as f32 * line_height;
             self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below)
-        })
+        });
+        words + self.room()
+    }
+
+    /// The space under its words kept clear (PageLine::room).
+    pub(super) fn room(&self) -> Pixels {
+        self.page.as_ref().map_or(px(0.), |p| p.room)
     }
 
     fn map(&self) -> Option<&(Rc<DisplayMap>, Vec<Range<usize>>)> {
@@ -698,7 +705,7 @@ where
         preview: None,
         line,
         wrapped_lines,
-        page: Some(Box::new(PageItem { scale: style.scale, above: font_size * style.above, below: font_size * style.below, map })),
+        page: Some(Box::new(PageItem { scale: style.scale, above: font_size * style.above, below: font_size * style.below, room: style.room, map })),
     }
 }
 
@@ -949,7 +956,13 @@ impl LineLayout {
     pub(super) fn size(&self, line_height: Pixels) -> Size<Pixels> {
         let rows = self.wrapped_lines.len() as f32 * line_height;
         let height = self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below);
-        size(self.longest_width, self.preview.unwrap_or(height))
+        let room = self.page.as_ref().map_or(px(0.), |p| p.room);
+        size(self.longest_width, self.preview.unwrap_or(height) + room)
+    }
+
+    /// size's height, less the room kept clear under its words.
+    pub(super) fn words_height(&self, line_height: Pixels) -> Pixels {
+        self.size(line_height).height - self.page.as_ref().map_or(px(0.), |p| p.room)
     }
 
     pub(super) fn paint(

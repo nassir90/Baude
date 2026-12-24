@@ -32,9 +32,10 @@
       },
       "description": "The changes made."
     },
-    "conflict": {
-      "type": "string",
-      "description": "A page whose host and submitted edits overlap. The notebook was not acknowledged."
+    "conflicts": {
+      "type": "object",
+      "additionalProperties": {"type": "string"},
+      "description": "Conflicting page by notebook id. Other notebooks may still be acknowledged."
     },
     "by": {
       "type": "string",

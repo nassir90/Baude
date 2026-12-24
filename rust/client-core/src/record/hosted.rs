@@ -196,7 +196,7 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
 }
 
 fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
-    if let Some(page) = &reply.conflict {
+    if let Some(page) = reply.conflicts.as_ref().and_then(|pages| pages.get(id)) {
         return Err(crate::copy::say("hosts.page_conflict", &[("page", page.as_str().into())]));
     }
     if !reply.done.iter().flatten().any(|done| done == id) {
@@ -462,7 +462,7 @@ mod tests {
         assert!(acknowledged("a", &reply).is_err());
         reply.done = Some(vec!["a".into()]);
         assert!(acknowledged("a", &reply).is_ok());
-        reply.conflict = Some("Plan".into());
+        reply.conflicts = Some(BTreeMap::from([("a".into(), "Plan".into())]));
         assert!(acknowledged("a", &reply).is_err());
     }
 

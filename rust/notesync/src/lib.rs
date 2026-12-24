@@ -172,7 +172,7 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool, strict: bool) -> Opt
             let (mine_c, theirs_c) = (side(c, 0), side(c, 1));
             if mine_c == theirs_c {
                 out += &mine_c;
-            } else if strict && (!lines || c.start == c.end) {
+            } else if strict {
                 return None;
             } else if !lines {
                 out += &both(&mine_c, &theirs_c, false)?;
@@ -180,7 +180,6 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool, strict: bool) -> Opt
                 out += &both(&mine_c, &theirs_c, true).unwrap_or_default();
             } else {
                 let by_char = merge(&b[c.start..c.end].concat(), &mine_c, &theirs_c, false, strict);
-                if strict && by_char.is_none() { return None; }
                 out += &by_char
                     .or_else(|| both(&mine_c, &theirs_c, true))
                     .unwrap_or_default();
@@ -246,8 +245,8 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
         if c.drop.flatten() == Some(true) {
             if let Some(at) = at {
                 notebooks.remove(at);
-                done.push(c.id.clone());
             }
+            done.push(c.id.clone());
             continue;
         }
         let at = match at {
@@ -298,6 +297,20 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_invent_a_time_or_number_from_competing_edits() {
+        assert_eq!(clean_merge("10", "20", "11"), None);
+        assert_eq!(clean_merge("meet at 10:00", "meet at 11:00", "meet at 10:30"), None);
+    }
+
+    #[test]
+    fn a_repeated_drop_is_done_but_an_edit_to_a_missing_notebook_is_not() {
+        let mut change = Change { id: "gone".into(), name: None, new: None, pages: None, was: None, drop: None };
+        assert!(apply_changes(&mut vec![], &[change.clone()]).is_empty());
+        change.drop = Some(Some(true));
+        assert_eq!(apply_changes(&mut vec![], &[change]), ["gone"]);
+    }
 
     #[test]
     fn a_page_changed_in_two_places_keeps_both_changes() {

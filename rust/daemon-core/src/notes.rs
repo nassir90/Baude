@@ -485,15 +485,26 @@ fn read_bot_notebooks(books: BotBooks) -> Vec<wire::Notebook> {
     out
 }
 
+fn bot_targets(changes: Vec<Change>, lookup: impl Fn(&str) -> Option<crate::meta::SessionMeta>)
+    -> Vec<(Change, crate::meta::SessionMeta)>
+{
+    changes.into_iter().filter_map(|c| {
+        let sid = c.id.strip_prefix(BOT_BOOK)?;
+        let meta = if sid == crate::shared::SESSION { crate::shared::owner() } else { lookup(sid)? };
+        Some((c, meta))
+    }).collect()
+}
+
 /// Record's changes to Bots' docs (ids bot:<session>): each page written, or deleted (None). The ids done; whether the
 /// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
 fn write_bot_notebooks(
     dir: &std::path::Path,
     changes: &[(Change, crate::meta::SessionMeta)],
-) -> Result<(Vec<String>, bool, Option<String>), String> {
+) -> Result<(Vec<String>, bool, BTreeMap<String, String>), String> {
     let mut done = Vec::new();
     let mut shared = false;
-    for (c, meta) in changes {
+    let mut conflicts = BTreeMap::new();
+    'notebook: for (c, meta) in changes {
         let sid = &c.id[BOT_BOOK.len()..];
         if meta.bot.is_none() {
             continue;
@@ -510,20 +521,26 @@ fn write_bot_notebooks(
             let current = crate::docs::text_at(&target)?;
             if text == current { continue; }
             let base = was.and_then(|pages| pages.get(&page));
-            let next = if current.as_ref() == base {
+            let next = if current.as_ref() == base || (base.is_none() && current.as_deref() == Some("")) {
                 text
             } else if let (Some(base), Some(here), Some(edit)) = (base, current.as_ref(), text.as_ref()) {
                 let Some(merged) = baude_notesync::clean_merge(base, here, edit) else {
-                    return Ok((done, shared, Some(page)));
+                    conflicts.insert(c.id.clone(), page); continue 'notebook;
                 };
                 Some(merged)
             } else {
-                return Ok((done, shared, Some(page)));
+                conflicts.insert(c.id.clone(), page); continue 'notebook;
             };
-            if next.is_none() && page == "Home" { return Ok((done, shared, Some(page))); }
-            writes.push((page, path, target, next));
+            if next.is_none() && page == "Home" { conflicts.insert(c.id.clone(), page); continue 'notebook; }
+            writes.push((page, path, current, next));
         }
-        for (page, path, target, text) in writes {
+        for (page, path, checked, text) in writes {
+            // File tools may run while an earlier page is being versioned.
+            let target = crate::docs::doc_path(&docs, Some(&path))?;
+            if crate::docs::text_at(&target)? != checked {
+                conflicts.insert(c.id.clone(), page);
+                continue 'notebook;
+            }
             match text {
                 None => {
                     if target.symlink_metadata().is_ok_and(|m| m.is_file()) && page != "Home" {
@@ -546,7 +563,7 @@ fn write_bot_notebooks(
         shared |= sid == crate::shared::SESSION;
         done.push(c.id.clone());
     }
-    Ok((done, shared, None))
+    Ok((done, shared, conflicts))
 }
 
 /// notes: written (Record's notebooks here, and Bots' docs), or listed.
@@ -571,18 +588,8 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             // (each Bot's meta taken under the host's lock; its docs written, and kept in git, off it)
             let (dir, metas) = {
                 let server = host.lock().unwrap();
-                let metas: Vec<(Change, crate::meta::SessionMeta)> = bots
-                    .into_iter()
-                    .filter_map(|c| {
-                        let sid = &c.id[BOT_BOOK.len()..];
-                        let meta = if sid == crate::shared::SESSION {
-                            Some(crate::shared::owner())
-                        } else {
-                            server.sessions.get(sid).map(|session| crate::meta::SessionMeta::clone(&session.meta))
-                        };
-                        meta.map(|m| (c, m))
-                    })
-                    .collect();
+                let metas = bot_targets(bots, |sid| server.sessions.get(sid)
+                    .map(|session| crate::meta::SessionMeta::clone(&session.meta)));
                 (server.dir.clone(), metas)
             };
             let wrote = tokio::task::spawn_blocking(move || {
@@ -590,10 +597,10 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-            let (more, shared, conflict) = wrote?;
-            if let Some(page) = conflict {
+            let (more, shared, conflicts) = wrote?;
+            if let Some(page) = conflicts.values().next() {
                 reply.error = Some(crate::wording::say_with("hosts.page_conflict", &[("page", page.as_str().into())]));
-                reply.conflict = Some(page);
+                reply.conflicts = Some(conflicts);
             }
             if shared {
                 host.lock().unwrap().shared.poke();
@@ -687,13 +694,47 @@ mod hosted_tests {
         };
         fs::write(&path, "ONE\ntwo\nthree").unwrap();
         let result = write_bot_notebooks(dir, &[(change("other\ntwo\nthree"), meta.clone())]).unwrap();
-        assert_eq!(result.2.as_deref(), Some("Plan"));
+        assert_eq!(result.2.values().next().map(String::as_str), Some("Plan"));
         assert!(result.0.is_empty());
         assert!(!docs.join("Extra.md").exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "ONE\ntwo\nthree");
         let result = write_bot_notebooks(dir, &[(change("one\ntwo\nTHREE"), meta)]).unwrap();
-        assert_eq!(result.2, None);
+        assert!(result.2.is_empty());
         assert_eq!(result.0.len(), 1);
         assert_eq!(fs::read_to_string(path).unwrap(), "ONE\ntwo\nTHREE");
+    }
+
+    #[test]
+    fn bot_first_write_stale_delete_and_missing_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut bot = crate::shared::owner();
+        bot.shared = false;
+        bot.id = "studio".into();
+        let page = |id: &str, name: &str, text: Option<&str>| Change {
+            id: format!("{BOT_BOOK}{id}"), name: None, new: None, drop: None, was: None,
+            pages: Some(Some(BTreeMap::from([(name.into(), text.map(str::to_owned))]))),
+        };
+        let targets = bot_targets(vec![page("missing", "Home", Some("x")), page("studio", "Home", Some("first"))],
+            |sid| (sid == "studio").then(|| bot.clone()));
+        let (done, _, conflicts) = write_bot_notebooks(dir, &targets).unwrap();
+        assert_eq!(done, ["bot:studio"]);
+        assert!(conflicts.is_empty());
+        let docs = crate::state::bot_dir(dir, &bot).join("docs");
+        assert_eq!(fs::read_to_string(docs.join("Home.md")).unwrap(), "first");
+        fs::write(docs.join("Plan.md"), "host").unwrap();
+        let (done, _, conflicts) = write_bot_notebooks(dir, &[
+            (page("studio", "Plan", Some("stale")), bot.clone()),
+            (page(crate::shared::SESSION, "Home", Some("later")), crate::shared::owner()),
+        ]).unwrap();
+        assert_eq!(conflicts["bot:studio"], "Plan");
+        assert_eq!(done.len(), 1);
+        let mut delete = page("studio", "Plan", None);
+        delete.was = Some(Some(BTreeMap::from([("Plan".into(), "old".into())])));
+        assert!(write_bot_notebooks(dir, &[(delete.clone(), bot.clone())]).unwrap().0.is_empty());
+        assert_eq!(fs::read_to_string(docs.join("Plan.md")).unwrap(), "host");
+        delete.was = Some(Some(BTreeMap::from([("Plan".into(), "host".into())])));
+        assert_eq!(write_bot_notebooks(dir, &[(delete, bot)]).unwrap().0.len(), 1);
+        assert!(!docs.join("Plan.md").exists());
     }
 }

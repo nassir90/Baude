@@ -12,7 +12,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
@@ -23,6 +23,7 @@ use serde_json::Number;
 
 use baude_wire::{Integer, types as wire};
 
+use crate::filelines::FileLines;
 use crate::machine::{self, round};
 use crate::state::number;
 
@@ -1605,21 +1606,14 @@ struct At {
 /// whole, and a row out of the range isn't read past its time (a day's counts were 150 MB, read whole into rows
 /// for every look at the Telemetry page and every roll-up: the host grew to 5 GB, BaudeInternal#646).
 fn each_row<T: Row>(path: &Path, start: f64, end: f64, mut each: impl FnMut(T)) {
-    let Ok(file) = fs::File::open(path) else { return };
-    let mut reader = BufReader::with_capacity(1 << 16, file);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if let Ok(At { at: Some(at) }) = serde_json::from_slice::<At>(&line)
+    let Ok(mut lines) = FileLines::open(path, 0) else { return };
+    while let Some(line) = lines.next() {
+        if let Ok(At { at: Some(at) }) = serde_json::from_slice::<At>(line)
             && !(start <= at && at <= end)
         {
             continue;
         }
-        if let Ok(row) = serde_json::from_slice::<T>(&line)
+        if let Ok(row) = serde_json::from_slice::<T>(line)
             && start <= row.at()
             && row.at() <= end
         {

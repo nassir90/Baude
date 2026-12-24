@@ -1,11 +1,12 @@
 //! search_chats (Python's ServerRunning.search_chats, with transcripts.search): the messages of this host's chats a
 //! connection may read (Bots' only, if asked) that match a query, the newest first, read on a thread of its own.
 
-use std::{fs, io::BufRead, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use baude_wire::types as wire;
 use serde_json::Value;
 
+use crate::filelines::FileLines;
 use crate::{
     server::{Host, Server},
     wording::say,
@@ -136,37 +137,26 @@ fn indexed(path: &PathBuf) -> std::sync::Arc<std::sync::Mutex<Indexed>> {
             *index = Indexed::default();
         }
         if len > index.len
-            && let Ok(mut file) = fs::File::open(path)
+            && let Ok(mut lines) = FileLines::open(path, index.len)
         {
-            use std::io::{Seek, SeekFrom};
-            if file.seek(SeekFrom::Start(index.len)).is_ok() {
-                let mut reader = std::io::BufReader::new(file);
-                let (mut raw, mut read) = (Vec::new(), Vec::new());
-                let mut at = index.len;
-                let mut tail = None;
-                loop {
-                    raw.clear();
-                    let Ok(n) = reader.read_until(b'\n', &mut raw) else { break };
-                    if n == 0 {
-                        break;
-                    }
-                    // (a record not ended with a line break yet: searched as it is, read again the next time)
-                    if raw.last() != Some(&b'\n') {
-                        tail = msg_of(&raw, at);
-                        break;
-                    }
-                    if let Some(msg) = msg_of(&raw, at) {
-                        read.push(msg);
-                    }
-                    at += n as u64;
+            let (mut read, mut tail) = (Vec::new(), None);
+            let mut at = index.len;
+            while let Some(raw) = lines.next() {
+                let msg = msg_of(raw, at);
+                // (a record not ended with a line break yet: searched as it is, read again the next time)
+                if raw.ends_with(b"\n") {
+                    read.extend(msg);
+                } else {
+                    tail = msg;
                 }
-                // (what was read put in whole, with where it's read to: never half of it)
-                index.msgs.extend(read);
-                index.len = at;
-                index.tail = tail;
-                if index.head.is_empty() {
-                    index.head = head_of(path);
-                }
+                at = lines.done;
+            }
+            // (what was read put in whole, with where it's read to: never half of it)
+            index.msgs.extend(read);
+            index.len = at;
+            index.tail = tail;
+            if index.head.is_empty() {
+                index.head = head_of(path);
             }
         }
     }

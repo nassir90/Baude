@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,6 +15,7 @@ use baude_wire::types as wire;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::filelines::FileLines;
 use crate::atomic;
 
 pub(crate) fn home() -> PathBuf {
@@ -1041,28 +1042,15 @@ impl TranscriptInfo {
         if self.signature == Some(signature) {
             return;
         }
-        let Ok(file) = File::open(path) else { return };
-        if self
+        let again = self
             .signature
-            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len())
-        {
+            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len());
+        let Ok(mut lines) = FileLines::open(path, if again { 0 } else { self.offset }) else { return };
+        if again {
             *self = Self::default();
         }
-        let mut file = BufReader::new(file);
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
-        }
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let Ok(size) = file.read_until(b'\n', &mut line) else {
-                break;
-            };
-            if size == 0 || !line.ends_with(b"\n") {
-                break;
-            }
-            self.offset += size as u64;
-            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        while let Some(line) = lines.next_whole() {
+            let Ok(value) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
 
@@ -1097,6 +1085,7 @@ impl TranscriptInfo {
                 }
             }
         }
+        self.offset = lines.done;
         self.signature = Some(signature);
     }
 }

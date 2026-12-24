@@ -1230,7 +1230,12 @@ impl Record {
         let local = self.network.read(|app| app.hosts.remotes.get(key).is_some_and(|r| r.mine()));
         self.pick_host(if local { HERE_HOST } else { key }.to_owned(), window, cx);
         if let Some(id) = self.requested_id(&name) {
+            let already_open = self.current.as_deref() == Some(id.as_str());
             self.show(Some(&id), window, cx);
+            if already_open && !matches!(self.tabs.get(self.selected), Some(Tab::Note(_))) {
+                let page = self.notebook().and_then(|n| n.page.clone()).unwrap_or_else(|| HOME.to_owned());
+                self.open_note(&page, true, window, cx);
+            }
         } else {
             self.pending_notebook = Some(name);
             self.open_first = true;
@@ -1904,6 +1909,11 @@ impl Record {
     }
 
     fn open_chat(&mut self, path: &str, select: bool, cx: &mut Context<Self>) {
+        if select {
+            self.pending_notebook = None;
+            self.open_first = false;
+            self.want_first = false;
+        }
         let path = std::fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string());

@@ -103,6 +103,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_messages_follow_the_destination_chat_and_host_once() {
+        use crate::hosts::{FoundBy, Remote};
+        let mut app = AppState::default();
+        for host in ["one", "two"] {
+            let remote = Remote::new(0, host.into(), Default::default(), FoundBy::Local);
+            app.hosts.remotes.insert(host.into(), remote);
+        }
+        let item = |host: &str, id: &str| HostItem { host: host.into(), id: id.into() };
+        let old = item("one", "old");
+        let next = item("one", "new");
+        let copy = item("two", "new");
+        let pending = message("queued after switching");
+        let remote = app.hosts.remotes.get_mut("one").unwrap();
+        remote.queue_adding.insert(next.id.clone(), vec![pending.clone()]);
+        assert!(queued(&app, &old).is_empty());
+        assert!(queued(&app, &copy).is_empty());
+        assert_eq!(queued(&app, &next), [pending.clone()]);
+        // The host can echo the queue before the add request completes.
+        app.hosts.remotes.get_mut("one").unwrap().queues.insert(next.id.clone(), Some(ChatQueue {
+            turns: vec![pending.clone()], ..Default::default()
+        }));
+        assert_eq!(queued(&app, &next), [pending]);
+    }
+
+    #[test]
     fn send_now_only_echoes_runs_with_a_known_host_id() {
         // (BaudeInternal#694: what a Send now gave the agent, to show as said; none while it's still queued)
         let (a, b, c) = (message("first"), message("second"), message("third"));

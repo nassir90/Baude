@@ -51,6 +51,8 @@ mod chat_select;
 mod revert;
 mod desktop_tell;
 mod desktop_toast;
+#[cfg(target_os = "macos")]
+mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -75,6 +77,8 @@ mod permission_mode;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
+#[cfg(feature = "snapshot")]
+mod lost_answer_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::resources;
@@ -1475,6 +1479,10 @@ impl Shell {
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
             shell.scene_send_edge(case.to_owned(), window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {
+            shell.scene_lost_answer(case.to_owned(), window, cx);
+        }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
             let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;
@@ -1569,6 +1577,22 @@ impl Shell {
         // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
+            // (not a window made for one view moved out of another: a chat isn't its to open)
+            #[cfg(target_os = "macos")]
+            if launch.view_out.is_none() {
+                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                let (runtime, network) = (shell.runtime.clone(), shell.network.clone());
+                let another = move |chat: HostItem, cx: &mut App| {
+                    let package = match frontend_gpui::theme::load(None) {
+                        Ok(package) => package,
+                        Err(error) => return eprintln!("baude: the theme: {error}"),
+                    };
+                    let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(1250.), px(760.)), cx));
+                    let launch = Launch { chat: Some(chat.id), ..Launch::default() };
+                    open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
+                };
+                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
+            }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
@@ -1594,6 +1618,7 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
@@ -3887,10 +3912,14 @@ impl Shell {
             QueueChange::Add(queued) => Some(queued.id.clone()),
             _ => None,
         };
-        let Some(client) = self.network.client(&chat.host) else {
+        let client = self.network.client(&chat.host);
+        // (deleted or edited before its host said it had it: its host told that instead, however long that takes)
+        let stopped = self.stop_sending(&change, &chat, cx) && client.is_none();
+        let again = stopped || adding.as_ref().and_then(|id| self.outbox.get(id)).is_some_and(|m| m.again);
+        if client.is_none() && !again {
             if let Some(id) = adding { self.refused(&id, say("sidebar.no_connection", &[]), cx); }
             return;
-        };
+        }
         let network = self.network.clone();
         // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
         // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background))
@@ -3916,14 +3945,34 @@ impl Shell {
             QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
             _ => Vec::new(),
         };
+        let going = adding.clone();
         let task = self.runtime.spawn(async move {
-            for tool_use_id in moving {
-                let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-            }
-            let queue = match &change {
-                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await,
-                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await,
-                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await,
+            let tries = std::sync::atomic::AtomicUsize::new(0);
+            let queue = match (&change, client) {
+                // (its answer lost: sent again by its id till its host says it has it)
+                (QueueChange::Add(queued), _) => {
+                    let sent = client_core::resend::Sent { host: &chat.host, id: &queued.id, again, needs_once: true };
+                    network.answered(sent, |client, _| {
+                        tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let (chat, queued) = (chat.id.clone(), queued.clone());
+                        async move { client.queue_add(&chat, queued).await }
+                    }).await
+                }
+                // (one taken out already is no different taken out again)
+                (QueueChange::Drop(id), _) => {
+                    let sent = client_core::resend::Sent { host: &chat.host, id: &format!("drop {id}"), again, needs_once: false };
+                    network.answered(sent, |client, _| {
+                        let (chat, id) = (chat.id.clone(), id.clone());
+                        async move { client.queue_drop(&chat, &id).await }
+                    }).await
+                }
+                (_, None) => Err(client_core::connection::Error::Closed),
+                (QueueChange::SendNow(id), Some(client)) => {
+                    for tool_use_id in moving {
+                        let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                    }
+                    client.queue_send_now(&chat.id, id).await
+                }
             };
             // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
             let result = queue.map(|queue| {
@@ -3932,25 +3981,30 @@ impl Shell {
                     network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
                 }
                 network.queue_now(&chat.host, &chat.id, queue);
-                kept
+                (kept, again || tries.into_inner() > 1)
             });
             if let Some(id) = &adding {
                 network.queue_added(&chat.host, &chat.id, id);
             }
             result
         });
+        if let Some(id) = &going { self.sending(id, task.abort_handle()); }
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let error = match result {
+                    Err(stopped) if stopped.is_cancelled() => return,
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
-                    Ok(Ok(kept)) => {
-                        // (its host's queue has it from here, or its agent at once: shown as said till its chat has it)
+                    Ok(Ok((kept, resent))) => {
+                        // (its host's queue has it from here, or its agent at once: shown as said till its chat has it.
+                        // One sent more than once may have gone meanwhile, joined with others by an id of its own:
+                        // the chat's own to show)
                         if let Some(id) = &added {
-                            if kept { this.outbox.take(id); } else { this.outbox.gone(id); }
+                            if kept || resent { this.outbox.take(id); } else { this.outbox.gone(id); }
                         }
-                        if let Some(next) = then {
+                        // (gone already: nothing of it to send now, and others would go in its place)
+                        if let Some(next) = then.filter(|_| kept) {
                             this.queue_change(next_chat.clone(), next, cx);
                         }
                         if added.is_some() { this.pump(&To::Chat(next_chat), cx); }

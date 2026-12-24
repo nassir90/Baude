@@ -926,7 +926,7 @@ impl Shell {
 
     /// Your messages as the chat draws them, those still on their way too.
     #[cfg(feature = "snapshot")]
-    fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
+    pub(super) fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
         let mut said: Vec<String> = self.shown.iter().filter_map(|b| match b.as_ref() {
             ChatBlock::User(text) => Some(text.to_string()),
             _ => None,

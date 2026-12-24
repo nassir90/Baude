@@ -165,6 +165,10 @@ pub(crate) struct SessionMeta {
     /// The message uuids taken in from other chats.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
+    /// The ids of the queued messages taken out of its queue, the last few: one of them added again late (its head
+    /// never having heard it was queued) stays out. Not `taken`: the phone's Send now takes one out and sends it.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub waits_on: Vec<WaitOn>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]

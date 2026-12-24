@@ -467,9 +467,15 @@ impl Client {
     }
 
     /// Words written to whoever asked, with what's attached.
-    pub async fn inbox_say(
+    pub async fn inbox_say(&self, ask: &str, text: &str, attachments: &[Attachment]) -> Result<(), Error> {
+        self.inbox_say_as(ask, None, text, attachments).await
+    }
+
+    /// inbox_say, by the id the message already has (outbox), for a host that takes one (Info's takes_once).
+    pub async fn inbox_say_as(
         &self,
         ask: &str,
+        id: Option<&str>,
         text: &str,
         attachments: &[Attachment],
     ) -> Result<(), Error> {
@@ -480,6 +486,7 @@ impl Client {
                 trace: None,
                 ask: ask.to_owned(),
                 text: text.to_owned(),
+                id: id.map(str::to_owned),
                 attachments: (!attachments.is_empty())
                     .then(|| attachments.iter().map(Attachment::wire_map).collect()),
             })

@@ -306,7 +306,7 @@ pub fn commit_tip(c: &Commit, made: Option<&Made>) -> String {
         lines.push(c.subject.clone());
     }
     lines.extend(made.map(|m| say("git.made_by_chat", &[("subject", m.subject.as_str().into())])));
-    let mut who = vec![c.author.clone()];
+    let mut who = vec![together(&c.author, &c.co)];
     if c.files > 0 {
         let changed: String = delta(c.added, c.removed).into_iter().map(|t| t.text).collect();
         who.push(format!("{changed} {}", say("git.in_files", &[("n", c.files.into())])));
@@ -316,6 +316,33 @@ pub fn commit_tip(c: &Commit, made: Option<&Made>) -> String {
     lines.push(c.refs.join(", "));
     lines.retain(|l| !l.is_empty());
     lines.join("\n")
+}
+
+/// "with Claude and Bo Sample".
+pub fn with(co: &[Who]) -> String {
+    let names: Vec<&str> = co.iter().map(|w| w.name.as_str()).collect();
+    match names.split_last() {
+        Some((last, [])) => say("git.with_one", &[("name", (*last).into())]),
+        Some((last, rest)) => say("git.with_several", &[("names", rest.join(", ").into()), ("last", (*last).into())]),
+        None => String::new(),
+    }
+}
+
+/// An author, and who they made it with.
+pub fn together(author: &str, co: &[Who]) -> String {
+    [author.to_owned(), with(co)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A commit's message without its Co-Authored-By lines, nor the rule GitHub puts over them.
+pub fn without_co(message: &str) -> String {
+    let is_co = |l: &&str| l.trim_start().get(..15).is_some_and(|start| start.eq_ignore_ascii_case("co-authored-by:"));
+    let mut lines: Vec<&str> = message.lines().collect();
+    let rule = lines.iter().position(|l| is_co(l)).and_then(|at| lines[..at].iter().rposition(|l| !l.trim().is_empty()));
+    if let Some(rule) = rule.filter(|n| *n > 0 && lines[*n].len() > 2 && lines[*n].bytes().all(|b| b == b'-')) {
+        lines.remove(rule);
+    }
+    lines.retain(|l| !is_co(l));
+    lines.join("\n").trim().to_owned()
 }
 
 /// Someone's initials, as Adw.Avatar draws them: the first letters of their first and last words.

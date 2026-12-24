@@ -55,9 +55,15 @@ pub fn github_login(email: &str) -> Option<&str> {
         .then_some(login)
 }
 
+/// What Claude's commits are signed with: GitHub's own account for it has the picture.
+const CLAUDE: &str = "noreply@anthropic.com";
+
 /// Where a noreply email's picture is, without asking anyone: by the account's number where it says it, else by
 /// its name.
 pub fn url_of(email: &str) -> Option<String> {
+    if email.eq_ignore_ascii_case(CLAUDE) {
+        return Some(format!("https://github.com/claude.png?size={ASK}"));
+    }
     let login = github_login(email)?;
     let number = email.split('+').next().unwrap_or("");
     Some(

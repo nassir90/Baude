@@ -19,7 +19,7 @@ use baude_wire::{
         Autofix, AutofixOp, AutofixReply, Branch as WireBranch, Commit as WireCommit, Dep,
         ErrorCode,
         Git as WireGit, GitFound, GitMade, GitOp, GitParent, GitReply as WireGitReply, GitWhat,
-        PullInfo, PullLink as WirePullLink,
+        GitWho, PullInfo, PullLink as WirePullLink,
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -60,6 +60,23 @@ pub struct Commit {
     pub files: u64,
     pub added: u64,
     pub removed: u64,
+    /// Who made it with its author.
+    pub co: Vec<Who>,
+}
+
+/// Someone on a commit or a pull request beside its author.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Who {
+    pub name: String,
+    pub email: String,
+}
+
+impl Who {
+    fn all(from: Option<&[GitWho]>) -> Vec<Self> {
+        let one = |w: &GitWho| Self { name: w.name.clone().unwrap_or_default(), email: w.email.clone().unwrap_or_default() };
+        from.unwrap_or_default().iter().map(one).collect()
+    }
 }
 
 /// A branch to choose from (git_checkouts', git_remote_branches', with git_branch_list's touched).
@@ -115,6 +132,15 @@ pub struct PullPage {
     pub base: String,
     /// Markdown.
     pub body: String,
+    /// Who else made its commits.
+    pub co: Vec<Who>,
+}
+
+impl PullPage {
+    /// Whoever opened it, by their account (its picture's found by it).
+    pub fn opener(&self) -> Who {
+        Who { name: self.author.clone(), email: format!("{}@users.noreply.github.com", self.author) }
+    }
 }
 
 /// A commit this chat's own commands made.
@@ -219,6 +245,7 @@ pub struct Card {
     pub committer: String,
     #[serde(deserialize_with = "nullable")]
     pub message: String,
+    pub co: Vec<Who>,
     pub files: Vec<FileChange>,
     pub more_files: bool,
     pub on: Option<Vec<String>>,
@@ -253,6 +280,7 @@ impl Commit {
             files: int_u64(c.files.as_ref()),
             added: int_u64(c.added.as_ref()),
             removed: int_u64(c.removed.as_ref()),
+            co: Who::all(c.co.as_deref()),
         }
     }
 }
@@ -413,6 +441,7 @@ impl Card {
             ct: int_i64(r.ct.as_ref()),
             committer: r.committer.clone().unwrap_or_default(),
             message: r.message.clone().unwrap_or_default(),
+            co: Who::all(r.co.as_deref()),
             files,
             more_files: r.more_files.unwrap_or(false),
             on: r.on.clone(),
@@ -607,7 +636,7 @@ impl PullView {
     /// into.
     pub fn about(&self) -> String {
         let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
-        let by = page.map(|p| p.author.clone());
+        let by = page.map(|p| text::together(&p.author, &p.co));
         let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
         // (a fork's has no branch of this repository's to name)
         let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
@@ -624,6 +653,9 @@ impl PullView {
 pub enum Tab {
     /// A file, by its path.
     File(String),
+    /// Every file, one after another.
+    All,
+    /// What it says and what it changed.
     Commit,
 }
 
@@ -633,7 +665,7 @@ pub struct CardView {
     pub sha: String,
     pub card: Option<Card>,
     pub error: Option<String>,
-    /// The tab picked (None: what the commit says).
+    /// What's opened of it (None: what it says and what it changed).
     pub tab: Option<Tab>,
     /// Its whole diff (its own words if it couldn't be read).
     pub diff: Option<Result<Arc<Diff>, String>>,
@@ -641,16 +673,21 @@ pub struct CardView {
     pub alone: HashMap<String, Option<Result<Arc<Diff>, String>>>,
 }
 
-/// A file as its tab says it: its name, with the folder it's in if another here has the same.
-pub fn tab_name(files: &[FileChange], at: usize) -> &str {
-    let path = files[at].path.as_str();
-    let last = |p: &str, n: usize| p.rmatch_indices('/').nth(n).map_or(0, |(i, _)| i + 1);
-    let name = &path[last(path, 0)..];
-    let same = |(n, f): (usize, &FileChange)| n != at && f.path[last(&f.path, 0)..] == *name;
-    if files.iter().enumerate().any(same) { &path[last(path, 1)..] } else { name }
+/// A commit's files by the folder they're in ("" at the top), each its place among them: folders and files in git's
+/// order.
+pub fn folders(files: &[FileChange]) -> Vec<(&str, Vec<usize>)> {
+    let mut all: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (n, file) in files.iter().enumerate() {
+        let folder = super::diff::name_and_folder(&file.path).1;
+        match all.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, inside)) => inside.push(n),
+            None => all.push((folder, vec![n])),
+        }
+    }
+    all
 }
 
-/// What the dock draws under its tabs.
+/// What the dock draws of its commit.
 #[derive(Clone, Debug)]
 pub enum Pane {
     Reading,
@@ -660,6 +697,8 @@ pub enum Pane {
     Said(String),
     /// A file's rows: the diff it's in, which of its files.
     File(Arc<Diff>, usize),
+    /// Every file's.
+    All(Arc<Diff>),
 }
 
 impl CardView {
@@ -684,7 +723,18 @@ impl CardView {
         if self.card.is_none() {
             return self.error.clone().map_or(Pane::Reading, Pane::Said);
         }
-        let Tab::File(path) = self.tab() else { return Pane::Commit };
+        let path = match self.tab() {
+            Tab::Commit => return Pane::Commit,
+            Tab::All => {
+                return match &self.diff {
+                    None => Pane::Reading,
+                    Some(Err(why)) => Pane::Said(why.clone()),
+                    Some(Ok(diff)) if diff.files.is_empty() => Pane::Said(say("git.no_lines", &[])),
+                    Some(Ok(diff)) => Pane::All(Arc::clone(diff)),
+                };
+            }
+            Tab::File(path) => path,
+        };
         let alone = self.alone.get(&path);
         let (diff, at) = match (self.part(&path), alone, &self.diff) {
             (Some((diff, at)), ..) => (Arc::clone(diff), at),
@@ -733,11 +783,16 @@ pub struct LogRow {
     pub tip: String,
 }
 
+/// Co-authors pictured beside an author, at most.
+pub const PICTURED: usize = 2;
+
 /// The log as drawn: its rows, and how many lanes across they take.
 #[derive(Debug, Default)]
 pub struct Log {
     pub rows: Vec<LogRow>,
     pub cols: usize,
+    /// The most people a row's author is pictured with (PICTURED at most).
+    pub beside: usize,
 }
 
 /// Where a log's scrolled to: the row at its top, and how far into it (px).
@@ -1460,6 +1515,7 @@ impl GitView {
                             at: int_i64(r.at.as_ref()),
                             base: r.base.unwrap_or_default(),
                             body: r.body.unwrap_or_default(),
+                            co: Who::all(r.co.as_deref()),
                         });
                         let now = r.pr.flatten().map(|p| Pull::from_wire(&p));
                         // (its row says where it stands now too)
@@ -1729,7 +1785,8 @@ impl GitView {
                 }
             })
             .collect();
-        Log { rows, cols }
+        let beside = self.shown_commits().map(|c| c.co.len()).max().unwrap_or(0).min(PICTURED);
+        Log { rows, cols, beside }
     }
 
     /// The top line: the repository's folder when it isn't the chat's own (home as ~), "Reading the history…" till
@@ -1887,6 +1944,9 @@ impl GitView {
         let link = card.login.as_ref().map(|login| format!("https://github.com/{login}"));
         let mut lines =
             vec![vec![Text { link, ..plain(&card.author) }, plain(" · "), plain(text::full_time(card.at))]];
+        if !card.co.is_empty() {
+            lines[0].insert(1, plain(format!(" {}", text::with(&card.co))));
+        }
         if card.committer != card.author || (card.ct - card.at).abs() > 60 {
             let args = [("committer", card.committer.as_str().into()), ("when", text::full_time(card.ct).into())];
             lines.push(vec![Text { faint: true, ..plain(say("git.committed_by", &args)) }]);
@@ -1894,12 +1954,14 @@ impl GitView {
         lines
     }
 
-    /// A card's title (a merged pull request's name, its message below in full) and the rest of its message.
+    /// A card's title (a merged pull request's name, its message below in full) and the rest of its message, without the
+    /// lines naming those it's pictured with.
     pub fn card_title(card: &Card) -> (String, String) {
-        let (subject, rest) = card.message.split_once('\n').unwrap_or((&card.message, ""));
+        let message = if card.co.is_empty() { card.message.clone() } else { text::without_co(&card.message) };
+        let (subject, rest) = message.split_once('\n').unwrap_or((&message, ""));
         let named = title_of(subject, rest);
         if named != subject {
-            (named, card.message.trim().to_owned())
+            (named, message.trim().to_owned())
         } else {
             (named, rest.trim().to_owned())
         }
@@ -1952,12 +2014,16 @@ impl GitView {
         if std::mem::replace(&mut self.pictured, true) {
             return Vec::new();
         }
+        let said = self.pull.as_ref().and_then(|p| p.page.as_ref()?.as_ref().ok());
+        let docked: Vec<Who> = said.into_iter().flat_map(|p| std::iter::once(p.opener()).chain(p.co.iter().cloned())).collect();
         let mut seen = std::collections::HashSet::new();
         avatars::wanted(
             self.shown_commits()
-                .filter(|c| !c.email.is_empty() && seen.insert(c.email.to_lowercase()))
-                .map(|c| {
-                    let email = c.email.to_lowercase();
+                .flat_map(|c| std::iter::once(c.email.as_str()).chain(c.co.iter().map(|w| w.email.as_str())))
+                .chain(docked.iter().map(|w| w.email.as_str()))
+                .filter(|email| !email.is_empty() && seen.insert(email.to_lowercase()))
+                .map(|email| {
+                    let email = email.to_lowercase();
                     let url = self.people.get(&email).cloned();
                     (email, url)
                 }),
@@ -2275,10 +2341,24 @@ mod tests {
     }
 
     #[test]
-    fn a_files_tab() {
-        let files = ["a/b/mod.rs", "c/mod.rs", "mod.rs", "a/x.rs"].map(|p| FileChange { path: p.into(), ..Default::default() });
-        let names: Vec<_> = (0..4).map(|n| tab_name(&files, n)).collect();
-        assert_eq!(names, ["b/mod.rs", "c/mod.rs", "mod.rs", "x.rs"]);
+    fn a_commits_files_by_folder() {
+        let files: Vec<_> = ["a/x.rs", "b/x.rs", "a/y.rs", "z.rs"].iter().map(|p| FileChange { path: (*p).into(), ..Default::default() }).collect();
+        assert_eq!(folders(&files), [("a", vec![0, 2]), ("b", vec![1]), ("", vec![3])]);
+    }
+
+    #[test]
+    fn a_commit_says_who_made_it_together() {
+        let r = r#"{"op": "git", "sha": "b2", "author": "Ada", "at": 1, "ct": 1, "committer": "Ada", "files": [],
+            "message": "Round it\\n\\nEach line.\\n\\nCo-Authored-By: Claude <c@example.com>",
+            "co": [{"name": "Claude", "email": "c@example.com"}, {"name": "Bo", "email": "b@example.com"}]}"#;
+        let GitReply::Git(r) = wire_reply(r) else { panic!() };
+        let mut card = Card::from_wire(&r);
+        assert_eq!(GitView::card_title(&card), ("Round it".into(), "Each line.".into()));
+        let line: String = GitView::card_when(&card)[0].iter().map(|t| t.text.as_str()).collect();
+        assert!(line.starts_with("Ada with Claude and Bo · "), "{line}");
+        // (an older host doesn't say who: its message whole)
+        card.co.clear();
+        assert!(GitView::card_title(&card).1.contains("Claude"));
     }
 
     #[test]

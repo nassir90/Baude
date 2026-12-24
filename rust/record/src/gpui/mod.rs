@@ -2099,7 +2099,7 @@ impl Record {
         if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
             return self.palette_open(&item, window, cx);
         }
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty());
+        let folder = self.chat_read().and_then(OpenChat::folder);
         // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
         if let (Some((repo, n)), Some(f)) = (name.rsplit_once('#'), folder.as_deref()) {
             if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
@@ -2607,7 +2607,7 @@ impl Record {
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
         use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
-        let Some(folder) = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty()) else { return };
+        let Some(folder) = self.chat_read().and_then(OpenChat::folder) else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
             return;
         }
@@ -2621,6 +2621,7 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
+                if this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {
@@ -3736,6 +3737,14 @@ impl Render for Record {
             use client_core::prefs::GeneralSettings as _;
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
+        // An existing chat tab can become current without passing through open_chat.
+        if let Some(Tab::Chat(c)) = self.tabs.get(self.selected)
+            && self.store.reading.as_ref() != Some(&c.chat)
+        {
+            self.store.reading = Some(c.chat.clone());
+            self.name_card = None;
+            self.at_last = None;
+        }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)
@@ -4278,9 +4287,7 @@ impl Record {
                 match fresh {
                     Some((_, _, folder, len)) => (folder.clone(), *len),
                     None => {
-                        let folder = Some(c.cwd.clone())
-                            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
-                            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
+                        let folder = c.folder();
                         let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
                         self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), folder.clone(), len));
                         (folder, len)
@@ -5028,15 +5035,15 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 
     fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.as_deref());
+        let folder = self.chat_read().and_then(OpenChat::folder);
         match &self.issues {
-            Some((f, items)) if Some(f.as_str()) == folder => client_core::ref_search::issue_search(items, query),
+            Some((f, items)) if Some(f.as_str()) == folder.as_deref() => client_core::ref_search::issue_search(items, query),
             _ => Vec::new(),
         }
     }
 
     fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone());
+        let folder = self.chat_read().and_then(OpenChat::folder);
         self.network.read(|app| {
             let (mut items, host) = client_core::ref_search::space(app, None);
             if let Some(folder) = folder.filter(|f| !f.is_empty()) {
@@ -5106,8 +5113,7 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_cwd(&self) -> Option<String> {
-        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
-        Some(c.chat.cwd.clone()).filter(|cwd| !cwd.is_empty())
+        self.chat_read().map(|c| c.cwd.clone()).filter(|cwd| !cwd.is_empty())
     }
 
     fn signal_history_len(&self) -> usize {

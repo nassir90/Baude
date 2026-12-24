@@ -172,7 +172,7 @@ impl Held {
             Of::File(file) if Arc::ptr_eq(&file.data, data) => Some(file.digest),
             _ => None,
         });
-        File { data: Arc::clone(data), digest: told.unwrap_or_else(|| digest(data)), tall }
+        File { data: Arc::clone(data), digest: told.unwrap_or_else(|| crate::ui::hash(data)), tall }
     }
 
     /// file's picture as it was decoded smaller for somewhere else, if that's held.
@@ -241,12 +241,6 @@ impl Held {
 }
 
 thread_local!(static PICTURES: RefCell<Held> = RefCell::default());
-
-fn digest(data: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    data.hash(&mut hasher);
-    hasher.finish()
-}
 
 /// of's picture as asset A loads it from source, noted as drawn in window now.
 fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(

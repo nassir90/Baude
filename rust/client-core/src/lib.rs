@@ -122,6 +122,7 @@ pub mod row_menu;
 pub mod review;
 pub mod rt;
 pub mod side_panel;
+pub mod startup;
 pub mod state;
 pub mod subscriptions;
 #[cfg(not(target_arch = "wasm32"))]

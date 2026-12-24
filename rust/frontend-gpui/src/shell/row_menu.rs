@@ -7,10 +7,11 @@ use client_core::{
     row_menu::{self, Entry, RowAction, RowFacts},
     state::HostItem,
 };
-use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use gpui_kit::ActiveTheme;
 use gpui_kit::menu::{PopupMenu, PopupMenuItem};
 
+use frontend_gpui::ui::{press_item, press_menu};
 use super::{Shell, area::{Overlay, ToastAction}};
 
 /// The menu's entries put into gpui-kit's popup menu: sections a rule apart, submenus as submenus, each item's action
@@ -248,48 +249,22 @@ impl Shell {
     /// The group menu: Rename Group…, Delete Group (taken on the press: the Groups list round it shuts on it).
     pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (group, at) = self.group_menu.clone()?;
-        let theme = cx.theme().clone();
-        let item = |id: &'static str, label: String| {
-            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
-        };
         let (g1, g2) = (group.clone(), group);
-        Some(
-            gpui::deferred(
-                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .min_w(px(180.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_md()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.group_menu = None;
-                            cx.notify();
-                        }))
-                        .child(item("group-rename", format!("{}…", say("sidebar.rename_group_ellipsis", &[]))).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.group_menu = None;
-                                this.menu = None;
-                                let entry = this.rename_entry(&say("new_session.new_group", &[]), &g1, window, cx);
-                                this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
-                                cx.notify();
-                            }),
-                        ))
-                        .child(item("group-delete", say("sidebar.delete_group", &[])).text_color(theme.danger).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.group_menu = None;
-                                this.delete_group(&g2, cx);
-                            }),
-                        )),
-                ),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
+        let items = vec![
+            press_item("group-rename", format!("{}…", say("sidebar.rename_group_ellipsis", &[])), cx, move |this, window, cx| {
+                this.group_menu = None;
+                this.menu = None;
+                let entry = this.rename_entry(&say("new_session.new_group", &[]), &g1, window, cx);
+                this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
+                cx.notify();
+            }),
+            press_item("group-delete", say("sidebar.delete_group", &[]), cx, move |this, _, cx| {
+                this.group_menu = None;
+                this.delete_group(&g2, cx);
+            })
+            .text_color(cx.theme().danger),
+        ];
+        Some(press_menu(at, 180., |this| this.group_menu = None, items, cx))
     }
 
     /// Rename Group…'s answer: the group's chats in the new name (blank, or the same, does nothing); the Groups filter

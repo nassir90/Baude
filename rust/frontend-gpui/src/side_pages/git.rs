@@ -6,7 +6,7 @@
 
 use crate::faces::{self, hex};
 use std::{
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::Hash,
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -162,13 +162,7 @@ impl Render for GitPage {
 
 /// The count GitChat.went_on wants, from what changes as a chat goes on.
 pub fn went_on(what: impl Hash) -> u64 {
-    hash(what)
-}
-
-fn hash(what: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    what.hash(&mut h);
-    h.finish()
+    crate::ui::hash(what)
 }
 
 /// A request's reply, from the network's runtime, taken in by the view on the window's thread.

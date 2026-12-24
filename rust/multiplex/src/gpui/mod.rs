@@ -15,10 +15,10 @@ use client_core::{
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Render, Subscription, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
+    App, AppContext, Context, Entity, Render, Subscription, Window,
+    div, prelude::*, px,
 };
-use gpui_kit::{ActiveTheme, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
+use gpui_kit::{ActiveTheme, Root, ThemeMode, button::{Button, ButtonVariants}};
 use frontend_gpui::{
     term::{self, Run, Terminal},
     term_bots,
@@ -137,21 +137,11 @@ impl Multiplex {
         let app = cx.entity();
         let scene = self.dress.scene.clone();
         cx.spawn(async move |this, cx| {
-            let (w, h) = size_asked.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
-            let bounds = match size_asked {
-                Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-                None => cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx)),
-            };
+            let bounds = cx.update(|cx| frontend_gpui::app_window::place(size_asked, (900., 580.), cx));
             let view_app = app.clone();
             let window = cx
                 .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitleBar::title_bar_options()),
-                        window_decorations: Some(WindowDecorations::Client),
-                        app_id: Some(crate::APP_ID.into()),
-                        ..Default::default()
-                    },
+                    frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)),
                     move |window, cx| {
                         window.set_window_title("Multiplex");
                         let view = cx.new(|_| WindowView { app: view_app.clone() });
@@ -310,9 +300,7 @@ impl Render for WindowView {
             .flex_col()
             .when(frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
-            .children(frame.map(|f| {
-                gpui::img(gpui::ImageSource::Render(f)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(frame.map(frontend_gpui::scene::behind))
             .child(bar)
             .child(
                 div()

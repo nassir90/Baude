@@ -2,7 +2,7 @@
 //! Bot's browser tools drive through the profile's socket. `emission [URL] [--profile NAME | --bot ID [--name NAME]
 //! [--agent]] [--no-theme]`.
 
-use client_core::app_list::LauncherCommand;
+use client_core::{app_list::LauncherCommand, startup::{VirtualDisplay, window_size}};
 use std::{path::PathBuf, process::ExitCode};
 
 use client_core::emission::{
@@ -55,15 +55,7 @@ impl Launch {
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
                 "--snapshot" => launch.snapshot = Some(value()?.into()),
-                "--size" => {
-                    launch.size = value()?
-                        .split_once('x')
-                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                        .filter(|(w, h): &(i32, i32)| *w > 0 && *h > 0);
-                    if launch.size.is_none() {
-                        return Err("Use --size WIDTHxHEIGHT".into());
-                    }
-                }
+                "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
                 }
@@ -94,39 +86,6 @@ impl Launch {
     }
 }
 
-/// On Linux with no display (or, own, whatever there is: an agent's Emission isn't put on anyone's screen), this run
-/// again under a virtual one of its own (xvfb-run), or why it can't be.
-#[cfg(target_os = "linux")]
-fn with_display(own: bool) -> Option<String> {
-    use std::os::unix::process::CommandExt;
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if set("EMISSION_VIRTUAL_DISPLAY") || (!own && (set("DISPLAY") || set("WAYLAND_DISPLAY"))) {
-        return None;
-    }
-    let Ok(me) = std::env::current_exe() else {
-        return Some("Emission: no display".into());
-    };
-    let (w, h) = client_core::emission::control::SCREEN;
-    let error = std::process::Command::new("xvfb-run")
-        .args([
-            "--auto-servernum",
-            &format!("--server-args=-screen 0 {w}x{h}x24"),
-        ])
-        .arg(me)
-        .args(std::env::args_os().skip(1))
-        .env("EMISSION_VIRTUAL_DISPLAY", "1")
-        .env("GDK_BACKEND", "x11")
-        .exec();
-    Some(format!(
-        "Emission needs a display, or xvfb-run to make one: {error}"
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn with_display(_own: bool) -> Option<String> {
-    None
-}
-
 fn main() -> ExitCode {
     let mut launch = match Launch::parse() {
         Ok(launch) => launch,
@@ -138,7 +97,10 @@ fn main() -> ExitCode {
     if let Some(command) = launch.launcher {
         return command.exit_code("emission");
     }
-    if let Some(why) = with_display(launch.agent) {
+    // (an agent's isn't put on anyone's screen)
+    let (w, h) = client_core::emission::control::SCREEN;
+    let display = VirtualDisplay { app: "Emission", mark: "EMISSION_VIRTUAL_DISPLAY", screen: (w as u32, h as u32), always: launch.agent };
+    if let Some(why) = display.start() {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }

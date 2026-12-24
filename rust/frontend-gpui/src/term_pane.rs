@@ -212,29 +212,7 @@ pub fn view(pane: &Entity<Pane>, look: StripLook, cx: &App) -> (Option<AnyElemen
                     .hover(|el| el.bg(ink.opacity(0.07)))
                     .child(div().truncate().child(label))
                     .when(picked, |el| {
-                        el.child(
-                            div()
-                                .id(("close", i))
-                                .absolute()
-                                .right(px(6.))
-                                .size(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(
-                                    gpui_kit::Icon::empty()
-                                        .path("adwaita/window-close-symbolic.svg")
-                                        .size(px(14.))
-                                        .text_color(ink),
-                                )
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    closing_pane.update(cx, |this, cx| this.close_tab(&closing, cx));
-                                }),
-                        )
+                        el.child(crate::tab_strip::close_button(("close", i), ink, move |cx| closing_pane.update(cx, |this, cx| this.close_tab(&closing, cx))))
                     })
                     .on_click(move |_, _, cx| picking.update(cx, |this, cx| this.pick(i, cx))),
             );

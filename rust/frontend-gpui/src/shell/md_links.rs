@@ -367,61 +367,30 @@ impl super::Shell {
     /// A file link's right-click menu (GTK's html_links popup): Copy Path, Open in Your Browser (a host's page served
     /// through it), Open in Internal Browser (Emission). Taken on the press, gone on a press anywhere else.
     pub(super) fn link_menu_view(&self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
-        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
-        use gpui_kit::ActiveTheme;
+        use frontend_gpui::ui::{press_item, press_menu};
         let (linked, at) = self.link_menu.clone()?;
-        let theme = cx.theme().clone();
-        let item = |id: &'static str, label: String| {
-            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
-        };
         let (l1, l2, l3) = (linked.clone(), linked.clone(), linked);
-        Some(
-            gpui::deferred(
-                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .min_w(px(200.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_md()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.link_menu = None;
-                            cx.notify();
-                        }))
-                        .child(item("link-copy-path", say("code_view.copy_path", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                let line = match &l1 {
-                                    Linked::Here { line, .. } => *line,
-                                    Linked::Remote { .. } => None,
-                                };
-                                let text = client_core::links::path_at_line(l1.path(), line);
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                                cx.notify();
-                            }),
-                        ))
-                        .child(item("link-open-yours", say("html_links.open_in_your_browser", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                open_page(this, l2.clone(), In::Yours, cx);
-                            }),
-                        ))
-                        .child(item("link-open-internal", say("html_links.open_in_internal_browser", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                open_page(this, l3.clone(), In::Internal, cx);
-                            }),
-                        )),
-                ),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
+        let items = vec![
+            press_item("link-copy-path", say("code_view.copy_path", &[]), cx, move |this, _, cx| {
+                this.link_menu = None;
+                let line = match &l1 {
+                    Linked::Here { line, .. } => *line,
+                    Linked::Remote { .. } => None,
+                };
+                let text = client_core::links::path_at_line(l1.path(), line);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                cx.notify();
+            }),
+            press_item("link-open-yours", say("html_links.open_in_your_browser", &[]), cx, move |this, _, cx| {
+                this.link_menu = None;
+                open_page(this, l2.clone(), In::Yours, cx);
+            }),
+            press_item("link-open-internal", say("html_links.open_in_internal_browser", &[]), cx, move |this, _, cx| {
+                this.link_menu = None;
+                open_page(this, l3.clone(), In::Internal, cx);
+            }),
+        ];
+        Some(press_menu(at, 200., |this| this.link_menu = None, items, cx))
     }
 }
 

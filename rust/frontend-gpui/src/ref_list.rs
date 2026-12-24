@@ -19,7 +19,7 @@ use gpui_kit::{
     input::{Enter, Escape, IndentInline, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 
-use crate::{prefs_kit as kit, ui::row};
+use crate::ui::row;
 
 /// A row's logo and face: this many px.
 pub const ICON_PX: f32 = 18.;
@@ -323,7 +323,6 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     let l = this.at_list_ref().filter(|l| !l.shown.is_empty())?;
     let spot = input.read(cx).bounds_for_offset(l.at)?;
     let input = input.clone();
-    let theme = cx.theme().clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());
     let (shown, pick, live) = (l.shown.clone(), l.pick, l.live);
     let host = cx.entity().downgrade();
@@ -344,15 +343,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     .h(px(height));
     // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
     let count = ref_search::list_foot(l.mark, l.matched, l.total);
-    let pop = kit::column()
-        .id("at-pop")
-        .w(px(AT_WIDTH))
-        .p(px(4.))
-        .gap(px(4.))
-        .rounded(px(10.))
-        .bg(theme.popover)
-        .shadow_lg()
-        .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+    let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
             let Some(l) = this.at_list().as_mut() else { return };
             match l.rest {
                 None => l.rest = Some(ev.position),
@@ -362,20 +353,8 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
                 }
                 _ => {}
             }
-        }))
-        .child(list)
-        .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
-    Some(
-        deferred(
-            anchored()
-                .position(point(spot.origin.x - px(10.), spot.origin.y - px(6.)))
-                .anchor(gpui::Anchor::BottomLeft)
-                .snap_to_window_with_margin(px(8.))
-                .child(pop),
-        )
-        .with_priority(2)
-        .into_any_element(),
-    )
+        });
+    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, |pop| pop.on_mouse_move(moved), cx))
 }
 
 /// A name's card (recordhosts.ref_card), the pointer over it in a page: its row as the lists draw it (logo, name,

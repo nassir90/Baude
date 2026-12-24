@@ -409,25 +409,7 @@ impl Shell {
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         }
-        let task = self.runtime.spawn(async move {
-            match (start, chat) {
-                (Some(start), _) => client
-                    .call::<_, client_core::wire::types::Started>(&start)
-                    .await
-.map(|started| started.session.map(|s| s.id))
-                    .map_err(|e| e.to_string()),
-                // (shown at once, as the host tells its other windows: it doesn't tell the one that sent it)
-                (None, Some(chat)) => client
-                    .send_chat(&chat.id, &text)
-                    .await
-                    .map(|uuid| {
-                        network.said(&chat.host, &chat.id, &uuid, &text);
-                        None
-                    })
-                    .map_err(|e| e.to_string()),
-                (None, None) => Ok(None),
-            }
-        });
+        let task = self.runtime.spawn(client_core::meta::say_to(client, network, start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {

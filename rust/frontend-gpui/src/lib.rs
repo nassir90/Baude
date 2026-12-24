@@ -5,6 +5,8 @@ pub mod assets;
 #[cfg(feature = "gpui")]
 pub mod fonts;
 #[cfg(feature = "gpui")]
+pub mod app_window;
+#[cfg(feature = "gpui")]
 pub mod scene;
 #[cfg(feature = "gpui")]
 pub mod theme;

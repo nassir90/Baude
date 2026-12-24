@@ -65,7 +65,7 @@ fn ready_program() -> Option<PathBuf> {
     FOUND.with_borrow(|f| {
         let ready = f.ready()?;
         // (what the restart goes for, written down first: checked once it's started again, BaudeInternal#701)
-        if ready.sha256.is_none() { return; }
+        if ready.sha256.is_none() { return None; }
         let _ = app_update::record_update_intent(App::Gpui, running_build(), ready);
         Some(ready.program.clone())
     })

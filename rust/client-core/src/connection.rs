@@ -683,6 +683,7 @@ impl Client {
             req: None,
             trace: None,
             archived: Some(true),
+            changes: None,
         })
         .await?;
         self.stream(&Inbox {

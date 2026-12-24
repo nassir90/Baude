@@ -1631,6 +1631,12 @@ impl Shell {
             shell.meta.scene_ask = Some(text.to_owned());
             shell.aside = Some(Aside::Meta);
         }
+        // (meta-draft:TEXT: TEXT in Meta's box, not sent)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
+            let text = text.replace("\\n", "\n");
+            shell.meta.input.update(cx, |input, cx| input.set_value(text, window, cx));
+            shell.aside = Some(Aside::Meta);
+        }
         shell.meta_connect(cx);
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {

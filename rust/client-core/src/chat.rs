@@ -14,7 +14,7 @@ use crate::{
     connection::{Client, Error},
     copy::say,
     models::RawModel,
-    state::{AppState, HostItem},
+    state::{AppState, HostItem, LiveKind},
 };
 
 /// The model, effort, mode and fast mode a chat is started with (or a draft's, till it's started).
@@ -708,8 +708,6 @@ impl Client {
 
 #[derive(Deserialize)]
 struct ControlResponseEnvelope<T> {
-    #[serde(rename = "type")]
-    kind: String,
     response: ControlResponseInner<T>,
 }
 
@@ -735,10 +733,10 @@ pub fn control_reply<T: DeserializeOwned>(
         .live
         .iter()
         .rev()
-        .find_map(|frame| {
-            let env: ControlResponseEnvelope<T> = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
-            (env.kind == "control_response"
-                && env.response.subtype == "success"
+        .filter(|message| message.kind == LiveKind::Answer)
+        .find_map(|message| {
+            let env: ControlResponseEnvelope<T> = message.read()?;
+            (env.response.subtype == "success"
                 && env.response.request_id == request_id)
                 .then_some(env.response.response)
         })
@@ -750,8 +748,6 @@ pub fn control_reply<T: DeserializeOwned>(
 pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> Option<Result<(), Option<String>>> {
     #[derive(Deserialize)]
     struct Envelope {
-        #[serde(rename = "type")]
-        kind: String,
         response: Inner,
     }
     #[derive(Deserialize)]
@@ -768,9 +764,9 @@ pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> 
         #[serde(default)]
         backgrounded: Option<bool>,
     }
-    app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().find_map(|frame| {
-        let env: Envelope = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
-        (env.kind == "control_response" && env.response.request_id == request_id).then(|| match env.response.subtype.as_str() {
+    app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().filter(|message| message.kind == LiveKind::Answer).find_map(|message| {
+        let env: Envelope = message.read()?;
+        (env.response.request_id == request_id).then(|| match env.response.subtype.as_str() {
             "success" if env.response.response.and_then(|m| m.backgrounded) == Some(false) => Err(None),
             "success" => Ok(()),
             _ => Err(Some(env.response.error.unwrap_or(env.response.subtype))),

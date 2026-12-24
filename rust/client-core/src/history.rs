@@ -1111,7 +1111,7 @@ impl ChatHistory {
             self.pages.insert(chunk.offset, chunk.next);
         }
         for raw in transcript.live.iter().skip(self.live - start) {
-            if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
+            if let Some(row) = raw.read::<TranscriptRow>() {
                 self.replaying = row.local == Some(true)
                     && (cold || row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id)));
                 self.take(row, true);
@@ -2915,7 +2915,7 @@ mod turn_tests {
             }
             assert!(h.shows_turn("real"));
             assert!(!h.shows_turn("other"));
-            let committed = t.live.iter().any(|frame| frame["type"] == "attachment");
+            let committed = t.live.iter().any(|frame| frame.read::<Value>().unwrap()["type"] == "attachment");
             assert_eq!(h.user_uuids(), [committed.then(|| "real".to_owned())]);
             assert_eq!(ChatHistory::read(&t).user_uuids(), h.user_uuids());
             for id in ["real", "real", "other"] {

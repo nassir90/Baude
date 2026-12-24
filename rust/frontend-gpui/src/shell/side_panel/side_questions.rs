@@ -12,7 +12,7 @@ use client_core::{
         Page,
         side_questions::{self as core, SideQuestion},
     },
-    state::HostItem,
+    state::{HostItem, LiveMessage},
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -50,7 +50,7 @@ fn send_tip() -> String {
 }
 
 /// What a side question's session has sent this connection so far (raw agent stream-json frames from `Transcript.live`).
-fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
+fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<LiveMessage> {
     let Some(session) = &q.session else {
         return Vec::new();
     };
@@ -59,7 +59,7 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
             .remotes
             .get(&session.host)
             .and_then(|r| r.transcripts.get(&session.id))
-            .map(|t| t.live.iter().map(|frame| serde_json::Value::clone(frame)).collect())
+            .map(|t| t.live.clone())
             .unwrap_or_default()
     })
 }

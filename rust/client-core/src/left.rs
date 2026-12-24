@@ -124,6 +124,6 @@ mod tests {
         }
         Left::default().leave_within(&item("a"), &mut hosts, 100);
         let t = transcript(&mut hosts, &item("a")).unwrap();
-        assert_eq!((t.held(), t.live.len(), &*t.live[0]), (None, 1, &said));
+        assert_eq!((t.held(), t.live.len(), t.live[0].read()), (None, 1, Some(said)));
     }
 }

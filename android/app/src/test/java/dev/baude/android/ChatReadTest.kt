@@ -1,0 +1,136 @@
+package dev.baude.android
+
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import java.util.Base64
+
+/** What a chat's asked of its host as it's opened, and as it's grown since it was last read (Mesh.read). */
+@RunWith(RobolectricTestRunner::class)
+class ChatReadTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val asked = ArrayList<Pair<JSONObject, (JSONObject) -> Unit>>()
+    private var transcript = ByteArray(0)
+
+    private val host = object : Connection(RuntimeEnvironment.getApplication(), Place.Direct(Host(id = "h", name = "shop", user = "dev", address = "shop.example")),
+        identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {}) {
+        init { state = "up" }
+        override fun start() {}
+        override fun stop() {}
+        override fun send(msg: JSONObject) = true
+        override fun request(msg: JSONObject, then: (JSONObject) -> Unit) { asked.add(msg to then) }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private val conns get() = Mesh::class.java.getDeclaredField("conns").apply { isAccessible = true }.get(Mesh) as HashMap<String, Connection>
+
+    private fun row(i: Int, fill: Int = 40) = (JSONObject().put("type", "assistant").put("uuid", "u$i").put("message", JSONObject().put("role", "assistant")
+        .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "Line $i " + "x".repeat(fill))))).toString() + "\n").toByteArray()
+    private fun rows(from: Int, to: Int, fill: Int = 1000) = (from until to).map { row(it, fill) }.reduce(ByteArray::plus)
+
+    private fun listed() { Mesh.sessions["h"] = listOf(Msg.Session.from(JSONObject().put("id", "s").put("state", "idle").put("size", transcript.size))) }
+    private fun reads() = asked.filter { it.first.optString("op") == "transcript" }.map { it.first.optLong("offset") }
+
+    /** The last transcript asked for answered as a host does (state.rs's read_lines): whole lines, a MiB at most. */
+    private fun answer() {
+        val (msg, then) = asked.last { it.first.optString("op") == "transcript" }
+        val at = msg.optInt("offset").let { if (it > transcript.size) 0 else it }
+        var end = minOf(transcript.size, at + msg.optInt("limit", 1 shl 20))
+        while (end > at && transcript[end - 1] != '\n'.code.toByte()) end--
+        then(JSONObject().put("op", "transcript").put("offset", at).put("next", end).put("size", transcript.size)
+            .put("data", Base64.getEncoder().encodeToString(transcript.copyOfRange(at, end))))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun shown(chat: Chat) = chat.lines.map { it.text.split(" ")[1].toInt() }
+
+    @Before fun start() {
+        Mesh.app = RuntimeEnvironment.getApplication()
+        LinkCache.start(tmp.root)
+        conns["h"] = host
+    }
+
+    @After fun end() {
+        Mesh.closeAll()
+        conns.remove("h")
+        Mesh.sessions.remove("h")
+    }
+
+    @Test fun itsEndIsReadInPlaceOfAllItMissed() {
+        transcript = rows(0, 100)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        assertEquals((0 until 100).toList(), shown(chat))
+        transcript += rows(100, 5_000)
+        listed()
+        chat.atEnd = true
+        Mesh.read(chat)
+        assertEquals(transcript.size - 400_000L, reads().last())
+        assertEquals(100, chat.lines.size) // (as it was till its end's here)
+        answer()
+        assertEquals(2, reads().size)
+        assertEquals(4_999, shown(chat).last())
+        assertEquals((shown(chat).first()..4_999).toList(), shown(chat))
+        assertTrue(chat.earlier.value)
+        assertEquals(transcript.size.toLong(), chat.offset)
+    }
+
+    @Test fun whatsMissedIsReadOnWhileItsReadFurtherUpOrIsLittle() {
+        transcript = rows(0, 100)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        val was = transcript.size.toLong()
+        transcript += rows(100, 500)
+        listed()
+        chat.atEnd = true
+        Mesh.read(chat)
+        assertEquals(was, reads().last()) // (little)
+        answer()
+        val then = transcript.size.toLong()
+        transcript += rows(500, 3_000)
+        listed()
+        chat.atEnd = false
+        Mesh.read(chat)
+        assertEquals(then, reads().last()) // (further up)
+        while (chat.offset < transcript.size) answer()
+        assertEquals((0 until 3_000).toList(), shown(chat))
+    }
+
+    @Test fun aSizeOnlyItsReplySaysIsGoneBy() { // (the app just started: listed as it was when it was last left)
+        transcript = rows(0, 100)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        transcript += rows(100, 9_000)
+        answer()
+        assertEquals(listOf(0L, transcript.size - 400_000L), reads())
+        chat.atEnd = false
+        answer()
+        assertEquals(2, reads().size)
+        assertEquals(8_999, shown(chat).last())
+    }
+
+    @Test fun aLastLineStillBeingWrittenIsntAskedForAgainAndAgain() {
+        transcript = rows(0, 3) + """{"type":"assis""".toByteArray()
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        answer()
+        assertEquals(2, reads().size)
+        assertTrue(chat.loaded.value)
+        assertFalse(chat.reading)
+    }
+}

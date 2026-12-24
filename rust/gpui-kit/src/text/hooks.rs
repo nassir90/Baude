@@ -11,8 +11,10 @@ type Opener = Box<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 /// A link right-clicked, where (window point): true if the app showed its own menu for it.
 type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 
+/// (every thread's: text that changes, or a theme that does, is parsed again on another)
+static COLOURS: std::sync::RwLock<Option<Colours>> = std::sync::RwLock::new(None);
+
 thread_local! {
-    static COLOURS: RefCell<Option<Colours>> = const { RefCell::new(None) };
     static PLAIN_FONTS: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
@@ -52,7 +54,7 @@ pub(super) fn open_picture(url: &str, window: &mut Window, cx: &mut App) -> bool
 
 /// A code block's colours: (code, its language, dark) → each coloured span's byte range and colour.
 pub fn set_code_colours(colours: Colours) {
-    COLOURS.with_borrow_mut(|c| *c = Some(colours));
+    *COLOURS.write().unwrap() = Some(colours);
 }
 
 /// Code fonts whose contextual forms are only ligatures of signs, www and 0x, so that text without_ligatures looks the same
@@ -126,7 +128,8 @@ pub(super) fn table_words() -> (String, String) {
 }
 
 pub(super) fn code_colours(code: &str, lang: &str, dark: bool) -> Option<Vec<(Range<usize>, Hsla)>> {
-    COLOURS.with_borrow(|c| c.map(|c| c(code, lang, dark)))
+    let colours = *COLOURS.read().unwrap();
+    colours.map(|f| f(code, lang, dark))
 }
 
 pub(super) fn find_links(text: &str) -> Vec<(Range<usize>, String)> {

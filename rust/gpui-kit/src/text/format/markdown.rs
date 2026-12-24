@@ -53,6 +53,29 @@ fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut 
     row.children.push(table_cell);
 }
 
+/// What starts with an element of HTML's (or a comment): anything else in <>s is something written, a <path> or a type's
+/// <String>, which has to be seen.
+fn is_html(raw: &str) -> bool {
+    const ELEMENTS: &[&str] = &[
+        "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br",
+        "button", "canvas", "caption", "center", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del",
+        "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "font", "footer",
+        "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input",
+        "ins", "kbd", "label", "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript",
+        "object", "ol", "optgroup", "option", "output", "p", "param", "picture", "pre", "progress", "q", "rp", "rt", "ruby",
+        "s", "samp", "script", "search", "section", "select", "slot", "small", "source", "span", "strike", "strong",
+        "style", "sub", "summary", "sup", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead",
+        "time", "title", "tr", "track", "tt", "u", "ul", "var", "video", "wbr",
+    ];
+    let tag = raw.trim_start().trim_start_matches('<');
+    if tag.starts_with(['!', '?']) {
+        return true;
+    }
+    let tag = tag.trim_start_matches('/');
+    let name = &tag[..tag.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(tag.len())];
+    ELEMENTS.contains(&name.to_ascii_lowercase().as_str())
+}
+
 fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeContext) -> String {
     let span = node.position().map(|pos| Span {
         start: pos.start.offset,
@@ -156,6 +179,16 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             text = raw.value.clone();
             paragraph
                 .push(InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default())]));
+        }
+        // (a line ended with two spaces or a \\)
+        Node::Break(_) => {
+            text = "\n".to_owned();
+            paragraph.push(InlineNode::new(&text));
+        }
+        // (<module>, Vec<String>: words, not a tag of HTML's)
+        Node::Html(val) if !is_html(&val.value) => {
+            text = val.value.clone();
+            paragraph.push(InlineNode::new(&text));
         }
         Node::Html(val) => match super::html::parse(&val.value, cx) {
             Ok(el) => {
@@ -295,6 +328,7 @@ fn ast_to_node(
             style,
             highlight_theme,
         )),
+        Node::Html(val) if !is_html(&val.value) => node::Node::Paragraph(Paragraph::new(val.value)),
         Node::Html(val) => match super::html::parse(&val.value, cx) {
             Ok(el) => el,
             Err(err) => {
@@ -392,5 +426,37 @@ fn ast_to_node(
             }
             node::Node::Unknown
         }
+    }
+}
+
+#[cfg(test)]
+mod written_tests {
+    use super::*;
+
+    fn words(md: &str) -> String {
+        let mut cx = NodeContext::default();
+        let node = parse(md, &TextViewStyle::default(), &mut cx, &HighlightTheme::default_light()).unwrap();
+        let mut out = String::new();
+        fn walk(node: &node::Node, out: &mut String) {
+            match node {
+                node::Node::Root { children } => children.iter().for_each(|c| walk(c, out)),
+                node::Node::Paragraph(p) => p.children.iter().for_each(|c| out.push_str(&c.text)),
+                other => panic!("{other:?}"),
+            }
+        }
+        walk(&node, &mut out);
+        out
+    }
+
+    #[test]
+    fn what_isnt_a_tag_of_htmls_is_shown_as_its_written() {
+        assert_eq!(words("in <module>, a Vec<String> at <path/to>"), "in <module>, a Vec<String> at <path/to>");
+        assert_eq!(words("<module>"), "<module>");
+        assert_eq!(words("H<sub>2</sub>O<br>next"), "H2O\nnext", "HTML's own as before");
+    }
+
+    #[test]
+    fn a_hard_break_is_a_new_line() {
+        assert_eq!(words("one  \ntwo\\\nthree"), "one\ntwo\nthree");
     }
 }

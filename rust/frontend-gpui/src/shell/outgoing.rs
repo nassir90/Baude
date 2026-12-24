@@ -104,6 +104,7 @@ impl Shell {
         // (a revert waiting: made first, what's sent held till the chat's cut back: revert.rs)
         if reply.is_none() && !self.commit_revert(cx) { return; }
         if !how.dictated && !raw.trim().is_empty() {
+            self.collapse_room = None;
             self.list.set_follow_mode(gpui::FollowMode::Tail);
             self.list.scroll_to_end();
         }

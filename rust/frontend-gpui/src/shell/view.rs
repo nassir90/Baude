@@ -29,6 +29,7 @@ use gpui_kit::{
 };
 
 use super::{
+    composer_corner::{self, Corner, HOLD_WORDS},
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
 };
@@ -135,7 +136,9 @@ impl Shell {
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
         // its keys (Esc, ⌘/, ⌘K) reached again)
-        let (to, which) = if meta_here {
+        let (to, which) = if let Some(focus) = self.lightbox_focus().filter(|_| self.area.overlays.is_empty()) {
+            (focus.clone(), "the media viewer")
+        } else if meta_here {
             (gpui::Focusable::focus_handle(self.meta.input.read(cx), cx), "Meta's box")
         } else if chat_here {
             (gpui::Focusable::focus_handle(self.composer.read(cx), cx), "the chat's box")
@@ -158,6 +161,9 @@ impl Shell {
         }
         if !self.area.overlays.is_empty() {
             self.close_overlay(cx);
+            return true;
+        }
+        if frontend_gpui::signal_ui::dismiss_popover(self) {
             return true;
         }
         if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
@@ -185,7 +191,8 @@ impl Shell {
         {
             return true;
         }
-        if self.chat_sel.is_some() {
+        // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
+        if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
@@ -258,9 +265,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
-        if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
-            let composer = self.composer.clone();
-            composer.update(cx, |s, cx| s.focus(window, cx));
+        if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
+            if let Some(focus) = self.lightbox_focus() {
+                window.focus(focus, cx);
+            } else if !self.view.inbox_open && self.aside.is_none() {
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
+            }
         }
         // (a refused message, a hung-up call's unsent words put back in their chat's box)
         if !self.put_in_box.is_empty() {
@@ -695,12 +705,20 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
             // (a mouse press or a key in this window: its own page state read by what it does)
-            .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                super::side_panel::signal::enter(cx.entity_id());
+                this.pressed_from = window.focused(cx).map(|f| f.downgrade());
+            }))
+            // (after what the click opens has read it: never left for one a key, or a file come later, opens)
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |this, _, _| this.pressed_from = None);
+            }))
             .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
                 this.voice_key_up(ev, cx);
             }))
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
+                this.pressed_from = None;
                 let key=&ev.keystroke;
                 // Leave Escape to the focused view first. In particular a lightbox
                 // restores focus to the composer while it is still closing.
@@ -2670,23 +2688,27 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(entries)
     }
 
-    /// One layout for chat and Meta. Live call captions never enter the
-    /// editable draft. A growing hold chip stays in normal flow.
-    pub(super) fn voice_field(&self, meta: bool, buttons: usize, window: &Window, cx: &gpui::App) -> Div {
+    /// One layout for chat and Meta, whatever voice is doing: the text round the buttons in its corner. A call's live
+    /// caption is laid out the same, in a field of its own: it never enters the editable draft.
+    pub(super) fn voice_field(&self, meta: bool, corner: &Corner, window: &mut Window, cx: &mut gpui::App) -> Div {
         let field = if meta { &self.meta.input } else { &self.composer };
         let inset = ((28. - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
         let input = Input::new(field).appearance(false).px(px(0.)).py(px(inset));
         let caption = self.caption(meta);
         if !self.drawing_inactive && field.read(cx).value().is_empty() && !caption.trim().is_empty() {
+            let shown = self.voice.caption_field(caption, window, cx);
+            let shown = Input::new(&shown).appearance(false).px(px(0.)).py(px(inset));
             return div().relative().w_full()
-                .child(div().py(px(inset)).text_color(cx.theme().muted_foreground)
-                    .child(super::voice_widget::caption_tail(caption.to_owned(), window.rem_size() * 12.5)))
-                .child(div().absolute().inset_0().child(input));
+                .child(div().text_color(cx.theme().muted_foreground).child(corner.wrap(shown, px(0.), cx)))
+                // (over all of it, however many lines: a click or a key is the draft's, never the caption's)
+                .child(div().absolute().inset_0().occlude().cursor_text()
+                    .on_mouse_down(gpui::MouseButton::Left, {
+                        let field = field.clone();
+                        move |_, window, cx| field.update(cx, |i, cx| i.focus(window, cx))
+                    })
+                    .child(input));
         }
-        let input = if buttons == 0 { input } else {
-            input.bottom_right(px(buttons as f32 * 32.), px(28.))
-        };
-        div().w_full().child(input)
+        div().w_full().child(corner.wrap(input, px(0.), cx))
     }
 
     pub(super) fn hold_hint(&self, meta: bool, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2713,12 +2735,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     fn hold_chip_of(icon: &'static str, label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         if label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
+        let (side, _) = composer_corner::sizes(cx);
         let radius = px(8.);
         Some(row().relative().justify_center().gap(px(5. * expansion))
-            .w(px(28. + 80. * expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
+            .w(px(side + HOLD_WORDS * expansion)).h(px(side)).rounded(radius).overflow_hidden().flex_none()
             .bg(color.opacity(0.14)).text_color(color)
             .child(tinted(icon, color))
-            .child(div().flex_none().max_w(px(80. * expansion)).overflow_hidden()
+            .child(div().flex_none().max_w(px(HOLD_WORDS * expansion)).overflow_hidden()
                 .whitespace_nowrap().opacity(expansion).child(label))
             .child(super::docs_pane::hold_fill(fill).rounded_tl(radius).rounded_bl(radius))
             .into_any_element())
@@ -2855,8 +2878,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // Scrolling up or incoming text consumes the remaining space.
         // GPUI skips painting if padding fills the viewport. Keep a pixel
         // free in addition to the list's eight pixels of top padding.
-        let padding = self.collapse_room.map_or(0., |(room, _)| room.min((seen - 9.).max(0.)));
-        if let Some((room, anchor)) = self.collapse_room {
+        let padding = self.collapse_room.map_or(0., |held| held.room.min((seen - 9.).max(0.)));
+        if let Some(held) = self.collapse_room {
             // GPUI may have resumed following the padded end. Let new text
             // fill the gap before following the actual last row again.
             self.list.pause_following_tail();
@@ -2864,7 +2887,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             window.defer(cx, move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
-                        if this.collapse_room != Some((room, anchor)) {
+                        if this.collapse_room != Some(held) {
                             return;
                         }
                         let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
@@ -2872,10 +2895,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         // gap instead, accounting for the eight-pixel top inset.
                         let gap = this.list.item_count().checked_sub(1)
                             .and_then(|last| this.list.bounds_for_item(last))
-                            .map_or(0., |last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
-                        let left = (gap - (top - anchor).max(0.)).min(padding);
-                        if top <= 0. || room - left >= 0.5 {
-                            this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
+                            .map(|last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
+                        let next = match held.next(top, gap) {
+                            super::wells::Held::Still(next) => Some(next),
+                            super::wells::Held::Follow => {
+                                this.list.scroll_to_end();
+                                None
+                            }
+                            super::wells::Held::Done => None,
+                        };
+                        if next != Some(held) {
+                            this.collapse_room = next;
                             cx.notify();
                         }
                     });
@@ -3022,7 +3052,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             || self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty())));
         let placement = MicPlacement::composer(capture || (working && self.voice.menu && !self.voice.pick_meta), action, holding);
         let voice = placement == MicPlacement::Primary;
-        let button_side = 28.;
+        let (button_side, _) = composer_corner::sizes(cx);
         let exhausted = self.context_exhausted();
         let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
             Some(item) => {
@@ -3124,9 +3154,27 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         // (the @ list's keys caught before the box's own: palette.rs)
-        let inline = !holding && (self.drawing_inactive || self.caption(false).is_empty()
-            || !self.composer.read(cx).value().is_empty());
-        let buttons = if inline { 2 + usize::from(placement == MicPlacement::Alongside) } else { 0 };
+        let work_mic = (placement == MicPlacement::Alongside).then(|| {
+            let active=self.voice_here() || self.voice.dictation.is_some();
+            let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
+            div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
+                .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
+                .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
+                .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
+                .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
+                .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx)))
+        });
+        let corner = Corner::default().button(Some(attach)).chip(hold).button(work_mic)
+            .button((!holding || working || voice).then_some(send));
+        // (over the buttons, on no one of them: whichever is there while it's open)
+        let picker = (self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive).then(|| {
+            div().absolute().bottom(px(button_side)).right_0().child(
+                deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
+                    .child(self.voice_picker(cx))).with_priority(2)
+            )
+        });
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
@@ -3172,27 +3220,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
             })
             .relative()
-            .child(div().flex_1().min_w_0().child(self.voice_field(false, buttons, window, cx)))
-            .child(row().gap(px(4.)).when(inline, |el| el.absolute().bottom(px(4.)).right(px(4.)))
-                .child(attach).children(hold).when(placement == MicPlacement::Alongside,|el|{
-                let active=self.voice_here() || self.voice.dictation.is_some();
-                let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
-                el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
-                    .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
-                    .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
-                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
-                    .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
-                    .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
-                    .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
-                    .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx))))
-            }).child(
-                div().relative().when(!holding || working || voice, |el| el.child(send)).when(self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive, |el| {
-                    el.child(div().absolute().bottom(px(button_side)).right_0().child(
-                        deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
-                            .child(self.voice_picker(cx))).with_priority(2)
-                    ))
-                })
-            ));
+            .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
+            .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
         let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
@@ -3758,34 +3787,16 @@ pub(super) fn transcript_item_beside(
     let theme = cx.theme().clone();
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
-        let code_bg = theme.foreground.opacity(0.06);
         let dim = theme.muted_foreground;
-        let mut style = TextViewStyle::default()
-            .paragraph_gap(gpui::rems(0.35))
-            .heading_font_size(move |level, _| {
-                px(match level {
-                    1 => 22.,
-                    2 => 18.,
-                    3 => 16.,
-                    _ => 15.,
-                })
-            });
-        style.is_dark = dark;
-        if dark {
-            style.highlight_theme =
-                gpui_kit::highlighter::HighlightTheme::default_dark().clone();
-        }
+        // (how it looks is every view's: gpui_kit's TextViewStyle)
         let mut refinement = gpui::StyleRefinement::default();
-        refinement.background = Some(code_bg.into());
-        // (code at the chat's size, its zoom too)
-        refinement.text.font_size = Some(px(metrics.mono).into());
         // (as tall as its lines, up to code_max; past that it scrolls inside)
         refinement.max_size.height = Some(px(metrics.code_max).into());
         refinement.overflow.y = Some(gpui::Overflow::Scroll);
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .style(style.code_block(refinement))
+            .style(TextViewStyle::default().code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
@@ -4185,21 +4196,13 @@ fn fold(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let open = disclosed.contains(&(key.clone(), false));
-    let (s, k) = (shell.clone(), (key.clone(), false));
-    let head = row()
-        .id(SharedString::from(format!("fold-head:{index}:{key}")))
-        .gap(px(6.))
-        .cursor_pointer()
-        .text_size(px(metrics.body * 0.85))
-        .child(
-            icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
-                .text_color(theme.foreground),
-        )
-        .child(div().opacity(0.6).child(heading))
-        .when_some(tip, |el, tip| {
-            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        })
-        .on_click(move |_, _, cx| super::tool_cards::toggle(&s, k.clone(), index, cx));
+    let head = super::tool_cards::disclosure_head(
+        format!("fold-head:{index}:{key}"), &key, open, theme.foreground, div().opacity(0.6).child(heading), shell, index,
+    )
+    .text_size(px(metrics.body * 0.85))
+    .when_some(tip, |el, tip| {
+        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    });
     // (quiet: all of it a note's size and grey, as GTK's .sysnote expander is; else only its heading)
     column()
         .w_full()

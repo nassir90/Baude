@@ -1,6 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
+use super::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
@@ -9,6 +10,10 @@ use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div,
 };
+
+#[cfg(feature = "snapshot")]
+#[path = "voice_media_scene.rs"]
+mod media_scene;
 
 struct VoiceLease(
     HostItem,
@@ -48,6 +53,8 @@ pub(super) struct Voice {
     pub menu: bool,
     pub call: Option<Call>,
     pub(super) scene_connection: Option<baude_voice::Connection>,
+    /// A call's live caption in a screenshot scene, where there's no call.
+    pub(super) scene_caption: Option<String>,
     pub(super) dictating_meta: bool,
     /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
     /// mic button is Call →.
@@ -62,6 +69,8 @@ pub(super) struct Voice {
     press: u64,
     pub(super) held: bool,
     pub controls: Controls,
+    /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
+    caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
     cursor: usize,
     rebuilds: u64,
@@ -77,6 +86,19 @@ impl Voice {
             ..Default::default()
         }
     }
+    /// The field a live caption's drawn in, holding it: laid out as the draft is, its newest lines in sight.
+    pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        let (field, last) = self.caption.get_or_init(|| (cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).shown_only()
+            // (no styles of its own: in the colour of what it's drawn in, not a draft's)
+            .styled(std::rc::Rc::new(|_, _| Vec::new()))), Default::default()));
+        // (against what was asked for, not what it holds: the field turns some characters into line breaks)
+        if last.borrow().as_str() != caption {
+            *last.borrow_mut() = caption.to_owned();
+            field.update(cx, |field, cx| field.set_transcript(caption.to_owned(), window, cx));
+        }
+        field.clone()
+    }
+
     pub(super) fn widget_active(&self, epoch: u64) -> bool {
         self.epoch == epoch && self.floating
             && (self.call.is_some() || self.dictation.as_ref().is_some_and(|d| d.listening()))
@@ -378,6 +400,9 @@ impl Shell {
     }
 
     pub(super) fn caption(&self, meta: bool) -> &str {
+        if let Some(caption) = self.voice.scene_caption.as_deref().filter(|_| meta == self.voice.meta) {
+            return caption;
+        }
         if if meta { self.voice.meta } else { self.voice_here() } {
             let preview = self.voice.controls.preview.text();
             if meta && let Some(call) = &self.voice.call {
@@ -570,38 +595,63 @@ impl Shell {
         false
     }
 
-    /// Regression scene for #729. Exercise the real key dispatch and editor poller
-    /// with a synthetic partial, without opening a microphone or sending anything.
+    /// #729. Exercise key dispatch and the live editor poller with simulated
+    /// words. Use the bundled picture or a local media fixture; no microphone.
     #[cfg(feature = "snapshot")]
-    pub(super) fn scene_escape_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scene_escape_media(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let media = match path {
+            Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
+            None => super::lightbox::Shown {
+                data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                name: "flow.png".into(), path: None, url: None, media: None,
+            },
+        };
         let composer = self.composer.clone();
         self.voice.dictation = baude_voice::Dictation::scene("listening");
         self.voice.dictation_owner = self.box_key();
         self.watch_dictation(composer.clone(), window, cx);
         cx.spawn_in(window, async move |owner, cx| {
+            // Snapshot windows can be occluded. Draw between input events so
+            // dispatch sees the new focus tree even without a display tick.
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 composer.update(cx, |input, cx| input.focus(window, cx));
-                let image = super::lightbox::Shown {
-                    data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
-                    name: "flow.png".into(), path: None, url: None, media: None,
-                };
-                shell.open_picture(&image, None, window, cx);
+                shell.open_picture(&media, None, window, cx);
+                shell.voice.dictation.as_mut().unwrap().preview.partial("Still".into());
             });
             cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+            let _ = owner.update_in(cx, |shell, window, cx| {
+                assert_eq!(composer.read(cx).value().as_ref(), "Still");
+                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+                frontend_gpui::palette::PaletteOps::open_palette(shell, "", window, cx);
+            });
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = cx.update(|window, cx| {
                 window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
             });
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+            let _ = owner.update_in(cx, |shell, window, _| {
+                assert!(shell.area.overlays.is_empty());
+                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+            });
+            let _ = cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
+                window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            });
             let _ = owner.update(cx, |shell, _| {
+                assert!(!shell.voice.space_down);
                 let recording = shell.voice.dictation.as_mut().expect("Escape cancelled dictation");
                 assert!(recording.listening());
                 recording.preview.partial("Still recording".into());
             });
             cx.background_executor().timer(Duration::from_millis(600)).await;
-            let _ = owner.update(cx, |shell, cx| {
+            let _ = owner.update_in(cx, |shell, window, cx| {
                 assert!(shell.lightbox.is_none());
+                assert!(shell.dictation_focused(window, cx));
                 assert!(shell.voice.dictation.as_ref().is_some_and(|d| d.listening()));
                 assert_eq!(composer.read(cx).value().as_ref(), "Still recording");
-                eprintln!("voice:escape-image passed");
+                eprintln!("voice:escape-media passed for {}", media.name);
             });
         }).detach();
     }
@@ -2046,6 +2096,50 @@ impl Shell {
     }
 }
 
+#[cfg(feature = "snapshot")]
+impl Shell {
+    /// voice:wrap-[meta-][long-]STATE: a draft of several lines in the box (long-: its last line reaching the buttons)
+    /// in one of the states whose buttons differ: idle, hold (Space held), recording, released (held, then let go),
+    /// or call (its live caption, the box empty).
+    pub(super) fn wrap_scene(&mut self, state: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (meta, state) = state.strip_prefix("meta-").map_or((false, state), |s| (true, s));
+        let (long, state) = state.strip_prefix("long-").map_or((false, state), |s| (true, s));
+        let mut text = String::from("Please go through the recording from this morning and mark every point where the \
+            speaker pauses for longer than two seconds. Keep the notes in the order they were made, put the time beside \
+            each one, and leave out the parts where somebody else is talking over them.\nKeep the headings short.\n");
+        text.push_str(if long {
+            "Then send me the list with the last sentence of every section included, so that I can check each of them \
+             against the recording myself before it goes out to everybody else on Monday, and thank them all"
+        } else {
+            "Then send me the list."
+        });
+        self.scene_no_draft = true;
+        (self.voice.dictating_meta, self.voice.meta) = (meta, meta);
+        if state == "call" {
+            self.voice.scene_caption = Some(text);
+            self.voice.scene_connection = Some(baude_voice::Connection::Connected);
+            return;
+        }
+        let input = if meta { self.meta.input.clone() } else { self.composer.clone() };
+        input.update(cx, |input, cx| input.set_transcript(text, window, cx));
+        self.voice.dictation = match state {
+            "hold" | "released" => baude_voice::Dictation::scene("hold-dictate"),
+            "recording" => baude_voice::Dictation::scene("listening"),
+            _ => None,
+        };
+        if state == "released" {
+            // (drawn held first, so what's shown after is what letting go leaves)
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.voice.clear_dictation();
+                    cx.notify();
+                });
+            }).detach();
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn stop_draft(&mut self, input: &Entity<InputState>) {
         if self.voice.draft_target == Some(input.entity_id()) {
@@ -2056,10 +2150,10 @@ impl Shell {
 
     pub(super) fn draft_action(&self, input: &Entity<InputState>,
         send: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
-        cx: &mut Context<Self>) -> AnyElement {
+        cx: &mut Context<Self>) -> Corner {
         let id = input.entity_id();
         let active = self.voice.dictation.as_ref().filter(|_| self.voice.draft_target == Some(id));
-        if let Some(hint) = active.and_then(|d| Self::draft_hint(d, cx)) { return hint; }
+        if let Some(hint) = active.and_then(|d| Self::draft_hint(d, cx)) { return Corner::default().chip(Some(hint)); }
         let submit = !input.read(cx).value().trim().is_empty() && !active.is_some_and(|d| d.visible());
         let color = if submit { cx.theme().foreground } else if active.is_some_and(|d| d.receiving()) {
             cx.theme().primary
@@ -2112,7 +2206,7 @@ impl Shell {
                 gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight)
                     .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2)));
         }
-        button.on_click(cx.listener(move |this,_,window,cx| {
+        Corner::default().button(Some(button.on_click(cx.listener(move |this,_,window,cx| {
             cx.stop_propagation();
             if submit { send(this,window,cx); return; }
             if std::mem::take(&mut this.voice.held) { return; }
@@ -2122,7 +2216,7 @@ impl Shell {
             } else {
                 this.hold_space(Some(input.clone()),false,window,cx);
             }
-        })).into_any_element()
+        }))))
     }
 }
 

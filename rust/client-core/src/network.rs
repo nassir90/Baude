@@ -17,7 +17,7 @@ use baude_wire::{
         Unlink as UnlinkRequest, UnlinkOp, Where, WhereVia,
     },
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::{
     connection::{Client, DesktopEvent, DesktopSubscription, Endpoint, Identity},
@@ -29,7 +29,6 @@ use crate::{
 const TICK: Duration = Duration::from_secs(5);
 /// A burst of changes is saved at most this often, unless the user made the change.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
-const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct NetworkOptions {
@@ -54,12 +53,17 @@ pub fn default_home() -> std::io::Result<PathBuf> {
     Ok(strategy.data_dir().join("baude/network"))
 }
 
+/// A host's subscription, and what has it tried again at once.
+struct Running {
+    retry: Arc<Notify>,
+    _task: Task,
+}
+
 struct Inner {
     state: AppState,
     /// One running subscription for each host, by slot.
-    running: HashMap<u64, Task>,
+    running: HashMap<u64, Running>,
     saved_at: Option<Instant>,
-    looked_at: Option<Instant>,
     /// The chats no window shows any more, their transcripts still held (chat_left).
     left: crate::left::Left,
 }
@@ -136,7 +140,6 @@ impl Network {
                 },
                 running: HashMap::new(),
                 saved_at: None,
-                looked_at: None,
                 left: Default::default(),
             }),
             revision,
@@ -217,27 +220,6 @@ impl Network {
         self.shared.tell(&mut inner, key);
         self.shared.save(&mut inner, true, Some(key));
         self.shared.changed(&mut inner);
-    }
-
-    /// Look again now, as a restart would: every host that is gone is tried again, not at its next retry.
-    pub fn look(&self) {
-        let mut inner = self.shared.lock();
-        if inner.looked_at.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
-            return;
-        }
-        inner.looked_at = Some(Instant::now());
-        let gone: Vec<_> = inner
-            .state
-            .hosts
-            .remotes
-            .values()
-            .filter(|remote| !remote.alive() && !remote.deactivated)
-            .map(|remote| remote.slot)
-            .collect();
-        for slot in gone {
-            inner.running.remove(&slot);
-        }
-        self.shared.reconcile(&mut inner);
     }
 
     /// The hosts a Baude server at `url` lists now, its own and the account's: each reached through it, and
@@ -487,8 +469,9 @@ impl Shared {
                 remote.tried = Some(Instant::now());
             }
             let subscription = DesktopSubscription::spawn(endpoint, self.identity.clone());
+            let retry = subscription.retry.clone();
             let task = rt::spawn(pump(Arc::downgrade(self), slot, subscription));
-            inner.running.insert(slot, task);
+            inner.running.insert(slot, Running { retry, _task: task });
         }
     }
 
@@ -510,6 +493,13 @@ impl Shared {
                 remote.stopping = None;
                 remote.state.link = crate::state::LinkState::Connected;
                 remote.client = Some(client);
+                // (reached from here, and its link from this machine's host process is down: it tries now. Only one it
+                // still has: a host unlinked there isn't linked again by this)
+                let (key, address) = (remote.key.clone(), remote.address.clone());
+                let down = inner.state.hosts.here_alive().is_some_and(|here| here.link_down(&address));
+                if down {
+                    self.link(&inner, &key);
+                }
             }
             DesktopEvent::Update(crate::state::DesktopUpdate::AppTool(event)) => {
                 remote.seen = now();
@@ -541,8 +531,11 @@ impl Shared {
             self.tell(inner, key);
         }
         for key in &meshed.wake {
-            if let Some(slot) = inner.state.hosts.remotes.get(key).map(|remote| remote.slot) {
-                inner.running.remove(&slot);
+            if let Some(remote) = inner.state.hosts.remotes.get_mut(key) {
+                remote.tried = Some(Instant::now());
+                if let Some(running) = inner.running.get(&remote.slot) {
+                    running.retry.notify_one();
+                }
             }
         }
         self.reconcile(inner);

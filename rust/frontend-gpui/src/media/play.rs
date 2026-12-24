@@ -131,6 +131,19 @@ impl Playing {
         }
     }
 
+    /// How it's doing and where its bar was last drawn (the voice:click-media scene).
+    #[cfg(feature = "snapshot")]
+    pub fn scene(&self) -> (&'static str, Bounds<Pixels>) {
+        let said = match &self.state {
+            State::Idle => "idle",
+            State::Opening => "opening",
+            State::Open(_) if self.on => "playing",
+            State::Open(_) => "paused",
+            State::Failed => "failed",
+        };
+        (said, self.track)
+    }
+
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.on { self.pause(cx) } else { self.play(cx) }
     }

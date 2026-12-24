@@ -114,6 +114,14 @@ pub fn new_frame() {
     LAST.with_borrow_mut(|last| *last = now);
 }
 
+/// The pictures as last drawn, by their keys, top to bottom (the voice:click-media scene).
+#[cfg(feature = "snapshot")]
+pub(super) fn places() -> Vec<(String, Bounds<Pixels>)> {
+    let mut all: Vec<_> = PLACES.with_borrow(|p| p.iter().map(|(k, b)| (k.clone(), *b)).collect());
+    all.sort_by(|(a, x), (b, y)| f32::from(x.origin.y).total_cmp(&f32::from(y.origin.y)).then_with(|| a.cmp(b)));
+    all
+}
+
 /// The large view's state.
 pub struct Lightbox {
     items: Vec<Shown>,
@@ -279,7 +287,9 @@ pub fn interactive_among(
                 },
                 |_, _, _, _| {},
             )
+            // (its corner said: absolute alone leaves it where the flow would, under the picture)
             .absolute()
+            .inset_0()
             .size_full(),
         )
         .on_click(move |ev, window, cx| {
@@ -414,7 +424,7 @@ impl Shell {
             None => (vec![me.clone()], 0),
         };
         let focus = cx.focus_handle();
-        let before = window.focused(cx);
+        let before = self.focus_before(window, cx);
         window.focus(&focus, cx);
         let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
         // (where it flies out of: its picture as drawn, if the click was in it; else a small square at the click; else
@@ -554,6 +564,37 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// What to give the focus back to once a view opened now closes: what has it, or, where that's only what a press
+    /// falls on (the transcript, the window), the box the press took it from.
+    fn focus_before(&mut self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        let focused = window.focused(cx);
+        let fell = focused.as_ref().is_some_and(|f| *f == self.chat_focus || *f == self.root_focus);
+        self.pressed_from.take().and_then(|f| f.upgrade()).filter(|_| fell).or(focused)
+    }
+
+    /// A palette or dialog dismissed over a viewer returns its keys to that
+    /// viewer. A closing viewer has already restored the previous focus.
+    pub(super) fn lightbox_focus(&self) -> Option<&FocusHandle> {
+        self.lightbox.as_ref().filter(|l| l.closing.is_none()).map(|l| &l.focus)
+    }
+
+    /// What's shown and how far it's got (the voice:click-media scene).
+    #[cfg(feature = "snapshot")]
+    pub(super) fn lightbox_scene(&self, cx: &gpui::App) -> Option<(String, &'static str)> {
+        let l = self.lightbox.as_ref()?;
+        let shown = l.items.get(l.at)?;
+        let state = match &l.stage {
+            None if shown.data.is_empty() => "opening",
+            None | Some(Stage::Picture) => "picture",
+            Some(Stage::Coming(..)) => "opening",
+            Some(Stage::Failed(_)) => "failed",
+            Some(Stage::Playing(p)) => p.read(cx).scene().0,
+            Some(Stage::Pages(p)) if p.read(cx).failed() => "failed",
+            Some(Stage::Pages(p)) => if p.read(cx).drawn() { "pages" } else { "opening" },
+        };
+        Some((shown.name.clone(), state))
     }
 
     /// What's shown is a picture: zoomed and gone round.
@@ -842,7 +883,9 @@ impl Shell {
                     let key = ev.keystroke.key.as_str();
                     match this.lightbox.as_ref().and_then(|l| l.stage.as_ref()) {
                         Some(Stage::Playing(p)) if key == "space" => {
-                            p.clone().update(cx, |p, cx| p.toggle(cx));
+                            if !ev.is_held {
+                                p.clone().update(cx, |p, cx| p.toggle(cx));
+                            }
                             return cx.stop_propagation();
                         }
                         Some(Stage::Pages(pages)) if pages.clone().update(cx, |p, cx| p.key(key, cx)) => return cx.stop_propagation(),

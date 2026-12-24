@@ -77,7 +77,8 @@ impl Input {
         }
     }
 
-    /// Reserve a bottom-right rectangle for controls over an auto-growing input.
+    /// Keep a bottom-right rectangle clear for controls drawn over an auto-growing input: measured from its content's
+    /// right edge and its foot. Only its last line is wrapped round them; every line above has the full width.
     pub fn bottom_right(mut self, width: gpui::Pixels, height: gpui::Pixels) -> Self {
         self.corner = Some(gpui::size(width, height));
         self
@@ -252,8 +253,8 @@ impl RenderOnce for Input {
 
         self.state.update(cx, |state, cx| {
             let corner = self.corner.filter(|_| state.mode.is_auto_grow()).map(|size| {
-                let rows = (f32::from(size.height) / (f32::from(window.rem_size()) * LINE_HEIGHT.0)).ceil() as usize;
-                (size.width, rows, state.mode.max_rows())
+                // The editor already subtracts its scrollbar margin from every row.
+                ((size.width - RIGHT_MARGIN).max(px(0.)), state.mode.max_rows())
             });
             if state.text_wrapper.set_corner(corner, cx) {
                 state.mode.update_auto_grow(&state.text_wrapper);
@@ -404,17 +405,29 @@ impl RenderOnce for Input {
             .items_center()
             .gap(gap_x)
             .refine_style(&self.style)
-            .when_some(self.corner.filter(|_| state.text_wrapper.footer), |el, size| el.pb(size.height + px(4.)))
+            .when_some(self.corner.filter(|_| state.mode.is_auto_grow()), |el, size| {
+                if state.text_wrapper.footer {
+                    el.pb(size.height + px(4.))
+                } else if state.text_wrapper.len() > 1 {
+                    // Keep the entire preceding line above the buttons.
+                    let line_height = window.rem_size() * LINE_HEIGHT.0;
+                    el.pb((size.height - line_height).max(px(0.)))
+                } else {
+                    el
+                }
+            })
             .children(prefix)
             .when(state.mode.is_multi_line(), |mut this| {
                 let paddings = this.style().padding.clone();
-                this.child(Self::render_editor(
+                // (the placeholder's one line, not wrapped round the controls: it ends where they start)
+                let controls = self.corner.filter(|_| state.text.len() == 0 && !state.placeholder.is_empty());
+                this.child(div().size_full().when_some(controls, |el, size| el.pr(size.width)).child(Self::render_editor(
                     paddings,
                     &self.state,
                     &state,
                     window,
                     cx,
-                ))
+                )))
             })
             .when(!state.mode.is_multi_line(), |this| {
                 this.child(self.state.clone())

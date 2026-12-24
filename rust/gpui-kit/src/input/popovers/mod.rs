@@ -54,11 +54,6 @@ pub(super) fn render_markdown(
         .style(
             TextViewStyle::default()
                 .paragraph_gap(rems(0.5))
-                .heading_font_size(|level, rem_size| match level {
-                    1..=3 => rem_size * 1,
-                    4 => rem_size * 0.9,
-                    _ => rem_size * 0.8,
-                })
                 .code_block(
                     StyleRefinement::default()
                         .bg(cx.theme().transparent)

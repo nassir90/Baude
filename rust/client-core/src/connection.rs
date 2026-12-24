@@ -22,7 +22,7 @@ use baude_wire::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::reach::{runtime_dir, socket_path};
@@ -323,6 +323,9 @@ impl Connection {
 /// Each connection supplies its own Client; requests are never replayed after losing a socket.
 pub struct DesktopSubscription {
     pub events: mpsc::Receiver<DesktopEvent>,
+    /// Told when its host may be there again: it's tried at once, not at its next retry. (A try under way goes on, and
+    /// one more is made at once if it fails.)
+    pub retry: Arc<Notify>,
     _worker: Task,
 }
 
@@ -341,6 +344,8 @@ pub enum DesktopEvent {
 impl DesktopSubscription {
     pub fn spawn(endpoint: Endpoint, identity: Identity) -> Self {
         let (events_tx, events) = mpsc::channel(QUEUE_SIZE);
+        let retry = Arc::<Notify>::default();
+        let hurried = retry.clone();
         let worker = rt::spawn(async move {
             let mut delays = endpoint.reconnect_delays();
             let mut host = None;
@@ -391,12 +396,16 @@ impl DesktopSubscription {
                     delays = endpoint.reconnect_delays();
                 }
                 if let Some(delay) = delays.next() {
-                    rt::sleep(delay).await;
+                    tokio::select! {
+                        () = rt::sleep(delay) => {}
+                        () = hurried.notified() => delays = endpoint.reconnect_delays(),
+                    }
                 }
             }
         });
         Self {
             events,
+            retry,
             _worker: worker,
         }
     }
@@ -796,5 +805,25 @@ mod traces {
         // (the host reads it as the request's own)
         assert!(matches!(baude_wire::Request::decode(&line), Ok(baude_wire::Request::Attach(a)) if a.trace.is_some()));
         assert!(baude_wire::TRACED.contains(&"attach") && !baude_wire::TRACED.contains(&"hello"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod retries {
+    use super::*;
+
+    /// A host that's down, and may be back: tried at once when told so, not at its next retry.
+    #[tokio::test]
+    async fn a_host_that_may_be_back_is_tried_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let mut sub = DesktopSubscription::spawn(Endpoint::Unix(home.path().join("none.sock")), Identity::default());
+        // (the third failure: the next try's 4 s off)
+        for _ in 0..3 {
+            assert!(matches!(sub.events.recv().await, Some(DesktopEvent::Disconnected { .. })));
+        }
+        let began = std::time::Instant::now();
+        sub.retry.notify_one();
+        assert!(matches!(sub.events.recv().await, Some(DesktopEvent::Disconnected { .. })));
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
     }
 }

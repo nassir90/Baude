@@ -46,6 +46,7 @@ mod attachments;
 mod resources_host;
 mod bookmarks;
 mod chat_login;
+mod composer_corner;
 mod chat_select;
 mod revert;
 mod desktop_tell;
@@ -79,6 +80,8 @@ use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+#[cfg(any(test, feature = "snapshot"))]
+mod disclosure_probe;
 mod scroll_probe;
 mod showing;
 mod settings_view;
@@ -393,6 +396,8 @@ fn snapshot_once_settled(
         if let Some(asked) = frames_asked {
             let _ = cx.update_window(any, |_, window, cx| time_frames(asked, window, cx));
         }
+        #[cfg(feature = "snapshot")]
+        disclosure_probe::measure(any, &path, cx).await;
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
         match drawn {
             Ok(Ok(image)) => {
@@ -559,7 +564,7 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     /// Temporary bottom padding and the scroll offset before a card closed.
-    collapse_room: Option<(f32, f32)>,
+    collapse_room: Option<wells::CollapseRoom>,
     aside: Option<Aside>,
     /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
     /// what had the keys; closing Meta with it goes back there.
@@ -724,6 +729,9 @@ struct Shell {
     /// One of Baude's own commands couldn't be done: left as written (outgoing.rs).
     command_left: bool,
     chat_focus: gpui::FocusHandle,
+    /// What had the focus as the mouse went down, kept only till the click it makes is done: a press on a picture gives
+    /// the focus to the transcript, or to the window, before the click opens anything (focus_before).
+    pressed_from: Option<gpui::WeakFocusHandle>,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
     /// The menu-cycle[:N] scene (C-13): every menu opened and closed N times over, a frame each; its step, how many
@@ -1131,7 +1139,12 @@ impl Shell {
                 })
             }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("ask-user:")).map(|id| Rc::new(vec![std::sync::Arc::new(tool_cards::ask_user_block(id))]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| linked_media::scene_blocks(&launch.scene).map(Rc::new)).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+            }).or_else(|| linked_media::scene_blocks(&launch.scene).map(Rc::new)).or_else(|| {
+                #[cfg(feature = "snapshot")]
+                return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
+                #[cfg(not(feature = "snapshot"))]
+                None
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
                 let (blocks, open) = match which.as_str() {
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
@@ -1244,6 +1257,7 @@ impl Shell {
             outbox: Default::default(),
             command_left: false,
             chat_focus: cx.focus_handle(),
+            pressed_from: None,
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
                 // (drag:X,Y, one point: a double-click there, its word selected)
@@ -1415,8 +1429,14 @@ impl Shell {
         }
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         #[cfg(feature = "snapshot")]
-        if launch.scene.iter().any(|s| s == "voice:escape-image") {
-            shell.scene_escape_image(window, cx);
+        for scene in &launch.scene {
+            if scene == "voice:escape-image" {
+                shell.scene_escape_media(None, window, cx);
+            } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
+                shell.scene_escape_media(Some(path), window, cx);
+            } else if scene == "voice:click-media" {
+                shell.scene_click_media(window, cx);
+            }
         }
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
@@ -1436,6 +1456,10 @@ impl Shell {
             }
         }
         #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:wrap-")) {
+            shell.wrap_scene(state, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
             shell.composer.update(cx, |input, cx| {
                 let text = (1..=16).map(|i| format!("Line {i}. Please keep the notes in their original order."))
@@ -1452,7 +1476,7 @@ impl Shell {
             shell.voice.menu = true;
             shell.scene_busy = true;
         }
-        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed") || s.starts_with("voice:wrap-meta-"));
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();
@@ -1482,6 +1506,8 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.disclosed.extend(disclosed_scene);
+        #[cfg(feature = "snapshot")]
+        disclosure_probe::of(&launch.scene, cx.entity().downgrade());
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
@@ -2508,6 +2534,7 @@ impl Shell {
                 self.disclosed.insert((client_core::tool_view::run_key(run), false));
                 self.list.remeasure_items(at..at + 1);
             }
+            self.collapse_room = None;
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(at);
         }

@@ -29,6 +29,7 @@ use gpui_kit::{
 
 use super::{
     Shell,
+    composer_corner::{self, Corner},
     view::{Metrics, column, row},
 };
 
@@ -977,14 +978,15 @@ impl Shell{
             .into_any_element()
     }
 
-    pub(super) fn meta_composer(&self, window: &Window, cx:&mut Context<Self>)->AnyElement{
+    pub(super) fn meta_composer(&self, window: &mut Window, cx:&mut Context<Self>)->AnyElement{
         let active=self.voice.meta && self.voice.call.is_some();
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
         let theme = cx.theme().clone();
         let ink = if self.receiving(true) { theme.primary } else { theme.muted_foreground };
         let icon = "adwaita/audio-input-microphone-symbolic.svg";
-        let button = |id: &'static str| div().id(id).size(px(28.)).flex_shrink_0()
+        let (side, _) = composer_corner::sizes(cx);
+        let button = |id: &'static str| div().id(id).size(px(side)).flex_shrink_0()
             .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
         let plus = button("meta-files")
             .hover(|s| s.bg(theme.foreground.opacity(0.1)))
@@ -1035,10 +1037,7 @@ impl Shell{
                 }))
         });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        let inline = hold.is_none() && !self.meta.input.read(cx).value().is_empty();
-        let buttons = if inline {
-            1 + usize::from(submit.is_some()) + usize::from(talk.is_some()) + usize::from(cancel.is_some())
-        } else { 0 };
+        let corner = Corner::default().button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
         row().relative().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
@@ -1054,8 +1053,8 @@ impl Shell{
                 }
                 cx.stop_propagation();
             })).child(
-                self.voice_field(true, buttons, window, cx)))
-            .child(row().gap(px(4.)).when(inline, |el| el.absolute().bottom(px(4.)).right(px(4.))).child(plus).children(hold).children(submit).children(talk).children(cancel))
+                self.voice_field(true, &corner, window, cx)))
+            .child(corner.over(cx))
             .into_any_element()
     }
 }

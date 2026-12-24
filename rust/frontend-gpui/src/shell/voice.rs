@@ -14,6 +14,8 @@ struct VoiceLease(
     HostItem,
     client_core::network::Network,
     tokio::runtime::Handle,
+    // (its transcript held too, for as long)
+    #[allow(dead_code)] showing::Showing,
 );
 impl Drop for VoiceLease {
     fn drop(&mut self) {
@@ -782,11 +784,12 @@ impl Shell {
                             && let Some(owner) = this.voice.owner.clone()
                         {
                             held_attach(&owner, 1);
-                            this.network.chat_opened(&owner);
+                            let showing = showing::Showing::new(owner.clone(), &this.network);
                             this.voice.lease = Some(VoiceLease(
                                 owner,
                                 this.network.clone(),
                                 this.runtime.handle().clone(),
+                                showing,
                             ));
                         }
                         let here = if this.voice.meta {

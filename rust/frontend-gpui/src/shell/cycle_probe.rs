@@ -55,7 +55,11 @@ impl Shell {
                         return;
                     }
                 }
-                eprintln!("cycle-chats: round {round} of {rounds}, {listed} chats");
+                let (held, bytes) = weak.read_with(cx, |this, _| this.network.read(|app| {
+                    let all = app.hosts.remotes.values().flat_map(|r| r.transcripts.values()).filter(|t| t.held().is_some());
+                    all.fold((0, 0), |(n, bytes), t| (n + 1, bytes + t.weight()))
+                })).unwrap_or_default();
+                eprintln!("cycle-chats: round {round} of {rounds}, {listed} chats, {held} held ({} MB)", bytes >> 20);
             }
             // (cycle-windows:N: ⌘N's window opened on a chat, drawn and closed, N times; what's left of each said)
             for n in 1..=windows {

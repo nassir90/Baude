@@ -59,6 +59,7 @@ pub(super) struct Well {
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
     pub(super) attached: Option<HostItem>,
+    showing: Option<super::showing::Showing>,
     composer: Entity<InputState>,
     host_draft: Option<host_draft::HostDraft>,
     draft_put: Option<String>,
@@ -119,6 +120,7 @@ impl Shell {
         swap(&mut self.shown, &mut w.shown);
         swap(&mut self.shown_keys, &mut w.shown_keys);
         swap(&mut self.attached, &mut w.attached);
+        swap(&mut self.showing, &mut w.showing);
         swap(&mut self.composer, &mut w.composer);
         swap(&mut self.host_draft, &mut w.host_draft);
         swap(&mut self.draft_put, &mut w.draft_put);
@@ -220,6 +222,7 @@ impl Shell {
             shown: Rc::default(),
             shown_keys: Rc::default(),
             attached: None,
+            showing: None,
             composer,
             host_draft: None,
             draft_put: None,

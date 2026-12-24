@@ -262,7 +262,7 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
-/// Shell windows in opening order. The first hosts native pages. The listener and
+/// Shell windows in opening order. The first eligible window hosts each Bot. The listener and
 /// its tasks live until the last shell closes, independently of other app windows.
 pub struct HostWindows<W, S> {
     shells: Vec<W>,
@@ -274,9 +274,9 @@ impl<W, S> HostWindows<W, S> {
         Self { shells: Vec::new(), service: None }
     }
 
-    pub fn first(&self) -> Option<&W> {
+    pub fn eligible(&self, accepts: impl Fn(&W) -> bool) -> Option<&W> {
         self.service.as_ref()?;
-        self.shells.first()
+        self.shells.iter().find(|w| accepts(w))
     }
 
     pub fn register(&mut self, window: W, serve: impl FnOnce() -> Option<S>) {
@@ -294,7 +294,7 @@ impl<W, S> HostWindows<W, S> {
         if self.shells.is_empty() {
             self.service = None;
         }
-        i == 0
+        true
     }
 }
 
@@ -418,27 +418,48 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn failed_socket_bind_keeps_the_first_window_for_a_later_listener() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("missing");
+        let path = folder.join("home");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let bind = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).ok();
+        let mut hosts = HostWindows::new();
+        hosts.register(1, bind);
+        assert!(hosts.eligible(|_| true).is_none());
+        std::fs::create_dir(&folder).unwrap();
+        hosts.register(2, bind);
+        assert_eq!(hosts.eligible(|_| true), Some(&1));
+        assert!(hosts.close(|w| *w == 2));
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(hosts.close(|_| true));
+        assert!(!path.exists());
+    }
+
     #[test]
     fn native_host_hands_off_and_releases_the_last_listener() {
         let listener = std::rc::Rc::new(());
         let mut hosts = HostWindows::new();
         hosts.register(1, || None);
-        assert_eq!(hosts.first(), None);
+        assert_eq!(hosts.eligible(|_| true), None);
         hosts.register(2, || Some(listener.clone()));
-        assert_eq!(hosts.first(), Some(&1));
+        assert_eq!(hosts.eligible(|_| true), Some(&1));
         assert!(hosts.close(|w| *w == 1));
-        assert_eq!(hosts.first(), Some(&2));
+        assert_eq!(hosts.eligible(|_| true), Some(&2));
         hosts.register(3, || panic!("duplicate listener"));
         hosts.register(4, || panic!("duplicate listener"));
-        assert!(!hosts.close(|w| *w == 4));
+        assert_eq!(hosts.eligible(|w| *w > 2), Some(&3));
+        assert!(hosts.close(|w| *w == 4));
         assert!(hosts.close(|w| *w == 2));
-        assert_eq!(hosts.first(), Some(&3));
+        assert_eq!(hosts.eligible(|_| true), Some(&3));
         assert_eq!(std::rc::Rc::strong_count(&listener), 2);
         assert!(hosts.close(|w| *w == 3));
         assert_eq!(std::rc::Rc::strong_count(&listener), 1);
         hosts.register(5, || Some(listener.clone()));
         assert!(!hosts.close(|w| *w == 2));
-        assert_eq!(hosts.first(), Some(&5));
+        assert_eq!(hosts.eligible(|_| true), Some(&5));
     }
 
     #[test]

@@ -282,6 +282,7 @@ pub enum Timer {
     Woken,
     Retry,
     Scene,
+    PdfResult,
 }
 
 /// Which live profile to open on the selected owner.
@@ -328,6 +329,8 @@ pub struct Pane {
     pub acting: bool,
     pub pointer: pointer::BotPointer,
     pointer_seen: Option<i64>,
+    capture_delay: u64,
+    after_pdf: Option<SaidLine>,
     watch: Option<Watch>,
     /// Counts each watch and each browser shown: what a stale one says is let be.
     generation: u64,
@@ -355,7 +358,7 @@ pub struct Pane {
     typed: String,
     scroll: Scroll,
     pointer_at: Option<(f64, f64)>,
-    timers: [u64; 8],
+    timers: [u64; 9],
     born: Instant,
     /// What's to go on this machine's clipboard (taken by the frontend).
     pub clipboard: Option<String>,
@@ -411,6 +414,8 @@ impl Pane {
             acting: false,
             pointer: pointer::BotPointer::default(),
             pointer_seen: None,
+            capture_delay: 0,
+            after_pdf: None,
             watch: None,
             generation: 0,
             shown: false,
@@ -431,7 +436,7 @@ impl Pane {
             typed: String::new(),
             scroll: Scroll::default(),
             pointer_at: None,
-            timers: [0; 8],
+            timers: [0; 9],
             born: Instant::now(),
             clipboard: None,
             address: String::new(),
@@ -667,13 +672,18 @@ impl Pane {
             return self.show_phone();
         }
         let Some(endpoint) = self.endpoint() else {
+            if self.capture_delay != 0 {
+                return self.ended(Ended::Stopped(None));
+            }
             self.status(
                 say("bot_browser.couldnt_open", &[]),
                 say("bot_browser.cant_connect", &[]),
             );
             return;
         };
-        self.status(say("bot_browser.connecting", &[]), String::new());
+        if self.capture_delay == 0 {
+            self.status(say("bot_browser.connecting", &[]), String::new());
+        }
         self.pointer_seen = None;
         self.generation += 1;
         self.watch = Some(Watch::start(
@@ -706,10 +716,15 @@ impl Pane {
 
     /// No more watching (keep: the same browser's, watched again once the page is shown again).
     fn stop(&mut self, keep: bool) {
+        self.capture_delay = 0;
+        self.after_pdf = None;
+        self.timers[Timer::PdfResult as usize] += 1;
+        self.timers[Timer::Retry as usize] += 1;
         self.sized_to = None;
         self.watch = None;
         self.stop_idle();
         if !keep {
+            self.said = None;
             self.frame = None;
             if self.body == Body::Page {
                 self.body = Body::Status {
@@ -758,24 +773,41 @@ impl Pane {
 
     fn ended(&mut self, why: Ended) {
         self.watch = None;
-        let why = match why {
-            Ended::Idle => return self.show_idle(),
-            Ended::Stopped(why) => why,
+        let (capture, why) = match why {
+            Ended::Idle => {
+                self.capture_delay = 0;
+                self.after_pdf = None;
+                self.timers[Timer::PdfResult as usize] += 1;
+                self.timers[Timer::Retry as usize] += 1;
+                return self.show_idle();
+            }
+            Ended::Capture(reason) => (true, Some(reason)),
+            Ended::Stopped(why) => (false, why),
         };
+        // A watch can end quietly or fail to open during recovery. Until a
+        // picture arrives, preserve the first error and continue backing off.
+        if self.capture_delay != 0 {
+            self.capture_delay = (self.capture_delay * 2).min(60);
+            self.later(Timer::Retry, Duration::from_secs(self.capture_delay));
+            return;
+        }
+        if capture {
+            self.capture_delay = RETRY_S;
+        }
         // (a window tries again soon; so does the panel when its host let the watch go without a word: the browser
         // moved (a hosted Bot browser handed back to the Bot's own Emission), and asked again it's found where it is
         // now; one that's gone answers idle (or, once it's been used, closes again: asked once only till a frame comes))
         if why.is_none() {
             self.quiet_ends = self.quiet_ends.saturating_add(1);
         }
-        let soon = self.window || why.is_none() && self.quiet_ends <= 1;
+        let soon = capture || self.window || why.is_none() && self.quiet_ends <= 1;
         let again = if soon {
             say("bot_browser.restarts_soon", &[])
         } else {
             say("bot_browser.restarts_on_open", &[])
         };
         if soon {
-            self.later(Timer::Retry, Duration::from_secs(RETRY_S));
+            self.later(Timer::Retry, Duration::from_secs(self.capture_delay.max(RETRY_S)));
         }
         match (&why, &self.frame) {
             (Some(why), None) => {
@@ -859,7 +891,7 @@ impl Pane {
                 then,
                 got,
             } => {
-                if generation != self.generation && !matches!(then, Then::Copied(_)) {
+                if generation != self.generation && !matches!(then, Then::Copied(_) | Then::SavePdf(_)) {
                     return false;
                 }
                 self.answered(op, then, got);
@@ -875,6 +907,9 @@ impl Pane {
     }
 
     fn got_frame(&mut self, frame: Frame) {
+        self.capture_delay = 0;
+        self.after_pdf = None;
+        self.timers[Timer::PdfResult as usize] += 1;
         self.quiet_ends = 0;
         let first = self.frame.is_none();
         if !self.scene_stepping && !self.scene_steps.is_empty() {
@@ -1098,6 +1133,10 @@ impl Pane {
                 }
                 true
             }
+            Timer::PdfResult => {
+                self.said = self.after_pdf.take();
+                true
+            }
             Timer::Retry => {
                 if self.shown && self.watch.is_none() {
                     self.watch_if_shown();
@@ -1123,6 +1162,7 @@ impl Pane {
             return;
         };
         let Some(client) = self.network.client(&remote) else {
+            if self.capture_delay != 0 { return; }
             self.said = Some(SaidLine {
                 text: say("bot_browser.cant_connect", &[]),
                 tip: None,
@@ -1187,7 +1227,7 @@ impl Pane {
             }
         }
         match &got {
-            Err(why) if op != "resize" => {
+            Err(why) if op != "resize" && self.capture_delay == 0 => {
                 self.said = Some(SaidLine {
                     text: if watch::unreached(why) {
                         say("bot_browser.cant_connect", &[])
@@ -1198,18 +1238,22 @@ impl Pane {
                     stopped: false,
                 });
             }
-            Ok(_) if !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
+            Ok(_) if self.capture_delay == 0 && !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
             _ => {}
         }
-        if let (Then::SavePdf(path), Ok(r)) = (&then, &got) {
+        if let Then::SavePdf(path) = &then {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             use base64::Engine as _;
-            let written = r
-                .data
-                .as_deref()
-                .ok_or_else(|| "no PDF came back".to_owned())
+            let written = got.as_ref().map_err(Clone::clone)
+                .and_then(|r| r.data.as_deref().ok_or_else(|| "no PDF came back".to_owned()))
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+            if self.capture_delay != 0 {
+                if self.said.as_ref().is_some_and(|s| s.stopped) {
+                    self.after_pdf = self.said.take();
+                }
+                self.later(Timer::PdfResult, Duration::from_secs(4));
+            }
             self.said = Some(SaidLine {
                 text: match &written {
                     Ok(()) => say("file_view.saved", &[("name", name.as_str().into())]),
@@ -1702,6 +1746,60 @@ mod tests {
 
     fn prompt_map(s: &str) -> BTreeMap<String, Value> {
         serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn capture_retries_preserve_the_reason_until_a_frame_resets_the_delay() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        let frame = || Frame { seq: 1, w: 1, h: 1, jpeg: Default::default(), view: None };
+        pane.got_frame(frame());
+        for (i, delay) in [3, 6, 12, 24, 48, 60, 60].into_iter().enumerate() {
+            let end = match i {
+                1 => Ended::Stopped(None),
+                2 => Ended::Stopped(Some("timeout".into())),
+                _ => Ended::Capture("No frame".into()),
+            };
+            let previous = pane.timers[Timer::Retry as usize];
+            pane.ended(end);
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 1);
+            assert_eq!(pane.capture_delay, delay);
+            pane.answered("click", Then::Nothing, Err("offline".into()));
+            pane.answered("click", Then::Nothing, Ok(CallResult::default()));
+            assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
+        }
+        let generation = pane.generation;
+        pane.generation += 1; // a retry started before the export replied
+        let export = |path| Event::Answered {
+            generation, op: "save_pdf", then: Then::SavePdf(path),
+            got: Ok(CallResult { data: Some("YQ==".into()), ..Default::default() }),
+        };
+        let saved = home.path().join("saved.pdf");
+        assert!(pane.handle(export(saved.clone())));
+        assert_eq!(std::fs::read(saved).unwrap(), b"a");
+        assert!(pane.said.as_ref().unwrap().text.contains("saved.pdf"));
+        assert!(pane.handle(export(home.path().join("missing/failed.pdf"))));
+        assert!(pane.said.as_ref().unwrap().text.contains("failed.pdf"));
+        pane.timer(Timer::PdfResult);
+        assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
+        pane.got_frame(frame());
+        assert_eq!(pane.capture_delay, 0);
+        assert!(pane.said.is_none());
+        pane.ended(Ended::Capture("Again".into()));
+        assert_eq!(pane.capture_delay, 3);
+        pane.ended(Ended::Idle);
+        assert!(pane.idle && pane.said.is_none() && pane.frame.is_none());
+        assert_eq!(pane.capture_delay, 0);
+        pane.got_frame(frame());
+        pane.ended(Ended::Capture("Old profile".into()));
+        assert!(pane.said.is_some());
+        pane.show_profile(ProfileTarget::Default("other".into()));
+        assert!(pane.said.is_none());
     }
 
     #[test]

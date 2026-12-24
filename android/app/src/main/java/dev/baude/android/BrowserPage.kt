@@ -92,7 +92,29 @@ internal class Frames {
 /** A Bot's browser watched, as Baude's Browser page's Stream does from another machine: a connection of its own to
  * the Bot's host (one watch a connection), emission_watch on it, each frame (a JPEG) shown and acknowledged, its
  * state (tabs, the page's size, what's asked) kept; its picture's size told as it changes. */
-class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
+internal class CaptureRetry {
+    private var next = 3000L
+    var pending = false
+        private set
+    var reason: String? = null
+        private set
+
+    fun failed(message: String): Long? {
+        if (pending) return null
+        pending = true
+        reason = reason ?: message
+        return next.also { next = (next * 2).coerceAtMost(60000L) }
+    }
+
+    fun resume() { pending = false }
+    fun clear() { pending = false; reason = null; next = 3000L }
+}
+
+class Watch(
+    private val hostId: String,
+    private val bot: Msg.BotRef?,
+    private val connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection? = Mesh::watch,
+) {
     val frame = mutableStateOf<ImageBitmap?>(null) // (read as the picture's drawn, not as the page is made: many a second)
     val shape = mutableStateOf<IntSize?>(null) // (its size; null while there's none)
     private val frames = Frames()
@@ -108,6 +130,29 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     @Volatile var woken = false // (started though it'd be a blank page: an address typed, #484)
     private val later = android.os.Handler(android.os.Looper.getMainLooper())
     private var conn: Connection? = null
+    private val retry = CaptureRetry()
+    // The writer queue exists before hello completes. Only the up callback
+    // starts a watch on a new connection, even if a retry timer fires first.
+    private var ready: Long? = null
+    private fun ready(c: Connection) = conn === c && c.state == "up" && ready == c.handshake
+    private val retryWatch = Runnable {
+        if (retry.pending) conn?.let {
+            if (!ready(it)) return@Runnable
+            retry.resume()
+            ask(it)
+        }
+    }
+
+    private fun retryCapture(reason: String? = retry.reason): Boolean {
+        if (reason == null) return false
+        retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
+        return true
+    }
+
+    private fun resetRetry() {
+        later.removeCallbacks(retryWatch)
+        retry.clear()
+    }
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
     @Volatile private var lazyRefused = false // (a host from before it: watched as it was)
@@ -115,23 +160,34 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     private fun ask(c: Connection) {
         fresh = true
         Mesh.post { if (status.value == "idle") status.value = "connecting" }
-        c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
+        val sent = c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
             maxH = size.height.coerceAtLeast(200)).json().apply { if (bot != null && !woken && !lazyRefused) put("lazy", true) })
+        if (!sent) Mesh.post { if (conn === c) retryCapture() }
     }
 
     /** Started for what's been asked of it (an address typed), and watched as it comes up. */
     fun wake() {
         if (woken) return
         woken = true
-        if (status.value == "idle") conn?.let { c -> later.postDelayed({ if (conn === c) ask(c) }, 500) }
+        if (status.value == "idle") conn?.let { c ->
+            val current = ready
+            later.postDelayed({ if (ready(c) && ready == current && status.value == "idle") ask(c) }, 500)
+        }
     }
 
     fun start() {
-        conn = Mesh.watch(hostId, ::heard) { c ->
+        conn = connect(hostId, ::heard) { c ->
+            if (conn !== c) return@connect
             if (c.state == "up") {
-                status.value = "connecting"
+                if (ready(c)) return@connect
+                ready = c.handshake
+                later.removeCallbacks(retryWatch)
+                retry.resume()
+                if (retry.reason == null) status.value = "connecting"
                 ask(c)
-            } else if (c.state == "down" && status.value == "watching") {
+            } else {
+                ready = null
+                if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
             }
@@ -139,6 +195,8 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     }
 
     fun stop() {
+        ready = null
+        resetRetry()
         conn?.stop()
         conn = null
     }
@@ -155,17 +213,30 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     private fun heard(c: Connection, msg: JSONObject) {
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
-            Op.EMISSION_WATCHING -> Mesh.post { status.value = "watching"; why.value = null }
+            Op.EMISSION_WATCHING -> Mesh.post {
+                if (conn === c && retry.reason == null) { status.value = "watching"; why.value = null }
+            }
             Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
                 lazyRefused = true
                 ask(c)
-            } else Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
+            } else Mesh.post {
+                if (conn === c && !retryCapture()) {
+                    status.value = "failed"
+                    why.value = Msg.Error.from(msg).said.orEmpty()
+                }
+            }
             Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
+                if (conn !== c) return@post
+                resetRetry()
+                why.value = null
                 status.value = "idle"                                                // looked at again in a while)
                 frame.value = null
                 shape.value = null
-                later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
-            } else Mesh.post { status.value = "stopped" }
+                val current = ready
+                later.postDelayed({ if (ready(c) && ready == current && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
+            } else Mesh.post {
+                if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
+            }
             Op.EMISSION_FRAME -> {
                 val jpeg = carried(msg, "jpeg")
                 val f = Msg.EmissionFrame.from(msg)
@@ -177,7 +248,18 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
                         if (first) round.intValue++
                     }
                 }
-                f.error?.let { e -> Mesh.post { status.value = "failed"; why.value = e } }
+                f.error?.let { e ->
+                    Mesh.post {
+                        if (conn === c) {
+                            status.value = "failed"
+                            retryCapture(e)
+                            why.value = retry.reason
+                            shape.value = null
+                            frame.value = null
+                        }
+                    }
+                    return
+                }
                 if (jpeg.isEmpty()) return
                 val bmp = frames.decode(jpeg) ?: return
                 // (one not shown before this came is let go of: this is what the page is now)
@@ -190,6 +272,12 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     /** The newest frame put on the screen, and said to be. */
     private fun show() {
         val f = come.getAndSet(null) ?: return
+        if (f.by !== conn || retry.pending || (status.value == "failed" && retry.reason == null)) {
+            frames.free(f.picture)
+            return
+        }
+        resetRetry()
+        why.value = null
         val bmp = f.picture
         frames.shown(bmp)
         frame.value = bmp.asImageBitmap()

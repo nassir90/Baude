@@ -49,9 +49,6 @@ pub(super) struct Voice {
     pub call: Option<Call>,
     pub(super) scene_connection: Option<baude_voice::Connection>,
     pub(super) dictating_meta: bool,
-    /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's scrolled
-    /// to, as a call's turns do (Shell::send).
-    pub(super) dictated: bool,
     /// The next call is a Call (Space held, no →): its turns sent by Space or Enter, not on a pause. A call from the
     /// mic button is Call →.
     pub(super) manual_call: bool,
@@ -97,12 +94,11 @@ impl Voice {
         self.draft_target.is_none() && self.dictation.as_ref().is_some_and(|d| d.listening())
     }
 
-    pub(super) fn composer_submitted(&mut self, meta: bool) {
-        if self.dictating_meta == meta && self.draft_target.is_none()
-            && let Some(d) = &mut self.dictation
-        {
-            d.disarm_send();
-        }
+    /// Whether words are being dictated (or the last of them still coming) into that box: a chat's (None: a new chat's),
+    /// or Meta's.
+    pub(super) fn dictating_into(&self, owner: Option<&HostItem>, meta: bool) -> bool {
+        self.draft_target.is_none() && self.dictating_meta == meta && (meta || self.dictation_owner.as_ref() == owner)
+            && self.dictation.as_ref().is_some_and(|d| d.recording())
     }
 
     fn clear_dictation(&mut self) {
@@ -152,7 +148,48 @@ impl Voice {
         }
     }
 }
+/// A dictated message's last words on their way, and the floating card its dictation was over with, if it was shown.
+pub(super) struct Leaves {
+    pub words: baude_voice::Leaving,
+    pub card: Option<super::voice_widget::Look>,
+}
+
 impl Shell {
+    /// The box dictated into sent, holding `current`: its words leave with it, dictation going on for the next message
+    /// unless this ends it (`end`, the card's ↵, one stopped already).
+    pub(super) fn dictation_leaves(&mut self, current: &str, end: bool, cx: &mut Context<Self>) -> Option<Leaves> {
+        let card = self.voice.floating.then(|| self.widget_look()).flatten();
+        let words = baude_voice::Dictation::leave(&mut self.voice.dictation, current, end)?;
+        let over = self.voice.dictation.is_none();
+        if over {
+            self.float_voice(false, cx);
+            self.voice.clear_dictation();
+        }
+        Some(Leaves { words, card: card.filter(|_| over) })
+    }
+
+    /// A message's last words never came: said, on a card too if that's where it was sent from (the main window
+    /// covered). `nothing`: none of it was heard, so none was sent.
+    pub(super) fn words_missed(&mut self, card: Option<super::voice_widget::Look>, nothing: bool, why: String, cx: &mut Context<Self>) {
+        use super::voice_widget::Status;
+        self.toast(why, cx);
+        let Some(mut look) = card.filter(|_| self.voice.dictation.is_none() && self.voice.call.is_none()) else { return };
+        look.status = Some(if nothing { Status::NotSent } else { Status::Short });
+        self.voice.epoch += 1;
+        self.voice.failed_card = Some(look);
+        self.float_voice(true, cx);
+        let epoch = self.voice.epoch;
+        cx.spawn(async move |owner, cx| {
+            cx.background_executor().timer(Duration::from_secs(12)).await;
+            let _ = owner.update(cx, |s, cx| {
+                if s.voice.epoch == epoch && s.voice.failed_card.take().is_some() {
+                    s.float_voice(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The chat a call's going on in (not Meta's), wherever the window's looking (BaudeInternal#667: a call keeps on
     /// as you look at other chats).
     pub(super) fn voice_owner(&self) -> Option<&HostItem> {
@@ -298,29 +335,11 @@ impl Shell {
                 None => self.view.selected_chat.is_none(),
             };
             if shown {
-                self.put_in_box = Some((owner.clone(), heard));
+                self.put_in_box.push(super::outgoing::PutBack { owner: owner.clone(), text: heard, message: false });
             } else if let Some(chat) = owner.clone() {
                 let typed = self.drafts.get(&chat).map(|t| t.to_string()).unwrap_or_default();
                 self.drafts.insert(chat, joined_words(&typed, &heard).into());
             }
-        }
-    }
-
-    /// Words put in a box: what's put after what's typed.
-    pub(super) fn put_heard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((owner, heard)) = self.put_in_box.take() else { return };
-        let mut put = |this: &mut Self| {
-            let composer = this.composer.clone();
-            composer.update(cx, |input, cx| {
-                let text = joined_words(&input.value(), &heard);
-                input.set_transcript(text, window, cx);
-            });
-        };
-        match &owner {
-            Some(chat) => {
-                let _ = self.with_chat_well(chat, put);
-            }
-            None => put(self),
         }
     }
 
@@ -419,7 +438,7 @@ impl Shell {
         let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
         if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
             && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
-            // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
+            // (Enter, or the send key, while dictating: what's in the box sent, its last words after it)
             if let Some(d) = self.voice.dictation.as_mut() { d.send(); }
         } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
             && self.voice.dictation.is_none() && self.composer.read(cx).value().is_empty() && self.voice_here()
@@ -466,12 +485,16 @@ impl Shell {
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let result = loop {
-                if let Some(done) = old.poll() { break done; }
+                match old.poll() {
+                    // (a send asked for as it was left: its words stay where they are)
+                    None | Some(Ok(SpaceAction::Send { .. })) => {}
+                    Some(done) => break done,
+                }
                 cx.background_executor().timer(Duration::from_millis(32)).await;
             };
             // A switch during the final decode must never send into the newly selected chat.
             let text = match result {
-                Ok(SpaceAction::Draft(text) | SpaceAction::Send(text)) => text,
+                Ok(SpaceAction::Draft(text)) => text,
                 Err(_) => old.recovery_draft(),
                 _ => return,
             };
@@ -525,7 +548,7 @@ impl Shell {
         }
         if self.voice.call.is_some() || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
             || (!click && (composer.read(cx).has_selection() || composer.read(cx).cursor() != composer.read(cx).value().len()))
-            || (!editor && !meta && (self.pending || self.read_only().0
+            || (!editor && !meta && ((self.pending && owner.is_some()) || self.read_only().0
                 || self.attachments.get(&owner).is_some_and(|a| !a.is_empty()))) {
             return false;
         }
@@ -649,7 +672,7 @@ impl Shell {
                     let _ = owner.update(cx, |s, cx| {
                         if cleared.is_none() && s.composer.read(cx).value().is_empty() { cleared = Some(at.elapsed()); }
                         // (the caption runs a word behind: what's drawn is told by its first words)
-                        if drawn.is_none() && s.scene_drawn().iter().any(|t| t.starts_with(&text[..16])) { drawn = Some(at.elapsed()); }
+                        if drawn.is_none() && s.scene_drawn(cx).iter().any(|t| t.starts_with(&text[..16])) { drawn = Some(at.elapsed()); }
                     });
                     if !typed && !spoke && at.elapsed() >= Duration::from_millis(250) {
                         spoke = true;
@@ -661,7 +684,7 @@ impl Shell {
                 eprintln!("send-timing {}: cleared {}, drawn {}", if typed { "typed" } else { "dictated" }, ms(cleared), ms(drawn));
                 if !typed {
                     let _ = owner.update(cx, |s, cx| {
-                        eprintln!("send-timing messages: {:?}", s.scene_drawn().iter().rev().take(2).rev().collect::<Vec<_>>());
+                        eprintln!("send-timing messages: {:?}", s.scene_drawn(cx).iter().rev().take(2).rev().collect::<Vec<_>>());
                         eprintln!("send-timing box: {:?}", s.composer.read(cx).value());
                     });
                 }
@@ -672,13 +695,17 @@ impl Shell {
 
     /// Your messages as the chat draws them, those still on their way too.
     #[cfg(feature = "snapshot")]
-    fn scene_drawn(&self) -> Vec<String> {
+    fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
         let mut said: Vec<String> = self.shown.iter().filter_map(|b| match b.as_ref() {
             ChatBlock::User(text) => Some(text.to_string()),
             _ => None,
         }).collect();
         if let Some(chat) = &self.view.selected_chat {
-            said.extend(self.network.read(|app| client_core::queue::queued(app, chat)).into_iter().map(|t| t.text));
+            let mut queued = self.network.read(|app| client_core::queue::queued(app, chat));
+            let (sent, waiting) = self.outgoing_shown(&queued, cx);
+            said.extend(sent.into_iter().map(|m| m.text));
+            queued.extend(waiting);
+            said.extend(queued.into_iter().map(|t| t.text));
         }
         said
     }
@@ -707,7 +734,6 @@ impl Shell {
                         let moved = chat && owner != this.voice.dictation_owner;
                         let blocked = chat && (this.read_only().0
                             || this.attachments.get(&owner).is_some_and(|a| !a.is_empty()));
-                        let pending = if editor { false } else if meta { this.meta.starting || this.meta.resuming } else { this.pending };
                         let foreground = window.is_window_active();
                         // Only the initial hold needs focus. The editor still owns its
                         // recording under a menu, image, page or another application.
@@ -724,8 +750,7 @@ impl Shell {
                             cx.notify();
                             return false;
                         }
-                        this.float_voice(!foreground && this.voice.dictation.as_ref()
-                            .is_some_and(|d| d.listening() || d.finishing_send()), cx);
+                        this.float_voice(!foreground && this.voice.dictation.as_ref().is_some_and(|d| d.listening()), cx);
                         let wanted = this.voice.dictation.as_ref().filter(|d| d.started() == started && d.needs_input())
                             .map(|_| Settings::load(if editor { preference() } else if meta {
                                 client_core::voice_route::preference(None, true, false)
@@ -748,11 +773,7 @@ impl Shell {
                         if let Some(input) = input { d.set_input(input); }
                         let showing = !d.label.is_empty();
                         let current = composer.read(cx).value();
-                        let done = if pending && d.recording() && d.receiving() {
-                            return true;
-                        } else {
-                            d.poll_editor(&current)
-                        };
+                        let done = d.poll_editor(&current);
                         if done.is_some() || !d.recording() || d.rendered() != current.as_ref()
                             || showing || ready != d.receiving() {
                             ready = d.receiving();
@@ -769,35 +790,26 @@ impl Shell {
                         };
                         // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
                         let manual = !d.is_hands_free();
-                        let keep_listening = d.listening()
-                            && matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_)));
+                        if let Ok(SpaceAction::Send { now }) = result {
+                            if meta {
+                                this.meta_send(window, cx);
+                            } else {
+                                this.send_box(super::outgoing::How { now, dictated: true }, window, cx);
+                            }
+                            // (dictation goes on, into the emptied box, unless this send was its end; one that
+                            // couldn't go left its words where they are)
+                            let Some(d) = this.voice.dictation.as_mut().filter(|d| d.started() == started) else { return false };
+                            d.stayed();
+                            return true;
+                        }
                         if result.is_err() && d.finishing() {
                             let draft = d.recovery_draft();
                             if draft != current.as_ref() {
                                 composer.update(cx, |i, cx| i.set_transcript(draft, window, cx));
                             }
                         }
-                        if !keep_listening {
-                            // A failed send must be visible even when the main window is covered.
-                            let failed = (result.is_err() && d.finishing_send() && !foreground)
-                                .then(|| this.widget_look()).flatten();
-                            if failed.is_none() { this.float_voice(false, cx); }
-                            this.voice.clear_dictation();
-                            if let Some(mut look) = failed {
-                                look.status = Some(super::voice_widget::Status::Failed);
-                                this.voice.failed_card = Some(look);
-                                this.voice.floating = true;
-                                cx.spawn(async move |owner, cx| {
-                                    cx.background_executor().timer(Duration::from_secs(12)).await;
-                                    let _ = owner.update(cx, |s, cx| {
-                                        if s.voice.epoch == epoch && s.voice.failed_card.take().is_some() {
-                                            s.float_voice(false, cx);
-                                        }
-                                    });
-                                }).detach();
-                            }
-                        }
-                        let now = matches!(result, Ok(SpaceAction::SendNow(_)));
+                        this.float_voice(false, cx);
+                        this.voice.clear_dictation();
                         match result {
                             Ok(SpaceAction::Call) => {
                                 this.voice.manual_call = manual;
@@ -806,21 +818,6 @@ impl Shell {
                             }
                             Ok(SpaceAction::Configure) if editor => this.voice.draft_menu = Some(composer.entity_id()),
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
-                            Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) => {
-                                composer.update(cx, |i, cx| i.set_value(text, window, cx));
-                                this.voice.dictated = true;
-                                if meta {
-                                    if !composer.read(cx).value().trim().is_empty() {
-                                        this.meta_send(window, cx);
-                                    }
-                                } else if now {
-                                    this.queue_jump(window, cx);
-                                } else {
-                                    this.send(window, cx);
-                                }
-                                this.voice.dictated = false;
-                                return keep_listening;
-                            }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
                                 .update(cx, |i, cx| {
                                     i.set_transcript(text, window, cx);
@@ -947,7 +944,7 @@ impl Shell {
         self.voice.call = Some(call);
         self.voice.controls.start();
         if start_now {
-            self.start_voice_chat(None, cx);
+            self.start_voice_chat(cx);
             if self.voice.call.is_none() { cx.notify(); return; }
         }
         let epoch = self.voice.epoch;
@@ -1217,15 +1214,8 @@ impl Shell {
             });
             if blocked || decision(&text).is_some() {
                 self.failure = Some("Review the request in the voice chat".into());
-            } else if busy {
-                // (Space held for this turn: sent at once, by the queued message's own Send now)
-                let now = self.voice.call.as_mut().is_some_and(|c| c.take_now());
-                self.queue_message(owner, &text, now, cx);
             } else {
-                if let Some(call) = self.voice.call.as_mut() {
-                    call.resume();
-                }
-                self.send_spoken(Some(owner), text, cx);
+                self.say_turn(Some(owner), text, busy, cx);
             }
             return;
         }
@@ -1253,54 +1243,39 @@ impl Shell {
         if let Some(chat) = self.voice.owner.clone()
             && self.chat_busy()
         {
-            let now = self.voice.call.as_mut().is_some_and(|c| c.take_now());
-            self.queue_message(chat, &text, now, cx);
-            return;
+            return self.say_turn(Some(chat), text, true, cx);
         }
         if !self.chat_asks().list.is_empty() {
             self.failure = Some("Review the pending request first".into());
             return;
         }
-        if let Some(call) = self.voice.call.as_mut() {
-            call.resume()
-        }
-        self.voice.controls.preview.sent(&text);
-        self.send_spoken(self.voice.owner.clone(), text, cx);
-    }
-    pub fn send_spoken(&mut self, owner: Option<HostItem>, text: String, cx: &mut Context<Self>) {
-        match owner {
-            Some(chat) => {
-                if let Some(client) = self.network.client(&chat.host) {
-                    let network = self.network.clone();
-                    let task = self.runtime.spawn(async move {
-                        let uuid = client.send_chat_with(&chat.id, &text, &[]).await?;
-                        network.said(&chat.host, &chat.id, &uuid, &text);
-                        Ok::<_, client_core::connection::Error>(())
-                    });
-                    cx.spawn(async move |weak, cx| {
-                        if let Ok(Err(err)) = task.await {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.failure = Some(err.to_string());
-                                cx.notify()
-                            });
-                        }
-                    })
-                    .detach();
-                } else {
-                    self.failure = Some("Voice message could not reach the host".into());
-                }
-            }
-            None => self.start_voice_chat(Some(text.into()), cx),
-        }
+        self.say_turn(self.voice.owner.clone(), text, false, cx);
     }
 
-    fn start_voice_chat(&mut self, prompt: Option<SharedString>, cx: &mut Context<Self>) {
-        self.voice.waiting = true;
-        self.start(self.cwd.clone(), prompt, cx);
-        if !self.pending {
-            self.voice.stop();
-            self.failure = Some("Connect to a host to start a voice chat".into())
+    /// A call's turn said (outgoing.rs): busy, queued (Space held for it: sent now), else its answer listened for.
+    fn say_turn(&mut self, owner: Option<HostItem>, text: String, busy: bool, cx: &mut Context<Self>) {
+        let mut now = false;
+        if let Some(call) = self.voice.call.as_mut() {
+            if busy { now = call.take_now() } else { call.resume() }
         }
+        self.say_spoken(owner, text, now, cx);
+    }
+
+    /// A chat being started for the call.
+    pub(super) fn voice_starting(&mut self) {
+        self.voice.waiting = true;
+    }
+
+    /// It couldn't be: no host to start it on.
+    pub(super) fn voice_not_started(&mut self) {
+        self.voice.stop();
+        self.failure = Some("Connect to a host to start a voice chat".into());
+    }
+
+    fn start_voice_chat(&mut self, cx: &mut Context<Self>) {
+        self.voice_starting();
+        self.start(self.cwd.clone(), cx);
+        if !self.pending { self.voice_not_started(); }
     }
     fn fetch_voices(&mut self, pick: Option<String>, cx: &mut Context<Self>) {
         self.voice.account = Account::Loading;
@@ -1503,17 +1478,20 @@ mod tests {
     }
 
     #[test]
-    fn only_metas_own_submit_disarms_its_send() {
+    fn a_send_takes_only_the_words_dictated_into_its_own_box() {
+        let chat = |id: &str| HostItem { host: "studio".into(), id: id.into() };
         let mut voice = Voice {
-            dictating_meta: true,
             dictation: baude_voice::Dictation::scene("listening"),
+            dictation_owner: Some(chat("one")),
             ..Default::default()
         };
-        voice.dictation.as_mut().unwrap().finish_and_send();
-        voice.composer_submitted(false);
-        assert!(voice.dictation.as_ref().unwrap().finishing_send());
-        voice.composer_submitted(true);
-        assert!(!voice.dictation.as_ref().unwrap().finishing_send());
+        assert!(voice.dictating_into(Some(&chat("one")), false));
+        assert!(!voice.dictating_into(Some(&chat("two")), false) && !voice.dictating_into(None, false));
+        assert!(!voice.dictating_into(None, true));
+        voice.dictating_meta = true;
+        assert!(voice.dictating_into(None, true) && !voice.dictating_into(Some(&chat("one")), false));
+        voice.clear_dictation();
+        assert!(!voice.dictating_into(None, false));
     }
 
     #[test]
@@ -1629,7 +1607,7 @@ impl Shell {
             self.voice.cursor = self.meta.blocks.len();
             self.voice.responding = true;
             call.resume();
-            self.meta_say(text, cx);
+            self.say_meta(text, cx);
             return;
         }
         if let Some(call) = self.voice.call.as_mut() {
@@ -1804,13 +1782,6 @@ impl super::voice_widget::Act for WidgetActs {
             if s.voice.failed_card.take().is_some() {
                 s.float_voice(false, cx);
             } else if let Some(d) = &mut s.voice.dictation {
-                if d.finishing_send() {
-                    // The best text is already in the editor. A cancelled hung decoder
-                    // must not prevent starting a new recording.
-                    s.float_voice(false, cx);
-                    s.voice.clear_dictation();
-                    return;
-                }
                 d.release();
                 s.float_voice(false, cx);
             } else {
@@ -1850,7 +1821,7 @@ impl Shell {
         let call = self.voice.call.as_ref().map(|c| (c.manual(), c.mic_muted()));
         if call.is_some() {
             self.keep_heard();
-            self.put_heard(window, cx);
+            self.put_back(window, cx);
         }
         self.open_chat(item.clone(), window, cx);
         if let Some((manual, paused)) = call {
@@ -1878,8 +1849,7 @@ impl Shell {
 
     fn widget_look(&self) -> Option<super::voice_widget::Look> {
         if let Some(look) = &self.voice.failed_card { return Some(look.clone()); }
-        let finishing = self.voice.dictation.as_ref().is_some_and(|d| d.finishing_send());
-        let (paused, caption) = if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening() || finishing) {
+        let (paused, caption) = if let Some(d) = self.voice.dictation.as_ref().filter(|d| d.listening()) {
             (d.mic_muted(), d.recent_caption().unwrap_or_default())
         } else {
             (self.voice.call.as_ref()?.mic_muted(), self.voice.controls.preview.text())
@@ -1910,7 +1880,7 @@ impl Shell {
             (name.clone(), name, None)
         });
         Some(super::voice_widget::Look {
-            status: finishing.then_some(super::voice_widget::Status::Finishing),
+            status: None,
             can_send: self.voice.widget_can_send(),
             name, face, picture, paused, caption: caption.into(), radius: view::Metrics::of(&self.package).composer,
         })
@@ -2140,7 +2110,7 @@ impl Shell {
 }
 
 /// Heard words after what's typed (a space between).
-fn joined_words(typed: &str, heard: &str) -> String {
+pub(super) fn joined_words(typed: &str, heard: &str) -> String {
     let typed = typed.trim_end();
     if typed.is_empty() { heard.to_owned() } else { format!("{typed} {heard}") }
 }

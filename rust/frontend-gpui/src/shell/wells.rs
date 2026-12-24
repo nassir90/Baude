@@ -189,6 +189,17 @@ impl Shell {
         self.wells.iter().find(|w| w.selected_chat.as_ref() == Some(chat)).map(|w| w.id)
     }
 
+    /// chat's history as each well that shows it has it.
+    pub(super) fn histories_of(&self, chat: &HostItem) -> impl Iterator<Item = &ChatHistory> {
+        self.wells.iter().filter(move |w| w.selected_chat.as_ref() == Some(chat)).map(|w| w.history.as_ref())
+            .chain((self.view.selected_chat.as_ref() == Some(chat)).then(|| self.history.as_ref()))
+    }
+
+    /// Whether chat's being cut back: what's sent to it waits (revert.rs).
+    pub(super) fn revert_going(&self, chat: &HostItem) -> bool {
+        self.wells.iter().map(|w| &w.reverting).chain([&self.reverting]).flatten().any(|r| r.asked && r.chat == *chat)
+    }
+
     /// The chat a well shows (the active one's: the window's).
     pub(super) fn well_chat(&self, id: WellId) -> Option<HostItem> {
         if id == self.active_well() {

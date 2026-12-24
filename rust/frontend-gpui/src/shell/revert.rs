@@ -1,7 +1,7 @@
 //! A message of yours taken back (pre-Sayonara's UserTurn revert, windowdrafts.revert_to / commit_revert): ⟳ beside
 //! it, shown as the pointer's over it, hides it and all after it and puts what it said in the box; Esc puts them back
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
-//! then, once the chat's cut back, sends what's in the box.
+//! what's sent waiting in the outbox (outgoing.rs) till the chat's cut back.
 
 use std::{rc::Rc, time::{Duration, Instant}};
 
@@ -70,7 +70,7 @@ pub(super) struct Reverting {
     /// The well it's in (the rewind's answer looked for there, whichever's active by then).
     well: client_core::wells::WellId,
     /// The rewind asked, its answer not in yet: ⟳ and Enter let be meanwhile.
-    asked: bool,
+    pub asked: bool,
 }
 
 impl Shell {
@@ -114,22 +114,23 @@ impl Shell {
         true
     }
 
-    /// Sending with a revert waiting: claude asked to take the message and all after it back; once the chat's cut back
-    /// (its uuid gone), what's in the box sent; said if it isn't within a while. false: none waiting.
-    pub(super) fn commit_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(rev) = self.reverting.as_mut() else { return false };
+    /// Sending with a revert waiting: claude asked to take the message and all after it back; what's sent goes once the
+    /// chat's cut back (its uuid gone), and back in the box, and why said, if it isn't within a while. false: it
+    /// couldn't be asked.
+    pub(super) fn commit_revert(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rev) = self.reverting.as_mut() else { return true };
         if rev.asked {
             return true;
         }
         if self.view.selected_chat.as_ref() != Some(&rev.chat) {
             self.reverting = None;
-            return false;
+            return true;
         }
         let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
         let Some(client) = self.network.client(&chat.host) else {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
-            return true;
+            return false;
         };
         // Offline attempts must leave Escape and retry available. Each new
         // preview owns a distinct Rc, even when revisiting the same message.
@@ -141,10 +142,10 @@ impl Shell {
                 .await
                 .map_err(|e| e.to_string())
         });
-        cx.spawn_in(window, async move |weak, cx| {
+        cx.spawn(async move |weak, cx| {
             let asked = task.await.unwrap_or_else(|e| Err(e.to_string()));
             // (said, and the revert left waiting: Esc puts it back, sending asks again)
-            let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncWindowContext, why: String| {
+            let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncApp, why: String| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
                         let Some(r) = this.reverting.as_mut().filter(|r| Rc::ptr_eq(&r.uuid, &uuid)) else { return };
@@ -152,6 +153,7 @@ impl Shell {
                         r.asked = false;
                         this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
                     });
+                    this.give_back_waiting(&chat, cx);
                     cx.notify();
                 });
             };
@@ -175,16 +177,24 @@ impl Shell {
                     })
                     .ok()
                     .flatten();
-                let Some((gone, busy)) = state else { return };
+                let Some((gone, busy)) = state else {
+                    // (another chat's open there: let go of, what was sent with it kept as its chat's draft)
+                    let _ = weak.update(cx, |this, cx| {
+                        this.with_well(well, |this| {
+                            if this.reverting.as_ref().is_some_and(|r| Rc::ptr_eq(&r.uuid, &uuid)) { this.reverting = None; }
+                        });
+                        this.give_back_waiting(&chat, cx);
+                    });
+                    return;
+                };
                 if gone && (!busy || tick > 15) {
-                    let _ = weak.update_in(cx, |this, window, cx| {
-                        let active = this.active_well();
-                        if active != well {
-                            this.activate_well(well, false, window, cx);
-                        }
-                        this.reverting = None;
-                        this.list.remeasure();
-                        this.send(window, cx);
+                    let _ = weak.update(cx, |this, cx| {
+                        this.with_well(well, |this| {
+                            this.reverting = None;
+                            this.list.remeasure();
+                        });
+                        this.pump(&client_core::outbox::To::Chat(chat.clone()), cx);
+                        cx.notify();
                     });
                     return;
                 }

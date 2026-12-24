@@ -77,10 +77,13 @@ fn above_x11(window: &Window) -> Option<()> {
     conn.flush().ok()
 }
 
+/// A message sent with the card's ↵ whose last words never came, said with the main window covered.
 #[derive(Clone, Copy)]
 pub(super) enum Status {
-    Finishing,
-    Failed,
+    /// It went with what was heard.
+    Short,
+    /// Nothing was heard, so there was nothing to send.
+    NotSent,
 }
 
 #[derive(Clone)]
@@ -121,20 +124,15 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             })))
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
-    let tip = match look.status {
-        Some(Status::Finishing) => "Cancel send",
-        Some(Status::Failed) => "Dismiss",
-        None => "Cancel transcription",
-    };
+    let tip = if look.status.is_some() { "Dismiss" } else { "Cancel transcription" };
     let end = button("voice-cancel", tip, theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));
     let controls = view::row().w_full().gap(px(6.))
         .map(|row| match look.status {
-            // The Send hit area must not become Cancel on a double click.
             Some(status) => row.child(end).child(div().flex_1().child(match status {
-                Status::Finishing => "Finishing dictation…",
-                Status::Failed => "Not sent. Check draft.",
+                Status::Short => "Sent without its last words.",
+                Status::NotSent => "Not sent. No words heard.",
             })),
             None => row.child(pause).child(end),
         })
@@ -340,15 +338,15 @@ pub(super) fn scene_card(which: &str, shell: &Shell, cx: &App) -> AnyElement {
     let look = Look {
         name: "Backstudy Optimisation".into(), face: "Backstudy Optimisation".into(), picture: None, radius,
         status: match which {
-            "finishing" => Some(Status::Finishing),
-            "failed" => Some(Status::Failed),
+            "short" => Some(Status::Short),
+            "failed" => Some(Status::NotSent),
             _ => None,
         },
         paused: which == "muted",
         can_send: which != "call",
         caption: match which {
             "dictating" => "Please mark the pause and keep the last sentence.".into(),
-            "short" | "finishing" => "Keep the last sentence.".into(),
+            "short" => "Keep the last sentence.".into(),
             _ => String::new(),
         },
     };

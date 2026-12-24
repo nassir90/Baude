@@ -576,10 +576,12 @@ impl Shell {
     /// Capture pending host text before flushing the composer for restart.
     fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
-        drafts.window(
-            self.view.selected_chat.clone(), typed, self.pending_restart(),
-            self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
-        );
+        // (a message its host hasn't been given yet, kept with its chat's draft)
+        let typed = self.unsent_with(self.box_key().as_ref(), &typed);
+        let mut cached: std::collections::BTreeMap<_, _> = self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())).collect();
+        for chat in self.unsent_chats() { cached.entry(chat.clone()).or_default(); }
+        let cached = cached.into_iter().map(|(chat, text)| { let text = self.unsent_with(Some(&chat), &text); (chat, text) });
+        drafts.window(self.view.selected_chat.clone(), typed, self.pending_restart(), cached);
         // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
         let wells = self
             .wells_in(None)

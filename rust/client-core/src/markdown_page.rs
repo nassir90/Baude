@@ -268,7 +268,7 @@ impl Tracked {
         let mut text = self.kept.clone();
         for (at, i) in placed {
             let p = &self.proposals[i];
-            text.replace_range(at..at + p.old.len(), &p.new);
+            text = put_in(&text, at, p);
         }
         text
     }
@@ -281,9 +281,10 @@ impl Tracked {
         let at = self.placed(index);
         let p = self.proposals.remove(index);
         if accept && let Some(at) = at {
-            self.kept.replace_range(at..at + p.old.len(), &p.new);
+            let next = put_in(&self.kept, at, &p);
             // (those after it move with it; one before it at the same place doesn't)
-            let grown = p.new.len() as isize - p.old.len() as isize;
+            let grown = next.len() as isize - self.kept.len() as isize;
+            self.kept = next;
             for later in self.proposals[index..].iter_mut().filter(|later| later.start >= at) {
                 later.start = (later.start as isize + grown).max(0) as usize;
             }
@@ -297,92 +298,101 @@ impl Tracked {
         }
     }
 
-    /// range of kept written over with text (a person's edit, or a change accepted). No change waiting is lost to it: one
-    /// after it moves with it; one whose passage it's in goes on waiting on that passage as it is now, what it puts
-    /// round the passage still put round it, what it'd make of the passage still that.
+    /// range of kept written over with text, by a person: rewrite's.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
+        let mut new = self.kept.clone();
+        new.replace_range(range, text);
+        self.rewrite(&new);
+    }
+
+    /// kept made new by a person, told by its lines: each stretch of them that differs, an edit of its own. No change
+    /// waiting is lost to one, and no line of the person's to a change that wasn't about it.
+    pub fn rewrite(&mut self, new: &str) {
+        let old = std::mem::take(&mut self.kept);
+        let (a, b) = (lines(&old), lines(new));
+        let mut starts = vec![0];
+        for line in &a {
+            starts.push(starts.last().unwrap() + line.len());
+        }
+        self.kept = old.clone();
+        // (from the end, so each one's place is as it was found)
+        for (was, now) in hunks(&a, &b).into_iter().rev() {
+            if was.len() == now.len() {
+                for (w, n) in was.zip(now).rev().filter(|(w, n)| a[*w] != b[*n]) {
+                    self.edit(starts[w]..starts[w + 1], b[n]);
+                }
+            } else {
+                self.edit(starts[was.start]..starts[was.end], &b[now].concat());
+            }
+        }
+        debug_assert_eq!(self.kept, new);
+    }
+
+    /// Whole lines of kept made others. A change after them moves with them. One about a line in them is about what's
+    /// left of its own: written in there, it waits on that line as it is now (what it puts round it still put round it,
+    /// what it'd make of it still that); its lines gone, what it puts in still is, there.
+    fn edit(&mut self, range: Range<usize>, text: &str) {
         let grown = text.len() as isize - range.len() as isize;
         let moved = |at: usize| (at as isize + grown).max(0) as usize;
-        let touched = |p: &Proposal| {
+        let after = range.start + text.len();
+        let kept = &self.kept;
+        self.proposals.retain_mut(|p| {
             let (from, to) = (p.start, p.start + p.old.len());
-            if p.old.is_empty() {
-                return range.start < from && from < range.end;
+            if range.end <= from {
+                p.start = moved(from);
+                return true;
             }
-            if self.kept.get(from..to) != Some(p.old.as_str()) {
-                return false;
+            if range.start >= to {
+                return true;
             }
-            // (written on at the end of a last line that lines are put in after: still that line)
-            let end = range.start == to && !p.old.ends_with('\n') && p.adds();
-            range.start < to && range.end > from || range.is_empty() && from < range.start && (range.start < to || end)
-        };
-        let (mut inside, mut others): (Vec<Proposal>, Vec<Proposal>) =
-            std::mem::take(&mut self.proposals).into_iter().partition(touched);
-        inside.sort_by_key(|p| p.start);
-        let span = inside.first().zip(inside.last()).map(|(first, last)| {
-            (first.start.min(range.start), moved((last.start + last.old.len()).max(range.end)))
-        });
-        self.kept.replace_range(range.clone(), text);
-        for p in &mut others {
-            if p.start >= range.end {
-                p.start = moved(p.start);
-            } else if p.start > range.start {
-                // (one with no passage left, in what's written over: after what's there now)
-                p.start = range.start + text.len();
+            if p.old.is_empty() || kept.get(from..to) != Some(p.old.as_str()) {
+                p.start = after;
+                return true;
             }
-        }
-        if let Some((start, mut end)) = span {
-            // (its line joined with the next: that line's its passage too, as whatever waits there makes it)
-            let mut joined = String::new();
-            let passage = self.kept[start..end].to_owned();
-            if inside.iter().all(|p| p.old.ends_with('\n')) && !passage.is_empty() && !passage.ends_with('\n') {
-                let from = end;
-                end += self.kept[end..].find('\n').map_or(self.kept.len() - end, |n| n + 1);
-                let mut there: Vec<Proposal> = Vec::new();
-                while let Some(n) = others.iter().position(|p| from <= p.start && p.start < end) {
-                    let p = others.remove(n);
-                    end = end.max(p.start + p.old.len());
-                    there.push(p);
-                }
-                there.sort_by_key(|p| std::cmp::Reverse((p.start, p.id)));
-                joined = self.kept[from..end].to_owned();
-                for p in there {
-                    joined.replace_range(p.start - from..p.start - from + p.old.len(), &p.new);
-                }
-            }
-            let old = self.kept[start..end].to_owned();
-            let around: Option<Vec<(&str, &str)>> = inside.iter().map(Proposal::around).collect();
-            let mut new = String::new();
-            let mut put = |part: &str| {
-                if !new.is_empty() && !new.ends_with('\n') && !part.is_empty() && !part.starts_with('\n') {
-                    new.push('\n');
-                }
-                new.push_str(part);
+            let around = p.around().map(|(before, after)| (before.to_owned(), after.to_owned()));
+            let left = if from <= range.start && range.end <= to {
+                format!("{}{text}{}", &kept[from..range.start], &kept[range.end..to])
+            } else if range.start <= from {
+                p.start = after;
+                kept[range.end.min(to)..to].to_owned()
+            } else {
+                kept[from..range.start].to_owned()
             };
-            match around {
-                Some(around) => {
-                    around.iter().for_each(|(before, _)| put(before));
-                    put(&format!("{passage}{joined}"));
-                    around.iter().for_each(|(_, after)| put(if old.is_empty() { after.trim_start_matches('\n') } else { after }));
-                }
-                None => {
-                    for p in &inside {
-                        match p.around() {
-                            Some((before, after)) => [before, after].iter().for_each(|part| put(part)),
-                            None => put(&p.new),
-                        }
-                    }
-                    put(&joined);
-                }
+            if let Some((before, after)) = around {
+                p.new = joined([&before, &left, &after]);
             }
+            p.old = left;
             // (as it'd have it already: nothing to decide)
-            let id = inside[0].id;
-            if new != old {
-                others.push(Proposal { id, old, new, start });
-            }
-            others.sort_by_key(|p| (p.start, p.id));
-        }
-        self.proposals = others;
+            p.new != p.old
+        });
+        self.kept.replace_range(range, text);
+        self.proposals.sort_by_key(|p| p.start);
     }
+}
+
+/// Lines put together, each part's on lines of its own.
+fn joined(parts: [&str; 3]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let part = if out.is_empty() || out.ends_with('\n') { part.strip_prefix('\n').unwrap_or(part) } else { part };
+        if !out.is_empty() && !out.ends_with('\n') && !part.is_empty() && !part.starts_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// text with p's change made at `at`, its lines apart from those either side.
+fn put_in(text: &str, at: usize, p: &Proposal) -> String {
+    let (head, tail) = (&text[..at], &text[at + p.old.len()..]);
+    // (after a last line with no break of its own, what's put there before starts with one: it's that line's)
+    let open = p.old.is_empty() && !head.is_empty() && !head.ends_with('\n') && tail.starts_with('\n');
+    let new = if open { p.new.strip_suffix('\n').unwrap_or(&p.new) } else { &p.new };
+    let apart = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && !a.ends_with('\n') && !b.starts_with('\n');
+    let before = if apart(head, new) { "\n" } else { "" };
+    let after = if apart(new, tail) { "\n" } else { "" };
+    format!("{head}{before}{new}{after}{tail}")
 }
 
 // ---- how each line reads -------------------------------------------------------------------------------------------
@@ -936,16 +946,26 @@ mod tests {
         assert_eq!(edit("one", "one\ntwo", 3..3, " more"), both("one more", "one more\ntwo"));
         assert_eq!(edit("one", "one\ntwo", 1..1, "X"), both("oXne", "oXne\ntwo"));
         assert_eq!(edit("one\n", "top\none\n", 3..3, " more"), both("one more\n", "top\none more\n"));
-        assert_eq!(edit("one\n", "top\none\n", 0..0, "X"), both("Xone\n", "Xtop\none\n"));
+        assert_eq!(edit("one\n", "top\none\n", 0..0, "# "), both("# one\n", "top\n# one\n"));
         // The line they hang from deleted, or joined to the next.
         assert_eq!(edit("a\nb\nc\n", "a\nb\nnew\nc\n", 2..4, ""), both("a\nc\n", "a\nnew\nc\n"));
         assert_eq!(edit("a\nb\nc\n", "a\nb\nnew\nc\n", 3..4, ""), both("a\nbc\n", "a\nbc\nnew\n"));
-        // A changed line joined to the next: the next stays, whichever's picked.
-        assert_eq!(edit("a\nb\nc\n", "a\nB\nc\n", 3..4, ""), both("a\nbc\n", "a\nB\nc\n"));
-        // Everything written over: every change waits together.
-        assert_eq!(edit("a\nb\nc\n", "a\nB\nc\nd\n", 0..6, "new\n"), both("new\n", "B\nd\n"));
+        // A changed line joined to the next: theirs, and the agent's line after it.
+        assert_eq!(edit("a\nb\nc\n", "a\nB\nc\n", 3..4, ""), both("a\nbc\n", "a\nbc\nB\n"));
+        // Everything written over: what they wrote, and what the agent puts in.
+        assert_eq!(edit("a\nb\nc\n", "a\nB\nc\nd\n", 0..6, "new\n"), both("new\n", "new\nB\nd\n"));
         // What an agent takes away written in: still to be taken away, or kept.
         assert_eq!(edit("a\nb\nc\n", "a\nc\n", 3..3, "!"), both("a\nb!\nc\n", "a\nc\n"));
+        // A word typed before one: that line's, not the next's.
+        assert_eq!(edit("a\nb\nc\n", "a\nc\n", 2..2, "Hello "), both("a\nHello b\nc\n", "a\nc\n"));
+        // Both take a line away that starts as the next does (told by the letters alone, that's half of each).
+        let mut page = Tracked::new("- buy milk\n- buy eggs\n", "- buy eggs\n");
+        page.rewrite("- buy eggs\n");
+        assert!(page.proposals.is_empty() && page.written() == "- buy eggs\n");
+        // Two edits at once either side of a change (Replace All): the lines between them stay.
+        let mut page = Tracked::new("foo\nm1\nm2\nm3\nfoo\nz", "foo\nm1\nM2\nm3\nfoo\nz");
+        page.rewrite("bar\nm1\nm2\nm3\nbar\nz");
+        assert_eq!(page.written(), "bar\nm1\nM2\nm3\nbar\nz");
         // Both take it away, or make it the same: nothing left to decide.
         let mut page = Tracked::new("a\nb\nc\n", "a\nc\n");
         page.replace(2..4, "");
@@ -956,7 +976,7 @@ mod tests {
     }
 
     /// Any edit at all to any page with any changes: nothing of the person's or the agent's goes, but what the person
-    /// deleted, and what's saved reads back the same.
+    /// deleted; no line goes that nobody changed; and what's saved reads back the same.
     #[test]
     fn no_edit_loses_a_change() {
         let mut seed = 7u64;
@@ -965,8 +985,13 @@ mod tests {
             (seed >> 33) as usize % n
         };
         for _ in 0..20_000 {
-            let lines = roll(5);
-            let mut seen: String = (0..lines).map(|n| format!("{}\n", ["one", "two", "", "é", "one"][(n + roll(2)) % 5])).collect();
+            // (lines that begin alike, some the same as others, some each its own)
+            let mut seen: String = (0..roll(6))
+                .map(|n| match roll(4) {
+                    0 => ["one\n", "\n", "- buy é\n"][roll(3)].to_owned(),
+                    _ => format!("- buy {n}\n"),
+                })
+                .collect();
             if roll(3) == 0 {
                 seen.pop();
             }
@@ -974,7 +999,7 @@ mod tests {
             for n in 0..roll(3) + 1 {
                 let at = roll(now.len());
                 match roll(3) {
-                    0 => now.insert(at, format!("AGENT{n}")),
+                    0 => now.insert(at, format!("- buy AGENT{n}")),
                     1 => now[at] = format!("AGENT{n}"),
                     _ if now.len() > 1 => drop(now.remove(at)),
                     _ => {}
@@ -983,28 +1008,44 @@ mod tests {
             let now = now.join("\n");
             let mut page = Tracked::new(&seen, &now);
             assert_eq!(page.written(), now);
+            // (the lines the agent's changes are about: theirs to take away)
+            let its = |line: &str| !now.lines().any(|l| l == line);
             for _ in 0..roll(4) + 1 {
-                let bounds: Vec<usize> = (0..=page.kept.len()).filter(|i| page.kept.is_char_boundary(*i)).collect();
-                let (a, b) = (bounds[roll(bounds.len())], bounds[roll(bounds.len())]);
-                let range = if roll(2) == 0 { a..a } else { a.min(b)..a.max(b) };
                 let mut kept = page.kept.clone();
-                let text = ["x", "", "\n", "y\nz", "ü"][roll(5)];
-                kept.replace_range(range.clone(), text);
-                let before = page.written();
-                page.replace(range.clone(), text);
+                for _ in 0..roll(2) + 1 {
+                    let bounds: Vec<usize> = (0..=kept.len()).filter(|i| kept.is_char_boundary(*i)).collect();
+                    let (a, b) = (bounds[roll(bounds.len())], bounds[roll(bounds.len())]);
+                    let range = if roll(2) == 0 { a..a } else { a.min(b)..a.max(b) };
+                    kept.replace_range(range, ["x", "", "\n", "y\nz", "ü", "- buy "][roll(6)]);
+                }
+                let before = page.clone();
+                page.rewrite(&kept);
+                let written = page.written();
                 assert_eq!(page.kept, kept, "the person's text is what they made it");
                 for word in ["AGENT0", "AGENT1", "AGENT2"] {
-                    assert_eq!(page.written().contains(word), before.contains(word), "{seen:?} {now:?} {range:?} {text:?}\n{before:?}\n{page:?}");
+                    assert_eq!(written.matches(word).count(), before.written().matches(word).count(), "{before:?}\n{page:?}");
                 }
-                let mut rejected = page.clone();
-                rejected.decide_all(false);
-                assert_eq!(rejected.kept, kept);
-                let mut accepted = page.clone();
-                accepted.decide_all(true);
-                assert_eq!(accepted.kept, page.written(), "{page:?}");
+                for n in 0..6 {
+                    let line = format!("- buy {n}");
+                    if !its(&line) && kept.lines().any(|l| l == line) {
+                        assert!(written.lines().any(|l| l == line), "{line} went\n{before:?}\n{page:?}\n{written:?}");
+                    }
+                }
+                for accept in [true, false] {
+                    let mut decided = page.clone();
+                    decided.decide_all(accept);
+                    assert_eq!(&decided.kept, if accept { &written } else { &kept }, "{page:?}");
+                }
+                // (one at a time, in any order)
+                let mut decided = page.clone();
+                while !decided.proposals.is_empty() {
+                    let n = roll(decided.proposals.len());
+                    decided.decide(n, true);
+                }
+                assert_eq!(decided.kept, written, "{page:?}");
                 // (saved, and read again)
-                let again = Tracked::new(&page.kept, &page.written());
-                assert_eq!((&again.kept, again.written()), (&page.kept, page.written()));
+                let again = Tracked::new(&page.kept, &written);
+                assert_eq!((&again.kept, again.written()), (&page.kept, written));
                 if roll(4) == 0 {
                     page = again;
                 }

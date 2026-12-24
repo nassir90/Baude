@@ -1286,34 +1286,9 @@ fn missing_error(err: &WireError) -> bool {
     low.contains("no such file") || low.contains("not found")
 }
 
-/// tracked's kept made new (what's written in the editor): one edit, from the first character that differs to the
-/// last, so the changes after it move with it.
+/// tracked's kept made new (what's written in the editor).
 pub fn set_kept(tracked: &mut Tracked, new: &str) {
-    let old = &tracked.kept;
-    let start = old
-        .char_indices()
-        .zip(new.chars())
-        .find(|((_, a), b)| a != b)
-        .map_or(old.len().min(new.len()), |((i, _), _)| i);
-    let start = (0..=start)
-        .rev()
-        .find(|i| old.is_char_boundary(*i) && new.is_char_boundary(*i))
-        .unwrap_or(0);
-    let mut end_old = old.len();
-    let mut end_new = new.len();
-    while end_old > start
-        && end_new > start
-        && old.as_bytes()[end_old - 1] == new.as_bytes()[end_new - 1]
-    {
-        end_old -= 1;
-        end_new -= 1;
-    }
-    while !old.is_char_boundary(end_old) || !new.is_char_boundary(end_new) {
-        end_old += 1;
-        end_new += 1;
-    }
-    let put = new[start..end_new].to_owned();
-    tracked.replace(start..end_old, &put);
+    tracked.rewrite(new);
 }
 
 #[cfg(test)]

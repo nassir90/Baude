@@ -29,6 +29,7 @@ pub(super) type Markdown<'a> = dyn Fn(ElementId, &str, &mut Window, &mut App) ->
 /// The open chat's permission asks (Session.asks), and those answered here and not yet gone from it.
 #[derive(Default)]
 pub(super) struct Asks {
+    pub publications: history::Publications,
     /// The chat they're of: an answer goes to it, whichever's open by then.
     pub chat: Option<client_core::state::HostItem>,
     pub list: Vec<client_core::wire::types::Ask>,
@@ -223,10 +224,24 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
         .into_any_element()
 }
 
+pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
+    div().text_size(px(c.metrics.body * 0.85)).child(
+        div().id(("publication", c.key)).opacity(0.6).cursor_pointer()
+            .hover(|s| s.opacity(1.)).child(text)
+            .on_click(move |_, _, cx| cx.open_url(&url)),
+    )
+}
+
 /// A call's card (toolcards.ToolCard): its name in bold, its Input and Output toggles, the line on what it's for; a
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    if tool.name.rsplit("__").next() == Some("Artifact") && !tool.failed
+        && let Some((_, info)) = c.asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id))
+    {
+        let text = say("artifacts.published", &[("title", info.title().into())]);
+        return published(text, info.url.clone(), c).into_any_element();
+    }
     if let Some(card) = mesh_card(tool, c, window, cx) {
         return card;
     }
@@ -1140,14 +1155,14 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Note(history::Note {
             text: "Committed on gpui/note-scene".into(),
             git: Some(history::GitAt { branch: "gpui/note-scene".into(), folder: None }),
-            trust: None,
+            artifact_url: None, trust: None,
         }),
-        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, trust: None }),
+        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, artifact_url: None, trust: None }),
         // (Claude not trusting the chat's folder: Trust This Folder beside it, C-96)
         ChatBlock::Note(history::Note {
             text: say("chat_notes.untrusted", &[("n", 2.into()), ("folder", "/tmp/demo".into())]),
             git: None,
-            trust: Some(history::TrustAsk { folder: "/tmp/demo".into(), config: "/tmp/demo/.claude.json".into() }),
+            artifact_url: None, trust: Some(history::TrustAsk { folder: "/tmp/demo".into(), config: "/tmp/demo/.claude.json".into() }),
         }),
         ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
         ChatBlock::Interrupted,

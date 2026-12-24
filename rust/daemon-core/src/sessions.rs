@@ -1097,9 +1097,10 @@ fn session_request(
         Request::Subagents(asked) => {
             let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
             let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
+            let name = asked.name.clone();
             return Ok(off_lock_reply(server, conn, move || {
                 let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = read_subagents(path.as_deref(), &have, limit);
+                let mut out = read_subagents(path.as_deref(), name.as_deref(), &have, limit);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)

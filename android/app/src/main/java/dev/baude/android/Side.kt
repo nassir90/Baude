@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,7 +47,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 // ------------------------------------------------------------------------------------------------- boxed lists --
@@ -194,54 +197,156 @@ fun SubagentsPage(chat: Chat) {
 
 private val shownAgents = java.util.WeakHashMap<Chat, androidx.compose.runtime.MutableState<Subagent?>>()
 
+/** Per-request cap for subagent transcript fetches (1 MiB, matching daemon-core's default chunk limit). */
+internal const val SUBAGENT_CHUNK_LIMIT = 1 shl 20
+
+/** One subagent's own transcript, read incrementally from its host's subagents op: asks for only its own file by
+ *  name once its agentId is known (falling back on older hosts that ignore or refuse name), discovers its agentId
+ *  from agent-<id>.meta.json's toolUseId when not yet known, and parses thinking, tool calls/results, replies,
+ *  notes, errors and compaction marks as chunks arrive. */
+internal class SubagentFeed(val agent: Subagent) {
+    val lines = mutableStateListOf<Line>()
+    val calls = ChatCalls()
+    val nested = HashMap<String, String>() // (a subagent call's id: its agent's id)
+    val held = HashMap<String, Pair<Long, Long>>() // (a file's: its next offset and mtime, as held here)
+    private val parsedUpTo = HashMap<String, Long>() // (for our target file: bytes actually parsed into lines/calls)
+    private val ends = HashMap<String, Int>()
+    var useName = true
+
+    /** The filename of this subagent's transcript, or null until its agentId is known. */
+    fun targetName(): String? = agent.agentId.value?.takeIf { it.isNotBlank() }?.let { "agent-$it.jsonl" }
+
+    /** Next `subagents` request to send to the host. */
+    fun request(session: String, limit: Int = SUBAGENT_CHUNK_LIMIT): JSONObject {
+        val target = targetName()
+        if (target != null && (parsedUpTo[target] ?: 0L) == 0L) held.remove(target)
+        val have = JSONObject()
+        for ((n, sm) in held) have.put(n, org.json.JSONArray(listOf(sm.first, sm.second)))
+        return Msg.Subagents(session = session, name = target.takeIf { useName }, have = have, limit = limit).json()
+    }
+
+    /** True if an older host refused `name` as an unknown field: disables `name` so the caller retries immediately. */
+    fun rejectedName(reply: JSONObject): Boolean {
+        if (!useName || targetName() == null || reply.optString("op") != Op.ERROR) return false
+        if (Msg.Error.from(reply).code != WireCheck.INVALID) return false
+        useName = false
+        return true
+    }
+
+    /** Take one `subagents` reply. Returns true if another request should be sent immediately (more chunks remain,
+     *  or agentId was just discovered via `.meta.json` and the target file still needs to be read from offset 0). */
+    suspend fun take(reply: Msg.SubagentsReply,
+                     parseBytes: suspend (ByteArray) -> List<Line> = { parse(it, sidechain = true) }): Boolean {
+        val files = reply.files.orEmpty()
+        // Scan *.meta.json first: `.jsonl` sorts alphabetically before `.meta.json`, so matching meta first lets us
+        // parse the target `.jsonl` in the same reply when both arrive together.
+        var discoveredNow = false
+        if (targetName() == null && agent.toolUseId.isNotBlank()) {
+            for (f in files) {
+                val n = f.name.orEmpty()
+                if (!n.endsWith(".meta.json") || f.data.isNullOrEmpty()) continue
+                val meta = try { JSONObject(String(bytesOf(f.data), Charsets.UTF_8)) } catch (_: Exception) { continue }
+                if (meta.optString("toolUseId") == agent.toolUseId) {
+                    val id = n.removeSuffix(".meta.json").removePrefix("agent-")
+                    if (id.isNotBlank()) {
+                        agent.agentId.value = id
+                        discoveredNow = true
+                        break
+                    }
+                }
+            }
+        }
+        val name = targetName()
+        var parsedTarget = false
+        var needTargetFromZero = false
+        for (f in files) {
+            val n = f.name.orEmpty()
+            val next = (f.next ?: f.size)?.toLong() ?: 0L
+            val mtime = f.mtime?.toLong() ?: 0L
+            if (n == name && !f.data.isNullOrEmpty()) {
+                val offset = f.offset?.toLong() ?: 0L
+                val haveParsed = parsedUpTo[n] ?: 0L
+                if (offset == 0L || offset == haveParsed) {
+                    applyChunk(offset, parseBytes(bytesOf(f.data)))
+                    parsedUpTo[n] = next
+                    parsedTarget = true
+                } else if (haveParsed == 0L && offset > 0L) {
+                    needTargetFromZero = true
+                }
+            }
+            held[n] = next to mtime
+        }
+        // If agentId was just discovered via `.meta.json` after we had already skipped bytes of its `.jsonl`,
+        // drop its `held` entry so the next request fetches it cleanly from offset 0.
+        if (name != null && (needTargetFromZero || (discoveredNow && !parsedTarget && (parsedUpTo[name] ?: 0L) == 0L))) {
+            held.remove(name)
+            return true
+        }
+        val more = reply.more == true
+        if (!more && name != null && (parsedUpTo[name] ?: 0L) > 0L && agent.status.value != "running")
+            settle(calls, "idle")
+        return more || (discoveredNow && !parsedTarget)
+    }
+
+    /** Lines to display: the subagent's prompt first (replacing the duplicate first user record in its file). */
+    fun shownLines(): List<Line> {
+        val parsed = lines.toList()
+        val first = parsed.indexOfFirst { it.kind == "you" } // (the file's first user record: the task's prompt, drawn instead)
+        return if (agent.prompt.isBlank()) parsed else listOf(Line("you", agent.prompt)) +
+            if (first >= 0 && parsed.take(first).none { it.kind == "bot" || it.kind == "call" || it.kind == "thinking" })
+                parsed.filterIndexed { i, _ -> i != first } else parsed
+    }
+
+    private fun applyChunk(offset: Long, parsed: List<Line>) {
+        val open = if (offset == 0L) calls.byId.mapValues { it.value.inputOpen to it.value.outputOpen } else emptyMap()
+        if (offset == 0L) { // (read anew; else it's whole lines more of it, put after those read)
+            lines.clear()
+            calls.byId.clear()
+            nested.clear()
+            ends.clear()
+        }
+        for (l in parsed) when (l.kind) {
+            "call", "result", "task", "stopped" -> {
+                took(calls, lines, l)
+                if (l.kind == "result") l.said?.let { o ->
+                    val callId = o.optString("id")
+                    if (calls.byId[callId]?.base?.let { isAgent(it) } == true) {
+                        val id = o.optString("agent_id").ifBlank { null } ?: findAgentId(o.optString("text"))
+                        if (id != null) nested[callId] = id
+                    }
+                }
+            }
+            "compact" -> lines.add(l)
+            "compactsum" -> CompactMarks.addSummary(lines, l)
+            "record" -> l.uuid?.let { ends[it] = lines.size }
+            "rewind" -> {
+                val keep = l.uuid?.let { ends[it] } ?: 0
+                while (lines.size > keep) lines.removeAt(lines.size - 1)
+                ends.values.removeAll { it > keep }
+            }
+            "you", "bot", "thinking", "note", "error" -> lines.add(l)
+        }
+        if (offset == 0L) for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
+    }
+}
+
 @Composable
 private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back: () -> Unit) {
     val c = LocalBaude.current
     androidx.activity.compose.BackHandler(onBack = back)
-    val lines = remember(a) { mutableStateListOf<Line>() }
-    val calls = remember(a) { ChatCalls() }
-    val held = remember(a) { HashMap<String, Pair<Long, Long>>() } // (a file's: its size and mtime, as held here)
-    val nested = remember(a) { HashMap<String, String>() } // (a subagent call's id: its agent's id)
-    LaunchedEffect(a, a.agentId.value) {
-        val id = a.agentId.value ?: return@LaunchedEffect
-        val name = "agent-$id.jsonl"
+    val feed = remember(a) { SubagentFeed(a) }
+    LaunchedEffect(a) {
         while (true) { // (each file held said, so only what's new comes; one request at a time)
-            val have = JSONObject()
-            for ((n, sm) in held) have.put(n, org.json.JSONArray(listOf(sm.first, sm.second)))
-            val r = asked(chat.hostId, Msg.Subagents(session = chat.sid, have = have, limit = 4 shl 20).json())
+            val r = asked(chat.hostId, feed.request(chat.sid))
+            if (feed.rejectedName(r)) continue
             if (r.optString("op") != Op.SUBAGENTS) { delay(5_000); continue }
-            val got = Msg.SubagentsReply.from(r)
-            for (f in got.files.orEmpty()) {
-                val n = f.name.orEmpty()
-                if (n == name && !f.data.isNullOrEmpty()) {
-                    val offset = f.offset?.toLong() ?: 0L
-                    if (offset == 0L || offset == (held[n]?.first ?: 0L)) {
-                        val open = calls.byId.mapValues { it.value.inputOpen to it.value.outputOpen }
-                        if (offset == 0L) { // (read anew; else it's whole lines more of it, put after those read)
-                            lines.clear()
-                            calls.byId.clear()
-                            nested.clear()
-                        }
-                        for (l in withContext(Dispatchers.Default) { parse(bytesOf(f.data), sidechain = true) }) when (l.kind) {
-                            "call", "result", "task", "stopped" -> {
-                                took(calls, lines, l)
-                                if (l.kind == "result") l.said?.let { o ->
-                                    if (calls.byId[o.optString("id")]?.base?.let { isAgent(it) } == true)
-                                        Regex("agentId: ([A-Za-z0-9_-]+)").find(o.optString("text"))?.groupValues?.get(1)
-                                            ?.let { nested[o.optString("id")] = it }
-                                }
-                            }
-                            "you", "bot", "note", "error" -> lines.add(l)
-                        }
-                        if (offset == 0L) for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
-                        if (a.status.value != "running") settle(calls, "idle")
-                    }
-                }
-                held[n] = ((f.next ?: f.size)?.toLong() ?: 0L) to (f.mtime?.toLong() ?: 0L)
+            val again = feed.take(Msg.SubagentsReply.from(r)) { bytes ->
+                withContext(Dispatchers.Default) { parse(bytes, sidechain = true) }
             }
-            if (got.more == true) continue
-            if (a.status.value != "running" && name in held) break
-            delay(2_000)
+            if (again) continue
+            if (a.status.value != "running") break
+            if (a.agentId.value == null) withTimeoutOrNull(2_000) { snapshotFlow { a.agentId.value }.first { it != null } }
+            else delay(2_000)
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -257,16 +362,12 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
             IconButton(Adwaita.GoPrevious, Wording.SidePanel.allSubagents, onClick = back)
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
-            val parsed = lines.toList()
-            val first = parsed.indexOfFirst { it.kind == "you" } // (the file's first user record: the task's prompt, drawn instead)
-            val shown = if (a.prompt.isBlank()) parsed else listOf(Line("you", a.prompt)) +
-                if (first >= 0 && parsed.take(first).none { it.kind == "bot" || it.kind == "call" })
-                    parsed.filterIndexed { i, _ -> i != first } else parsed
+            val shown = feed.shownLines()
             val view = { call: Call ->
                 open(chat.agents.firstOrNull { it.toolUseId == call.id } ?: Subagent(call.id,
                     call.input.optString("description").ifBlank { Wording.SidePanel.subagent },
                     call.input.optString("subagent_type"), call.input.optString("prompt")).also { s ->
-                    s.agentId.value = nested[call.id]
+                    s.agentId.value = feed.nested[call.id]
                     s.status.value = when (call.state) {
                         "running", "background" -> "running"
                         "error" -> "failed"
@@ -277,7 +378,7 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                drawn(shown, calls, view = view) { Said(it) }
+                drawn(shown, feed.calls, view = view) { Said(it) }
             }
         }
     }

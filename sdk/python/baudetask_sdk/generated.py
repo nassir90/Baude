@@ -5503,14 +5503,16 @@ class Ops(Area):
         """
         return self._call("stop", {"session": session, "restart": restart}, host, Obj)
 
-    def subagents(self, *, session=None, have=None, limit=None, host=None):
+    def subagents(self, *, session=None, name=None, have=None, limit=None, host=None):
         """subagents (Subagents): A session's subagents' files (in the folder beside its transcript).
 
             session (string): The session's id.
+            name (string): Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one
+                subagent. None: all of them. A host that doesn't know it sends all of them.
             have (object): Where the client's copy of each is: {name: [size, mtime]}.
             limit (integer): All of them together, at most.
         """
-        return self._call("subagents", {"session": session, "have": have, "limit": limit}, host, SubagentsReply)
+        return self._call("subagents", {"session": session, "name": name, "have": have, "limit": limit}, host, SubagentsReply)
 
     def subscribe(self, *, archived=None, host=None):
         """subscribe (Subscribe): The host's sessions, now and on every change, and ping; turn_ended as each of its

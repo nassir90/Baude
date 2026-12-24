@@ -1259,6 +1259,7 @@ pub async fn fetch_subagents(
             req: None,
             trace: None,
             session: session.to_owned(),
+            name: None,
             have: Some(wire_have),
             limit: None,
         };

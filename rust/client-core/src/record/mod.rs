@@ -29,6 +29,7 @@ pub fn right_index(key: &str) -> usize {
 #[derive(Clone, PartialEq, Eq)]
 pub enum TabTarget<T> {
     Note(T),
+    Deleted(String),
     Chat(String),
     Code(T),
     Feedback,

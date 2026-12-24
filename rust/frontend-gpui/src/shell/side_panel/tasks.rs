@@ -779,7 +779,7 @@ fn task_page(
         .gap(px(14.))
         .px(px(10.))
         .pb(px(12.))
-        .text_size(px(14.67))
+        .text_size(px(metrics.body))
         .line_height(gpui::relative(1.25));
     if t.runtime != "bot" {
         let mut card = widgets::boxed_list(skin, metrics, &theme).mt(px(2.));
@@ -1136,7 +1136,7 @@ fn run_page(
         .gap(px(14.))
         .px(px(10.))
         .pb(px(12.))
-        .text_size(px(14.67))
+        .text_size(px(metrics.body))
         .line_height(gpui::relative(1.25));
     let version = r.version.clone().unwrap_or_default();
     body = body.child(
@@ -1232,7 +1232,7 @@ fn run_page(
                 .border_color(theme.border)
                 .bg(theme.list)
                 .child(div().font_weight(FontWeight::BOLD).child(head))
-                .child(div().child(text))
+                .child(TextView::markdown(("card", i), text, window, cx).selectable(true))
                 .into_any_element(),
             core::Part::Line(text) => div().child(text).into_any_element(),
         };

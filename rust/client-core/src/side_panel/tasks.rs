@@ -1010,6 +1010,7 @@ pub fn binding_for(
 pub enum Part {
     Said(String),
     Warning(String),
+    /// (its text Markdown, as what's asked and answered is)
     Card { head: String, text: String },
     Line(String),
 }
@@ -1083,7 +1084,10 @@ pub fn log_parts(
                     _ => say("tasks.asked_bot", &[("bot", bot.as_str().into())]),
                 };
                 let text = match &x.values {
-                    Some(v) if !v.is_empty() => serde_json::to_string(v).unwrap_or_default(),
+                    // (a form's values are data, not words: as code)
+                    Some(v) if !v.is_empty() => {
+                        format!("```json\n{}\n```", serde_json::to_string_pretty(v).unwrap_or_default())
+                    }
                     _ => x.text.clone(),
                 };
                 parts.push(Part::Card { head, text });
@@ -1852,6 +1856,25 @@ mod tests {
         assert_eq!(out.lines, 3);
         assert_eq!(out.blocks.len(), 2);
         assert_eq!(parts, vec![Part::Said("**hi**".into())]);
+    }
+
+    /// What a Bot was asked and answered is Markdown as it was written; a form's values are code, their _s and *s kept.
+    #[test]
+    fn cards_are_markdown() {
+        let answer = LogLine { kind: "answer".into(), text: "# Done\n- one".into(), ..Default::default() };
+        let form = LogLine {
+            values: Some([("run_all_tests".to_owned(), serde_json::json!("*"))].into()),
+            ..answer.clone()
+        };
+        let (parts, _) = log_parts(&[answer, form], Some("Juniper"), &|_| None);
+        let texts: Vec<&str> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Card { text, .. } => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["# Done\n- one", "```json\n{\n  \"run_all_tests\": \"*\"\n}\n```"]);
     }
 
     #[test]

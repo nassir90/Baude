@@ -1,6 +1,10 @@
 {
   "description": "A proposed edit's controls where it's shown waiting, on a page of notes and in a Bot's memory: accept it or reject it, and who proposed it.",
   "messages": {
+    "one_pending": "1 edit pending",
+    "many_pending": "{$n} edits pending",
+    "previous": "Previous edit",
+    "next": "Next edit",
     "accept_tip": "Accept (Tab)",
     "reject_tip": "Reject (Esc)",
     "accept_tip_by": "Accept {$by}'s edit (Tab)",

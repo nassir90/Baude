@@ -1,0 +1,215 @@
+//! `voice:click-media` (#729): dictation kept through every picture, video, PDF and sound drawn in the chat, each opened
+//! by a pointer's click as a person opens it and left with Escape. Run it with a scene that draws some (`linked`,
+//! `linked-run`, `sent:PATH`) through scenes.sh, its files made by scenes/media.sh. The words are made up, the
+//! microphone's never opened, nothing's sent, and what's played is muted (BAUDE_SNAPSHOT_RENDER).
+
+use gpui::{AsyncWindowContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point, WeakEntity};
+
+use std::time::Instant;
+
+use super::*;
+use crate::shell::{lightbox, linked_media};
+
+const MOST: Duration = Duration::from_secs(15);
+
+/// Said, the window as it is then drawn where the snapshot was to go, and the app ended.
+fn fail(why: &str, cx: &mut AsyncWindowContext) -> ! {
+    eprintln!("voice:click-media FAILED: {why}");
+    let _ = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
+        if let (Some(to), Ok(image)) = (to, crate::shell::snapshot_image(window)) {
+            let _ = image.save(to);
+        }
+    });
+    std::process::exit(1)
+}
+
+struct Hands<'a> {
+    owner: WeakEntity<Shell>,
+    composer: Entity<InputState>,
+    cx: &'a mut AsyncWindowContext,
+}
+
+impl Hands<'_> {
+    /// The window drawn (a hidden one draws nothing by itself) till ok.
+    async fn until(&mut self, what: &str, mut ok: impl FnMut(&mut Shell, &mut Window, &mut Context<Shell>) -> bool) {
+        let start = Instant::now();
+        loop {
+            let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            match self.owner.update_in(self.cx, &mut ok) {
+                Ok(true) => return,
+                Ok(false) if start.elapsed() < MOST => {}
+                Ok(false) => fail(what, self.cx),
+                Err(e) => fail(&format!("{what}: {e}"), self.cx),
+            }
+            self.cx.background_executor().timer(Duration::from_millis(40)).await;
+        }
+    }
+
+    fn event(&mut self, event: PlatformInput) {
+        let _ = self.cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    async fn click(&mut self, position: Point<gpui::Pixels>) {
+        let button = MouseButton::Left;
+        self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+        self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
+    }
+
+    fn key(&mut self, key: &'static str, is_held: bool) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held, prefer_character_input: false }));
+    }
+
+    async fn write(&mut self) {
+        let composer = self.composer.clone();
+        self.until("the box takes the focus", |_, window, cx| {
+            composer.update(cx, |i, cx| i.focus(window, cx));
+            true
+        })
+        .await;
+    }
+
+    /// Words heard, and in the box they were meant for.
+    async fn hear(&mut self, words: String) {
+        let composer = self.composer.clone();
+        let said = words.clone();
+        self.until("the dictation's still listening", move |shell, _, _| {
+            let Some(d) = shell.voice.dictation.as_mut().filter(|d| d.listening()) else { return false };
+            d.preview.partial(said.clone());
+            true
+        })
+        .await;
+        self.until(&format!("“{words}” in the box"), |_, _, cx| composer.read(cx).value().as_ref() == words).await;
+    }
+
+    /// Still listening, its box with the focus again: Space, Enter and Escape are its own.
+    async fn back(&mut self, what: &str) {
+        self.until(&format!("back in the box after {what}"), |shell, window, cx| {
+            shell.lightbox.is_none() && shell.voice.dictation.as_ref().is_some_and(|d| d.listening()) && shell.dictation_focused(window, cx)
+        })
+        .await;
+    }
+}
+
+/// Where a picture's to be clicked: its middle, or the +N drawn after it.
+fn spot(key: &str, more: bool) -> Option<Point<gpui::Pixels>> {
+    let (_, b) = lightbox::places().into_iter().find(|(k, _)| k == key)?;
+    let along = if more { b.size.width + px(client_core::linked_media::token("run-gap")) } else { px(0.) };
+    Some(b.center() + gpui::point(along, px(0.)))
+}
+
+impl Shell {
+    pub(in crate::shell) fn scene_click_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        assert!(frontend_gpui::media::silent(), "voice:click-media plays what it opens: BAUDE_SNAPSHOT_RENDER=1 mutes it");
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer: composer.clone(), cx };
+            // (the chat read, its files found and their previews made: as many drawn for a while)
+            let (mut last, mut since) = (0, Instant::now());
+            hands
+                .until("media drawn in the chat", |shell, _, _| {
+                    let drawn = lightbox::places().len() + linked_media::sounds().len();
+                    if drawn != last {
+                        (last, since) = (drawn, Instant::now());
+                    }
+                    shell.box_key().is_some() && drawn > 0 && since.elapsed() > Duration::from_secs(2)
+                })
+                .await;
+            hands
+                .until("the dictation starts", |shell, window, cx| {
+                    shell.voice.dictation = baude_voice::Dictation::scene("listening");
+                    shell.voice.dictation_owner = shell.box_key();
+                    // (its card's taken as up already: a hidden window is never the active one, and it'd come up on the screen)
+                    shell.voice.floating = true;
+                    shell.watch_dictation(shell.composer.clone(), window, cx);
+                    true
+                })
+                .await;
+            let mut targets = Vec::new();
+            hands
+                .until("the pictures in sight", |shell, _, _| {
+                    let sight = shell.list.viewport_bounds();
+                    let most = client_core::linked_media::token("run-most") as usize;
+                    for (key, _) in lightbox::places() {
+                        let last = key.contains(":run:") && key.ends_with(&format!(":{}", most - 1));
+                        for more in [false, true].into_iter().take(1 + usize::from(last)) {
+                            if spot(&key, more).is_some_and(|at| sight.contains(&at)) {
+                                targets.push((key.clone(), more));
+                            }
+                        }
+                    }
+                    true
+                })
+                .await;
+            let sounds = linked_media::sounds();
+            if targets.is_empty() && sounds.is_empty() {
+                fail("nothing in sight to open", hands.cx);
+            }
+            for (n, (key, more)) in targets.iter().enumerate() {
+                let label = if *more { format!("{key} +N") } else { key.clone() };
+                hands.write().await;
+                hands.hear(format!("{n} before")).await;
+                let Some(at) = spot(key, *more) else { fail(&format!("{label} went"), hands.cx) };
+                hands.click(at).await;
+                let mut shown = (String::new(), "");
+                hands
+                    .until(&format!("{label} opened large"), |shell, window, cx| {
+                        let Some(now) = shell.lightbox_scene(cx) else { return false };
+                        shown = now;
+                        shown.1 != "opening" && shell.lightbox_focus().is_some_and(|f| f.is_focused(window))
+                    })
+                    .await;
+                if shown.1 == "failed" {
+                    fail(&format!("{} didn't open", shown.0), hands.cx);
+                }
+                hands.hear(format!("{n} before during")).await;
+                if shown.1 == "playing" {
+                    hands.key("space", false);
+                    hands.until("Space pauses it", |shell, _, cx| shell.lightbox_scene(cx).is_some_and(|(_, s)| s == "paused")).await;
+                }
+                // (held a moment too long: the repeats reach the box as the view flies away)
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.back(&label).await;
+                hands.hear(format!("{n} before during after")).await;
+                eprintln!("voice:click-media: {label}: {} ({})", shown.0, shown.1);
+            }
+            for (n, sound) in sounds.iter().enumerate() {
+                for (how, by_button) in [("scrubbed", false), ("played", true)] {
+                    hands.write().await;
+                    hands.hear(format!("sound {n} {how}")).await;
+                    let mut at = Point::default();
+                    hands
+                        .until("the sound's bar", |_, _, cx| {
+                            let track = sound.read(cx).scene().1;
+                            at = if by_button { gpui::point(track.left() - px(20.), track.center().y) } else { track.center() };
+                            track.size.width > px(0.)
+                        })
+                        .await;
+                    hands.click(at).await;
+                    hands.until(&format!("the sound {how}"), |_, _, cx| sound.read(cx).scene().0 == "playing").await;
+                    hands.hear(format!("sound {n} {how} during")).await;
+                    hands.key("escape", false);
+                    hands.key("escape", true);
+                    hands.until("Escape pauses the sound", |_, _, cx| sound.read(cx).scene().0 == "paused").await;
+                    hands.back(&format!("a sound {how}")).await;
+                    hands.hear(format!("sound {n} {how} during after")).await;
+                    eprintln!("voice:click-media: sound {how}");
+                }
+            }
+            hands.key("escape", false);
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            eprintln!("voice:click-media passed: {} opened, {} sounds", targets.len(), sounds.len());
+            // (done: no wait for the snapshot's)
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+}

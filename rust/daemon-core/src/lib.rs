@@ -63,6 +63,7 @@ mod mcprelay;
 mod mesh;
 mod meshfile;
 mod meshlink;
+mod netchange;
 mod meta;
 mod meshproxy;
 mod mlxserver;

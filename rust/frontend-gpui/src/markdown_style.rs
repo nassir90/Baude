@@ -20,8 +20,6 @@ pub fn styler() -> Styler {
         // (code on the words' colour at .07, as Python's box drew its code: composerview)
         let shade = HighlightStyle { background_color: Some(mix(0.07)), ..Default::default() };
         // (a quote's words and a list's markers as faint as markdown.* says; links and @names in the accent's words)
-        let quote = crate::theme::number_or("markdown.quote-opacity", 0.85, cx);
-        let marker = crate::theme::number_or("markdown.marker-opacity", 0.7, cx);
         let accent = crate::theme::accent_text(cx);
         let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
         let link = HighlightStyle {
@@ -39,7 +37,7 @@ pub fn styler() -> Styler {
                     out.push((whole.clone(), shade));
                     out.push((whole.clone(), faded(0.45)));
                 }
-                Some(LineLook::Quote) => out.push((whole.clone(), faded(quote))),
+                Some(LineLook::Quote) => out.push((whole.clone(), faded(theme.quote_opacity))),
                 Some(LineLook::Heading(_)) => out.push((whole.clone(), bold)),
                 Some(LineLook::Item(_)) | None => {}
             }
@@ -54,7 +52,7 @@ pub fn styler() -> Styler {
                         font_weight: Some(FontWeight::SEMIBOLD),
                         ..Default::default()
                     },
-                    Mark::Marker => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..faded(marker) },
+                    Mark::Marker => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..faded(theme.marker_opacity) },
                     Mark::Markup | Mark::QuoteMarker => faded(0.35),
                 };
                 out.push((at + range.start..at + range.end, style));
@@ -65,3 +63,16 @@ pub fn styler() -> Styler {
     })
 }
 
+/// Code blocks coloured as every head of Baude colours them (client_core), light or dark: asked for once, as an app starts.
+pub fn colour_code() {
+    gpui_kit::text::set_code_colours(|code, lang, dark| {
+        // (a huge block left plain, as GTK's: coloured whole it held the window up)
+        if code.len() > 100_000 {
+            return Vec::new();
+        }
+        client_core::side_panel::code::spans(code, lang, dark)
+            .into_iter()
+            .map(|(a, b, [r, g, bl])| (a..b, gpui::rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(bl)).into()))
+            .collect()
+    });
+}

@@ -7,7 +7,9 @@ use gpui::{
     EntityInputHandler as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo};
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo, state::{
+    Backspace, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToPreviousWordStart, SelectToStartOfLine,
+}};
 use crate::actions::SelectRight;
 
 struct Page {
@@ -274,6 +276,117 @@ fn another_themes_colours_are_asked_for(cx: &mut TestAppContext) {
     input.read_with(cx, |i, _| assert_eq!(i.text_wrapper.blocks[1].mark, super::LineMark::Shade(other)));
 }
 
+/// A page whose quotes' >s are leads, as page_looks has them.
+fn quotes<'a>(text: &'static str, cx: &'a mut TestAppContext) -> (Entity<InputState>, &'a mut VisualTestContext) {
+    shown(cx, move |window, cx| {
+        InputState::new(window, cx)
+            .auto_grow(1, 9)
+            .page_layout(|text, _, _| {
+                text.split('\n')
+                    .map(|line| {
+                        let mut out = PageLine::default();
+                        let len = line.len() - line.trim_start_matches("> ").len();
+                        out.spans.lead(len, len.saturating_sub(2));
+                        out
+                    })
+                    .collect()
+            })
+            .default_value(text)
+    })
+}
+
+fn value(input: &Entity<InputState>, cx: &mut VisualTestContext) -> String {
+    input.read_with(cx, |i, _| i.value().to_string())
+}
+
+/// A quote's "> ", drawn as its bar: never in the caret's way, and taken whole.
+#[gpui::test]
+fn the_caret_is_never_before_the_mark_a_line_starts_with(cx: &mut TestAppContext) {
+    // one 0..3, > two 4..9, "> " 10..12, end 13..16
+    let (input, cx) = quotes("one\n> two\n> \nend", cx);
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(3, w, cx);
+        i.right(&MoveRight, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 6, "from the line above: by its first letter");
+    act(&input, cx, |i, w, cx| i.home(&super::MoveHome, w, cx));
+    assert_eq!(caret(&input, cx), 6);
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert_eq!(caret(&input, cx), 12, "an empty quote: past its mark");
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(6, w, cx);
+        i.left(&MoveLeft, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 3, "back to the end of the line above");
+    for shifted in [false, true] {
+        act(&input, cx, |i, w, cx| {
+            i.set_cursor(3, w, cx);
+            if shifted {
+                i.select_right(&SelectRight, w, cx);
+            }
+            i.delete(&Delete, w, cx);
+        });
+        assert_eq!(value(&input, cx), "onetwo\n> \nend", "the line below, without its mark");
+        act(&input, cx, |i, w, cx| i.undo(&Undo, w, cx));
+        assert_eq!(value(&input, cx), "one\n> two\n> \nend");
+    }
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(3, w, cx);
+        i.delete_to_end_of_line(&DeleteToEndOfLine, w, cx);
+    });
+    assert_eq!(value(&input, cx), "onetwo\n> \nend");
+    act(&input, cx, |i, w, cx| {
+        i.undo(&Undo, w, cx);
+        i.set_cursor(6, w, cx);
+        i.backspace(&Backspace, w, cx);
+    });
+    assert_eq!(value(&input, cx), "one\ntwo\n> \nend", "its mark taken whole");
+    assert_eq!(caret(&input, cx), 4);
+}
+
+/// The first line a quote in a quote: the caret starts past both marks, and each delete takes one, then nothing.
+#[gpui::test]
+fn deleting_back_through_nested_marks(cx: &mut TestAppContext) {
+    type Key = fn(&mut InputState, &mut Window, &mut Context<InputState>);
+    let keys: [Key; 3] = [
+        |i, w, cx| i.backspace(&Backspace, w, cx),
+        |i, w, cx| i.delete_to_beginning_of_line(&DeleteToBeginningOfLine, w, cx),
+        |i, w, cx| i.delete_previous_word(&DeleteToPreviousWordStart, w, cx),
+    ];
+    for key in keys {
+        let (input, cx) = quotes("> > foo", cx);
+        assert_eq!(caret(&input, cx), 4);
+        for (want, at) in [("> foo", 2), ("foo", 0), ("foo", 0)] {
+            act(&input, cx, key);
+            assert_eq!((value(&input, cx).as_str(), caret(&input, cx)), (want, at));
+        }
+    }
+}
+
+/// An empty line over a quote taken away: the quote stays one, and the caret's in its words.
+#[gpui::test]
+fn an_empty_line_over_a_quote_goes_alone(cx: &mut TestAppContext) {
+    type Key = fn(&mut InputState, &mut Window, &mut Context<InputState>);
+    let keys: [Key; 2] =
+        [|i, w, cx| i.delete(&Delete, w, cx), |i, w, cx| i.delete_to_end_of_line(&DeleteToEndOfLine, w, cx)];
+    for key in keys {
+        let (input, cx) = quotes("\n> foo", cx);
+        act(&input, cx, key);
+        assert_eq!((value(&input, cx).as_str(), caret(&input, cx)), ("> foo", 2));
+    }
+}
+
+/// Shift+Home and typing replaces a quote's words, not its mark.
+#[gpui::test]
+fn selecting_to_a_quotes_start_leaves_its_mark(cx: &mut TestAppContext) {
+    let (input, cx) = quotes("one\n> two", cx);
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(9, w, cx);
+        i.select_to_start_of_line(&SelectToStartOfLine, w, cx);
+    });
+    assert_eq!(input.read_with(cx, |i, _| i.selection_range()), 6..9);
+}
+
 /// Text being composed (Japanese, an accent held) on a line below one with hidden markup: marked where it is in the
 /// source, and its candidates' window put where it's drawn.
 #[gpui::test]
@@ -340,4 +453,36 @@ fn an_input_with_no_page_layout_has_no_map(cx: &mut TestAppContext) {
         }
         assert_eq!(line.size(px(20.)).height, w.lines[0].lines_len() as f32 * px(20.));
     });
+}
+
+#[gpui::test]
+fn review_controls_follow_their_own_insert_and_leave_no_bytes(cx: &mut TestAppContext) {
+    let put = Spans::default();
+    let mut list = LineSpans::default();
+    list.insert(0, "• ", HighlightStyle::default());
+    *put.borrow_mut() = vec![(0, list)];
+    let source = "Tuesday at noon\nBring a map";
+    let (input, cx) = page(source, &put, cx);
+    let insert = |at, text: &'static str| (0, super::Insert { at, text: text.into(), style: HighlightStyle::default() });
+    let before = at(&input, cx, 16);
+    act(&input, cx, |i, _, cx| i.set_page_inserts(vec![
+        insert(7, "Wednesday"), insert(7, "   "), insert(15, "\n"), insert(15, "After lunch"),
+    ], cx));
+    input.read_with(cx, |i, _| {
+        let green = i.insert_bounds(0)[0];
+        let buttons = i.insert_bounds(1)[0];
+        assert!(green.size.width > buttons.size.width && buttons.size.width > px(0.));
+        assert_eq!(green.right(), buttons.left());
+        assert_eq!(green.top(), buttons.top());
+        assert!(i.insert_bounds(3)[0].top() > green.top());
+    });
+    assert!(at(&input, cx, 16).top() > before.top());
+    act(&input, cx, |i, w, cx| {
+        i.select_all_text(cx);
+        i.copy(&Copy, w, cx);
+        i.set_page_inserts(vec![], cx);
+    });
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(source));
+    assert_eq!(at(&input, cx, 16), before);
+    assert!(input.read_with(cx, |i, _| i.insert_bounds(0).is_empty()));
 }

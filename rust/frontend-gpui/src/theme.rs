@@ -54,11 +54,10 @@ fn apply_inner(
     let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
     // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
     let (ui, mono) = desktop_fonts(cx);
-    let size = desktop_size();
     for config in &mut themes.themes {
         // (the inputs' and lists' text at the size the window's own is: GTK's on this desktop)
         if config.font_size.is_none() {
-            config.font_size = size;
+            config.font_size = Some(body_size(package));
         }
         if config.font_family.is_none()
             && let Some(family) = ui
@@ -135,7 +134,9 @@ fn apply_inner(
     let rule = number_or("markdown.quote-rule", 3., cx);
     let opacity = number_or("markdown.quote-rule-opacity", 0.25, cx);
     let pad = number_or("markdown.quote-pad", 10., cx);
+    let (quote, marker) = (number_or("markdown.quote-opacity", 0.85, cx), number_or("markdown.marker-opacity", 0.7, cx));
     let theme = Theme::global_mut(cx);
+    (theme.quote_opacity, theme.marker_opacity) = (quote, marker);
     theme.quote_width = rule;
     theme.quote_rule_opacity = opacity;
     theme.quote_padding = pad;

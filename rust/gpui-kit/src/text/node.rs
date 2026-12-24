@@ -426,9 +426,13 @@ impl CodeBlock {
                             .id(("codeblock", key))
                             .p_3()
                             .rounded(cx.theme().radius)
-                            .bg(cx.theme().muted)
+                            .bg(super::style::code_shade(cx))
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(crate::scaled_code_size(cx.theme().mono_font_size))
+                            // (against the text around it, so it follows the text's zoom)
+                            .text_size(
+                                window.text_style().font_size.to_pixels(window.rem_size())
+                                    * (cx.theme().mono_font_size / cx.theme().font_size),
+                            )
                             .refine_style(&style.code_block)
                             .track_scroll(&handle)
                             .child(
@@ -505,6 +509,8 @@ pub(crate) enum Node {
         /// Only contains ListItem, others will be ignored
         children: Vec<Node>,
         ordered: bool,
+        /// Its first item's number.
+        start: usize,
     },
     ListItem {
         children: Vec<Node>,
@@ -996,12 +1002,12 @@ impl Node {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-            Node::List { children, ordered } => children
+            Node::List { children, ordered, start } => children
                 .iter()
                 .enumerate()
                 .map(|(i, child)| {
                     let prefix = if *ordered {
-                        format!("{}. ", i + 1)
+                        format!("{}. ", start + i)
                     } else {
                         "- ".to_string()
                     };
@@ -1155,11 +1161,11 @@ impl Node {
                                         .items_start()
                                         .content_start()
                                         .when(!options.todo && checked.is_none(), |this| {
-                                            this.child(list_item_prefix(
-                                                ix,
-                                                options.ordered,
-                                                options.depth,
-                                            ))
+                                            let prefix = list_item_prefix(ix, options.ordered, options.depth);
+                                            let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
+                                            this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
+                                                mark.font_weight(FontWeight::BOLD).text_color(ink)
+                                            }))
                                         })
                                         .when_some(*checked, |this, checked| {
                                             // Todo list checkbox
@@ -1296,10 +1302,7 @@ impl Node {
                         .overflow_hidden()
                         .px_2()
                         .py_1()
-                        // Hover styling only affects paint. Reserve space in layout
-                        // on the same frames that show the editor's wrap button.
-                        .when(header && ix + 1 == widths.len() && click.as_ref().is_some_and(|c| !wrapped || c.hovered),
-                            |c| c.pr(px(34.)))
+                        .when(header && ix + 1 == widths.len() && click.is_some(), |c| c.pr(px(34.)))
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
                         .children(body.map(|b| {
@@ -1482,20 +1485,12 @@ impl Node {
                 .child(paragraph.render(node_cx, false, None, window, cx))
                 .into_any_element(),
             Node::Heading { level, children } => {
-                let (text_size, font_weight) = match level {
-                    1 => (rems(2.), FontWeight::BOLD),
-                    2 => (rems(1.5), FontWeight::SEMIBOLD),
-                    3 => (rems(1.25), FontWeight::SEMIBOLD),
-                    4 => (rems(1.125), FontWeight::SEMIBOLD),
-                    5 => (rems(1.), FontWeight::SEMIBOLD),
-                    6 => (rems(1.), FontWeight::MEDIUM),
-                    _ => (rems(1.), FontWeight::NORMAL),
+                let around = window.text_style().font_size.to_pixels(window.rem_size());
+                let font_weight = super::style::heading(*level).1;
+                let text_size = match node_cx.style.heading_font_size.as_ref() {
+                    Some(f) => f(*level, around),
+                    None => around * super::style::heading_scale(*level, cx),
                 };
-
-                let mut text_size = text_size.to_pixels(node_cx.style.heading_base_font_size);
-                if let Some(f) = node_cx.style.heading_font_size.as_ref() {
-                    text_size = (f)(*level, node_cx.style.heading_base_font_size);
-                }
 
                 h_flex()
                     .id(("h", *level as usize))
@@ -1513,11 +1508,14 @@ impl Node {
                     div()
                         .id("blockquote")
                         .w_full()
-                        .text_color(cx.theme().muted_foreground)
-                        .map(|block| match node_cx.style.quote_rule {
-                            Some(rule) => block.border_l(px(cx.theme().quote_width)).border_color(rule)
-                                .pl(px(cx.theme().quote_padding)).pr_4(),
-                            None => block.border_l_3().border_color(cx.theme().secondary_active).px_4(),
+                        // (its bar and words of the text's own colour: a message waiting is grey, and so is its quote)
+                        .map(|block| {
+                            let (ink, theme) = (window.text_style().color, cx.theme());
+                            block
+                                .text_color(ink.opacity(theme.quote_opacity))
+                                .border_l(px(theme.quote_width))
+                                .border_color(ink.opacity(theme.quote_rule_opacity))
+                                .pl(px(theme.quote_padding))
                         })
                         .children({
                             let children_len = children.len();
@@ -1528,12 +1526,12 @@ impl Node {
                         }),
                 )
                 .into_any_element(),
-            Node::List { children, ordered } => v_flex()
+            Node::List { children, ordered, start } => v_flex()
                 .id(if *ordered { "ol" } else { "ul" })
                 .pb(mb)
                 .children({
                     let mut items = Vec::with_capacity(children.len());
-                    let mut ix = 0;
+                    let mut ix = *start;
                     for item in children.into_iter() {
                         let is_item = item.is_list_item();
 

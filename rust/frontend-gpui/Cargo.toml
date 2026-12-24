@@ -77,7 +77,8 @@ mp4 = { version = "0.14", optional = true }
 openh264 = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3"
 x11-dl = { version = "2", optional = true }
-webkit2gtk = { version = "2", optional = true, features = ["v2_32"] }
+webkit2gtk = { version = "2", optional = true, features = ["v2_40"] }
 gtk3 = { package = "gtk", version = "0.18", optional = true }
 x11rb = { version = "0.13", optional = true }

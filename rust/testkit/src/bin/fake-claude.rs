@@ -264,6 +264,7 @@ impl Fake {
                 }
                 json!({})
             }
+            "rewind_conversation" => self.rewind(req["target_message_uuid"].as_str().unwrap_or_default()),
             _ => json!({}),
         };
         self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}}));
@@ -280,6 +281,30 @@ impl Fake {
             }
             _ => {}
         }
+    }
+
+    /// A message taken back with all after it: said in the transcript as claude does, by the last record it keeps.
+    fn rewind(&self, target: &str) -> Value {
+        if has("--no-session-persistence") {
+            return json!({"rewound": true});
+        }
+        let Some(file) = Self::kept_in().map(|f| f.join(format!("{}.jsonl", self.session))) else {
+            return json!({"rewound": false, "error": "no transcript is kept"});
+        };
+        let mut kept = Value::Null;
+        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+            let id = serde_json::from_str::<Value>(line).map(|r| r["uuid"].clone()).unwrap_or_default();
+            if id == target {
+                if let Ok(mut f) = OpenOptions::new().append(true).open(&file) {
+                    let _ = writeln!(f, "{}", json!({"type": "last-prompt", "rewound": true, "leafUuid": kept, "sessionId": self.session}));
+                }
+                return json!({"rewound": true});
+            }
+            if !id.is_null() {
+                kept = id;
+            }
+        }
+        json!({"rewound": false, "error": "the message isn't in the conversation"})
     }
 
     fn can_bypass(&self) -> bool {

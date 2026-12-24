@@ -1706,8 +1706,10 @@ impl Shell {
             shell.side.files.update(cx, |files, _| files.open_file(path));
         }
         // (as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
-        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
-            shell.meta.scene_ask = Some(text.to_owned());
+        let scenes = |of: &str| launch.scene.iter().filter_map(|s| s.strip_prefix(of).map(str::to_owned)).collect::<Vec<_>>();
+        shell.meta.scene_ask = scenes("meta:");
+        shell.meta.scene_then = scenes("meta-then:");
+        if !shell.meta.scene_ask.is_empty() {
             shell.aside = Some(Aside::Meta);
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)

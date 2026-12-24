@@ -80,8 +80,11 @@ pub(super) struct MetaPage {
     /// The chats a tool pointed out in the left bar (highlight_chats), till the next.
     pub marked: Vec<HostItem>,
     dots: RefCell<client_core::dots::DotsClock>,
-    /// A message asked by the meta:TEXT scene, sent once there's a host to send it to.
-    pub scene_ask: Option<String>,
+    /// The meta:TEXT scenes' messages, the first sent once there's a host to send it to, each of the rest once the one
+    /// before's answered; then the meta-then:WHAT:… scenes: find:WORDS, revert:N (your N-th message, from 0), send:TEXT
+    /// (in place of what's in the box), escape.
+    pub scene_ask: Vec<String>,
+    pub scene_then: Vec<String>,
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
     /// start's prompt to the window that started it, as it doesn't a send's: network.said).
     first_said: Option<String>,
@@ -158,7 +161,8 @@ impl MetaPage {
             shown: Shown::None,
             marked: Vec::new(),
             dots: RefCell::default(),
-            scene_ask: None,
+            scene_ask: Vec::new(),
+            scene_then: Vec::new(),
             pending: Default::default(),
             shown_hint: String::new(),
             find: None,
@@ -422,6 +426,24 @@ impl Shell {
         cx.notify();
     }
 
+    fn meta_scene_step(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (what, arg) = step.split_once(':').unwrap_or((step, ""));
+        match what {
+            "find" => self.find_words(arg, window, cx),
+            "revert" => {
+                let at = arg.parse().ok().and_then(|n| self.meta.own.keys().nth(n).copied());
+                if let Some(at) = at { self.meta_revert(at, window, cx); }
+            }
+            "send" => {
+                self.meta.input.update(cx, |input, cx| input.set_value(arg.to_owned(), window, cx));
+                self.meta_send(window, cx);
+            }
+            "escape" => drop(self.meta_cancel_revert(window, cx)),
+            _ => eprintln!("meta-then: {step}?"),
+        }
+        self.meta_refresh(cx);
+    }
+
     /// Whether Meta's agent's been asked to take a message back, and hasn't: what's sent to it waits.
     pub(super) fn meta_revert_going(&self) -> bool {
         revert::asked(&self.meta.reverting)
@@ -656,13 +678,25 @@ impl Shell {
     fn refresh_meta_history(&mut self, cx: &mut Context<Self>) {
         self.meta_resume(cx);
         // (the scene's: once the launch's own new chat's started (it'd take the page away) and there's a host)
-        if self.meta.scene_ask.is_some()
+        let answered = self.meta.blocks.is_empty() || self.meta.chat().is_some_and(|c| {
+            !self.meta.starting && !self.meta_revert_going() && self.meta.pending.text().is_empty()
+                && !self.network.read(|app| app.session(&c).is_none_or(|s| matches!(s.state, Some(SessionState::Working))))
+        });
+        if self.meta.scene_ask.is_empty() && answered && !self.meta.own.is_empty() && !self.meta.scene_then.is_empty() {
+            let step = self.meta.scene_then.remove(0);
+            let (weak, window) = (cx.entity().downgrade(), self.window);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.meta_scene_step(&step, window, cx)));
+            });
+        }
+        if !self.meta.scene_ask.is_empty()
+            && answered
             && !self.start_draft
             && !self.pending
             && self.frame.local.as_ref().is_some_and(|h| self.network.client(h).is_some())
             && !self.meta.resuming
-            && let Some(text) = self.meta.scene_ask.take()
         {
+            let text = self.meta.scene_ask.remove(0);
             self.aside = Some(super::Aside::Meta);
             self.meta_say(None, text, cx);
         }

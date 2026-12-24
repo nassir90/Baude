@@ -2106,6 +2106,17 @@ impl Shell {
     }
 
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
+        // A blank draft or an unavailable destination must release the
+        // old pane too. Other panes and voice calls keep their own holds.
+        let leaving = if self.attached != self.view.selected_chat {
+            self.attached.take().and_then(|previous| {
+                let sent = leave_chat(&previous, &self.network, self.runtime.handle());
+                // Only requests on the same connection need ordering.
+                sent.filter(|_| self.view.selected_chat.as_ref().is_some_and(|next| next.host == previous.host))
+            })
+        } else {
+            None
+        };
         let Some(chat) = self
             .view
             .selected_chat
@@ -2138,15 +2149,13 @@ impl Shell {
         };
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
-        held_attach(&chat, 1);
+        let (_, lifetime) = held_attach(&chat, 1);
         self.network.chat_opened(&chat);
         // (none of it held: its older pages, asked for before it was let go of, asked for again as it's scrolled up)
         if self.network.read(|app| app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.held()).is_none() {
             self.fetching_older.retain(|(of, _)| *of != chat);
         }
-        if let Some(previous) = self.attached.replace(chat.clone()) {
-            leave_chat(&previous, &self.network, self.runtime.handle());
-        }
+        self.attached = Some(chat.clone());
         let id = chat.id.clone();
         // (none of it held yet, opened before (an earlier run): what was kept of it shown at once, only what's newer
         // read from its host (client.py's mirror, P644))
@@ -2160,13 +2169,24 @@ impl Shell {
                 None => client_core::chat::first_read(app, &chat),
             }
         });
-        let task = self
-            .runtime
-            .spawn(async move { client.attach_chat_from(&id, false, from).await });
+        let pending = lifetime.clone();
+        let task = self.runtime.spawn(async move {
+            if let Some(sent) = leaving {
+                let _ = sent.await;
+            }
+            // The user may already have switched a second time.
+            if pending.upgrade().is_none() {
+                return Ok(());
+            }
+            client.attach_chat_from(&id, false, from).await
+        });
         let asked = chat.clone();
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
+                    if lifetime.upgrade().is_none() {
+                        return;
+                    }
                     // (the well that asked for it, whichever's active now: its attach let go of, to be tried again)
                     let ids: Vec<_> = this.well_ids.ids().to_vec();
                     for well in ids {
@@ -4266,37 +4286,66 @@ impl Shell {
     }
 }
 
+#[derive(Default)]
+struct ChatHolds {
+    count: usize,
+    // A weak reference lets in-flight work distinguish reopening the
+    // same chat from keeping it open in another pane.
+    lifetime: std::sync::Arc<()>,
+}
+
 thread_local! {
     /// How many of the app's windows have each chat attached (one connection serves them all).
-    static ATTACHED: std::cell::RefCell<BTreeMap<HostItem, usize>> = std::cell::RefCell::default();
+    static ATTACHED: std::cell::RefCell<BTreeMap<HostItem, ChatHolds>> = std::cell::RefCell::default();
 }
 
 /// A window's hold on chat's attach changed by `by`; how many windows hold it now.
-fn held_attach(chat: &HostItem, by: isize) -> usize {
+fn held_attach(chat: &HostItem, by: isize) -> (usize, std::sync::Weak<()>) {
     ATTACHED.with_borrow_mut(|all| {
-        let n = all.entry(chat.clone()).or_default();
-        *n = (*n as isize + by).max(0) as usize;
-        let now = *n;
+        let holds = all.entry(chat.clone()).or_default();
+        holds.count = holds.count.saturating_add_signed(by);
+        let now = holds.count;
+        let lifetime = std::sync::Arc::downgrade(&holds.lifetime);
         if now == 0 {
             all.remove(chat);
         }
-        now
+        (now, lifetime)
     })
+}
+
+#[test]
+fn shared_attach_expires_only_when_the_last_pane_leaves() {
+    let chat = HostItem { host: "host".into(), id: "session".into() };
+    let (_, first) = held_attach(&chat, 1);
+    let (_, other) = held_attach(&chat, 1);
+    assert!(first.ptr_eq(&other));
+    assert_eq!(held_attach(&chat, -1).0, 1);
+    assert!(first.upgrade().is_some());
+    assert_eq!(held_attach(&chat, -1).0, 0);
+    let (_, reopened) = held_attach(&chat, 1);
+    assert!(first.upgrade().is_none());
+    assert!(reopened.upgrade().is_some());
+    assert_eq!(held_attach(&chat, -1).0, 0);
 }
 
 /// A window's (a well's, a call's) hold on chat let go of. The last one's: the chat's host told, and its transcript
 /// held only for a while (Network::chat_left).
-fn leave_chat(chat: &HostItem, network: &Network, runtime: &tokio::runtime::Handle) {
-    if held_attach(chat, -1) > 0 {
-        return;
+/// The returned task finishes when detach enters the connection queue.
+/// Dropping the handle leaves it running, as when a window closes.
+fn leave_chat(
+    chat: &HostItem,
+    network: &Network,
+    runtime: &tokio::runtime::Handle,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if held_attach(chat, -1).0 > 0 {
+        return None;
     }
     network.chat_left(chat);
-    if let Some(client) = network.client(&chat.host) {
-        let id = chat.id.clone();
-        runtime.spawn(async move {
-            let _ = client.detach_chat(&id).await;
-        });
-    }
+    let client = network.client(&chat.host)?;
+    let id = chat.id.clone();
+    Some(runtime.spawn(async move {
+        let _ = client.detach_chat(&id).await;
+    }))
 }
 
 impl Drop for Shell {

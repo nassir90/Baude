@@ -629,6 +629,7 @@ impl Shell {
             Some(program) => restart::exec_at(program, &args),
             None => restart::exec_self(&args),
         };
+        restart::forget();
         self.toast(error.to_string(), cx);
     }
 
@@ -1705,6 +1706,11 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
+}
+
+/// The messages it was still to be answered for: the first window's to send again.
+pub(super) fn take_unanswered() -> Vec<restart::Unanswered> {
+    RESTORED.with_borrow_mut(|state| state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default())
 }
 
 /// Only one window should replay a pending edit to the host.

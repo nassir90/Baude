@@ -41,6 +41,8 @@ use crate::{
 pub struct AppState {
     pub hosts: HostBook,
     pub settings: Settings,
+    /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
+    pub unanswered: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]

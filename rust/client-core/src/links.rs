@@ -285,6 +285,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_commits_message_keeps_its_angle_brackets() {
+        let said = |a: &str, b: &str| assert_eq!(message_markdown(a), b);
+        said("Return Vec<String>, not <T>", r"Return Vec\<String>, not \<T>");
+        said("In `Vec<u8>` and ``a ` <b>``", "In `Vec<u8>` and ``a ` <b>``");
+        said("One ` alone <b>", r"One ` alone \<b>");
+        said("```rust\nlet a: Vec<u8>;\n```\n<b>", "```rust\nlet a: Vec<u8>;\n```\n\\<b>");
+        said("Like so:\n\n    Vec<u8>\n\nand <b>", "Like so:\n\n    Vec<u8>\n\nand \\<b>");
+        said("- a\n\n    b <c>", "- a\n\n    b \\<c>");
+        said("See <https://example.com/a>, by <ada@example.com>", "See <https://example.com/a>, by <ada@example.com>");
+        said(r"already \<b>", r"already \<b>");
+    }
+
+    #[test]
+    fn a_pull_requests_pictures_are_githubs_own() {
+        let said = |a: &str, b: &str| assert_eq!(githubs_pictures_only(a), b);
+        let kept = "![a](https://github.com/user-attachments/assets/1) <img width=\"40\" src=\"https://raw.githubusercontent.com/o/r/a.png\">";
+        said(kept, kept);
+        said("![a](https://track.example/p.png \"t\")", "[a](https://track.example/p.png \"t\")");
+        said("![](https://track.example/p.png)", "[https://track.example/p.png](https://track.example/p.png)");
+        said("![a](/etc/p.png)", "[a](/etc/p.png)");
+        said("![a][p] ![p]", "[a][p] [p]");
+        said("<IMG alt='A b' src=https://track.example/p.png>", "<a href=\"https://track.example/p.png\">A b</a>");
+        said("`![a](https://track.example/p.png)`", "`![a](https://track.example/p.png)`");
+        assert!(!is_githubs_picture("https://github.com.example/a.png"));
+        assert!(!is_githubs_picture("http://github.com/a.png"));
+        assert!(!is_githubs_picture("https://github.com@track.example/a.png"));
+    }
+
+    #[test]
     fn copied_links_keep_the_editor_location_without_the_scheme() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("résumé notes.rs");
@@ -344,6 +373,136 @@ mod tests {
         );
         assert_eq!(editor_args(vec!["code".into()], "/a", Some(2)), ["code", "-g", "/a:2"]);
     }
+}
+
+/// Markdown's prose changed, its code (fenced, indented, `spans`) left as it is.
+fn outside_code(text: &str, change: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prose = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    // (indented code only starts after a blank line)
+    let mut blank = true;
+    // (what's indented under a list's item is its words)
+    let mut list = false;
+    let flush = |prose: &mut String, out: &mut String| out.push_str(&outside_spans(&std::mem::take(prose), &change));
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_start();
+        let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| bare.chars().take_while(|c| *c == m).count());
+        if let Some((of, n)) = fence {
+            out.push_str(line);
+            if mark == Some(of) && run >= n && bare.trim_end().chars().all(|c| c == of) {
+                fence = None;
+            }
+            blank = false;
+        } else if let Some(of) = mark.filter(|m| run >= 3 && (*m == '~' || !bare[run..].contains('`'))) {
+            flush(&mut prose, &mut out);
+            fence = Some((of, run));
+            out.push_str(line);
+        } else if bare.is_empty() || blank && !list && (line.starts_with("    ") || line.starts_with('\t')) {
+            flush(&mut prose, &mut out);
+            out.push_str(line);
+            blank = true;
+        } else {
+            let digits = bare.bytes().take_while(u8::is_ascii_digit).count();
+            let item = bare.starts_with(['-', '*', '+']) || digits > 0 && bare[digits..].starts_with(['.', ')']);
+            list = item || list && (!blank || line.starts_with([' ', '\t']));
+            prose.push_str(line);
+            blank = false;
+        }
+    }
+    flush(&mut prose, &mut out);
+    out
+}
+
+/// A paragraph's words changed, its `code spans` left.
+fn outside_spans(text: &str, change: impl Fn(&str) -> String) -> String {
+    let (mut out, mut from, mut at) = (String::new(), 0, 0);
+    let run = |at: usize| text[at..].bytes().take_while(|b| *b == b'`').count();
+    while let Some(open) = text[at..].find('`').map(|n| at + n) {
+        let n = run(open);
+        let mut close = open + n;
+        let end = loop {
+            let Some(next) = text[close..].find('`').map(|n| close + n) else { break None };
+            let m = run(next);
+            close = next + m;
+            if m == n {
+                break Some(close);
+            }
+        };
+        at = end.unwrap_or(open + n);
+        if end.is_some() {
+            out.push_str(&change(&text[from..open]));
+            out.push_str(&text[open..at]);
+            from = at;
+        }
+    }
+    out + &change(&text[from..])
+}
+
+/// A commit's message as Markdown: what's between < and > in it is what someone typed (Vec<String>, <name>), not HTML
+/// to be dropped. A link or an address in them (<https://…>, <ada@example.com>) stays one.
+pub fn message_markdown(text: &str) -> String {
+    outside_code(text, |prose| {
+        let link = regex_lite::Regex::new(r"^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@:]+@[^\s<>@]+)>");
+        let mut out = String::with_capacity(prose.len());
+        let mut chars = prose.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            if c == '<' && !link.as_ref().is_ok_and(|re| re.is_match(&prose[at..])) {
+                out.push('\\');
+            }
+            out.push(c);
+            // (one that's escaped already)
+            if c == '\\' && let Some((_, next)) = chars.next_if(|(_, n)| n.is_ascii_punctuation()) {
+                out.push(next);
+            }
+        }
+        out
+    })
+}
+
+/// Whether a picture is one GitHub keeps itself: what's pasted into a pull request, or a file of a repository's.
+pub fn is_githubs_picture(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or("");
+    host == "github.com" || host.ends_with(".githubusercontent.com") || host == "github.githubassets.com"
+}
+
+/// What someone wrote on GitHub, its pictures from anywhere else made links: opening a pull request doesn't tell a
+/// stranger's server who's reading.
+pub fn githubs_pictures_only(text: &str) -> String {
+    let re = |s: &str| regex_lite::Regex::new(s).ok();
+    let (Some(inline), Some(by_name), Some(tag), Some(attr)) = (
+        re(r"!\[((?:[^\[\]\\]|\\.|\[[^\]]*\])*)\]\(\s*<?([^\s)>]*)"),
+        re(r"!(\[[^\]]*\](?:\[|[^(]|$))"),
+        re(r"(?is)<img\b[^>]*>"),
+        re(r#"(?is)\b(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#),
+    ) else {
+        return text.replace("![", "[").replace("<img", "&lt;img");
+    };
+    outside_code(text, |prose| {
+        let said = inline.replace_all(prose, |c: &regex_lite::Captures| {
+            let (alt, url) = (&c[1], &c[2]);
+            match alt {
+                _ if is_githubs_picture(url) => c[0].to_owned(),
+                "" => c[0].replacen("![", &format!("[{url}"), 1),
+                _ => c[0][1..].to_owned(),
+            }
+        });
+        let said = by_name.replace_all(&said, "$1");
+        tag.replace_all(&said, |c: &regex_lite::Captures| {
+            let of = |name: &str| {
+                let at = attr.captures_iter(&c[0]).find(|a| a[1].eq_ignore_ascii_case(name))?;
+                (2..5).find_map(|n| at.get(n)).map(|m| m.as_str().to_owned())
+            };
+            let src = of("src").unwrap_or_default();
+            if is_githubs_picture(&src) {
+                return c[0].to_owned();
+            }
+            let alt = of("alt").filter(|a| !a.trim().is_empty()).unwrap_or_else(|| src.clone());
+            format!("<a href=\"{src}\">{}</a>", alt.replace('<', "&lt;"))
+        })
+        .into_owned()
+    })
 }
 
 /// Whether a picture a reply names on the web may be fetched (any head): an http(s) address whose host isn't this

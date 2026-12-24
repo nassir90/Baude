@@ -735,7 +735,7 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
             _ => 4. / 3.,
         },
     };
-    let (file, shell) = (file.clone(), shell.clone());
+    let (file, shell, well) = (file.clone(), shell.clone(), lightbox::well());
     div()
         .flex_shrink(1.)
         .min_w_0()
@@ -745,7 +745,7 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
         .child(
             visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
                 let made = preview(&file, visit, &shell, cx);
-                visible_tile(&file, tall, named, key, &shell, made, window, cx)
+                lightbox::scope(well, || visible_tile(&file, tall, named, key, &shell, made, window, cx))
             })
             .absolute()
             .inset_0()

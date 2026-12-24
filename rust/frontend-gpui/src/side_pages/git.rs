@@ -191,8 +191,8 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
 }
 
 /// The scenes' asks, one at a time once what the one before read is in: --scene git-open:SHA (a commit in the dock,
-/// what it says), git-diff:SHA[:PATH] (its diff), git-close, git-files (all its files listed), git-merge:SHA,
-/// git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
+/// what it says), git-diff:SHA[:PATH] (a file's diff, its first's if none's said), git-pull:N (a pull request), git-close, git-files
+/// (all its files listed), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
 fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
         let state = &mut page.state;
@@ -212,9 +212,35 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
             "git-open" | "git-diff" => {
                 let (sha, path) = arg.split_once(':').map_or((arg, None), |(sha, path)| (sha, Some(path)));
                 let mut asks = state.view.open_card(sha);
-                let tab = path.map(|p| core::Tab::File(p.to_owned())).or((what == "git-open").then_some(core::Tab::Commit));
-                asks.extend(tab.into_iter().flat_map(|tab| state.view.open_tab(tab)));
+                asks.extend(path.into_iter().flat_map(|p| state.view.open_tab(core::Tab::File(p.to_owned()))));
+                if what == "git-diff" && path.is_none() && let Some(scene) = state.scene.as_mut() {
+                    scene.insert(0, "git-first-file".into());
+                }
                 asks
+            }
+            "git-first-file" => match state.view.card.as_ref().map(|c| c.card.as_ref().and_then(|c| c.files.first())) {
+                Some(Some(first)) => {
+                    let tab = core::Tab::File(first.path.clone());
+                    state.view.open_tab(tab)
+                }
+                // (once the commit's read)
+                _ => {
+                    state.scene.get_or_insert_default().insert(0, next);
+                    return;
+                }
+            },
+            "git-pull" => {
+                let lists = state.view.lists();
+                let pull = lists.pulls.iter().find(|(p, _)| p.number.to_string() == arg);
+                match pull {
+                    Some((p, _)) => state.view.open_pull(p),
+                    // (once GitHub's said which there are)
+                    None if state.view.pulls.is_none() => {
+                        state.scene.get_or_insert_default().insert(0, next);
+                        return;
+                    }
+                    None => Vec::new(),
+                }
             }
             "git-close" => {
                 state.view.close_dock();
@@ -305,6 +331,20 @@ impl Look {
         self.theme.foreground.opacity(0.06)
     }
 
+    /// A title that wraps where it's long, and is cut past that many lines: level with what's beside it on a row's line.
+    fn title(&self, title: impl Into<SharedString>, lines: usize) -> Div {
+        let line = (self.metrics.body * 1.35).round();
+        div()
+            .flex_1()
+            .min_w_0()
+            .py(px(((self.line - line) / 2.).max(0.)))
+            .line_height(px(line))
+            .whitespace_normal()
+            .line_clamp(lines)
+            .text_ellipsis()
+            .child(title.into())
+    }
+
     /// A row of a list: its words cut short, never wrapped.
     fn row(&self, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
         row().id(id).w_full().h(px(self.line)).flex_none().px(px(8.)).gap(px(8.)).rounded(px(6.)).whitespace_nowrap()
@@ -323,11 +363,11 @@ impl Look {
             .whitespace_nowrap()
     }
 
-    /// A pull request's number in the colour of where it stands; a click opens it.
-    fn pull(&self, id: impl Into<gpui::ElementId>, pull: &Pull, tip: String) -> Stateful<Div> {
+    /// A pull request's number in the colour of where it stands; a click shows what it says in the dock.
+    fn pull(&self, id: impl Into<gpui::ElementId>, pull: &Pull, tip: String, cx: &mut Context<GitPage>) -> Stateful<Div> {
         let color = text::pr_color(pull.state.as_deref()).map_or(self.theme.foreground, |c| self.ink(c));
         let closed = pull.state.as_deref() == Some("closed");
-        let url = pull.url.clone();
+        let open = open_pull(pull, cx);
         self.chip()
             .id(id)
             .bg(color.opacity(if closed || pull.state.is_none() { 0.09 } else { 0.16 }))
@@ -336,9 +376,9 @@ impl Look {
             .child(div().when(closed, |el| el.line_through()).child(pull.number.to_string()))
             .tooltip(tip_of(tip))
             .cursor_pointer()
-            .on_click(move |_, _, cx| {
+            .on_click(move |e, window, cx| {
                 cx.stop_propagation();
-                cx.open_url(&url);
+                open(e, window, cx);
             })
     }
 
@@ -385,6 +425,12 @@ fn act(cx: &mut Context<GitPage>, does: impl Fn(&mut GitView) -> Vec<Ask> + 'sta
         send(page, asks, cx);
         cx.notify();
     })
+}
+
+/// A pull request put in the dock.
+fn open_pull(pull: &Pull, cx: &mut Context<GitPage>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    let pull = pull.clone();
+    act(cx, move |view| view.open_pull(&pull))
 }
 
 /// A list open over the page, from a place in the window; a click anywhere else closes it.
@@ -452,17 +498,12 @@ fn workbench(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Cont
     let repo = page.state.view.is_repo();
     let folder = page.state.view.where_said(page.chat.home.as_deref());
     let mut main = column().relative().flex_1().min_w_0().h_full().child(header(page, look, window, cx));
-    // (narrow, what the header hasn't room for: where the branch stands and Auto-fix on a line, or it and the pull
-    // requests)
-    let mut before = None;
+    // (narrow, what the header hasn't room for: where the branch stands and Auto-fix on a line)
     if !look.roomy {
-        let stands = stands(&page.state.view, look);
-        match autofix(page, cx) {
-            Some(autofix) => {
-                let line = row().flex_none().gap(px(8.)).pl(px(12.)).pr(px(look.end)).pb(px(6.));
-                main = main.child(line.child(div().flex_1().min_w_0().children(stands)).child(autofix));
-            }
-            None => before = stands,
+        let (stands, autofix) = (stands(&page.state.view, look), autofix(page, cx));
+        if stands.is_some() || autofix.is_some() {
+            let line = row().flex_none().gap(px(8.)).pl(px(12.)).pr(px(look.end)).pb(px(6.));
+            main = main.child(line.child(div().flex_1().min_w_0().children(stands)).children(autofix));
         }
     }
     if repo && !folder.is_empty() {
@@ -470,7 +511,7 @@ fn workbench(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Cont
         main = main.child(line.child(folder.clone()));
     }
     if !look.wide {
-        main = main.children(branches::pills(&mut page.state, &lists, before, look));
+        main = main.children(branches::over(&mut page.state, &lists, look, cx));
     }
     let said = page.state.view.not_a_repo().or((!repo && page.state.view.page.is_none()).then_some(folder));
     main = match said {

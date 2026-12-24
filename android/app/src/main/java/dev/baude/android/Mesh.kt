@@ -918,6 +918,7 @@ object Mesh {
                 chat.stopAsked = d.hold
             }
         }
+        Queue.takeLost(hostId, sid, machine(hostId))?.let { chat.said.value = it }
         opened.add(chat)
         front = chat
         lastOpen = hostId to sid

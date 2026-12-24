@@ -1101,7 +1101,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
         r.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
         null
-    } ?: return null to "$name couldn't be read"
+    } ?: return null to unreadable(name)
     if (mime.startsWith("image/")) {
         val (type, data) = prepare(bytes, mime) ?: return null to "$name isn't a picture this phone can read"
         return Picked(name, type, data) to null
@@ -1111,8 +1111,12 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
     return Picked(name, mime, bytes) to null
 }
 
+/** Why a file isn't attached: it's gone, or not as it was. */
+internal fun unreadable(name: String) = "$name couldn't be read"
+
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
- * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
+ * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has
+ * see-through parts stays a PNG if that's small enough; a photo is a JPEG. */
 internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
@@ -1133,12 +1137,11 @@ internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
             android.graphics.Matrix().apply { postRotate(turn) }, false)
     }
-    val clear = seeThrough(bmp)
-    if (clear) {
+    if (mediaType(bytes)?.first == "image/png" || seeThrough(bmp)) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         if (png.size() <= MAX_BYTES) return "image/png" to png.toByteArray()
     }
-    if (clear) { // (a JPEG has no see-through: on white, as Baude puts it)
+    if (bmp.hasAlpha()) { // (a JPEG has no see-through: on white, as Baude puts it)
         val flat = android.graphics.Bitmap.createBitmap(bmp.width, bmp.height, android.graphics.Bitmap.Config.ARGB_8888)
         android.graphics.Canvas(flat).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(bmp, 0f, 0f, null) }
         bmp = flat
@@ -1150,7 +1153,7 @@ internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     return null
 }
 
-/** Has it a see-through pixel? (hasAlpha says only that it could: every screenshot is a PNG that could.) */
+/** Has it a see-through pixel? (hasAlpha says only that it could.) */
 internal fun seeThrough(b: android.graphics.Bitmap): Boolean {
     if (!b.hasAlpha()) return false
     val row = IntArray(b.width)

@@ -48,6 +48,7 @@ class Outgoing(val id: String, val lines: List<Line>, val text: String, val file
  * by it again, so its host takes it once. failed: why its host said no to it, sent by itself; it waits for you (↑). */
 class Queued(val text: String, val files: List<Picked>, val uuid: String? = null, val offline: Boolean = false,
              val tried: Boolean = false, val failed: String? = null) {
+    val blank get() = text.isBlank() && files.isEmpty() // (all it was is files that couldn't be read: nothing to send)
     var hosted = 0 // (in its chat's queue on its host, by its uuid, which sends it: 1 asked to add it, 2 it has it)
 }
 
@@ -91,9 +92,9 @@ object Queue {
         chat.stopAsked = false
         chat.queueUpto = null
         if (chat.queued.isEmpty()) return
-        val turns = if (upto === ALL) chat.queued.filter { it.failed == null && it.hosted == 0 } // (one its host said no
+        val turns = (if (upto === ALL) chat.queued.filter { it.failed == null && it.hosted == 0 } // (one its host said no
             // to: by ↑ only; one its host has: sent by it)
-            else chat.queued.take(chat.queued.indexOf(upto) + 1)
+            else chat.queued.take(chat.queued.indexOf(upto) + 1)).filterNot { it.blank }
         if (turns.isEmpty()) return
         if (Mesh.conn(chat.hostId)?.state != "up") { // (kept, to go once its host's back: resend)
             for (q in turns) chat.queued[chat.queued.indexOf(q)] = Queued(q.text, q.files, q.uuid ?: java.util.UUID.randomUUID().toString(),
@@ -138,20 +139,43 @@ object Queue {
     private val named = HashMap<String, Set<String>>() // (a draft's file: those its files are in)
 
     private fun filesJson(files: List<Picked>, names: MutableSet<String>) = org.json.JSONArray(files.map {
-        val f = File(attached, it.sum)
-        if (names.add(it.sum) && !f.exists()) {
-            attached.mkdirs()
-            File(attached, it.sum + ".new").apply { writeBytes(it.bytes) }.renameTo(f)
-        }
-        JSONObject().put("name", it.name).put("mime", it.mime).put("file", it.sum) })
+        val o = JSONObject().put("name", it.name).put("mime", it.mime)
+        if (it.sum in names || keep(it)) o.put("file", it.sum).also { _ -> names.add(it.sum) }
+        else o.put("data", java.util.Base64.getEncoder().encodeToString(it.bytes)) }) // (in the draft itself, then)
 
-    private fun filesOf(a: org.json.JSONArray?, names: MutableSet<String>) = a.list().mapNotNull { x ->
-        val name = x.optString("file")
-        val bytes = if (name.isEmpty()) java.util.Base64.getDecoder().decode(x.optString("data")) // (as they were kept before)
-            else File(attached, name).takeIf { it.exists() }?.readBytes() ?: return@mapNotNull null
-        if (name.isNotEmpty()) names.add(name)
+    /** A file kept by itself, whole (one cut short, the phone having gone off, is written again). False if it isn't. */
+    private fun keep(p: Picked): Boolean {
+        val f = File(attached, p.sum)
+        if (f.isFile && f.length() == p.bytes.size.toLong()) return true
+        attached.mkdirs()
+        return File(attached, p.sum + ".new").apply { writeBytes(p.bytes) }.renameTo(f)
+    }
+
+    /** A draft's files, or a queued message's. lost: the names of those that are gone, or aren't what was kept. */
+    private fun filesOf(a: org.json.JSONArray?, names: MutableSet<String>, lost: MutableList<String>) = a.list().mapNotNull { x ->
+        val sum = x.optString("file")
+        val bytes = try {
+            if (sum.isEmpty()) java.util.Base64.getDecoder().decode(x.optString("data")) // (as they were kept before)
+            else File(attached, sum).readBytes().takeIf { hexSha1(it) == sum }
+        } catch (_: Exception) {
+            null
+        }
+        if (bytes == null) {
+            lost.add(x.optString("name"))
+            return@mapNotNull null
+        }
+        if (sum.isNotEmpty()) names.add(sum)
         Picked(x.optString("name"), x.optString("mime"), bytes)
     }
+
+    private val lost = HashMap<String, List<String>>() // (a chat's key: the files its draft had that couldn't be read)
+
+    /** (a chat opened) Why it hasn't all the files its draft had, if it hasn't: said once. */
+    fun takeLost(hostId: String, sid: String, machine: String?): String? =
+        keys(hostId, sid, machine).flatMap { lost.remove(it).orEmpty() }.distinct().ifEmpty { null }?.joinToString("\n", transform = ::unreadable)
+
+    /** What a chat's draft may be kept under: its key, or its machine's as a member's. */
+    private fun keys(hostId: String, sid: String, machine: String?) = listOfNotNull("$hostId/$sid", machine?.let { "mesh:$it/$sid" })
 
     /** The files draft f names now; those no draft names any more go. */
     private fun names(f: File, now: Set<String>) {
@@ -172,28 +196,32 @@ object Queue {
                 .put("files", filesJson(q.files, names)).put("offline", q.offline).put("tried", q.tried)
                 .apply { q.uuid?.let { put("uuid", it) }; q.failed?.let { put("failed", it) } } }))
             .put("hold", d.hold).put("dirty", d.dirty).put("epoch", d.epoch).put("base", d.base).apply { d.upto?.let { put("upto", it) } }
-        File(dir, f.name + ".new").apply { writeText(o.toString()) }.renameTo(f)
-        names(f, names)
+        if (File(dir, f.name + ".new").apply { writeText(o.toString()) }.renameTo(f)) names(f, names) // (else it's as it was)
     }
 
     /** (the app started) The drafts kept on disk read back, each by its chat's key; those of hosts that are gone stay. */
     fun loadDrafts(filesDir: File) {
         dir = File(filesDir, "drafts").apply { mkdirs() }
         named.clear()
+        lost.clear()
         var all = true
         for (f in dir.listFiles().orEmpty()) {
             if (!f.name.endsWith(".json")) continue
             val names = HashSet<String>()
+            val gone = ArrayList<String>()
             try {
                 val o = JSONObject(f.readText())
                 val queued = o.optJSONArray("queued")
                 val queue = (0 until (queued?.length() ?: 0)).map { queued!!.getJSONObject(it).let { q ->
-                    Queued(q.optString("text"), filesOf(q.optJSONArray("files"), names), q.optString("uuid").ifBlank { null },
-                        q.optBoolean("offline"), q.optBoolean("tried"), q.optString("failed").ifBlank { null }) } }
-                Mesh.drafts[o.getString("key")] = Mesh.Draft(o.optString("text"), filesOf(o.optJSONArray("files"), names), queue,
+                    val without = ArrayList<String>() // (it isn't sent by itself without them: it waits for you, saying why)
+                    Queued(q.optString("text"), filesOf(q.optJSONArray("files"), names, without), q.optString("uuid").ifBlank { null },
+                        q.optBoolean("offline"), q.optBoolean("tried"), q.optString("failed").ifBlank { null }
+                            ?: without.ifEmpty { null }?.joinToString("\n", transform = ::unreadable)).also { gone += without } } }
+                Mesh.drafts[o.getString("key")] = Mesh.Draft(o.optString("text"), filesOf(o.optJSONArray("files"), names, gone), queue,
                     if (o.has("upto")) o.optInt("upto") else null, o.optBoolean("hold"), o.optBoolean("dirty"),
                     o.optLong("epoch"), o.optString("base"))
                 if (names.isNotEmpty()) named[f.name] = names
+                if (gone.isNotEmpty()) lost[o.getString("key")] = gone
             } catch (_: Exception) {
                 all = false
             }
@@ -313,8 +341,7 @@ object Queue {
 
     /** The draft kept for a chat opened: under its key, or its machine's as a member's. */
     fun takeDraft(hostId: String, sid: String, machine: String?): Mesh.Draft? {
-        val keys = listOfNotNull("$hostId/$sid", machine?.let { "mesh:$it/$sid" })
-        return keys.mapNotNull { Mesh.drafts.remove(it) }.reduceOrNull { a, b ->
+        return keys(hostId, sid, machine).mapNotNull { Mesh.drafts.remove(it) }.reduceOrNull { a, b ->
             Mesh.Draft(merged(a.text, b.text), a.files + b.files, a.queue + b.queue, b.upto?.let { a.queue.size + it } ?: a.upto,
                 if (b.queue.isEmpty()) a.hold else b.hold, a.dirty || b.dirty, if (b.dirty && !a.dirty) b.epoch else a.epoch,
                 if (b.dirty && !a.dirty) b.base else a.base) }
@@ -401,8 +428,8 @@ fun QueuedRow(chat: Chat, q: Queued) {
             TurnButton(Wording.ChatTurns.queuedDelete, { Queue.drop(chat, q) }) {
                 Icon(Adwaita.WindowClose, null, tint = c.dim, modifier = Modifier.size(12.dp.icon))
             }
-            TurnButton(Wording.ChatTurns.queuedSendNow, { Queue.sendNow(chat, q) }) { UpArrow() }
-            TurnButton(Wording.ChatTurns.queuedEdit, {
+            if (!q.blank) TurnButton(Wording.ChatTurns.queuedSendNow, { Queue.sendNow(chat, q) }) { UpArrow() }
+            if (!q.blank) TurnButton(Wording.ChatTurns.queuedEdit, {
                 Queue.drop(chat, q)
                 chat.edit.value = q.text
                 chat.files.addAll(0, q.files)
@@ -417,6 +444,7 @@ fun QueuedRow(chat: Chat, q: Queued) {
                 else -> f.name
             }, style = Type.body, color = c.quietFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (q.text.isNotBlank()) Text(q.text, style = Type.body, color = c.quietFg)
+            if (q.blank) q.failed?.let { Text(it, style = Type.body, color = c.quietFg) }
         }
     }
 }

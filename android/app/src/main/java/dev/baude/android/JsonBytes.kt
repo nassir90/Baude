@@ -8,8 +8,9 @@ object JsonBytes {
     private const val QUOTE = '"'.code.toByte()
     private const val BACK = '\\'.code.toByte()
 
-    /** A message's line, as JSONObject.toString writes it but for a long string with nothing in it to escape (a picture's
-     * base64), whose letters are copied at once: toString looks at them one by one, 40 ms for a photo on a fast machine. */
+    /** A message's line: it reads back as what JSONObject.toString writes does, but isn't always the same letters. A long
+     * string with nothing in it that JSON must have escaped (a picture's base64) is copied at once, its / as it is, where
+     * toString looks at each letter (40 ms for a photo on a fast machine) and writes \/ for it. */
     fun line(o: org.json.JSONObject): ByteArray = java.io.ByteArrayOutputStream(256).also { write(o, it); it.write(NL.toInt()) }.toByteArray()
 
     private fun write(v: Any?, out: java.io.ByteArrayOutputStream) {

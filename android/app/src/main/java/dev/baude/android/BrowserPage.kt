@@ -110,7 +110,11 @@ internal class CaptureRetry {
     fun clear() { pending = false; reason = null; next = 3000L }
 }
 
-class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
+class Watch(
+    private val hostId: String,
+    private val bot: Msg.BotRef?,
+    private val connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection? = Mesh::watch,
+) {
     val frame = mutableStateOf<ImageBitmap?>(null) // (read as the picture's drawn, not as the page is made: many a second)
     val shape = mutableStateOf<IntSize?>(null) // (its size; null while there's none)
     private val frames = Frames()
@@ -134,6 +138,12 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
         }
     }
 
+    private fun retryCapture(reason: String? = retry.reason): Boolean {
+        if (reason == null) return false
+        retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
+        return true
+    }
+
     private fun resetRetry() {
         later.removeCallbacks(retryWatch)
         retry.clear()
@@ -145,8 +155,9 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     private fun ask(c: Connection) {
         fresh = true
         Mesh.post { if (status.value == "idle") status.value = "connecting" }
-        c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
+        val sent = c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
             maxH = size.height.coerceAtLeast(200)).json().apply { if (bot != null && !woken && !lazyRefused) put("lazy", true) })
+        if (!sent) Mesh.post { if (conn === c) retryCapture() }
     }
 
     /** Started for what's been asked of it (an address typed), and watched as it comes up. */
@@ -157,7 +168,7 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     }
 
     fun start() {
-        conn = Mesh.watch(hostId, ::heard) { c ->
+        conn = connect(hostId, ::heard) { c ->
             if (c.state == "up") {
                 later.removeCallbacks(retryWatch)
                 retry.resume()
@@ -194,15 +205,20 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
             Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
                 lazyRefused = true
                 ask(c)
-            } else Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
+            } else Mesh.post {
+                if (conn === c && !retryCapture()) {
+                    status.value = "failed"
+                    why.value = Msg.Error.from(msg).said.orEmpty()
+                }
+            }
             Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
-                resetRetry()
+                if (conn !== c || retryCapture()) return@post
                 status.value = "idle"                                                // looked at again in a while)
                 frame.value = null
                 shape.value = null
                 later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
             } else Mesh.post {
-                if (conn === c && status.value != "failed") status.value = "stopped"
+                if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
             }
             Op.EMISSION_FRAME -> {
                 val jpeg = carried(msg, "jpeg")
@@ -219,7 +235,7 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
                     Mesh.post {
                         if (conn === c) {
                             status.value = "failed"
-                            retry.failed(e)?.let { later.postDelayed(retryWatch, it) }
+                            retryCapture(e)
                             why.value = retry.reason
                             shape.value = null
                             frame.value = null

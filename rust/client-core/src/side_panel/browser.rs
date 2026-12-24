@@ -669,6 +669,9 @@ impl Pane {
             return self.show_phone();
         }
         let Some(endpoint) = self.endpoint() else {
+            if self.capture_delay != 0 {
+                return self.ended(Ended::Stopped(None));
+            }
             self.status(
                 say("bot_browser.couldnt_open", &[]),
                 say("bot_browser.cant_connect", &[]),
@@ -764,8 +767,16 @@ impl Pane {
     fn ended(&mut self, why: Ended) {
         self.watch = None;
         let capture = matches!(why, Ended::Capture(_));
-        let retrying = capture && self.capture_delay != 0;
-        self.capture_delay = if capture { (self.capture_delay * 2).clamp(RETRY_S, 60) } else { 0 };
+        // A watch can end quietly or fail to open during recovery. Until a
+        // picture arrives, preserve the first error and continue backing off.
+        if self.capture_delay != 0 {
+            self.capture_delay = (self.capture_delay * 2).min(60);
+            self.later(Timer::Retry, Duration::from_secs(self.capture_delay));
+            return;
+        }
+        if capture {
+            self.capture_delay = RETRY_S;
+        }
         let why = match why {
             Ended::Capture(reason) => Some(reason),
             Ended::Idle => return self.show_idle(),
@@ -785,7 +796,6 @@ impl Pane {
         };
         if soon {
             self.later(Timer::Retry, Duration::from_secs(self.capture_delay.max(RETRY_S)));
-            if retrying { return; }
         }
         match (&why, &self.frame) {
             (Some(why), None) => {
@@ -1134,6 +1144,7 @@ impl Pane {
             return;
         };
         let Some(client) = self.network.client(&remote) else {
+            if self.capture_delay != 0 { return; }
             self.said = Some(SaidLine {
                 text: say("bot_browser.cant_connect", &[]),
                 tip: None,
@@ -1198,7 +1209,7 @@ impl Pane {
             }
         }
         match &got {
-            Err(why) if op != "resize" => {
+            Err(why) if op != "resize" && self.capture_delay == 0 => {
                 self.said = Some(SaidLine {
                     text: if watch::unreached(why) {
                         say("bot_browser.cant_connect", &[])
@@ -1221,6 +1232,7 @@ impl Pane {
                 .ok_or_else(|| "no PDF came back".to_owned())
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+            if self.capture_delay != 0 { return; }
             self.said = Some(SaidLine {
                 text: match &written {
                     Ok(()) => say("file_view.saved", &[("name", name.as_str().into())]),
@@ -1713,6 +1725,36 @@ mod tests {
 
     fn prompt_map(s: &str) -> BTreeMap<String, Value> {
         serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn capture_retries_preserve_the_reason_until_a_frame_resets_the_delay() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        let frame = || Frame { seq: 1, w: 1, h: 1, jpeg: Default::default(), view: None };
+        pane.got_frame(frame());
+        for (i, delay) in [3, 6, 12, 24, 48, 60, 60].into_iter().enumerate() {
+            let end = match i {
+                1 => Ended::Stopped(None),
+                2 => Ended::Stopped(Some("timeout".into())),
+                _ => Ended::Capture("No frame".into()),
+            };
+            pane.ended(end);
+            assert_eq!(pane.capture_delay, delay);
+            pane.answered("click", Then::Nothing, Err("offline".into()));
+            pane.answered("click", Then::Nothing, Ok(CallResult::default()));
+            assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
+        }
+        pane.got_frame(frame());
+        assert_eq!(pane.capture_delay, 0);
+        assert!(pane.said.is_none());
+        pane.ended(Ended::Capture("Again".into()));
+        assert_eq!(pane.capture_delay, 3);
     }
 
     #[test]

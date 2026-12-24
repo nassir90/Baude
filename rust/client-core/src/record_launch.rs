@@ -75,6 +75,31 @@ impl Open<'_> {
     }
 }
 
+/// Resolve an explicit id before considering a notebook with the same display name.
+pub fn notebook_id(name: &str, local: &[crate::record::store::Notebook], hosted: &[crate::record::store::Notebook]) -> Option<String> {
+    let books = local.iter().chain(hosted);
+    let folded = name.to_lowercase();
+    books.clone().find(|n| n.id == name)
+        .or_else(|| books.into_iter().find(|n| n.full_name().to_lowercase() == folded))
+        .map(|n| n.id.clone())
+}
+
+#[test]
+fn notebook_requests_keep_host_and_prefer_ids() {
+    use crate::record::store::Notebook;
+    let target = Open::Notebook { host: "remote", notebook: "bot:123" };
+    assert_eq!(target.args(), ["--host", "remote", "--notebook", "bot:123"]);
+    let received: crate::record::listen::Open = serde_json::from_str(&target.request_line()).unwrap();
+    assert_eq!(received.host.as_deref(), Some("remote"));
+    let local = Notebook::new("bot:123");
+    let mut bot = Notebook::new("Trip");
+    bot.id = "bot:123".into();
+    let hosted = [bot];
+    assert_eq!(notebook_id(&received.notebook.unwrap(), &[local], &hosted), Some("bot:123".into()));
+    assert_eq!(notebook_id("TRIP", &[], &hosted), Some("bot:123".into()));
+    assert_eq!(notebook_id("missing", &[], &hosted), None);
+}
+
 /// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs.
 #[cfg(unix)]
 pub fn hand_over(what: Open) -> Option<u32> {

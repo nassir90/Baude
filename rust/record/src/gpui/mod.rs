@@ -334,6 +334,7 @@ pub struct Record {
     /// A read of the host's notebooks on its way (one at a time).
     reading: bool,
     open_first: bool,
+    pending_notebook: Option<String>,
     want_first: bool,
     /// Their pictures, by (session, stamp).
     bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
@@ -418,6 +419,7 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
+        let hosted = hosted::Books::new(&store.host);
         let settings = client_core::state::SettingsFile::open_default().ok();
         let res_settings = settings.as_ref().map(|f| f.current()).unwrap_or_default();
         let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
@@ -495,7 +497,7 @@ impl Record {
             feedback_shown: None,
             handle: Some(window.window_handle()),
             export_rows: Vec::new(),
-            hosted: hosted::Books::new(HERE_HOST),
+            hosted,
             parked: Vec::new(),
             wrote_tx,
             wrote_rx,
@@ -512,6 +514,7 @@ impl Record {
             read_once: false,
             reading: false,
             open_first: false,
+            pending_notebook: None,
             want_first: false,
             bot_faces: Default::default(),
             hosted_error: None,
@@ -749,20 +752,15 @@ impl Record {
             .detach();
         }
         let chats = me.store.chats.clone();
-        let wanted = launch.notebook.as_ref().and_then(|name| {
-            me.store
-                .notebooks
-                .iter()
-                .find(|n| n.full_name().to_lowercase() == name.to_lowercase())
-                .map(|n| n.id.clone())
-        });
         let open = me
             .store
             .open
             .clone()
             .filter(|id| me.store.find(id).is_some());
         let first = me.store.notebooks.first().map(|n| n.id.clone());
-        if let Some(id) = wanted.or(open).or(first).filter(|_| me.here()) {
+        if let Some(name) = launch.notebook.clone() {
+            me.request_notebook(launch.host.as_deref(), name, window, cx);
+        } else if let Some(id) = open.or(first).filter(|_| me.here()) {
             me.show(Some(&id), window, cx);
         }
         for chat in chats {
@@ -885,7 +883,7 @@ impl Record {
         .detach();
         // (this machine's Bots' docs, from its host process: now, and again every so often, as Bots write them)
         // (the host picked's notebooks: as soon as it's reached, and again every 20 s, as its Bots write)
-        me.open_first = !me.here();
+        me.open_first = !me.here() || me.pending_notebook.is_some();
         cx.spawn(async move |this, cx| {
             let mut tick = 0u32;
             loop {
@@ -1029,6 +1027,7 @@ impl Record {
         if let Some(at) = self.parked.iter().position(|b| b.key == key) {
             self.hosted = self.parked.remove(at);
         }
+        self.want_first = false;
         self.store.host = key;
         self.bot_rows.clear();
         self.read_once = false;
@@ -1222,6 +1221,24 @@ impl Record {
     }
 
     /// A request on record.sock: what a later start was for, or another host's changes taken in.
+    fn requested_id(&self, name: &str) -> Option<String> {
+        let local = if self.here() { self.store.notebooks.as_slice() } else { &[] };
+        client_core::record_launch::notebook_id(name, local, &self.hosted.books)
+    }
+
+    fn request_notebook(&mut self, host: Option<&str>, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = host.filter(|h| !h.is_empty()).unwrap_or(HERE_HOST);
+        let local = self.network.read(|app| app.hosts.remotes.get(key).is_some_and(|r| r.mine()));
+        self.pick_host(if local { HERE_HOST } else { key }.to_owned(), window, cx);
+        if let Some(id) = self.requested_id(&name) {
+            self.show(Some(&id), window, cx);
+        } else {
+            self.pending_notebook = Some(name);
+            self.open_first = true;
+            self.read_host(cx);
+        }
+    }
+
     fn asked(
         &mut self,
         req: client_core::record::listen::Request,
@@ -1234,17 +1251,8 @@ impl Record {
                 if let Some(chat) = open.chat.filter(|c| Path::new(c).exists()) {
                     self.open_chat(&chat, true, cx);
                 }
-                let id = open.notebook.and_then(|name| {
-                    self.store
-                        .notebooks
-                        .iter()
-                        .find(|n| {
-                            n.id == name || n.full_name().to_lowercase() == name.to_lowercase()
-                        })
-                        .map(|n| n.id.clone())
-                });
-                if let Some(id) = id {
-                    self.show(Some(&id), window, cx);
+                if let Some(name) = open.notebook {
+                    self.request_notebook(open.host.as_deref(), name, window, cx);
                 }
                 window.activate_window();
             }
@@ -1305,6 +1313,7 @@ impl Record {
 
     fn show(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.save_now();
+        self.pending_notebook = None;
         let was = self.current.clone();
         let changed = was.as_deref() != id;
         if changed
@@ -3597,7 +3606,12 @@ impl Render for Record {
                 }
             }
         }
-        if std::mem::take(&mut self.want_first) && self.current.is_none() {
+        let ready = std::mem::take(&mut self.want_first);
+        if ready && let Some(name) = self.pending_notebook.take()
+            && let Some(id) = self.requested_id(&name)
+        {
+            self.show(Some(&id), window, cx);
+        } else if ready && self.current.is_none() {
             // (this machine's: the notebook open last, else its first; another host's: its first notebook, else its first
             // Bot's docs)
             let first = if self.here() {

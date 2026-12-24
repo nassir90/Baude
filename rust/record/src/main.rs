@@ -2,7 +2,7 @@
 //! read and saved as they're typed, [[linked]] to each other; the Claude Code chats on this machine read beside them,
 //! their passages cited in the notes. Drawn by GPUI.
 //!
-//!     record [--notebook NAME] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark]
+//!     record [--host HOST] [--notebook NAME_OR_ID] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark]
 
 use client_core::app_list::LauncherCommand;
 use std::{path::PathBuf, process::ExitCode};
@@ -19,6 +19,7 @@ pub struct Launch {
     launcher: Option<LauncherCommand>,
     /// The notebook to open, by name (else the one open last).
     pub notebook: Option<String>,
+    pub host: Option<String>,
     /// A Claude Code chat's transcript (.jsonl) to read, in a tab.
     pub chat: Option<String>,
     pub theme: Option<PathBuf>,
@@ -42,9 +43,7 @@ impl Launch {
                 flag if LauncherCommand::consume(flag, &mut launch.launcher)? => {}
                 "--notebook" => launch.notebook = Some(value()?),
                 "--chat" => launch.chat = Some(value()?),
-                "--host" => {
-                    let _ = value()?; // (another host's notebooks: this machine's only, as yet)
-                }
+                "--host" => launch.host = Some(value()?),
                 "--no-theme" => {
                     no_theme = true;
                     // SAFETY: before any thread is started.
@@ -69,7 +68,7 @@ impl Launch {
                 }
                 "-h" | "--help" => {
                     println!(
-                        "Record, Baude's notebooks\n\nrecord [--notebook NAME] [--theme PKG | --no-theme] [--dark] \
+                        "Record, Baude's notebooks\n\nrecord [--host HOST] [--notebook NAME_OR_ID] [--theme PKG | --no-theme] [--dark] \
                          [--size WxH]\n       record --install | --uninstall\n\n{}",
                         LauncherCommand::help(),
                     );
@@ -100,7 +99,7 @@ fn main() -> ExitCode {
     // records.json over the other's)
     let open = match (&launch.chat, &launch.notebook) {
         (Some(chat), _) => client_core::record_launch::Open::Chat(chat),
-        (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: "", notebook },
+        (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: launch.host.as_deref().unwrap_or_default(), notebook },
         (None, None) => client_core::record_launch::Open::Nothing,
     };
     if client_core::record_launch::hand_over(open).is_some() {

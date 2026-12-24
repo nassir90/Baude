@@ -3104,7 +3104,8 @@ impl Record {
     fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.meta.reading) || !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
-        let add = self.meta.adding && self.meta.source_chat == chat.chat.path && self.meta.passages.page.is_none();
+        let add = self.meta.adding && self.meta.source_chat == chat.chat.path
+            && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
         let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
             .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
         let marks = &self.meta.marks;

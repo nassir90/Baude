@@ -40,6 +40,10 @@ impl PassageMarks {
         state.hits.clear();
     }
 
+    pub fn count(&self) -> usize {
+        self.0.borrow().saved.len()
+    }
+
     pub fn clear(&self) {
         *self.0.borrow_mut() = Marks::default();
     }
@@ -108,5 +112,30 @@ impl Reading {
                 shade(piece.bytes.clone(), number);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_replaces_only_the_intersecting_message_range() {
+        let marks = PassageMarks::default();
+        for (view, bytes) in [("a", 0..5), ("b", 0..5), ("a", 7..10), ("a", 4..7)] {
+            marks.begin_frame();
+            marks.0.borrow_mut().live = Some(Pick {
+                view: view.into(),
+                pieces: vec![Piece { run: 0, bytes, words: "sample".into() }],
+            });
+            let removed = marks.replace_intersections(view, true).unwrap();
+            if !removed.is_empty() { assert_eq!(removed, [0]); }
+            marks.keep();
+        }
+        let state = marks.0.borrow();
+        assert_eq!(state.saved.len(), 3);
+        assert_eq!(state.saved[0].view, "b");
+        assert_eq!(state.saved[1].pieces[0].bytes, 7..10);
+        assert_eq!(state.saved[2].pieces[0].bytes, 4..7);
     }
 }

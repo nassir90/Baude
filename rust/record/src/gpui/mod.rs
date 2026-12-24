@@ -1717,7 +1717,7 @@ impl Record {
                         .flex_col()
                         .gap_2()
                         .when(!body.is_empty(), |el| {
-                            el.child(div().text_center().child(body.clone()))
+                            el.child(div().text_center().child(frontend_gpui::words::words("alert-body", body.clone())))
                         })
                         .child(Input::new(&entry))
                         .into_any_element(),
@@ -1770,7 +1770,7 @@ impl Record {
             Alert {
                 heading: heading.clone().into(),
                 body: (!body.is_empty())
-                    .then(|| div().text_center().child(body.clone()).into_any_element()),
+                    .then(|| div().w_full().text_center().child(frontend_gpui::words::words("alert-body", body.clone())).into_any_element()),
                 tall: if body.is_empty() { 0. } else { 44. },
                 cancel: say("common.cancel", &[]).into(),
                 ok: doing.clone().into(),
@@ -3393,15 +3393,7 @@ impl Record {
         // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
         // (P211-3))
         let note = self.host_note().map(|said| {
-            div()
-                .mx(px(tree::MARGIN))
-                .mt(px(tree::SPACE))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme.warning.opacity(0.15))
-                .text_size(px(body * 0.85))
-                .child(said)
+            frontend_gpui::host_list::away_note(said, body * 0.85, &theme).mx(px(tree::MARGIN)).mt(px(tree::SPACE))
         });
         let sidebar = div()
             .w(px(SIDE_WIDTH))

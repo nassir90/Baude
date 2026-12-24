@@ -7,7 +7,9 @@
 //! in place of the installed binary for the restart to start, the one it replaces kept beside it
 //! (baude-daemon.previous) to roll back to. One that won't run, or isn't the size and sha256 the feed says, is never
 //! tried again. Looked at as the daemon starts and every hour (selfupdate.rs's updater, while Settings → Auto restart
-//! on update is on), and when a head's Update asks.
+//! on update is on), and when a head's Update asks. The restart waits till nothing's running here, which can be hours
+//! on a busy host: the feed's looked at all the same, and a newer version takes the waiting one's place, so the
+//! restart lands on the newest (BaudeInternal#752).
 //!
 //! An update stays pending in install.json ({"version_code", "started"}) till the new binary has served for
 //! CONFIRM_S. If the host's started again while still pending (it crashed, or quit, before that), the binary it
@@ -18,7 +20,10 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,7 +33,12 @@ use crate::install;
 
 const FEED: &str = "https://mpts.ie/apps/baude/baude-daemon.json";
 /// How often the feed is looked at (as the Android app does: Update.kt's hourly look).
-pub(crate) const CHECK_S: u64 = 60 * 60;
+const CHECK_S: u64 = 60 * 60;
+
+/// CHECK_S, or a test's own (BAUDE_DAEMON_LOOK_S, as BAUDE_DAEMON_FEED's its feed).
+pub(crate) fn look_s() -> u64 {
+    std::env::var("BAUDE_DAEMON_LOOK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_S)
+}
 
 static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 /// Held for a whole check: a head's update and the updater's never overlap (each would download into the same
@@ -39,6 +49,33 @@ static CHECKING: Mutex<()> = Mutex::new(());
 static MISMATCHED: Mutex<std::collections::BTreeMap<u64, u32>> =
     Mutex::new(std::collections::BTreeMap::new());
 const MISMATCHES: u32 = 3;
+/// Held while install.json is read, changed and written (the binaries it names put in place with it): a version kept
+/// (confirm) as a look puts another in place would else write back what it read before.
+static INFO: Mutex<()> = Mutex::new(());
+/// An update's being downloaded, tried and put in place: no restart meanwhile (replacing).
+static REPLACING: AtomicBool = AtomicBool::new(false);
+
+/// Is an update being put in place now? A restart waits for it: the process gone partway would leave what it was
+/// trying running, and might start a version install.json doesn't say yet.
+pub(crate) fn replacing() -> bool {
+    REPLACING.load(Ordering::Acquire)
+}
+
+/// replacing, till it's dropped.
+struct Replacing;
+
+impl Replacing {
+    fn start() -> Self {
+        REPLACING.store(true, Ordering::Release);
+        Replacing
+    }
+}
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        REPLACING.store(false, Ordering::Release);
+    }
+}
 
 /// The version code installed now (install.json's; 0 if it says none, so the feed's is taken).
 fn installed() -> u64 {
@@ -280,7 +317,9 @@ pub fn confirm() {
 }
 
 fn confirmed_as(exe: &Path) {
-    if let Some(mut info) = pending_here(exe) {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (one not started isn't this process's: an update put in place since it started, waiting for its restart)
+    if let Some(mut info) = pending_here(exe).filter(|i| i.pending.as_ref().is_some_and(|p| p.started)) {
         info.pending = None;
         let _ = install::write_info(&info);
     }
@@ -309,13 +348,34 @@ fn runs(exe: &Path) -> bool {
     false
 }
 
+/// A version as it's said: its name (the commit), else its code.
+fn label(name: Option<&str>, code: u64) -> String {
+    name.filter(|n| !n.is_empty()).map_or_else(|| format!("version code {code}"), str::to_owned)
+}
+
+/// The version this process put in place and hasn't restarted onto yet, if there's one.
+fn waiting() -> Option<String> {
+    crate::selfupdate::restart_exe()?;
+    let info = install::installed()?;
+    info.pending.as_ref().filter(|p| !p.started)?;
+    Some(label(info.version_name.as_deref(), info.version_code))
+}
+
 /// One look: (the version to restart onto (its name, the commit), its binary put in place), or (None, why) as
 /// selfupdate::check says it: "broken" if the feed's won't run, (None, None) if there's nothing newer (or the feed
-/// can't be read now).
+/// can't be read now). One already in place and waiting for its restart is what's to restart onto till a newer one
+/// takes its place.
 pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     let _one = CHECKING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match look() {
+        (None, why) => waiting().map_or((None, why), |w| (Some(w), None)),
+        newer => newer,
+    }
+}
+
+fn look() -> (Option<String>, Option<&'static str>) {
     let Some(found) = newest() else {
         return (None, None);
     };
@@ -328,6 +388,7 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     {
         return (None, Some("broken"));
     }
+    let _replacing = Replacing::start();
     let folder = install::folder();
     let new = folder.join(format!("new-{code}"));
     let exe = match fetch(&found, &folder) {
@@ -343,8 +404,12 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
         }
     };
     let to = folder.join("baude-daemon");
-    // (the one it replaces kept, to roll back to)
-    if to.is_file() && install::put(&to, &previous()).is_err() {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (the one it replaces kept, to roll back to; one still pending, waiting for its restart or not up for CONFIRM_S
+    // yet, isn't: the one kept when it was put in place is still the last known to stay up)
+    let unproven = install::installed().is_some_and(|i| i.pending.is_some());
+    if !unproven
+        && to.is_file() && install::put(&to, &previous()).is_err() {
         return (None, None);
     }
     if install::put(&exe, &to).is_err() {
@@ -352,20 +417,17 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     }
     let _ = std::fs::remove_dir_all(&new);
     if let Some(mut info) = install::installed() {
-        info.previous =
-            Some(install::Version { version_code: info.version_code, version_name: info.version_name.take() });
+        if !unproven {
+            info.previous =
+                Some(install::Version { version_code: info.version_code, version_name: info.version_name.take() });
+        }
         info.version_code = code;
         info.version_name = Some(found.name.clone());
         info.pending = Some(install::Pending { version_code: Some(code), started: false });
         let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
-    let label = if found.name.is_empty() {
-        format!("version code {code}")
-    } else {
-        found.name
-    };
-    (Some(label), None)
+    (Some(label(Some(&found.name), code)), None)
 }
 
 #[cfg(all(test, unix))]
@@ -532,6 +594,27 @@ mod tests {
         assert_eq!((info.version_code, info.previous.as_ref().map(|p| p.version_code)), (14, Some(10)));
         let to = folder.join("baude-daemon");
         assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(false));
+        // (still waiting for its restart: what there is to restart onto, whether the feed has nothing newer, a newer
+        // one that won't serve, or a newer one, which takes its place; the one kept to roll back to is the last that ran)
+        assert_eq!(check(), (Some("c14".into()), None));
+        let waiting = old();
+        with_feed(feed(15, "dead.tar.gz", dead.len(), &sha(&dead)));
+        assert_eq!(check(), (Some("c14".into()), None));
+        assert_eq!(old(), waiting);
+        with_feed(feed(16, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (Some("c16".into()), None));
+        assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        let info = install::installed().unwrap();
+        assert_eq!((info.version_code, info.previous.map(|p| p.version_code)), (16, Some(10)));
+        // (kept by the version running, up for a while: not the one waiting, which keeps its guard)
+        confirmed_as(&to);
+        assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(false));
+        // (one started and not up for a while yet, then a newer one: what's rolled back to is the last that stayed up)
+        assert_eq!(started_as(&to, true), None);
+        with_feed(feed(17, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (Some("c17".into()), None));
+        assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        assert_eq!(install::installed().unwrap().previous.map(|p| p.version_code), Some(10));
         // (started, kept once it's served a while: nothing rolled back)
         assert_eq!(started_as(&to, true), None);
         confirmed_as(&to);
@@ -539,7 +622,7 @@ mod tests {
         assert_eq!(started_as(&to, true), None);
         // (pending again, started, then started again without being kept: rolled back)
         let mut info = install::installed().unwrap();
-        info.pending = Some(install::Pending { version_code: Some(14), started: false });
+        info.pending = Some(install::Pending { version_code: Some(17), started: false });
         install::write_info(&info).unwrap();
         assert_eq!(started_as(&to, true), None);
         // (a head's connect meanwhile isn't the update failing)
@@ -547,7 +630,7 @@ mod tests {
         assert_eq!(started_as(&to, true), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();
-        assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(14)));
+        assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(17)));
         assert!(info.pending.is_none());
         // (and that version isn't installed again)
         assert_eq!(check(), (None, Some("broken")));

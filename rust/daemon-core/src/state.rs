@@ -1458,7 +1458,7 @@ fn installed_companion(names: &[String]) -> Option<PathBuf> {
     None
 }
 
-/// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
+/// A companion app's Rust binary (emission, multiplex, record, or Baude itself): BAUDE_<NAME>_BIN, else the one beside this program
 /// (a release's, or a build's target folder), else one in the apps installed from the site, else the one on PATH. None: none here.
 pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     let var = format!("BAUDE_{}_BIN", name.to_uppercase());
@@ -1471,7 +1471,11 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     }
     // (its build's name: emission-gpui; a plain name an older build's; .exe on Windows)
     let x = std::env::consts::EXE_SUFFIX;
-    let names = [format!("{name}-gpui{x}"), format!("{name}{x}")];
+    let names = if name == "baude" {
+        [format!("frontend-gpui{x}"), format!("baude{x}")]
+    } else {
+        [format!("{name}-gpui{x}"), format!("{name}{x}")]
+    };
     if let Some(dir) = own_exe().parent()
         && let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
     {

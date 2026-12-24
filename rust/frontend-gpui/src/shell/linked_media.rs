@@ -1098,7 +1098,7 @@ impl Shell {
                     true
                 }
             } else if let Some(path) = ask.strip_prefix("linked-menu:") {
-                md_links::Linked::of(path).map(|l| self.link_menu = Some((l, gpui::point(px(620.), px(420.)), window.window_handle()))).is_some()
+                md_links::Linked::of(path).map(|l| self.link_menu(l, gpui::point(px(620.), px(420.)), window, cx)).is_some()
             } else {
                 true
             };

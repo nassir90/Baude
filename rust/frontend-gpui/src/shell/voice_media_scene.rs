@@ -286,6 +286,14 @@ impl Hands<'_> {
     }
 }
 
+/// The beds a copied stretch of select-edge's chat names: the first, the last, and how many, each once and in order.
+fn copied(text: &str) -> (usize, usize, usize) {
+    let mut beds: Vec<usize> = text.split(['\n', ' ']).filter_map(|w| w.trim_end_matches('?').parse().ok()).collect();
+    beds.dedup();
+    assert!(beds.is_sorted(), "copied out of order: {beds:?}");
+    (beds.first().copied().unwrap_or(0), beds.last().copied().unwrap_or(0), beds.len())
+}
+
 /// Your messages as the open chat draws them, those on their way too: their words, and the pictures sent with any.
 fn said(shell: &mut Shell, cx: &mut Context<Shell>) -> (Vec<String>, usize) {
     let open = shell.view.selected_chat.clone();
@@ -426,7 +434,8 @@ impl Shell {
 
     /// `select-edge` and `select-edge:frame` (#753), in a long chat, in the Baude window or one of its own: a selection
     /// dragged to the chat's top, then its bottom, and held still there: the chat scrolls on that way, the selection with
-    /// it, till it's let go of. The Baude window's pointer is in the middle of its own all the while.
+    /// it, till it's let go of. What'd be copied then is every message it runs over, those out of sight too (#755), and
+    /// with Select All the whole chat. The Baude window's pointer is in the middle of its own all the while.
     pub(in crate::shell) fn scene_select_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         let main = self.window;
@@ -477,7 +486,25 @@ impl Shell {
                 hands.until("let go of", |shell, _, _| { stopped = f32::from(shell.list.scroll_px_offset_for_scrollbar().y); true }).await;
                 hands.cx.background_executor().timer(Duration::from_millis(400)).await;
                 hands.until("the scrolling stopped", |shell, _, _| (f32::from(shell.list.scroll_px_offset_for_scrollbar().y) - stopped).abs() < 1.).await;
-                eprintln!("select-edge: the {edge}");
+                let mut read = (0, 0, 0);
+                hands
+                    .until(&format!("dragged to the {edge}, every message in it copied"), |shell, _, _| {
+                        let Some((a, b)) = shell.sel_span() else { return false };
+                        read = copied(&shell.chat_sel_text().unwrap_or_default());
+                        // (a question and its answer each a block; at an end, maybe only the words after its number)
+                        let (first, last) = (a.0.min(b.0) / 2 + 1, a.0.max(b.0) / 2 + 1);
+                        read.0.abs_diff(first) <= 1 && read.1.abs_diff(last) <= 1 && read.2 == read.1 + 1 - read.0
+                    })
+                    .await;
+                eprintln!("select-edge: the {edge}, beds {} to {} copied", read.0, read.1);
+            }
+            for at in [0, 60, 119] {
+                hands.until("the whole chat selected", |shell, _, cx| {
+                    shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                    shell.chat_select_all(cx);
+                    true
+                }).await;
+                hands.until(&format!("all of it copied from block {at}"), |shell, _, _| copied(&shell.chat_sel_text().unwrap_or_default()) == (1, 60, 60)).await;
             }
             eprintln!("select-edge passed");
             let _ = hands.cx.update(|_, cx| cx.quit());
@@ -524,7 +551,7 @@ impl Shell {
                     let Some(chat) = shell.view.selected_chat.clone() else { return false };
                     let dusk = std::env::current_dir().expect("the chat's folder").join("photos/dusk.jpg");
                     shell.open_there((chat.host, chat.id), dusk, Vec::new(), window.window_handle(), cx);
-                    shell.press_ended(window, cx);
+                    Shell::press_ended(cx.weak_entity(), cx);
                     true
                 })
                 .await;
@@ -644,20 +671,20 @@ impl Shell {
             hands.until("the dialog closed", |shell, window, cx| !shell.dialog_up(window, cx)).await;
             eprintln!("voice:frame-links: the file");
             hands.press(at, MouseButton::Right).await;
-            hands.until("the link's menu", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.until("the link's menu", |shell, _, _| shell.row_menu_open.is_some()).await;
             hands.cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = hands.cx.update(|window, cx| shoot("-menu", window, cx));
             let _ = hands.cx.update(|_, cx| main.update(cx, |_, window, cx| shoot("-menu-main", window, cx)));
             hands.key("escape", false);
             hands.up("escape");
-            hands.until("Escape closes the menu", |shell, _, _| shell.link_menu.is_none()).await;
+            hands.until("Escape closes the menu", |shell, _, _| shell.row_menu_open.is_none()).await;
             // (Open in Files, its third: the Baude window's page)
             hands.press(at, MouseButton::Right).await;
-            hands.until("the link's menu again", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.until("the link's menu again", |shell, _, _| shell.row_menu_open.is_some()).await;
             hands.click(at + gpui::point(px(40.), px(78.))).await;
             hands
                 .until("Open in Files shows them beside the chat", |shell, _, _| {
-                    shell.link_menu.is_none() && shell.side.page == client_core::side_panel::Page::Files
+                    shell.row_menu_open.is_none() && shell.side.page == client_core::side_panel::Page::Files
                 })
                 .await;
             eprintln!("voice:frame-links: its menu");
@@ -666,7 +693,7 @@ impl Shell {
             hands.until("the chat's text selected", |shell, _, cx| { shell.chat_select_all(cx); true }).await;
             hands.write().await;
             hands.press(at + gpui::point(px(0.), px(90.)), MouseButton::Right).await;
-            hands.until("the passage's menu", |shell, window, _| shell.sel_menu.is_some_and(|(_, over)| over == window.window_handle())).await;
+            hands.until("the passage's menu", |shell, window, _| shell.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle()))).await;
             let _ = hands.cx.update(|window, cx| shoot("-passage", window, cx));
             hands.write().await;
             for (what, menu, passage, dictating) in [("the menu", false, true, true), ("the passage", false, false, true), ("the dictation", false, false, false)] {
@@ -674,7 +701,7 @@ impl Shell {
                 hands.up("escape");
                 hands
                     .until(&format!("Escape lets go of {what} alone"), |shell, _, _| {
-                        (shell.sel_menu.is_some(), shell.chat_sel.as_ref().is_some_and(|s| s.selects()), shell.voice.dictation.is_some()) == (menu, passage, dictating)
+                        (shell.row_menu_open.is_some(), shell.chat_sel.as_ref().is_some_and(|s| s.selects()), shell.voice.dictation.is_some()) == (menu, passage, dictating)
                     })
                     .await;
             }

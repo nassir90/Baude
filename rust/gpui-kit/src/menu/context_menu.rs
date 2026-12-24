@@ -257,6 +257,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                         && bounds.contains(&event.position)
                         && claim_right_click()
                     {
+                        crate::press::begin(event.position, Some(bounds), window);
                         {
                             let mut shared_state = shared_state.borrow_mut();
                             // Clear any existing menu view to allow immediate replacement

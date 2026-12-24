@@ -27,6 +27,10 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_secs(5);
+/// How long a session's start waits for its host to be reached, someone watching.
+const START_PATIENCE: Duration = Duration::from_secs(10);
+/// How often a start that waits looks whether its host is back.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// A burst of changes is saved at most this often, unless the user made the change.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
@@ -78,6 +82,8 @@ struct Shared {
     identity: Identity,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
+    /// The chats picked in this machine's host's menu bar item: a window's to show.
+    shown_chats: tokio::sync::broadcast::Sender<crate::state::HostItem>,
     /// Itself, for the saves its own thread makes.
     me: Weak<Shared>,
     /// servers.json's saves: at most one in flight, those asked for meanwhile made after it, as one.
@@ -148,6 +154,7 @@ impl Network {
             readonly: options.readonly,
             identity: options.identity,
             app_tools: tokio::sync::broadcast::channel(256).0,
+            shown_chats: tokio::sync::broadcast::channel(16).0,
             me: me.clone(),
             saving: Mutex::default(),
             disk: Mutex::default(),
@@ -233,12 +240,17 @@ impl Network {
         }
     }
 
-    /// The connection to a host, for requests.
+    /// The chats picked in this machine's host's menu bar item, from now.
+    pub fn shown_chats(&self) -> tokio::sync::broadcast::Receiver<crate::state::HostItem> {
+        self.shared.shown_chats.subscribe()
+    }
+
     /// What hosts relay of this app's own tools (app_tools: Meta's), each with its host's key, from now.
     pub fn app_tools(&self) -> tokio::sync::broadcast::Receiver<(String, crate::state::AppToolEvent)> {
         self.shared.app_tools.subscribe()
     }
 
+    /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
@@ -249,6 +261,59 @@ impl Network {
             let remote = state.hosts.remotes.get(key)?;
             Some((remote.connection, remote.client.clone()?))
         })
+    }
+
+    /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
+    /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
+    /// lost is found, not started twice. Failed, why in words.
+    pub async fn start_session(&self, key: &str, named: &str, request: crate::wire::types::Start) -> Result<crate::wire::types::Session, crate::connection::Error> {
+        use crate::{connection::Error, rt, wire::{starting::{AGAIN, Came, Next, Starting}, types::Started}};
+        enum At {
+            Started(Box<crate::wire::types::Session>),
+            Ask(Client),
+            Away { why: String, off: bool },
+        }
+        let mut starting = Starting::new(request, uuid::Uuid::new_v4().to_string(), START_PATIENCE).any_account();
+        let began = rt::Instant::now();
+        // (asked again only on another connection than the one that lost its answer, its sessions listed there)
+        let mut asked = None;
+        loop {
+            let at = self.read(|state| {
+                let remote = state.hosts.remotes.get(key);
+                if let Some(remote) = remote && let Some(client) = remote.client.clone() {
+                    if let Some(session) = starting.started(&remote.chats).filter(|_| remote.chats_listed) {
+                        return At::Started(Box::new(session.clone()));
+                    }
+                    if !starting.lost() || (asked != Some(remote.connection) && remote.chats_listed) {
+                        asked = Some(remote.connection);
+                        return At::Ask(client);
+                    }
+                }
+                let why = crate::desktop::host_state(state, key, named)
+                    .unwrap_or_else(|| crate::copy::say("hosts.down", &[("host", remote.and_then(|r| r.label()).unwrap_or(named).into())]));
+                At::Away { why, off: remote.is_some_and(|r| r.deactivated) }
+            });
+            let (came, error) = match at {
+                At::Started(session) => return Ok(*session),
+                At::Away { why, off: true } => return Err(Error::Protocol(why)),
+                At::Away { why, .. } => (Came::Unreached(why.clone()), Error::Protocol(why)),
+                At::Ask(client) => match client.call::<_, Started>(starting.request()).await {
+                    Ok(reply) => return reply.session.ok_or_else(|| Error::Protocol("host started no session".into())),
+                    Err(error) => match &error {
+                        Error::Refused { error: said, code, .. } => (Came::Refused { error: said.clone(), code: *code }, error),
+                        Error::Io(_) | Error::Closed | Error::Timeout => (Came::Lost(error.to_string()), error),
+                        _ => return Err(error),
+                    },
+                },
+            };
+            let stopping = matches!(came, Came::Refused { .. });
+            match starting.after(came, began.elapsed()) {
+                Next::Now => {}
+                // (the network's list says when it's back; one that says it's stopping isn't asked again at once)
+                Next::Again => rt::sleep(if stopping { AGAIN } else { LOOK_AGAIN }).await,
+                Next::Failed(_) => return Err(error),
+            }
+        }
     }
 
     /// Follow the agent's answer even when its chat is no longer visible.
@@ -533,6 +598,11 @@ impl Shared {
             DesktopEvent::Update(crate::state::DesktopUpdate::AppTool(event)) => {
                 remote.seen = now();
                 let _ = self.app_tools.send((remote.key.clone(), event));
+                return;
+            }
+            DesktopEvent::Update(crate::state::DesktopUpdate::ShowChat(shown)) => {
+                remote.seen = now();
+                let _ = self.shown_chats.send(crate::state::HostItem { host: remote.key.clone(), id: shown.session });
                 return;
             }
             DesktopEvent::Update(update) => {

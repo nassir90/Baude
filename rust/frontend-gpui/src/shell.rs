@@ -4344,7 +4344,7 @@ impl Shell {
     fn set_theme(&mut self, package: Theme, window: &mut Window, cx: &mut Context<Self>) {
         // (the Markdown parses kept were coloured for the theme that's going)
         gpui_kit::text::forget_parses();
-        let mode = cx.theme().mode;
+        let mode = frontend_gpui::theme::asked_mode(cx);
         match frontend_gpui::theme::apply_with_code_font(&package, mode, Some(window), cx) {
             Ok(()) => {
                 self.skin = Rc::new(skin::Skin::new(

@@ -93,6 +93,9 @@ impl Theme {
             if let Some(&crate::Color([r, g, b, a])) = palette.get("libadwaita.window_fg_color") {
                 let dim = crate::Color([r, g, b, (f32::from(a) * 0.55).round() as u8]);
                 colors.insert("muted.foreground".into(), Value::String(dim.css()));
+                // (a switch that's off: its track the window's ink, thin, as libadwaita's, so it's seen on any ground)
+                let track = crate::Color([r, g, b, (f32::from(a) * 0.25).round() as u8]);
+                colors.insert("switch.background".into(), Value::String(track.css()));
             }
             let mut theme = json!({
                 "name": format!("{} {}", self.name, match mode { Mode::Light => "Light", Mode::Dark => "Dark" }),

@@ -156,11 +156,11 @@ pub fn rgba(color: Color) -> String {
     }
 }
 
-fn rgb_f(c: Color) -> [f64; 3] {
+pub(crate) fn rgb_f(c: Color) -> [f64; 3] {
     [0, 1, 2].map(|i| f64::from(c.0[i]) / 255.0)
 }
 
-fn luminance(rgb: [f64; 3]) -> f64 {
+pub(crate) fn luminance(rgb: [f64; 3]) -> f64 {
     let lin = rgb.map(|c| {
         if c <= 0.04045 {
             c / 12.92
@@ -179,13 +179,18 @@ pub fn readable(fg: Color, bg: Color, ink: Color) -> String {
 
 /// The same contrast adjustment for native text and links without a CSS round trip.
 pub fn readable_color(fg: Color, bg: Color, ink: Color) -> Color {
+    readable_at(4.5, fg, bg, ink)
+}
+
+/// readable_color, to another contrast than 4.5:1 (`least`:1).
+pub fn readable_at(least: f64, fg: Color, bg: Color, ink: Color) -> Color {
     let (f, b, k) = (rgb_f(fg), rgb_f(bg), rgb_f(ink));
     let lb = luminance(b);
     for step in 0..=10 {
         let t = f64::from(step) / 10.0;
         let c = [0, 1, 2].map(|i| f[i] + (k[i] - f[i]) * t);
         let lc = luminance(c);
-        if (lc.max(lb) + 0.05) / (lc.min(lb) + 0.05) >= 4.5 {
+        if (lc.max(lb) + 0.05) / (lc.min(lb) + 0.05) >= least {
             let [r, g, b] = c.map(|x| (x * 255.0).round() as u8);
             return Color([r, g, b, 255]);
         }

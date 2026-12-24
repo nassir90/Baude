@@ -1147,6 +1147,61 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A folded run on its own in a window, closed or open.
+    struct OneRun {
+        run: ToolRun,
+        open: bool,
+        zoom: f32,
+        skin: Skin,
+        metrics: Metrics,
+    }
+
+    impl gpui::Render for OneRun {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let metrics = self.metrics.zoomed(self.zoom);
+            let disclosed = self.open.then(|| (tool_view::run_key(&self.run), false)).into_iter().collect();
+            let (asks, shell) = (Asks::default(), gpui::WeakEntity::new_invalid());
+            let markdown = |_: ElementId, text: &str, _: &mut Window, _: &mut App| div().child(text.to_owned()).into_any_element();
+            let c = Ctx { skin: &self.skin, disclosed: &disclosed, asks: &asks, shell: &shell, index: 0, key: 0, metrics, markdown: &markdown };
+            // (a part of a px down, as a scrolled chat's rows are)
+            div().size_full().pt(px(20.3)).text_size(px(metrics.body)).child(run_view(&self.run, &c, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_runs_header_stays_put_as_it_opens(cx: &mut gpui::TestAppContext) {
+        use super::super::disclosure_probe;
+        cx.update(gpui_kit::init);
+        let theme = frontend_gpui::theme::load(None).unwrap();
+        // (its calls; whether one read a picture; whether they've ended)
+        for (calls, picture, ended) in [(3, false, true), (3, true, true), (2, false, false), (2, true, false), (12, true, true)] {
+            let run = disclosure_probe::run("case", calls, picture, ended);
+            let key = tool_view::run_key(&run);
+            let (view, cx) = cx.add_window_view(|_, _| OneRun {
+                run, open: false, zoom: 1., skin: Skin::new(&theme, &[]), metrics: Metrics::of(&theme),
+            });
+            // (110 wide: its words cut short beside the pictures)
+            for (width, zoom, scale) in [(900., 1., 1.), (900., 1., 2.), (900., 0.8, 2.), (900., 1.3, 2.), (900., 2., 1.5), (110., 1., 2.)] {
+                cx.simulate_resize(gpui::size(px(width), px(900.)));
+                cx.simulate_scale_factor_change(scale);
+                let mut at = |open: bool| {
+                    view.update(cx, |v, cx| {
+                        (v.open, v.zoom) = (open, zoom);
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    let parts = disclosure_probe::take(&key).expect("the header drawn");
+                    parts.iter().map(|b| (b.top(), b.bottom(), b.left())).collect::<Vec<_>>()
+                };
+                let closed = at(false);
+                assert_eq!(closed, at(true), "opened: {calls} calls, picture {picture}, ended {ended}, {width} wide, zoom {zoom}, scale {scale}");
+                assert_eq!(closed, at(false), "closed again");
+            }
+        }
+    }
+
     #[test]
     fn a_reads_numbers_are_a_dim_gutter_apart_from_its_code() {
         let (shown, runs) = super::read_runs("     1→#!/usr/bin/env python3\n     2→def f(x):\n", "py", true);

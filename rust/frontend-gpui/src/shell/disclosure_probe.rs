@@ -71,6 +71,7 @@ fn cases() -> Vec<(&'static str, Option<String>, ChatBlock)> {
     };
     vec![
         ("", None, ChatBlock::User("Tidy the garden notes.".into())),
+        ("", None, words(12)),
         tools("plain", 3, false, true),
         ("", None, words(3)),
         tools("pictures", 3, true, true),
@@ -132,6 +133,10 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
             let _ = image.save(shot.with_extension(format!("{name}.png")));
         }
     };
+    // (the chat's rows in, and measured)
+    for _ in 0..5 {
+        frame(cx).await;
+    }
     for (index, (name, key, _)) in cases().into_iter().enumerate() {
         let Some(key) = key else { continue };
         // (as far down its window as each of these, a part of a pixel among them; the chat's end; and opened first,

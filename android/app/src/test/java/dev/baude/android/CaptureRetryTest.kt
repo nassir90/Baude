@@ -7,20 +7,26 @@ import org.junit.Test
 class CaptureRetryTest {
     @Test fun failedWatchReasksOnceAndStopCancelsTheTimer() {
         var asks = 0
+        var sendOk = true
+        lateinit var changed: (Connection) -> Unit
         lateinit var deliver: (Connection, org.json.JSONObject) -> Unit
         val link = object : Connection(org.robolectric.RuntimeEnvironment.getApplication(), Place.Phone,
             { _, _ -> }, { null }, { _, _ -> }, false, {}) {
-            override fun send(msg: org.json.JSONObject): Boolean { asks++; return true }
+            override fun send(msg: org.json.JSONObject): Boolean { asks++; return sendOk }
         }
-        val watch = Watch("test", null) { _, heard, _ -> deliver = heard; link }
+        val watch = Watch("test", null) { _, heard, change -> deliver = heard; changed = change; link }
         val clock = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
         fun advance(ms: Long) = clock.idleFor(java.time.Duration.ofMillis(ms))
-        fun event(op: String) {
-            deliver(link, org.json.JSONObject().put("op", op).put("req", Watch.REQ).put("error", "No frame"))
+        fun event(op: String, reason: String = op, idle: Boolean = false) {
+            deliver(link, org.json.JSONObject().put("op", op).put("req", Watch.REQ).put("error", reason).put("idle", idle))
             clock.idle()
         }
         watch.start()
-        event("emission_frame")
+        link.state = "up"
+        changed(link)
+        assertEquals(1, asks)
+        asks = 0
+        event("emission_frame", "No frame")
         event("emission_frame")
         event("emission_watch_end")
         advance(2999)
@@ -34,10 +40,36 @@ class CaptureRetryTest {
         advance(12000)
         assertEquals(3, asks)
         assertEquals("No frame", watch.why.value)
+        event("emission_frame", "Later failure")
+        sendOk = false
+        advance(24000)
+        assertEquals(4, asks)
+        sendOk = true
+        advance(48000)
+        assertEquals(5, asks)
+        assertEquals("No frame", watch.why.value)
+        event("emission_watch_end", idle = true)
+        assertEquals("idle", watch.status.value)
+        assertNull(watch.why.value)
+        event("emission_frame", "Fresh failure")
+        link.state = "connecting"
+        changed(link)
+        advance(3000)
+        assertEquals(5, asks)
+        link.state = "up"
+        changed(link)
+        assertEquals(6, asks)
+        event("emission_frame")
+        link.state = "down"
+        changed(link)
+        link.state = "up"
+        changed(link)
+        advance(3000)
+        assertEquals(7, asks)
         event("emission_frame")
         watch.stop()
         advance(60000)
-        assertEquals(3, asks)
+        assertEquals(7, asks)
     }
 
     @Test fun oneRetryAtATimeUntilAFrameArrives() {

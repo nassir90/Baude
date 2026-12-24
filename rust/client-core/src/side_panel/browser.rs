@@ -282,6 +282,7 @@ pub enum Timer {
     Woken,
     Retry,
     Scene,
+    PdfResult,
 }
 
 /// Which live profile to open on the selected owner.
@@ -329,6 +330,7 @@ pub struct Pane {
     pub pointer: pointer::BotPointer,
     pointer_seen: Option<i64>,
     capture_delay: u64,
+    after_pdf: Option<SaidLine>,
     watch: Option<Watch>,
     /// Counts each watch and each browser shown: what a stale one says is let be.
     generation: u64,
@@ -356,7 +358,7 @@ pub struct Pane {
     typed: String,
     scroll: Scroll,
     pointer_at: Option<(f64, f64)>,
-    timers: [u64; 8],
+    timers: [u64; 9],
     born: Instant,
     /// What's to go on this machine's clipboard (taken by the frontend).
     pub clipboard: Option<String>,
@@ -413,6 +415,7 @@ impl Pane {
             pointer: pointer::BotPointer::default(),
             pointer_seen: None,
             capture_delay: 0,
+            after_pdf: None,
             watch: None,
             generation: 0,
             shown: false,
@@ -433,7 +436,7 @@ impl Pane {
             typed: String::new(),
             scroll: Scroll::default(),
             pointer_at: None,
-            timers: [0; 8],
+            timers: [0; 9],
             born: Instant::now(),
             clipboard: None,
             address: String::new(),
@@ -714,10 +717,14 @@ impl Pane {
     /// No more watching (keep: the same browser's, watched again once the page is shown again).
     fn stop(&mut self, keep: bool) {
         self.capture_delay = 0;
+        self.after_pdf = None;
+        self.timers[Timer::PdfResult as usize] += 1;
+        self.timers[Timer::Retry as usize] += 1;
         self.sized_to = None;
         self.watch = None;
         self.stop_idle();
         if !keep {
+            self.said = None;
             self.frame = None;
             if self.body == Body::Page {
                 self.body = Body::Status {
@@ -766,6 +773,13 @@ impl Pane {
 
     fn ended(&mut self, why: Ended) {
         self.watch = None;
+        if why == Ended::Idle {
+            self.capture_delay = 0;
+            self.after_pdf = None;
+            self.timers[Timer::PdfResult as usize] += 1;
+            self.timers[Timer::Retry as usize] += 1;
+            return self.show_idle();
+        }
         let capture = matches!(why, Ended::Capture(_));
         // A watch can end quietly or fail to open during recovery. Until a
         // picture arrives, preserve the first error and continue backing off.
@@ -896,6 +910,8 @@ impl Pane {
 
     fn got_frame(&mut self, frame: Frame) {
         self.capture_delay = 0;
+        self.after_pdf = None;
+        self.timers[Timer::PdfResult as usize] += 1;
         self.quiet_ends = 0;
         let first = self.frame.is_none();
         if !self.scene_stepping && !self.scene_steps.is_empty() {
@@ -1119,6 +1135,10 @@ impl Pane {
                 }
                 true
             }
+            Timer::PdfResult => {
+                self.said = self.after_pdf.take();
+                true
+            }
             Timer::Retry => {
                 if self.shown && self.watch.is_none() {
                     self.watch_if_shown();
@@ -1220,19 +1240,22 @@ impl Pane {
                     stopped: false,
                 });
             }
-            Ok(_) if !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
+            Ok(_) if self.capture_delay == 0 && !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
             _ => {}
         }
-        if let (Then::SavePdf(path), Ok(r)) = (&then, &got) {
+        if let Then::SavePdf(path) = &then {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             use base64::Engine as _;
-            let written = r
-                .data
-                .as_deref()
-                .ok_or_else(|| "no PDF came back".to_owned())
+            let written = got.as_ref().map_err(Clone::clone)
+                .and_then(|r| r.data.as_deref().ok_or_else(|| "no PDF came back".to_owned()))
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
-            if self.capture_delay != 0 { return; }
+            if self.capture_delay != 0 {
+                if self.said.as_ref().is_some_and(|s| s.stopped) {
+                    self.after_pdf = self.said.take();
+                }
+                self.later(Timer::PdfResult, Duration::from_secs(4));
+            }
             self.said = Some(SaidLine {
                 text: match &written {
                     Ok(()) => say("file_view.saved", &[("name", name.as_str().into())]),
@@ -1744,17 +1767,26 @@ mod tests {
                 2 => Ended::Stopped(Some("timeout".into())),
                 _ => Ended::Capture("No frame".into()),
             };
+            let previous = pane.timers[Timer::Retry as usize];
             pane.ended(end);
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 1);
             assert_eq!(pane.capture_delay, delay);
             pane.answered("click", Then::Nothing, Err("offline".into()));
             pane.answered("click", Then::Nothing, Ok(CallResult::default()));
             assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
         }
+        let pdf = Then::SavePdf(home.path().join("missing/failed.pdf"));
+        pane.answered("save_pdf", pdf, Ok(CallResult { data: Some("YQ==".into()), ..Default::default() }));
+        assert!(pane.said.as_ref().unwrap().text.contains("failed.pdf"));
+        pane.timer(Timer::PdfResult);
+        assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
         pane.got_frame(frame());
         assert_eq!(pane.capture_delay, 0);
         assert!(pane.said.is_none());
         pane.ended(Ended::Capture("Again".into()));
         assert_eq!(pane.capture_delay, 3);
+        pane.show_profile(ProfileTarget::Default("other".into()));
+        assert!(pane.said.is_none());
     }
 
     #[test]

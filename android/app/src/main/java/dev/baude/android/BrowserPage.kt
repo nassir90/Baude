@@ -131,8 +131,12 @@ class Watch(
     private val later = android.os.Handler(android.os.Looper.getMainLooper())
     private var conn: Connection? = null
     private val retry = CaptureRetry()
+    // The writer queue exists before hello completes. Only the up callback
+    // starts a watch on a new connection, even if a retry timer fires first.
+    private var ready = false
     private val retryWatch = Runnable {
         if (retry.pending) conn?.let {
+            if (!ready || it.state != "up") return@Runnable
             retry.resume()
             ask(it)
         }
@@ -169,12 +173,17 @@ class Watch(
 
     fun start() {
         conn = connect(hostId, ::heard) { c ->
+            if (conn !== c) return@connect
             if (c.state == "up") {
+                if (ready) return@connect
+                ready = true
                 later.removeCallbacks(retryWatch)
                 retry.resume()
                 if (retry.reason == null) status.value = "connecting"
                 ask(c)
-            } else if (c.state == "down" && status.value == "watching") {
+            } else {
+                ready = false
+                if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
             }
@@ -182,6 +191,7 @@ class Watch(
     }
 
     fun stop() {
+        ready = false
         resetRetry()
         conn?.stop()
         conn = null
@@ -212,7 +222,9 @@ class Watch(
                 }
             }
             Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
-                if (conn !== c || retryCapture()) return@post
+                if (conn !== c) return@post
+                resetRetry()
+                why.value = null
                 status.value = "idle"                                                // looked at again in a while)
                 frame.value = null
                 shape.value = null

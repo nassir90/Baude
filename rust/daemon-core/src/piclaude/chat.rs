@@ -112,6 +112,11 @@ struct Asked {
 }
 
 impl Asked {
+    fn respond(self, answer: PermissionAnswer, stdin: &mpsc::UnboundedSender<Vec<u8>>) {
+        let verdict = self.verdict(answer);
+        write_dialog(stdin, self.dialog, Some(verdict));
+    }
+
     fn verdict(&self, answer: PermissionAnswer) -> Verdict {
         if answer.behavior == "allow" {
             Verdict::Allow {
@@ -135,15 +140,40 @@ impl Asked {
 #[test]
 fn restricted_denial_gives_pi_only_the_host_message() {
     let asked = Asked { dialog: "d1".into(), name: "Bash".into(), was: serde_json::json!({}) };
-    let msg = crate::sessions::restricted_denial(&serde_json::json!("p1"));
+    let msg = crate::sessions::member_denial(&serde_json::json!("p1"));
     let Incoming::ControlResponse { response } = serde_json::from_value(msg).unwrap() else { panic!() };
     assert_eq!(response.request_id, "p1");
     assert_eq!(response.subtype, "success");
-    let verdict = asked.verdict(response.response.unwrap());
+    let (to_pi, mut input) = mpsc::unbounded_channel();
+    asked.respond(response.response.unwrap(), &to_pi);
+    let line = input.try_recv().unwrap();
+    assert!(line.ends_with(b"\n"));
+    assert!(!String::from_utf8_lossy(&line).contains("member supplied text"));
+    let written: Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!(written["type"], "extension_ui_response");
+    assert_eq!(written["id"], "d1");
     assert_eq!(
-        serde_json::to_value(verdict).unwrap(),
+        serde_json::from_str::<Value>(written["value"].as_str().unwrap()).unwrap(),
         serde_json::json!({"behavior":"deny","message":"Permission to use this tool was declined."})
     );
+}
+
+/// ask.ts's dialog answered (or another's cancelled: None).
+fn write_dialog(stdin: &mpsc::UnboundedSender<Vec<u8>>, dialog: String, verdict: Option<Verdict>) {
+    let command = Command::ExtensionUiResponse {
+        id: dialog,
+        value: verdict
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+        cancelled: verdict.is_none().then_some(true),
+    };
+    let mut line = serde_json::to_vec(&Sent {
+        command: &command,
+        id: None,
+    })
+    .unwrap_or_default();
+    line.push(b'\n');
+    let _ = stdin.send(line);
 }
 
 struct Pi {
@@ -901,22 +931,10 @@ impl Chat {
         self.write(line);
     }
 
-    /// ask.ts's dialog answered (or another's cancelled: None).
     fn answer(&self, dialog: String, verdict: Option<Verdict>) {
-        let command = Command::ExtensionUiResponse {
-            id: dialog,
-            value: verdict
-                .as_ref()
-                .map(|v| serde_json::to_string(v).unwrap_or_default()),
-            cancelled: verdict.is_none().then_some(true),
-        };
-        let mut line = serde_json::to_vec(&Sent {
-            command: &command,
-            id: None,
-        })
-        .unwrap_or_default();
-        line.push(b'\n');
-        self.write(line);
+        if let Some(tx) = self.pi.as_ref().and_then(|pi| pi.stdin.as_ref()) {
+            write_dialog(tx, dialog, verdict);
+        }
     }
 
     fn prompt(&mut self, text: String, images: Vec<Image>, uuid: Option<String>, again: bool) {
@@ -1362,8 +1380,9 @@ impl Chat {
         let Some(asked) = self.asks.remove(rid) else {
             return;
         };
-        let verdict = asked.verdict(answer);
-        self.answer(asked.dialog, Some(verdict));
+        if let Some(tx) = self.pi.as_ref().and_then(|pi| pi.stdin.as_ref()) {
+            asked.respond(answer, tx);
+        }
     }
 
     fn deny_all(&mut self, message: &str) {

@@ -1861,10 +1861,31 @@ pub(crate) fn control(request_id: &Value, response: Value) -> Value {
 }
 
 /// Rebuild the entire agent response, retaining only its original prompt ID.
-pub(crate) fn restricted_denial(request_id: &Value) -> Value {
-    control(request_id, json!({
+fn restricted_denial(session: &Session, said: &crate::agentmsg::HeadSaid, value: &Value) -> Option<Value> {
+    if !said.is("control_response") || said.response.response.behavior.as_deref() != Some("deny") {
+        return None;
+    }
+    let pending = session.asks.get(&ask_key(&said.response.request_id)?)?;
+    // A denial with text is the protocol for a free-form answer.
+    if pending["request"]["tool_name"] == "AskUserQuestion"
+        && value["response"]["response"].get("message")
+            .is_some_and(|text| !text.is_null() && text.as_str() != Some(""))
+    {
+        return None;
+    }
+    Some(control(&pending["request_id"], json!({
         "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
-    }))
+    })))
+}
+
+#[cfg(test)]
+pub(crate) fn member_denial(request_id: &Value) -> Value {
+    let mut session = Session::default();
+    session.asks.insert(ask_key(request_id).unwrap(), json!({
+        "request_id":request_id, "request":{"tool_name":"Bash"}
+    }));
+    let raw = control(request_id, json!({"behavior":"deny","message":"member supplied text"}));
+    restricted_denial(&session, &crate::agentmsg::HeadSaid::of(&raw), &raw).unwrap()
 }
 
 /// Check again at delivery because the periodic listing can be stale.
@@ -1909,21 +1930,7 @@ fn input(
         && let Err(cap) = Writer::from_connection(server, conn).check(server, session, needs_shell)
     {
         let refused = || Failure::Reply(agent_access::refusal(req_of(msg), cap).into());
-        if !said.is("control_response") || said.response.response.behavior.as_deref() != Some("deny") {
-            return Err(refused());
-        }
-        // Anyone who can interrupt may decline a pending tool. Never pass
-        // their envelope through: the agent can read fields beyond message.
-        let pending = ask_key(&said.response.request_id).and_then(|id| session.asks.get(&id))
-            .ok_or_else(refused)?;
-        if pending["request"]["tool_name"] == "AskUserQuestion"
-            && value["response"]["response"].get("message")
-                .is_some_and(|text| !text.is_null() && text.as_str() != Some(""))
-        {
-            // A denial with text is the protocol for a free-form answer.
-            return Err(refused());
-        }
-        value = restricted_denial(&pending["request_id"]);
+        value = restricted_denial(session, &said, &value).ok_or_else(refused)?;
     }
     match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio

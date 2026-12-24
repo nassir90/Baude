@@ -2354,7 +2354,9 @@ impl Record {
     /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
-        let Some(program) = client_core::app_update::companion_restart("record") else {
+        let Some(program) = client_core::app_update::suite_restart("record")
+            .map(|ready| ready.program)
+            .or_else(client_core::restart::program_path) else {
             return self.toast("no executable", window, cx);
         };
         let mut command = std::process::Command::new(program);

@@ -566,7 +566,11 @@ impl Shell {
 
     /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back, drafts too.
     pub(super) fn restart_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restart_onto(None, window, cx);
+        if let Some(ready) = client_core::app_update::suite_restart("baude") {
+            self.ask_update(ready, cx);
+        } else {
+            self.restart_onto(None, window, cx);
+        }
     }
 
     /// Capture pending host text before flushing the composer for restart.

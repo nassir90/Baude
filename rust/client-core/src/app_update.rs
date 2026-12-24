@@ -134,22 +134,22 @@ fn code_in(folder: &Path, exe: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// A companion running from a versioned suite can follow a newer installation.
-/// A checkout or standalone binary always restarts in place.
-pub fn companion_restart(name: &str) -> Option<PathBuf> {
-    let current = crate::restart::program_path()?;
+/// A manual restart can offer a newer installed suite. Never switch a checkout
+/// or standalone build, and use the same release comparison as the updater.
+pub fn suite_restart(name: &str) -> Option<Ready> {
     let app = this_app();
-    let code = running_code(app);
-    let next = (code > 0).then(|| installed_program(app)).flatten();
-    Some(newer_companion(name, code, next.as_deref(), &app.folder()).unwrap_or(current))
-}
-
-fn newer_companion(name: &str, running: u64, installed: Option<&Path>, root: &Path) -> Option<PathBuf> {
-    let program = installed?;
-    let code = code_in(root, program);
-    if running == 0 || code <= running {
+    if running_code(app) == 0 {
         return None;
     }
+    let built = build_info(app);
+    let Found::Ready(mut ready) = installed_offer(app, &built.this(), &installed(app)?) else {
+        return None;
+    };
+    ready.program = suite_program(&ready.program, name)?;
+    Some(ready)
+}
+
+fn suite_program(program: &Path, name: &str) -> Option<PathBuf> {
     let candidate = crate::app_list::suite_bin(program.parent()?, name)?;
     #[cfg(unix)]
     {
@@ -501,15 +501,9 @@ pub fn status_summary(app: App, found: &Found) -> String {
 static MISMATCHED: std::sync::Mutex<std::collections::BTreeMap<u64, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 const MISMATCHES: u32 = 3;
 
-/// The site's feed looked at, and a newer package than the installed one downloaded, checked and put in place:
-/// what this process can restart onto. Blocking (downloads, git): run off the main thread.
-pub fn look(app: App) -> Found {
-    let built = build_info(app);
-    let running = running_code(app);
-    let this = built.this();
-    let checkout = built.is_checkout();
-    let weighed = |i: &Installed| weigh(&this, i.version_code, &i.version_name, i.commit.as_deref(), release_in);
-    let ready = |i: &Installed| match app.program_in(&version_folder(app, i.version_code)) {
+fn installed_offer(app: App, this: &This, i: &Installed) -> Found {
+    let weighed = |i: &Installed| weigh(this, i.version_code, &i.version_name, i.commit.as_deref(), release_in);
+    match app.program_in(&version_folder(app, i.version_code)) {
         Some(program) if weighed(i) == Weighed::Newer => Found::Ready(Ready {
             name: i.version_name.clone(),
             code: i.version_code,
@@ -519,11 +513,11 @@ pub fn look(app: App) -> Found {
             published_at: i.published_at.clone(),
             release_url: i.release_url.clone(),
             notes: i.notes.clone(),
-            commits_ahead: match &this {
+            commits_ahead: match this {
                 This::Checkout { commit, top } => commits_behind(top, commit, &i.version_name, i.commit.as_deref()),
                 This::Code(..) => None,
             },
-            switches_from_checkout: checkout,
+            switches_from_checkout: matches!(this, This::Checkout { .. }),
             apps: if i.apps.is_empty() {
                 program.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default()
             } else {
@@ -532,7 +526,17 @@ pub fn look(app: App) -> Found {
             program,
         }),
         _ => Found::UpToDate,
-    };
+    }
+}
+
+/// The site's feed looked at, and a newer package than the installed one downloaded, checked and put in place:
+/// what this process can restart onto. Blocking (downloads, git): run off the main thread.
+pub fn look(app: App) -> Found {
+    let built = build_info(app);
+    let running = running_code(app);
+    let this = built.this();
+    let checkout = built.is_checkout();
+    let ready = |i: &Installed| installed_offer(app, &this, i);
     let have = installed(app);
     // (what's installed, if it's newer: said whatever else this look finds, a failure to get a later one included)
     let as_is = |why: Option<String>| match (have.as_ref().map(ready), why) {
@@ -871,19 +875,21 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let app = bin.join(format!("frontend-gpui{}", std::env::consts::EXE_SUFFIX));
         let record = bin.join(format!("record-gpui{}", std::env::consts::EXE_SUFFIX));
-        let resolve = |running| newer_companion("record", running, Some(&app), root);
-        assert!(resolve(1055).is_none());
+        let resolve = || suite_program(&app, "record");
+        assert!(resolve().is_none());
         std::fs::write(&record, b"").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert!(resolve(1055).is_none());
+            assert!(resolve().is_none());
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(resolve(1055), Some(record));
-        for running in [0, 1056, 1057] {
-            assert!(resolve(running).is_none());
-        }
+        assert_eq!(resolve(), Some(record.clone()));
+        std::fs::copy(&record, &app).unwrap();
+        assert_eq!(suite_program(&app, "baude"), Some(app));
+        let running = This::Code(1055, Some("abcdef".into()));
+        assert_eq!(weigh(&running, 1056, "next", Some("ABCDEF"), release_in), Weighed::Not);
+        assert_eq!(weigh(&running, 1056, "next", Some("abcdef1"), release_in), Weighed::Newer);
     }
 
     #[test]

@@ -753,22 +753,12 @@ impl Client {
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
     pub async fn control(&self, session: &str, request: &ControlRequest) -> Result<String, Error> {
         let request_id = Uuid::new_v4().to_string();
-        let sent = self.send_agent_msg(
-            session,
-            &ControlEnvelope {
-                kind: "control_request",
-                request_id: &request_id,
-                request,
-            },
-        )
-        .await;
-        // A delivery timeout leaves the mode undecided. Keep the ID so
-        // the picker can still match a late agent response.
-        if matches!(request, ControlRequest::SetPermissionMode { .. }) && matches!(sent, Err(Error::Timeout)) {
-            return Ok(request_id);
-        }
-        sent?;
+        self.send_control(session, &request_id, request).await?;
         Ok(request_id)
+    }
+
+    pub(crate) async fn send_control(&self, session: &str, request_id: &str, request: &ControlRequest) -> Result<(), Error> {
+        self.send_agent_msg(session, &ControlEnvelope { kind: "control_request", request_id, request }).await
     }
 
     pub async fn control_chat(
@@ -823,81 +813,70 @@ pub enum ModeReply {
     Refused(Option<String>),
 }
 
-/// Follow only newly arrived replies, including a replacement transcript
-/// whose live messages happen to have the same length as the previous one.
+/// Register before sending. A restart can clear the transcript before
+/// the next UI refresh, including the answer to an interrupted request.
 #[derive(Default)]
-pub struct SettingReplies {
-    revision: std::sync::Arc<()>,
-    seen: usize,
-}
+pub struct ModeRequests(BTreeMap<String, (String, tokio::sync::oneshot::Sender<ModeReply>)>);
 
-impl SettingReplies {
-    pub fn from_end(transcript: &crate::state::Transcript) -> Self {
-        Self { revision: transcript.revision.clone(), seen: transcript.live.len() }
+impl ModeRequests {
+    pub(crate) fn watch(&mut self, chat: &str, request: &str) -> tokio::sync::oneshot::Receiver<ModeReply> {
+        self.0.retain(|_, (_, sender)| !sender.is_closed());
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.0.insert(request.to_owned(), (chat.to_owned(), sender));
+        receiver
     }
 
-    pub fn read(&mut self, transcript: &crate::state::Transcript, request: &str) -> Option<ModeReply> {
-        let start = if std::sync::Arc::ptr_eq(&self.revision, &transcript.revision) {
-            self.seen.min(transcript.live.len())
+    pub(crate) fn deliver(&mut self, session: &str, message: &crate::state::LiveMessage) {
+        if self.0.is_empty() || message.kind != LiveKind::Answer {
+            return;
+        }
+        #[derive(Deserialize)]
+        struct Envelope {
+            response: Answer,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            request_id: String,
+            subtype: String,
+            error: Option<String>,
+            next_permission_mode: Option<String>,
+        }
+        let Some(Envelope { response: answer }) = message.read() else { return };
+        if !self.0.get(&answer.request_id).is_some_and(|(chat, _)| chat == session) {
+            return;
+        }
+        let Some((_, sender)) = self.0.remove(&answer.request_id) else { return };
+        let reply = if answer.subtype == "success" {
+            ModeReply::Applied
+        } else if answer.next_permission_mode.as_deref() == Some("bypassPermissions") {
+            ModeReply::NextLaunch
         } else {
-            0
+            ModeReply::Refused(answer.error.filter(|why| !why.trim().is_empty()))
         };
-        *self = Self::from_end(transcript);
-        setting_response(&transcript.live[start..], request)
+        let _ = sender.send(reply);
     }
-}
-
-/// A host accepting the control request is distinct from the running
-/// agent accepting the change. The latter can refuse without a payload.
-fn setting_response(live: &[crate::state::LiveMessage], request_id: &str) -> Option<ModeReply> {
-    #[derive(Deserialize)]
-    struct Envelope {
-        response: Answer,
-    }
-    #[derive(Deserialize)]
-    struct Answer {
-        request_id: String,
-        subtype: String,
-        error: Option<String>,
-        next_permission_mode: Option<String>,
-    }
-    live.iter().rev().filter(|message| message.kind == LiveKind::Answer).find_map(|message| {
-        let reply = message.read::<Envelope>()?.response;
-        (reply.request_id == request_id).then(|| {
-            if reply.subtype == "success" {
-                ModeReply::Applied
-            } else if reply.next_permission_mode.as_deref() == Some("bypassPermissions") {
-                ModeReply::NextLaunch
-            } else {
-                ModeReply::Refused(reply.error.filter(|why| !why.trim().is_empty()))
-            }
-        })
-    })
 }
 
 #[test]
 fn setting_reply_matches_the_agent_request_even_without_a_payload() {
-    let mut transcript = crate::state::Transcript::default();
-    transcript.push_live(serde_json::json!({"type":"control_response","response":{
-        "request_id":"one","subtype":"error","error":"not available"
-    }}));
-    transcript.push_live(serde_json::json!({"type":"control_response","response":{
-        "request_id":"two","subtype":"success","response":{}
-    }}));
-    assert_eq!(setting_response(&transcript.live, "one"), Some(ModeReply::Refused(Some("not available".into()))));
-    assert_eq!(setting_response(&transcript.live, "two"), Some(ModeReply::Applied));
-    assert!(setting_response(&transcript.live, "other").is_none());
-    let mut replies = SettingReplies::from_end(&transcript);
-    assert!(replies.read(&transcript, "two").is_none());
-    transcript.clear_live();
-    transcript.push_live(serde_json::json!({"type":"control_response","response":{
-        "request_id":"new","subtype":"error","error":"not permitted"
-    }}));
-    transcript.push_live(serde_json::json!({"type":"control_response","response":{
-        "request_id":"other","subtype":"success"
-    }}));
-    assert_eq!(replies.read(&transcript, "new"), Some(ModeReply::Refused(Some("not permitted".into()))));
-    assert!(replies.read(&transcript, "new").is_none());
+    use crate::state::{DesktopUpdate, HostState};
+    let mut host = HostState::default();
+    let mut one = host.mode_requests.watch("chat", "one");
+    let mut two = host.mode_requests.watch("chat", "two");
+    let mut three = host.mode_requests.watch("chat", "three");
+    let reply = |session: &str, response| DesktopUpdate::Claude(Box::new(serde_json::from_value(serde_json::json!({
+        "op":"claude", "session":session, "msg":{"type":"control_response","response":response}
+    })).unwrap()));
+    host.apply(reply("other", serde_json::json!({"request_id":"one","subtype":"success"})), false).unwrap();
+    assert!(one.try_recv().is_err());
+    host.apply(reply("chat", serde_json::json!({"request_id":"two","subtype":"success"})), false).unwrap();
+    host.apply(reply("chat", serde_json::json!({"request_id":"one","subtype":"error","error":"not available"})), false).unwrap();
+    host.apply(reply("chat", serde_json::json!({"request_id":"three","subtype":"error","next_permission_mode":"bypassPermissions"})), false).unwrap();
+    host.transcripts.clear();
+    assert_eq!(one.try_recv().unwrap(), ModeReply::Refused(Some("not available".into())));
+    assert_eq!(two.try_recv().unwrap(), ModeReply::Applied);
+    assert_eq!(three.try_recv().unwrap(), ModeReply::NextLaunch);
+    assert!(host.mode_requests.0.is_empty());
 }
 
 /// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):

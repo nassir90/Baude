@@ -1600,7 +1600,6 @@ impl Shell {
         {
             self.network.scene_neon(chat);
         }
-        self.follow_modes();
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
         let scene_health = self.scene_health;

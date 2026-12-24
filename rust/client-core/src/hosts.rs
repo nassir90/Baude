@@ -284,8 +284,8 @@ impl Remote {
         self.dropped = self.client.take().is_some();
         self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
+        self.state.chats_listed = false;
         self.state.attached.clear();
-        self.state.relisted = false;
         self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {
             transcript.clear_live();

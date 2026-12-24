@@ -320,59 +320,31 @@ impl Shell {
             return;
         }
         let Some(showing) = self.showing.as_mut() else { return };
-        let (Some(was), Some(client)) = (showing.was.clone(), self.network.client(&showing.chat.host)) else { return };
+        let Some(was) = showing.was.clone() else { return };
         showing.retaken = true;
         let old = showing.chat.clone();
         let options = client_core::chat::ChatOptions {
             model: was.model.clone().flatten(),
             effort: was.effort.clone().flatten(),
             mode: was.mode.clone().flatten(),
+            fast: was.fast == Some(true),
             group: was.group.clone().flatten(),
             account: was.account.clone().flatten().map(|a| a.id),
-            ..self.draft_options.clone()
         };
-        let cwd = was.cwd.clone().flatten();
         // (a chat's New session: still that chat's)
-        let parent = self.child_drafts.parent(&old);
-        let mut child = parent.as_ref().and_then(|p| self.child_drafts.resume(p)).cloned();
-        if let Some(child) = &mut child {
+        let child = self.child_drafts.parent(&old).and_then(|parent| {
+            let mut child = self.child_drafts.resume(&parent)?.clone();
             child.options = options.clone();
             child.child.account = options.account.clone();
-        }
-        let of = child.as_ref().map(|c| c.child.clone());
-        let well = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
-        self.pending = true;
-        let task = self.runtime.spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, of.as_ref()).await });
-        cx.spawn(async move |weak, cx| {
-            let started = task.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
-            let _ = weak.update(cx, |this, cx| {
-                this.with_well(well, |pane| {
-                    pane.pending = false;
-                    if pane.view.selected_chat.as_ref() != Some(&old) {
-                        return;
-                    }
-                    let session = match started {
-                        Ok(session) => session,
-                        Err(why) => return pane.failure = Some(why),
-                    };
-                    let new = HostItem { host: old.host.clone(), id: session.id };
-                    pane.carry_box(&old, &new, cx);
-                    if let (Some(parent), Some(mut child)) = (parent, child) {
-                        child.chat = new.clone();
-                        pane.child_drafts.remember(parent, child);
-                    }
-                    if pane.pending_chat.as_ref() == Some(&old) {
-                        pane.pending_chat = Some(new.clone());
-                    }
-                    pane.view.selected_chat = Some(new);
-                    pane.history = std::rc::Rc::default();
-                    pane.history_key = None;
-                    pane.reshape(None);
-                });
-                this.refresh(cx);
-            });
-        })
-        .detach();
+            Some((parent, child))
+        });
+        // (one to move to the host picked beside it still is)
+        let pick = self.draft_to.take().map(|mut pick| {
+            pick.chat.take_if(|chat| *chat == old);
+            pick
+        });
+        self.replace_draft(child, was.cwd.clone().flatten(), options, old.host, cx);
+        self.draft_to = pick;
     }
 }
 
@@ -384,6 +356,7 @@ fn as_it_was(now: &Session) -> Session {
         model: now.model.clone(),
         effort: now.effort.clone(),
         mode: now.mode.clone(),
+        fast: now.fast,
         title: now.title.clone(),
         group: now.group.clone(),
         draft: now.draft,

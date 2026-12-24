@@ -459,6 +459,21 @@ pub struct Store {
 }
 
 impl Store {
+    /// An absent Bots tab is temporary while the selected host answers.
+    pub fn showing_bots(&self, has_bots: bool) -> bool {
+        has_bots && self.books_tab == "bots"
+    }
+
+    pub fn select_books_tab(&mut self, bots: bool) {
+        self.books_tab = if bots { "bots" } else { "notebooks" }.into();
+        self.books_folded = false;
+    }
+
+    pub fn toggle_books(&mut self) {
+        self.books_folded = !self.books_folded;
+    }
+
+
     /// records.json in Record's folder (data_dir).
     pub fn open() -> Self {
         Self::at(data_dir().join("records.json"))
@@ -741,6 +756,23 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawer_remembers_the_tab_and_fold_across_hosts_and_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        store.select_books_tab(true);
+        store.toggle_books();
+        store.save().unwrap();
+        let mut restored = Store::at(path);
+        assert!(restored.books_folded);
+        assert!(!restored.showing_bots(false));
+        assert!(restored.showing_bots(true));
+        restored.select_books_tab(false);
+        assert!(!restored.books_folded);
+        assert!(!restored.showing_bots(true));
+    }
 
     #[test]
     fn incomplete_handover_keeps_the_original_notebook() {

@@ -79,6 +79,31 @@ pub struct BotSession {
     pub parent: Option<String>,
 }
 
+/// Only show rows the selected host can open, including its new empty Bot books.
+pub fn drawer_bots<'a>(books: &[Notebook], rows: &'a [BotRow]) -> Vec<&'a BotRow> {
+    rows.iter().filter(|row| books.iter().any(|book| book.id == row.book)).collect()
+}
+
+#[test]
+fn drawer_uses_only_the_selected_hosts_bot_books_and_pictures() {
+    let sessions = [BotSession {
+        id: "rain".into(), name: "Rain".into(), picture: Some("12".into()), parent: None,
+    }];
+    let rows = tree(&[], &sessions);
+    let mut books = vec![Notebook::new("Studio")];
+    let mut shared = Notebook::new("Shared");
+    shared.id = SHARED_BOOK.into();
+    books.push(shared);
+    assert!(drawer_bots(&books, &rows).is_empty());
+    let mut bot = Notebook::new("Rain");
+    bot.id = rows[0].book.clone();
+    books.push(bot);
+    let shown = drawer_bots(&books, &rows);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].picture.as_deref(), Some("12"));
+    assert!(drawer_bots(&books, &[]).is_empty());
+}
+
 /// Every Bot in tree order: each under the Bot that started it (spawned_by), at its depth; one whose starter isn't a
 /// Bot here at the top. Those with docs in the order their books came, then those with none yet (a sub-Bot that
 /// hasn't written any: its notebook empty till something's written in it).

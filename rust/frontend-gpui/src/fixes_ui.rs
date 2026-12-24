@@ -702,7 +702,9 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
         .id(SharedString::from(format!("fix-shot:{id}")))
         .border_1()
         .border_color(cx.theme().border)
-        .when_some(size, |d,(w,h)| d.aspect_ratio(w as f32 / h.max(1) as f32).max_h(px(360.)))
+        // Match img().w_full().max_h(...) on main: the natural height
+        // (capped at 360) determines the box, with the picture contained.
+        .when_some(size, |d,(_,h)| d.h(px(h.min(360) as f32 + 2.)))
         .when(size.is_none(), |d| d.h(px(120.)))
         .w_full()
         .child(image.size_full());

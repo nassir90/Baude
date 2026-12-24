@@ -254,7 +254,7 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
                     icon(icon_asset(core::file_icon(&key.0))).into_any_element()
                 }
             }
-            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &key.0,
+            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &core::base(&key.0),
                 if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::ScaleDown },
                 px(if size == core::THUMB * 2 { 3. } else { 6. }), window, cx),
             Some((_, None)) => crate::picture::loading(cx)(),
@@ -303,6 +303,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
         } else { None };
         let active = visit.clone();
         let image: Option<Arc<[u8]>> = match remote {
+            None if shape == Some(None) => None,
             Some(Some(fetch)) => match fetch.await {
                 Ok(here) if visit.current() => {
                     cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
@@ -336,7 +337,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                 && visit.current()
             {
                 *data = Some(image.unwrap_or_default());
-                if let Some(shape) = shape {
+                if let Some(Some(shape)) = shape {
                     this.state.shapes.insert(key.0.clone(), shape);
                 }
                 cx.notify();

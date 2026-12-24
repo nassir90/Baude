@@ -311,10 +311,13 @@ pub struct Tile {
 }
 
 /// Only the worker for a requested thumbnail may read the original header.
-pub fn shape(path: &str) -> f32 {
+pub fn shape(path: &str) -> Option<f32> {
     match imagesize::size(path) {
-        Ok(s) if s.width > 0 && s.height > 0 => (s.width as f32 / s.height as f32).clamp(0.25, 4.),
-        _ => 1.,
+        Ok(s) if s.width > 0 && s.height > 0 => Some((s.width as f32 / s.height as f32).clamp(0.25, 4.)),
+        // Native thumbnailers can hang on a malformed image. Only reject
+        // formats with a required header known to the dimensions reader.
+        _ if matches!(thumbs::mime_of(path).as_str(), "image/png" | "image/jpeg" | "image/gif") => None,
+        _ => Some(1.),
     }
 }
 
@@ -565,6 +568,14 @@ mod tests {
         sort(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["a", "Zed", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn corrupt_png_never_reaches_the_native_thumbnailer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.png");
+        std::fs::write(&path, "not a picture").unwrap();
+        assert_eq!(shape(path.to_str().unwrap()), None);
     }
 
     #[test]

@@ -616,6 +616,8 @@ struct Shell {
     scene_digest_models: bool,
     scene_provider: bool,
     provider_moves: BTreeMap<HostItem, (String, String)>,
+    /// Only the latest mode choice in a chat can report back to its picker.
+    mode_changes: BTreeMap<HostItem, Rc<()>>,
     _counters_now: (),
     /// The settings-end scene: Settings' page scrolled to its end.
     scene_settings_end: bool,
@@ -1154,6 +1156,7 @@ impl Shell {
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
             provider_moves: Default::default(),
+            mode_changes: Default::default(),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -4127,24 +4130,71 @@ impl Shell {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
+        let mode_change = matches!(setting, ChatSetting::Mode(_)).then(|| {
+            if self.view.selected_chat.as_ref() == Some(&chat) {
+                self.failure = None;
+            }
+            let change = Rc::new(());
+            self.mode_changes.insert(chat.clone(), change.clone());
+            change
+        });
+        let network = self.network.clone();
         let sent = (chat.clone(), setting.clone());
-        let task = self
-            .runtime
-            .spawn(async move { client.control_chat(&chat.id, &setting).await });
+        let task = self.runtime.spawn(async move {
+            use client_core::connection::Error;
+            if !matches!(setting, ChatSetting::Mode(_)) {
+                return client.control_chat(&chat.id, &setting).await.map(drop);
+            }
+            // Subscribe before sending: the agent's answer can arrive before
+            // the host acknowledges delivery. Read each new live frame once.
+            let mut changes = network.changes();
+            let mut seen = network.read(|app| {
+                app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id).map(|t| t.live.len())
+            }).unwrap_or(0);
+            let request = client.control_chat(&chat.id, &setting).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let answer = network.read(|app| {
+                        let live = &app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live;
+                        let start = std::mem::replace(&mut seen, live.len());
+                        client_core::chat::setting_response(live.get(start..).unwrap_or(live), &request)
+                    });
+                    if let Some(answer) = answer {
+                        return answer;
+                    }
+                    changes.changed().await.map_err(|_| Error::Closed)?;
+                }
+            }).await.unwrap_or(Err(Error::Timeout))
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                let failure = match result {
-                    Ok(Ok(_)) => {
-                        this.child_drafts.setting(&sent.0, sent.1);
-                        None
+                if let Some(change) = mode_change {
+                    if !this.mode_changes.get(&sent.0).is_some_and(|last| Rc::ptr_eq(last, &change)) {
+                        return;
                     }
-                    Ok(Err(error)) => Some(error.to_string()),
-                    Err(error) => Some(error.to_string()),
-                };
-                if let Some(error) = failure {
-                    this.with_chat_well(&sent.0, |pane| pane.failure = Some(error));
+                    this.mode_changes.remove(&sent.0);
                 }
+                let error = match result {
+                    Ok(Ok(())) => {
+                        this.child_drafts.setting(&sent.0, sent.1);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                this.with_chat_well(&sent.0, |pane| {
+                    let message = if let ChatSetting::Mode(mode) = &sent.1 {
+                        let modes = client_core::chat::permission_modes(pane.model_value().as_deref());
+                        let label = modes.iter().find(|(value, _)| *value == mode.as_str())
+                            .map_or(mode.as_str(), |(_, label)| label.as_str());
+                        say("chat_header.mode_refused", &[("mode", label.into()), ("why", error.as_str().into())])
+                    } else {
+                        error
+                    };
+                    pane.failure = Some(message);
+                });
                 cx.notify();
             });
         })

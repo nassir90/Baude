@@ -810,6 +810,46 @@ pub fn control_reply<T: DeserializeOwned>(
         })
 }
 
+/// A host accepting the control request is distinct from the running
+/// agent accepting the change. The latter can refuse without a payload.
+pub fn setting_response(live: &[crate::state::LiveMessage], request_id: &str) -> Option<Result<(), Error>> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        response: Answer,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        request_id: String,
+        subtype: String,
+        error: Option<String>,
+    }
+    live.iter().rev().filter(|message| message.kind == LiveKind::Answer).find_map(|message| {
+        let reply = message.read::<Envelope>()?.response;
+        (reply.request_id == request_id).then(|| {
+            if reply.subtype == "success" {
+                Ok(())
+            } else {
+                Err(Error::Protocol(reply.error.filter(|why| !why.is_empty())
+                    .unwrap_or_else(|| say("chat_header.claude_said_no", &[]))))
+            }
+        })
+    })
+}
+
+#[test]
+fn setting_reply_matches_the_agent_request_even_without_a_payload() {
+    let mut transcript = crate::state::Transcript::default();
+    transcript.push_live(serde_json::json!({"type":"control_response","response":{
+        "request_id":"one","subtype":"error","error":"not available"
+    }}));
+    transcript.push_live(serde_json::json!({"type":"control_response","response":{
+        "request_id":"two","subtype":"success","response":{}
+    }}));
+    assert_eq!(setting_response(&transcript.live, "one").unwrap().unwrap_err().to_string(), "not available");
+    assert!(setting_response(&transcript.live, "two").unwrap().is_ok());
+    assert!(setting_response(&transcript.live, "other").is_none());
+}
+
 /// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):
 /// Ok, moved; Err(None), nothing to move (it ended, or isn't a task yet: `backgrounded: false`); Err(Some(why)),
 /// refused. None: no answer yet.

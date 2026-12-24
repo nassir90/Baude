@@ -41,6 +41,7 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
     cmd.env("PATH", "/usr/bin:/bin");
     if home.path().join("claude").exists() {
         cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
+            .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)
             .env("FAKE_CLAUDE_LOG", home.path().join("agent.log"));
     }
     let mut child = cmd.spawn().unwrap();

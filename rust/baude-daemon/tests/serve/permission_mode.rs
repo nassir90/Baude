@@ -27,7 +27,8 @@ impl Head {
     }
 
     fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..100 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
             let mut line = String::new();
             assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
             let event: Value = serde_json::from_str(&line).unwrap();

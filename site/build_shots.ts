@@ -29,6 +29,9 @@ export const MATRIX = path.join(HERE, "..", "screenshots");
 export const APK = path.join(HERE, "..", "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
 export const OUT = path.join(HERE, "public", "apps", "baude");
 export const FEED = "https://mpts.ie/apps/baude/baude-android.json"; // what the app looks at, as it's live: publishApk's
+// the certificate every published Android app is signed with, its SHA-256 (the deploying Mac's ~/.android/debug.keystore):
+// a phone takes an update only from the one it has. The one place it's kept
+export const APK_CERT = "63218ead53300c3c9205524d6cd2c4bf5121c2f7b8c69dbf35f7018ae0a07328";
 // the theme packages published: kept off the repo, in this folder (BAUDE_SITE_THEMES names another), each a .baudetheme
 export const THEMES_DIR = process.env.BAUDE_SITE_THEMES || path.join(os.homedir(), "projects", "baude-site-themes");
 // the Rust daemon published: the release stageDaemon took, kept off the repo here (BAUDE_SITE_DAEMON names another);
@@ -231,7 +234,27 @@ export async function readLive(live: string, what: string): Promise<unknown | nu
   }
 }
 
-export async function publishApk(builtApk: string, out: string, live: string | null = FEED): Promise<void> {
+/** The SHA-256 of the certificate an APK is signed with, as the Android SDK's apksigner has it. */
+export function certificateOf(apk: string): string {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), "Library", "Android", "sdk");
+  const tools = path.join(sdk, "build-tools");
+  const versions = fs.existsSync(tools) ? fs.readdirSync(tools).filter((v) => fs.existsSync(path.join(tools, v, "apksigner"))) : [];
+  const newest = versions.sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
+  if (!newest) die(`not publishing the Android app: no apksigner in ${tools} to check what it's signed with (ANDROID_HOME?)`);
+  const ran = spawnSync(path.join(tools, newest, "apksigner"), ["verify", "--print-certs", apk], { encoding: "utf8" });
+  const found = [...(ran.stdout ?? "").matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/g)].map((m) => m[1]);
+  if (ran.status !== 0 || found.length !== 1) {
+    die(`not publishing the Android app: couldn't read what it's signed with: ${ran.error ?? (ran.stderr || ran.stdout)}`);
+  }
+  return found[0];
+}
+
+export async function publishApk(
+  builtApk: string,
+  out: string,
+  live: string | null = FEED,
+  signedWith: (apk: string) => string = certificateOf,
+): Promise<void> {
   const metaPath = path.join(path.dirname(builtApk), "output-metadata.json");
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
     elements: Array<{ versionCode: number; versionName: string }>;
@@ -243,6 +266,13 @@ export async function publishApk(builtApk: string, out: string, live: string | n
     die(
       `not publishing the Android app built as ${name}: build it from a clean checkout ` +
         "(android/ and schema/ committed)",
+    );
+  }
+  const cert = signedWith(builtApk);
+  if (cert !== APK_CERT) {
+    die(
+      `not publishing the Android app: it's signed with ${cert}, not ${APK_CERT}: no phone that has it could update ` +
+        "(built on another machine than the one that deploys?)",
     );
   }
   if (live) {

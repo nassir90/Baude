@@ -66,13 +66,7 @@ impl Head {
 fn permission_mode_saved_launched_and_cancelled() {
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let socket = home.path().join("run/host.sock");
-    let fake = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("fake-claude");
+    let fake = Path::new(env!("CARGO_BIN_EXE_baude-daemon")).with_file_name("fake-claude");
     assert!(fake.is_file(), "build fake-claude first");
     std::os::unix::fs::symlink(fake, home.path().join("claude")).unwrap();
     let log = home.path().join("agent.log");

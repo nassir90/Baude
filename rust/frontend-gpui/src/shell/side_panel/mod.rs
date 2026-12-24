@@ -106,7 +106,7 @@ impl Shell {
 
     /// The panel shown on page.
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        crate::signal_ui::cancel_pick(self, cx);
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         self.set_panel(true, cx);
         self.side.page = page;
         cx.notify();

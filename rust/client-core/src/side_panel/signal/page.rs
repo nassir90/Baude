@@ -838,6 +838,7 @@ pub enum Destination {
     Kubernetes { context: Option<String>, namespace: Option<String>, resource: String, name: String },
     Context(String),
     Database(crate::db_view::Target),
+    ChooseTable(Vec<crate::db_view::Target>),
     Problem(String),
     Folder(String),
     Link(Click),
@@ -927,10 +928,11 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
             target.column = column;
         }
         if target.table.is_some() || target.column.is_some() || !target.database.is_empty() {
+            let mut signal = signal;
             if target.container.is_empty() && target.database.is_empty() && target.schema.is_empty() {
                 // Definitions do not name a server. Search every database on the
                 // worker (including Arango edge collections), then try the source.
-                let reader = signal.unwrap_or_else(|| Signal::for_place(folder, place, true));
+                let reader = signal.get_or_insert_with(|| Signal::for_place(folder, place, true));
                 if let Some(host) = host {
                     reader.set_host(Some(host));
                 }
@@ -938,7 +940,7 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                 if let Ok(Some(table)) = found {
                     target.container = table.container;
                     target.database = table.database;
-                    target.schema = table.schema;
+                    // Keep the schema open until all equally ranked matches are known.
                     target.table = Some(table.name);
                 } else {
                     if let Some(loc) = r.locations.iter().find(|l| matches!(l.role.as_str(), "table" | "column")) {
@@ -950,16 +952,11 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                     if r.locations.is_empty() && let Err(reason) = found { return Destination::Problem(reason); }
                     return Destination::Link(Click::Explain(r));
                 }
-            } else if let Some(signal) = signal {
-                let state = signal.live.lock().unwrap();
-                if let Some(t) = state.databases.as_ref().and_then(|(_, tables, _)| tables.iter().find(|t|
-                    (target.container.is_empty() || target.container == t.container)
-                    && (target.database.is_empty() || target.database == t.database)
-                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str)))) {
-                    target.container = t.container.clone();
-                    target.database = t.database.clone();
-                    target.schema = t.schema.clone();
-                    target.table = Some(t.name.clone());
+            }
+            if let Some(reader) = signal {
+                let state = reader.live.lock().unwrap();
+                if let Some((_, tables, _)) = &state.databases {
+                    return table_choice(target, tables);
                 }
             }
             return Destination::Database(target);
@@ -969,6 +966,30 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
         Click::Card | Click::Popover | Click::Schema => Destination::Link(Click::Explain(r)),
         _ => Destination::Link(click),
     }
+}
+
+fn table_choice(target: crate::db_view::Target, tables: &[super::live::Table]) -> Destination {
+    let mut choices = Vec::new();
+    for t in tables {
+        if (!target.container.is_empty() && target.container != t.container)
+            || (!target.database.is_empty() && target.database != t.database)
+            || !target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str)) {
+            continue;
+        }
+        let choice = crate::db_view::Target {
+            container: t.container.clone(), database: t.database.clone(),
+            schema: t.schema.clone(), table: Some(t.name.clone()), column: target.column.clone(),
+        };
+        // Discovery supplies server order, then database name. Only ties
+        // inside that database need a decision.
+        if let Some(first) = choices.first() {
+            let first: &crate::db_view::Target = first;
+            if first.container != choice.container || first.database != choice.database { break; }
+        }
+        if !choices.contains(&choice) { choices.push(choice); }
+    }
+    if choices.len() > 1 { Destination::ChooseTable(choices) }
+    else { Destination::Database(choices.pop().unwrap_or(target)) }
 }
 
 fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
@@ -1336,6 +1357,19 @@ mod tests {
         signal.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
         assert!(matches!(destination(folder, "user"), Destination::Database(t)
             if t.container == "graph" && t.table.as_deref() == Some("e_user")));
+    }
+
+    #[test]
+    fn equal_table_names_use_database_order_then_offer_schema_choices() {
+        let row = |db: &str, schema: &str| super::super::live::Table {
+            container: "host".into(), engine: "postgres".into(), database: db.into(),
+            schema: schema.into(), name: "user".into(), columns: vec![],
+        };
+        let mut target = crate::db_view::Target { table: Some("user".into()), ..Default::default() };
+        let tables = [row("a","sales"), row("b","one"), row("b","two")];
+        assert!(matches!(table_choice(target.clone(), &tables), Destination::Database(t) if t.database == "a"));
+        target.database = "b".into();
+        assert!(matches!(table_choice(target, &tables), Destination::ChooseTable(ts) if ts.len() == 2));
     }
 
     #[test]

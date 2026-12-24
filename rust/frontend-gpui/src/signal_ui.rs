@@ -204,6 +204,7 @@ fn chat_id() -> String {
 pub struct State {
     picks: client_core::ref_search::Picks,
     looking: Option<String>,
+    tables: Option<(Option<String>, Vec<client_core::db_view::Target>)>,
     search: Option<Entity<InputState>>,
     card: Option<String>,
     scened: BTreeSet<String>,
@@ -1263,6 +1264,7 @@ pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     enter(cx.entity_id());
     let state = shell.signal_state();
     state.picks.invalidate();
+    state.tables = None;
     state.looking = None;
     with(|w| w.pop = None);
 }
@@ -1312,6 +1314,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                 }
                 Destination::Context(context) => this.open_kube(host, Some(KubeScene::target(Some(context), None, None)), window, cx),
                 Destination::Problem(reason) => this.signal_state().toast = Some((reason, false, std::time::Instant::now())),
+                Destination::ChooseTable(tables) => this.signal_state().tables = Some((host, tables)),
                 Destination::Database(target) => this.open_diagram(host, false, Some(target), window, cx),
                 Destination::Folder(path) => {
                     this.signal_show_page(Page::Files, cx);
@@ -1350,7 +1353,7 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 // ------------------------------------------------------------------------------------------------ popovers --
 
 /// The popover open now over the window, and the toast (the shell's top layer draws them).
-pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
+pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
     let mut out = Vec::new();
     if let Some(pop) = with(|w| w.pop.clone()) {
         let body = if let (Some(root), Some(r)) = (pop.project, pop.explain.as_ref()) {
@@ -1378,6 +1381,26 @@ pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Conte
                 .into_any_element(),
             );
         }
+    }
+    if let Some((host, targets)) = &shell.signal_state().tables {
+        use crate::resources::databases::DatabasesOps;
+        let mut list = column().id("schema-choices").occlude().max_h(px(320.)).overflow_y_scroll()
+            .bg(cx.theme().popover).rounded(px(10.)).p(px(10.)).shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.signal_state().tables = None;
+                cx.notify();
+            }));
+        for (i, target) in targets.iter().enumerate() {
+            let (host, target) = (host.clone(), target.clone());
+            let label = format!("{}/{} · {}.{}", target.container, target.database, target.schema, target.table.as_deref().unwrap_or_default());
+            list = list.child(Button::new(("schema-choice", i)).ghost().label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.signal_state().tables = None;
+                    this.open_diagram(host.clone(), false, Some(target.clone()), window, cx);
+                })));
+        }
+        out.push(deferred(anchored().position(gpui::point(window.viewport_size().width / 2. - px(140.), px(102.)))
+            .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element());
     }
     let looking = shell.signal_state().looking.clone();
     let message = looking.clone().map(|text| (text, false, std::time::Instant::now())).or_else(|| shell.signal_state().toast.clone());

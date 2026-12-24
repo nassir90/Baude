@@ -74,7 +74,7 @@ impl PaletteHost for Shell {
     }
 
     fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
-        crate::signal_ui::cancel_pick(self, cx);
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if open {
             self.area.overlays.push(Overlay::Palette);
         } else if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {

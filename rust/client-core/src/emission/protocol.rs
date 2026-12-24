@@ -3,54 +3,35 @@
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 // Arbitrary JS REPL/DOM results from PAGE_JS and form_input values.
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 // ----------------------------------------------------------------------------------------------- serde helpers
 
+// (a number that may be something else read as serde_json's own: an untagged f64 loses one with a fraction, as if it
+// weren't there, with serde_json's arbitrary_precision on)
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum StringOrNum {
+enum NumOrStr {
+    Num(Number),
     Str(String),
-    Int(i64),
-    Uint(u64),
-    Float(f64),
     Other(de::IgnoredAny),
 }
 
 fn de_opt_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let v = Option::<StringOrNum>::deserialize(d)?;
-    Ok(match v {
-        Some(StringOrNum::Str(s)) if !s.is_empty() => Some(s),
-        Some(StringOrNum::Int(n)) => Some(n.to_string()),
-        Some(StringOrNum::Uint(n)) => Some(n.to_string()),
-        Some(StringOrNum::Float(n)) => Some(n.to_string()),
-        _ => None,
-    })
+    Ok(de_opt_string_allow_empty(d)?.filter(|s| !s.is_empty()))
 }
 
 fn de_opt_string_allow_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let v = Option::<StringOrNum>::deserialize(d)?;
-    Ok(match v {
-        Some(StringOrNum::Str(s)) => Some(s),
-        Some(StringOrNum::Int(n)) => Some(n.to_string()),
-        Some(StringOrNum::Uint(n)) => Some(n.to_string()),
-        Some(StringOrNum::Float(n)) => Some(n.to_string()),
+    Ok(match Option::<NumOrStr>::deserialize(d)? {
+        Some(NumOrStr::Str(s)) => Some(s),
+        Some(NumOrStr::Num(n)) => Some(n.to_string()),
         _ => None,
     })
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum NumOrStr {
-    Float(f64),
-    Str(String),
-    Other(de::IgnoredAny),
-}
-
 fn de_opt_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    let v = Option::<NumOrStr>::deserialize(d)?;
-    Ok(match v {
-        Some(NumOrStr::Float(n)) => Some(n),
+    Ok(match Option::<NumOrStr>::deserialize(d)? {
+        Some(NumOrStr::Num(n)) => n.as_f64(),
         Some(NumOrStr::Str(s)) => s.parse().ok(),
         _ => None,
     })
@@ -68,7 +49,7 @@ fn de_opt_i64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> 
 #[serde(untagged)]
 enum Truthy {
     Bool(bool),
-    Float(f64),
+    Num(Number),
     Str(String),
     Other(de::IgnoredAny),
 }
@@ -76,7 +57,7 @@ enum Truthy {
 fn truthy_value(v: Truthy) -> bool {
     match v {
         Truthy::Bool(b) => b,
-        Truthy::Float(n) => n != 0.0,
+        Truthy::Num(n) => n.as_f64() != Some(0.0),
         Truthy::Str(s) => !s.is_empty(),
         Truthy::Other(_) => true,
     }
@@ -393,7 +374,7 @@ pub struct AddCookiesRequest {
 #[serde(untagged)]
 pub enum PathArg {
     File(String),
-    Points(Vec<[f64; 2]>),
+    Points(Vec<[Number; 2]>),
 }
 
 // ----------------------------------------------------------------------------------------------- control requests
@@ -511,7 +492,7 @@ impl ControlRequest {
 
     pub fn drag_points(&self) -> Vec<(f64, f64)> {
         match &self.path {
-            Some(PathArg::Points(pts)) => pts.iter().map(|p| (p[0], p[1])).collect(),
+            Some(PathArg::Points(pts)) => pts.iter().filter_map(|[x, y]| Some((x.as_f64()?, y.as_f64()?))).collect(),
             _ => Vec::new(),
         }
     }
@@ -834,6 +815,18 @@ mod tests {
         assert_eq!(drag.drag_points(), vec![(10.0, 20.0), (30.0, 40.0)]);
         let pdf = ControlRequest::from_json(r#"{"op":"save_pdf","path":"/tmp/a.pdf"}"#).unwrap();
         assert_eq!(pdf.file_path(), Some("/tmp/a.pdf"));
+    }
+
+    #[test]
+    fn a_point_between_pixels_is_where_it_says() {
+        // (as a phone or another machine's Browser page sends a tap, a scroll and a drag)
+        let tap = ControlRequest::from_json(r#"{"op":"click","x":200.5,"y":300.2,"press":1,"from_pane":true}"#).unwrap();
+        assert_eq!((tap.x, tap.y), (Some(200.5), Some(300.2)));
+        let typed = ControlRequest::from_json(r#"{"op":"wait","seconds":"1.5","x":7,"dy":-20.6}"#).unwrap();
+        assert_eq!((typed.seconds, typed.x, typed.dy), (Some(1.5), Some(7.0), Some(-20)));
+        let drag = ControlRequest::from_json(r#"{"op":"drag","path":[[10.5,20],[30,40.25]]}"#).unwrap();
+        assert_eq!(drag.drag_points(), vec![(10.5, 20.0), (30.0, 40.25)]);
+        assert!(!ControlRequest::from_json(r#"{"op":"click","css":0.0}"#).unwrap().css);
     }
 
     #[test]

@@ -135,4 +135,3 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server, tempfile.TemporaryDirectory() as root:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         run(Path(root), server, sys.argv[1], out, "--baseline" in sys.argv)
-

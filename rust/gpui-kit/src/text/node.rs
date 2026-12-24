@@ -426,7 +426,7 @@ impl CodeBlock {
                             .id(("codeblock", key))
                             .p_3()
                             .rounded(cx.theme().radius)
-                            .bg(cx.theme().foreground.opacity(0.06))
+                            .bg(super::style::code_shade(cx))
                             .font_family(cx.theme().mono_font_family.clone())
                             // (against the text around it, so it follows the text's zoom)
                             .text_size(

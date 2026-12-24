@@ -10,7 +10,7 @@ use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
 use gpui_kit::input::{LineMark, PageLine, Styler};
-pub use gpui_kit::text::{heading, heading_scale};
+pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
 /// The pages a page links to that have nothing on them yet, by name: their links are grey.
 pub type EmptyLinks = std::rc::Rc<std::cell::RefCell<BTreeSet<String>>>;
@@ -41,11 +41,6 @@ pub fn heading_space(level: u8) -> (f32, f32) {
         _ => (12., 4.),
     };
     (above / 11., below / 11.)
-}
-
-/// A code block's shade.
-pub fn code_shade(cx: &App) -> Hsla {
-    cx.theme().foreground.opacity(0.06)
 }
 
 pub fn quote_ink(cx: &App) -> Hsla {

@@ -21,6 +21,11 @@ pub fn heading_scale(level: u8, cx: &App) -> f32 {
     heading(level).0 / f32::from(cx.theme().font_size)
 }
 
+/// Code's shade, inline and in blocks.
+pub fn code_shade(cx: &App) -> gpui::Hsla {
+    cx.theme().foreground.opacity(0.06)
+}
+
 /// TextViewStyle used to customize the style for [`TextView`]. The default is how everything that's read looks, the
 /// chat's replies first: change it here, not where a view's made. A size goes by the text the view's in, so it follows
 /// a zoom; whether it's dark is the theme's.
@@ -121,6 +126,15 @@ mod tests {
         let (small, large) = (tall(16.), tall(32.));
         let line = 22. * 1.618;
         assert!((large - small - line).abs() < 2., "{small} {large}");
+    }
+
+    /// Text that changes is parsed again on another thread: its code keeps the app's colours there.
+    #[test]
+    fn code_is_coloured_alike_on_every_thread() {
+        crate::text::set_code_colours(|code, _, dark| vec![(0..code.len(), gpui::hsla(if dark { 0.5 } else { 0. }, 1., 0.5, 1.))]);
+        let here = crate::text::hooks::code_colours("let a", "rust", true);
+        let there = std::thread::spawn(|| crate::text::hooks::code_colours("let a", "rust", true)).join().unwrap();
+        assert!(here.is_some() && here == there);
     }
 
     #[test]

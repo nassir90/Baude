@@ -941,7 +941,7 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
                 .max_h(px(m.code_max))
                 .overflow_y_scroll()
                 .rounded(px(m.code))
-                .bg(theme.foreground.opacity(0.06))
+                .bg(gpui_kit::text::code_shade(cx))
                 .py(px(8.))
                 .px(px(pad))
                 .font_family(theme.mono_font_family.clone())

@@ -129,7 +129,6 @@ enum Update {
 
 struct UpdateFuture {
     type_: TextViewType,
-    highlight_theme: Arc<HighlightTheme>,
     current_style: TextViewStyle,
     current_text: SharedString,
     timer: smol::Timer,
@@ -145,7 +144,6 @@ impl UpdateFuture {
         type_: TextViewType,
         style: TextViewStyle,
         text: SharedString,
-        highlight_theme: Arc<HighlightTheme>,
         rx: smol::channel::Receiver<Update>,
         tx_result: smol::channel::Sender<Result<ParsedContent, SharedString>>,
         delay: Duration,
@@ -153,7 +151,6 @@ impl UpdateFuture {
     ) -> Self {
         Self {
             type_,
-            highlight_theme,
             current_style: style,
             current_text: text,
             timer: smol::Timer::never(),
@@ -199,7 +196,7 @@ impl Future for UpdateFuture {
                         self.type_,
                         &self.current_text,
                         self.current_style.clone(),
-                        &self.highlight_theme,
+                        &self.current_style.highlight_theme,
                         &self.code_block_actions.clone(),
                     );
                     _ = self.tx_result.try_send(res);
@@ -676,7 +673,6 @@ impl Element for TextView {
                 type_,
                 style,
                 text,
-                highlight_theme,
                 rx,
                 tx_result,
                 Duration::from_millis(200),
@@ -893,7 +889,7 @@ fn parsed_before(type_: TextViewType, text: &str, style: &TextViewStyle) -> Opti
 /// The same look: TextViewStyle's own == leaves out its code blocks' (the chat's zoom, the code's height at most) and
 /// dark, which a parse keeps.
 fn same_style(a: &TextViewStyle, b: &TextViewStyle) -> bool {
-    a == b && a.is_dark == b.is_dark && format!("{:?}", a.code_block) == format!("{:?}", b.code_block)
+    a == b && a.heading_font_size.is_some() == b.heading_font_size.is_some() && format!("{:?}", a.code_block) == format!("{:?}", b.code_block)
 }
 
 fn keep_parsed(type_: TextViewType, text: &str, style: &TextViewStyle, parsed: &Result<ParsedContent, SharedString>) {

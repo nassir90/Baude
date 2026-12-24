@@ -83,6 +83,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
+            frontend_gpui::markdown_style::colour_code();
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let light = launch.snapshot.is_some() && launch.scene.iter().any(|s| s == "light");
             let mode = if light { ThemeMode::Light } else if launch.dark { ThemeMode::Dark } else { cx.theme().mode };

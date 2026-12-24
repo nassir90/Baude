@@ -264,9 +264,11 @@ impl Shell {
                         .overflow_y_scroll()
                         .child(
                             gpui_kit::text::TextView::markdown("update-notes-text", notes.trim().to_owned(), window, cx).style(
-                                // (headings a step over its text, under the dialog's title)
-                                gpui_kit::text::TextViewStyle::default()
-                                    .heading_font_size(|level, _| px(if level <= 2 { 16. } else { 15. })),
+                                // (headings a step over its text, under the dialog's title: a reply's third and fourth)
+                                gpui_kit::text::TextViewStyle::default().heading_font_size({
+                                    let steps = [3, 4].map(|level| gpui_kit::text::heading_scale(level, cx));
+                                    move |level, text| text * steps[usize::from(level > 2)]
+                                }),
                             ),
                         ),
                 );

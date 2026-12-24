@@ -202,7 +202,9 @@ impl DisplayMap {
             .or_else(|| self.pieces.iter().find(holds))
             .map_or(0, |p| match p.kind {
                 Kind::Source => p.source.start + (drawn - p.drawn.start),
-                Kind::Hidden | Kind::Insert(_) => p.source.start,
+                // (nothing of the line drawn: its end, so what's typed goes after a quote's >, not before)
+                Kind::Hidden => p.source.end,
+                Kind::Insert(_) => p.source.start,
             })
     }
 
@@ -278,7 +280,7 @@ mod tests {
     fn a_line_all_hidden_is_still_a_place() {
         let m = map("---", &[0..3], &[]);
         assert_eq!(m.text(), "");
-        assert_eq!((m.to_source(0), m.to_drawn(3, Side::Before)), (0, 0));
+        assert_eq!((m.to_source(0), m.to_drawn(3, Side::Before)), (3, 0));
     }
 
     #[test]

@@ -112,6 +112,10 @@ pub fn style(look: Look, cx: &App) -> HighlightStyle {
     }
 }
 
+fn bullet_style(cx: &App) -> HighlightStyle {
+    HighlightStyle { color: Some(marker_ink(cx)), font_weight: Some(FontWeight::BOLD), ..Default::default() }
+}
+
 /// How much of a list item's start hangs before its words: its indent, its bullet or number, and the space after.
 fn item_head(line: &str) -> usize {
     let mark = line.len() - line.trim_start().len();
@@ -130,7 +134,7 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
         .enumerate()
         .map(|(n, (line, look))| {
             let mut out = PageLine { above: LINE_SPACE, ..Default::default() };
-            let mut hides = !shown.contains(&n);
+            let hides = !shown.contains(&n);
             match look.kind {
                 LineKind::Heading(level) => {
                     let h = heading(level);
@@ -139,9 +143,16 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
                         out.below = h.below;
                     }
                 }
-                LineKind::Item { level, .. } => {
+                LineKind::Item { level, bullet } => {
                     item = item_inset(level);
                     (out.inset, out.hang) = (px(item), item_head(line));
+                    // (a * or + is kept as it's written, and drawn as the bullet it is)
+                    let at = line.len() - line.trim_start().len();
+                    if hides && bullet && line[at..].starts_with(['-', '*', '+']) {
+                        let glyph = if level % 2 == 1 { "◦" } else { "•" };
+                        out.spans.hide(at..at + 1);
+                        out.spans.insert(at, glyph, bullet_style(cx));
+                    }
                 }
                 LineKind::ItemMore => {
                     (out.inset, out.hang) = (px(item), look.marker);
@@ -149,8 +160,9 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
                 LineKind::Quote => {
                     out.inset = px(theme.quote_width + theme.quote_padding);
                     out.mark = LineMark::Quote;
-                    // (its > is the bar, always)
-                    out.spans.hide(0..look.marker);
+                    if hides {
+                        out.spans.hide(0..look.marker);
+                    }
                 }
                 LineKind::Code { .. } => {
                     out.family = Some(theme.mono_font_family.clone());
@@ -163,7 +175,6 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
             }
             // (an item's own mark is drawn, hanging: not hidden)
             let own = out.hang;
-            hides &= !look.spans.is_empty();
             if hides {
                 for (range, look) in &look.spans {
                     if matches!(look, Look::Markup | Look::Hidden) && range.start >= own {
@@ -190,15 +201,17 @@ pub fn styler(empty: EmptyLinks) -> Styler {
                     at + look.marker..whole.end,
                     HighlightStyle { font_weight: Some(heading(level).weight), ..Default::default() },
                 )),
-                LineKind::Quote => out.push((whole.clone(), ink(quote_ink(cx)))),
+                LineKind::Quote => {
+                    out.push((at..at + look.marker, ink(markup_ink(cx))));
+                    out.push((at + look.marker..whole.end, ink(quote_ink(cx))));
+                }
                 _ => {}
             }
             let mut from = 0;
             if let LineKind::Item { bullet, .. } = look.kind {
                 from = item_head(line);
                 if bullet {
-                    let mark = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..ink(marker_ink(cx)) };
-                    out.push((at..at + from, mark));
+                    out.push((at..at + from, bullet_style(cx)));
                 }
             }
             for (range, look) in look.spans {

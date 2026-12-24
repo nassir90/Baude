@@ -47,6 +47,7 @@ impl InputState {
     ) {
         let offset = offset.clamp(0, self.text.len());
         self.selected_range = (offset..offset).into();
+        self.went_vertically = false;
         self.scroll_to(offset, direction, cx);
         self.pause_blink_cursor(cx);
         self.update_preferred_column();
@@ -66,6 +67,10 @@ impl InputState {
     ) {
         if self.mode.is_single_line() {
             return;
+        }
+        // (a page's caret line showed its markup after the caret was put there, which may have moved it)
+        if self.text_wrapper.page_layout.is_some() && !self.went_vertically {
+            self.update_preferred_column();
         }
         let Some(last_layout) = &self.last_layout else {
             return;
@@ -136,6 +141,7 @@ impl InputState {
         self.move_to(new_offset, Some(direction), cx);
         // Set back the preferred_column
         self.preferred_column = was_preferred_column;
+        self.went_vertically = true;
         cx.notify();
     }
 

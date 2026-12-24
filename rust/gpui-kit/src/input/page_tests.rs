@@ -203,6 +203,77 @@ fn a_selection_is_drawn_over_its_words_and_not_an_insert_at_its_edge(cx: &mut Te
     });
 }
 
+/// A double click whose first showed the line's markup, moving its words from under the pointer.
+#[gpui::test]
+fn a_double_click_takes_the_word_first_clicked(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n**a** **b** word more", &Spans::default(), cx);
+    let b = at(&input, cx, 17);
+    let to = point(b.origin.x + px(1.), b.origin.y + b.size.height / 2.);
+    click(cx, b, 1.);
+    assert!(at(&input, cx, 17).origin.x > b.origin.x + px(5.), "its ** is drawn now");
+    cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: to, click_count: 2, ..Default::default() });
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(input.read_with(cx, |i, _| i.selected_text().to_string()), "word");
+}
+
+#[gpui::test]
+fn past_a_lines_last_word_is_past_its_hidden_end(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\nsee **two**\nsix", &Spans::default(), cx);
+    let end = at(&input, cx, 13);
+    click(cx, end, 40.);
+    assert_eq!(caret(&input, cx), 15);
+}
+
+/// A line that's all markup (an empty quote): what's typed goes after it.
+#[gpui::test]
+fn a_line_all_hidden_is_typed_in_at_its_end(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n**\nsix", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert_eq!(caret(&input, cx), 6);
+}
+
+#[gpui::test]
+fn a_drag_let_go_outside_the_box_still_shows_the_line(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n**two**\nsix", &Spans::default(), cx);
+    let b = at(&input, cx, 7);
+    let hidden = b.origin.x;
+    let on = point(b.origin.x, b.origin.y + b.size.height / 2.);
+    cx.simulate_mouse_down(on, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(on + point(px(0.), px(900.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(at(&input, cx, 7).origin.x > hidden);
+}
+
+/// Down from a line whose markup came to show under the caret goes by where the caret is seen.
+#[gpui::test]
+fn down_goes_by_where_the_caret_is_seen(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n****************two\nllllllllllllllllllllllllllllll", &Spans::default(), cx);
+    let two = at(&input, cx, 21);
+    click(cx, two, 0.);
+    assert_eq!(caret(&input, cx), 21);
+    let seen = at(&input, cx, 21).origin.x;
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    let now = caret(&input, cx);
+    assert!((at(&input, cx, now).origin.x - seen).abs() < px(6.));
+}
+
+#[gpui::test]
+fn another_themes_colours_are_asked_for(cx: &mut TestAppContext) {
+    let (input, cx) = shown(cx, |window, cx| {
+        InputState::new(window, cx).auto_grow(1, 9).default_value("a\nb").page_layout(|text, _, cx| {
+            let line = PageLine { mark: super::LineMark::Shade(crate::ActiveTheme::theme(cx).border), ..Default::default() };
+            vec![line; text.split('\n').count()]
+        })
+    });
+    let other = gpui::hsla(0.4, 1., 0.5, 1.);
+    cx.update(|window, cx| {
+        crate::Theme::global_mut(cx).border = other;
+        window.refresh();
+    });
+    cx.run_until_parked();
+    input.read_with(cx, |i, _| assert_eq!(i.text_wrapper.blocks[1].mark, super::LineMark::Shade(other)));
+}
+
 /// Text being composed (Japanese, an accent held) on a line below one with hidden markup: marked where it is in the
 /// source, and its candidates' window put where it's drawn.
 #[gpui::test]

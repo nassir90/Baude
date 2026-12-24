@@ -100,6 +100,8 @@ pub(super) struct TextWrapper {
     pub(super) footer: bool,
     /// The font of the line being wrapped (update_wrapped's wrapper reads it).
     face: Rc<RefCell<Face>>,
+    /// hiding's, and the text it's of.
+    unshown: Option<(Rope, Vec<PageLine>)>,
     _initialized: bool,
 }
 
@@ -122,6 +124,7 @@ impl TextWrapper {
             full_rows: Vec::new(),
             footer: false,
             face: Rc::default(),
+            unshown: None,
             _initialized: false,
         }
     }
@@ -286,10 +289,34 @@ impl TextWrapper {
     }
 
     /// The page laid out again with its text as it was: other lines' markup shown, or what its layout reads changed.
+    /// Only the lines that come out otherwise are wrapped again.
     pub(super) fn relayout(&mut self, cx: &mut App) {
-        if self.page_layout.is_some() && self._initialized {
-            self.update_all(&self.text.clone(), cx);
+        let Some(layout) = self.page_layout.clone().filter(|_| self._initialized) else { return };
+        let text = self.text.clone();
+        let blocks = layout(&text.to_string(), &self.revealed, cx);
+        if blocks.len() != self.blocks.len() || blocks.len() != self.lines.len() {
+            return self.update_all(&text, cx);
         }
+        let changed: Vec<usize> = (0..blocks.len()).filter(|n| blocks[*n] != self.blocks[*n]).collect();
+        self.blocks = blocks;
+        if changed.len() > 8 {
+            return self.update_wrapped(&text, &(0..text.len()), &text, cx);
+        }
+        for row in changed {
+            let range = text.line_start_offset(row)..text.line_end_offset(row);
+            let line = Rope::from(text.slice(range.clone()));
+            self.update_wrapped(&text, &range, &line, cx);
+        }
+    }
+
+    /// What each line hides with no line's markup shown, kept until the text changes.
+    pub(super) fn hiding(&mut self, cx: &App) -> &[PageLine] {
+        if let Some(layout) = &self.page_layout
+            && self.unshown.as_ref().is_none_or(|(of, _)| *of != self.text)
+        {
+            self.unshown = Some((self.text.clone(), layout(&self.text.to_string(), &BTreeSet::new(), cx)));
+        }
+        self.unshown.as_ref().map_or(&[], |(_, lines)| lines)
     }
 
     fn update_wrapped(&mut self, changed_text: &Rope, range: &Range<usize>, new_text: &Rope, cx: &mut App) {
@@ -689,7 +716,8 @@ impl LineLayout {
     }
 
     pub(super) fn left(&self, row: usize) -> Pixels {
-        if row == 0 { self.inset - self.hang } else { self.inset }
+        // (a number wider than its margin starts at the edge and its words go along, into the box's right margin)
+        if row == 0 { (self.inset - self.hang).max(px(0.)) } else { self.inset }
     }
 
     fn row_height(&self, line_height: Pixels) -> Pixels {
@@ -789,7 +817,12 @@ impl LineLayout {
     ) -> Option<usize> {
         let row = self.row_at(pos.y, line_height)?;
         let line = &self.wrapped_lines[row];
-        let mut ix = line.closest_index_for_x(pos.x - self.left(row));
+        let x = pos.x - self.left(row);
+        // (past a line's last word is its end, past any markup hidden there: a [[link]]'s ]] stays the link's)
+        if row + 1 == self.wrapped_lines.len() && x >= line.width && self.map().is_some() {
+            return Some(self.len);
+        }
+        let mut ix = line.closest_index_for_x(x);
         if row + 1 < self.wrapped_lines.len() && ix == line.text.len() {
             // For soft wrap line, we can't put the cursor at the end of the line.
             let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);

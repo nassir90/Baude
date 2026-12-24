@@ -1,17 +1,18 @@
 //! A page of notes written in one box, its Markdown formatted as it's typed, as every message box of Baude's is
-//! (its looks page_looks', which the page drawn line by line under an agent's changes has too: markup shown on the
-//! caret's line, hidden elsewhere): Record's notes and the side panel's Memory and docs pages. Nothing is swapped as it's
+//! (its looks page_looks': markup shown on the caret's line, hidden elsewhere), changes waiting on it over it or not:
+//! Record's notes and the side panel's Memory and docs pages. Nothing is swapped as it's
 //! clicked, so nothing jumps; its keys are a text box's own (Backspace joining lines, selection across them); Enter on
 //! a list item starts the next (client_core::composer::continue_list, as the chat's box); ⌘-click (Ctrl elsewhere)
 //! on a link follows it.
 
+use std::ops::Range;
+
 use client_core::markdown_page::{self as page, LinkTo};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent,
-    ParentElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
-use gpui_kit::input::{Enter, Input, InputState};
+use gpui_kit::{ActiveTheme as _, input::{Enter, Input, InputState}};
 
 use crate::page_looks::{self, EmptyLinks};
 
@@ -49,20 +50,57 @@ pub fn new_input_marked<T>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
+    new_input_changed(text, scroll, std::rc::Rc::new(move |text| changed_passages(text, &marks)), struck, empty, window, cx)
+}
+
+/// Where in a page's box's text a change's stretches are, looked for each time it's drawn.
+pub type Changed = std::rc::Rc<dyn Fn(&str) -> Vec<Range<usize>>>;
+
+/// What a change waiting on a page takes away.
+pub fn struck(cx: &App) -> HighlightStyle {
+    let danger = cx.theme().danger;
+    HighlightStyle {
+        background_color: Some(danger.opacity(0.18)),
+        strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
+        ..Default::default()
+    }
+}
+
+/// What it puts in.
+pub fn added(cx: &App) -> HighlightStyle {
+    HighlightStyle { background_color: Some(cx.theme().success.opacity(0.24)), ..Default::default() }
+}
+
+/// The bytes of rows of text, a line at a time.
+pub fn row_bytes(text: &str, rows: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for (row, line) in text.split('\n').enumerate() {
+        if !line.is_empty() && rows.iter().any(|r| r.contains(&row)) {
+            out.push(at..at + line.len());
+        }
+        at += line.len() + 1;
+    }
+    out
+}
+
+/// A page's box (new_input's) with changed's stretches in style over how the page looks: every box with changes over
+/// it, and those that show what changes put in.
+pub fn new_input_changed<T>(
+    text: &str,
+    scroll: &gpui::ScrollHandle,
+    changed: Changed,
+    style: fn(&App) -> HighlightStyle,
+    empty: EmptyLinks,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
     let base = page_looks::styler(empty);
-    let changes = marks.clone();
+    let ranges = changed.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
-        let danger = gpui_kit::ActiveTheme::theme(cx).danger;
-        for range in changed_passages(text, &marks) {
-            let style = gpui::HighlightStyle {
-                background_color: Some(danger.opacity(0.18)),
-                strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
-                ..Default::default()
-            };
-            out.push((range, style));
-        }
+        out.extend(changed(text).into_iter().map(|range| (range, style(cx))));
         out
     });
     cx.new(|cx| {
@@ -71,13 +109,25 @@ pub fn new_input_marked<T>(
             .searchable(true)
             .outer_scroll(scroll)
             .page_layout(page_looks::layout)
-            .page_changes(move |input| {
-                if changes.borrow().is_empty() { Vec::new() }
-                else { changed_passages(&input.value(), &changes) }
-            })
+            // (a table with a change in it is shown as it's written)
+            .page_changes(move |input| ranges(&input.value()))
             .styled(styler)
             .default_value(shown)
     })
+}
+
+/// A page's box given its Markdown as a decision on a change left it: only what differs is put in, so the caret keeps
+/// its place, and undo takes back what was typed as before.
+pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
+    let next = client_core::markdown_box::with_bullets(text);
+    let now = input.read(cx).value().to_string();
+    if now == next {
+        return;
+    }
+    let head = now.char_indices().zip(next.chars()).find(|((_, a), b)| a != b).map_or(now.len().min(next.len()), |((at, _), _)| at);
+    let tail: usize = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
+    let (range, put) = (head..now.len() - tail, next[head..next.len() - tail].to_owned());
+    input.update(cx, |i, cx| i.apply_review(range, put, window, cx));
 }
 
 /// A page's box's text as Markdown (its bullets "-" again).
@@ -244,11 +294,12 @@ pub fn link_at(text: &str, at: usize) -> Option<LinkTo> {
 }
 
 /// A page's box drawn: its text at `size` in the window's font, no frame or padding of its own (the page is its
-/// frame), Enter continuing lists, ⌘-click following a link (to `follow`).
+/// frame), Enter continuing lists, ⌘-click following a link (to `follow`). Not writing: only read.
 pub fn view(
     id: impl Into<gpui::ElementId>,
     input: &Entity<InputState>,
     size: f32,
+    writing: bool,
     follow: impl Fn(LinkTo, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (enter_input, click_input, key_input) = (input.clone(), input.clone(), input.clone());
@@ -258,7 +309,7 @@ pub fn view(
         // (Alt and an arrow on a heading or a list item, as Org mode's: B-45; elsewhere the key's as it always is)
         .capture_key_down(move |e: &KeyDownEvent, window, cx| {
             let m = e.keystroke.modifiers;
-            if m.alt && !m.control && !m.platform && heading_key(&key_input, &e.keystroke.key, m.shift, window, cx) {
+            if writing && m.alt && !m.control && !m.platform && heading_key(&key_input, &e.keystroke.key, m.shift, window, cx) {
                 cx.stop_propagation();
             }
         })
@@ -281,7 +332,7 @@ pub fn view(
             move |_: &gpui_kit::input::SelectToNextWordEnd, window, cx| word_key(&input, "right", true, window, cx)
         })
         .capture_action(move |e: &Enter, window, cx| {
-            if !e.secondary && enter_continues_list(&enter_input, window, cx) {
+            if writing && !e.secondary && enter_continues_list(&enter_input, window, cx) {
                 cx.stop_propagation();
             }
         })
@@ -304,13 +355,19 @@ pub fn view(
                 follow(to, window, cx);
             }
         })
-        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(gpui::phi()))
+        .child(Input::new(input).disabled(!writing).appearance(false).px_0().py_0().text_size(px(size)).line_height(gpui::phi()))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_of_a_page_are_its_lines_bytes() {
+        assert_eq!(row_bytes("one\n\n• two\nsix", &[1..3]), [5..5 + "• two".len()]);
+        assert!(row_bytes("one", &[1..2]).is_empty());
+    }
 
     #[test]
     fn a_link_found_where_it_is() {

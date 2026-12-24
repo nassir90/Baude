@@ -5,20 +5,21 @@
 //! `pane.update(cx, |p, cx| p.show(Some(DocsTarget { host, session }), cx))` (session: the Bot's id, or
 //! client_core::docs::SHARED); refresh(cx) as its agent's turn ends; show_pages(true, cx) for its list of pages.
 //!
-//! Record's page editor as GPUI draws it: each line drawn as it reads (headings, lists, quotes, code, **bold**, links:
-//! client_core::markdown_page's looks), the line the caret's on written in as it is, markup and all; an agent's
-//! changes in the page's own lines (struck on red, put in on green, the green not to be written in), decided from the
+//! The page is Record's own box (frontend_gpui::page_editor), written in whether an agent's changes wait on it or not: what
+//! a change takes away struck in its lines, what it puts in under them, in a box of the same kind that's only read,
+//! decided from the
 //! grey review bar under it (Accept and Reject held to decide every one on the page). Its breadcrumb (each part a menu
 //! of the pages under it) and its list of pages (sliding shut and open, dragged wider or narrower) on the panel's
 //! colour; only the page on the dark inside.
 
 use std::{
+    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use frontend_gpui::sidebar_tree as tree;
-use frontend_gpui::page_lines::{self, PageHost, PageLines, Row};
+use frontend_gpui::page_editor;
 use client_core::{
     copy::say,
     docs::{Ask, DocsTarget, DocsView},
@@ -30,7 +31,7 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext, Context, DragMoveEvent, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    anchored, deferred, div, point, prelude::FluentBuilder, px, relative,
+    anchored, deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
@@ -39,6 +40,8 @@ use gpui_kit::{
 
 use super::view::{column, flat, icon, row};
 
+/// The space either side of the page.
+const MARGIN: f32 = 22.;
 /// The page's column, unless the text is full width.
 const WIDTH: f32 = 820.;
 /// The list of pages: as wide at first, and at least.
@@ -70,19 +73,41 @@ pub enum DocsEvent {
 
 impl gpui::EventEmitter<DocsEvent> for DocsPane {}
 
+/// What a change puts in: its box, and how tall it was drawn last.
+struct Green {
+    text: String,
+    input: gpui::Entity<gpui_kit::input::InputState>,
+    height: gpui::Pixels,
+}
+
+/// A change waiting on the page: the rows it takes away, if any, and what it puts in under row `under`.
+struct Waiting {
+    struck: Option<Range<usize>>,
+    under: usize,
+    green: String,
+    current: bool,
+}
+
 pub struct DocsPane {
     core: DocsView,
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
-    /// The page's lines, drawn row by row while an agent's changes are over it to accept or reject (page_lines).
-    page: PageLines,
-    /// The page written in, one box formatted as it's typed (page_editor, as Record's notes), while no changes wait.
+    /// The page's text's size.
+    body: f32,
+    /// The page's rows the changes waiting on it take away.
+    struck: std::rc::Rc<std::cell::RefCell<Vec<Range<usize>>>>,
+    /// What each change waiting puts in, as it's drawn under its passage.
+    greens: Vec<Green>,
+    /// The page written in, one box formatted as it's typed (page_editor, as Record's notes).
     editor: Option<gpui::Entity<gpui_kit::input::InputState>>,
     _editor_sub: Option<gpui::Subscription>,
     /// The page's links to pages with nothing on them, drawn grey.
     empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
+    /// That was by a change decided here, or by another page picked: given even while it's being typed in.
+    decided: bool,
+    picked: bool,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -104,8 +129,8 @@ pub struct DocsPane {
 impl DocsPane {
     /// Its text drawn at body (the chat's size at its zoom): drawn again when that's changed.
     pub fn set_body(&mut self, body: f32, cx: &mut Context<Self>) {
-        if (self.page.body - body).abs() > 0.01 {
-            self.page.body = body;
+        if (self.body - body).abs() > 0.01 {
+            self.body = body;
             cx.notify();
         }
     }
@@ -140,11 +165,15 @@ impl DocsPane {
             network,
             runtime,
             // (its text at the chat's size, at its zoom: set_body)
-            page: PageLines::new(15. * 1.05),
+            body: 15. * 1.05,
+            struck: Default::default(),
+            greens: Vec::new(),
             editor: None,
             _editor_sub: None,
             empty: Default::default(),
             editor_stale: false,
+            decided: false,
+            picked: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -266,8 +295,6 @@ impl DocsPane {
     /// set, toasts said, the scenes' asks done.
     fn after(&mut self, cx: &mut Context<Self>) {
         if self.core.take_reload() {
-            let kept = self.core.tracked().kept.clone();
-            self.page.set_text(&kept);
             self.editor_stale = true;
         }
         if let Some(toast) = self.core.take_toasts().pop() {
@@ -347,16 +374,11 @@ impl DocsPane {
     }
 
     fn pick(&mut self, page: String, cx: &mut Context<Self>) {
-        self.typed(cx);
         self.menu = None;
+        self.picked = true;
         let asks = self.core.pick(&page);
         self.send(asks, cx);
         self.after(cx);
-    }
-
-    /// What's written in the editing line taken into the page, and saved a moment after.
-    fn typed(&mut self, cx: &mut Context<Self>) {
-        page_lines::take_typed(self, cx);
     }
 
     fn follow(&mut self, to: LinkTo, cx: &mut Context<Self>) {
@@ -384,7 +406,7 @@ impl DocsPane {
     }
 
     fn decide(&mut self, accept: bool, all: bool, cx: &mut Context<Self>) {
-        self.typed(cx);
+        self.decided = true;
         let asks = self.core.decide(accept, all, Instant::now());
         self.send(asks, cx);
         self.after(cx);
@@ -433,118 +455,168 @@ impl DocsPane {
         cx.notify();
     }
 
-    /// The rows of the page: what's accepted, by line, each change's passage struck (unless it only adds) and its
-    /// green after it.
-    fn rows(&self) -> Vec<Row> {
+    /// The changes waiting on the page, by its rows: one whose passage isn't there any more goes at its end.
+    fn waiting(&self) -> Vec<Waiting> {
         let tracked = self.core.tracked();
         let current = self.core.current();
-        let kept = &tracked.kept;
-        let n_lines = self.page.lines.len();
-        let mut struck = vec![false; n_lines];
-        let mut lit = vec![false; n_lines];
-        let mut after: Vec<Vec<Row>> = vec![Vec::new(); n_lines + 1];
-        let line_of = |at: usize| kept[..at.min(kept.len())].matches('\n').count();
-        for (i, p) in tracked.proposals.iter().enumerate() {
-            let is_current = current == Some(i);
-            let placed = tracked.placed(i);
-            let (first, last) = match placed {
-                Some(at) if !p.old.is_empty() => {
-                    let end = at + p.old.trim_end_matches('\n').len();
-                    (line_of(at), line_of(end))
-                }
-                _ => (n_lines, n_lines),
-            };
-            if placed.is_some() && !p.old.is_empty() {
-                for n in first..=last.min(n_lines.saturating_sub(1)) {
-                    if !p.adds() {
-                        struck[n] = true;
-                    }
-                    lit[n] |= is_current && !p.adds();
-                }
-            }
-            let green = if p.adds() { p.green() } else { p.new.as_str() };
-            let green = green.strip_suffix('\n').unwrap_or(green);
-            let looks = page::line_looks(green, &|name| {
-                let p = self.core.page_named(name);
-                self.core.has_file(&p)
+        let row = |at: usize| tracked.kept[..at.min(tracked.kept.len())].matches('\n').count();
+        let last = row(tracked.kept.len());
+        let change = |(i, p): (usize, &page::Proposal)| {
+            let rows = tracked.placed(i).filter(|_| !p.old.is_empty()).map(|at| {
+                row(at)..row(at + p.old.trim_end_matches('\n').len()) + 1
             });
-            let slot = if placed.is_some() && !p.old.is_empty() {
-                (last + 1).min(n_lines)
+            let green = if p.adds() { p.green() } else { p.new.as_str() };
+            Waiting {
+                under: rows.as_ref().map_or(last, |r| r.end - 1),
+                struck: rows.filter(|_| !p.adds()),
+                green: green.strip_suffix('\n').unwrap_or(green).to_owned(),
+                current: current == Some(i),
+            }
+        };
+        tracked.proposals.iter().enumerate().map(change).collect()
+    }
+
+    /// Whether the page may be written in now.
+    fn can_write(&self) -> bool {
+        self.core.sensitive && self.core.editable
+    }
+
+    /// The page's box, made as it's first drawn, given its text again if it's changed other than by typing here.
+    fn editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<gpui_kit::input::InputState> {
+        let kept = self.core.tracked().kept.clone();
+        let Some(editor) = self.editor.clone() else {
+            let rows = self.struck.clone();
+            let struck = std::rc::Rc::new(move |text: &str| page_editor::row_bytes(text, &rows.borrow()));
+            let editor =
+                page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
+            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
+                if text != this.core.tracked().kept {
+                    this.core.typed(&text, Instant::now());
+                    this.arm(cx);
+                }
+            }));
+            (self.editor_stale, self.decided, self.picked) = (false, false, false);
+            self.editor = Some(editor.clone());
+            return editor;
+        };
+        // (read again from its host: given to the box unless it's being typed in, so nothing typed since the last
+        // save is lost; given once it's left)
+        let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+        if self.editor_stale && (self.picked || self.decided || !typing) {
+            if self.decided && !self.picked && self.can_write() {
+                page_editor::change_text(&editor, &kept, window, cx);
             } else {
-                n_lines
+                page_editor::set_text(&editor, &kept, window, cx);
+            }
+            (self.editor_stale, self.decided, self.picked) = (false, false, false);
+        }
+        editor
+    }
+
+    /// What the changes waiting put in, each under its passage, in the room the page's box leaves for it; the one
+    /// picked tinted, its passage too (drawn first, under the page's words).
+    fn changes(
+        &mut self,
+        editor: &gpui::Entity<gpui_kit::input::InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let waiting = self.waiting();
+        *self.struck.borrow_mut() = waiting.iter().filter_map(|w| w.struck.clone()).collect();
+        self.greens.truncate(waiting.len());
+        for (i, w) in waiting.iter().enumerate() {
+            match self.greens.get_mut(i) {
+                Some(green) if green.text == w.green => {}
+                Some(green) => {
+                    green.text = w.green.clone();
+                    page_editor::set_text(&green.input, &w.green, window, cx);
+                }
+                None => {
+                    let all = std::rc::Rc::new(|text: &str| page_editor::row_bytes(text, &[0..usize::MAX]));
+                    let input = page_editor::new_input_changed(
+                        &w.green, &self.scroll, all, page_editor::added, self.empty.clone(), window, cx,
+                    );
+                    self.greens.push(Green { text: w.green.clone(), input, height: px(0.) });
+                }
+            }
+        }
+        let rooms = waiting.iter().zip(&self.greens).filter(|(_, g)| g.height > px(0.)).map(|(w, g)| (w.under, g.height)).collect();
+        editor.update(cx, |input, cx| input.set_page_rooms(rooms, cx));
+        let tint = cx.theme().primary.opacity(0.1);
+        let (mut under, mut over) = (Vec::new(), Vec::new());
+        // (how much of a row's room those before have taken: two changes may go under one line)
+        let mut taken: std::collections::BTreeMap<usize, gpui::Pixels> = Default::default();
+        for (i, w) in waiting.iter().enumerate() {
+            let Some((_, foot)) = editor.read(cx).line_spot(w.under) else {
+                // (not drawn yet, so where its lines are isn't known: at the next frame)
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                break;
             };
-            for (text, look) in green.split('\n').zip(looks) {
-                after[slot].push(Row::Green {
-                    text: text.to_owned(),
-                    current: is_current,
-                    kind: look.kind,
-                    spans: look.spans,
-                });
+            if let Some(rows) = w.struck.as_ref().filter(|_| w.current)
+                && let Some((top, _)) = editor.read(cx).line_spot(rows.start)
+            {
+                under.push(div().absolute().left_0().right_0().top(top).h(foot - top).bg(tint).into_any_element());
             }
+            let before = taken.entry(w.under).or_default();
+            let top = foot + *before;
+            let green = &self.greens[i];
+            *before += green.height;
+            let me = cx.entity().downgrade();
+            let follow = {
+                let me = me.clone();
+                move |to: LinkTo, _: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |this, cx| this.follow(to, cx));
+                }
+            };
+            let drawn = page_editor::view(SharedString::from(format!("docs-green-{i}")), &green.input, self.body, false, follow);
+            over.push(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(top)
+                    // (its first frame only measures it)
+                    .when(green.height == px(0.), |el| el.opacity(0.))
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let Some(height) = bounds.first().map(|b| b.size.height) else { return };
+                        let me = me.clone();
+                        cx.defer(move |cx| {
+                            let _ = me.update(cx, |this, cx| {
+                                if let Some(green) = this.greens.get_mut(i).filter(|g| (g.height - height).abs() > px(0.1)) {
+                                    green.height = height;
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    })
+                    .child(div().w_full().when(w.current, |el| el.bg(tint)).child(drawn))
+                    .into_any_element(),
+            );
         }
-        let mut rows = Vec::new();
-        for (n, slot) in after.iter_mut().enumerate() {
-            rows.append(slot);
-            if n < n_lines {
-                rows.push(Row::Kept {
-                    line: n,
-                    struck: struck[n],
-                    current: lit[n],
-                });
-            }
-        }
-        rows
+        (under, over)
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        // (written in as one box while nothing waits to be decided and it may be written in; an agent's changes over
-        // it, row by row, to accept or reject)
-        let deciding = !self.core.tracked().proposals.is_empty();
-        let lines = if !deciding && self.can_write() {
-            let kept = self.core.tracked().kept.clone();
-            *self.empty.borrow_mut() = kept
-                .split('\n')
+        *self.empty.borrow_mut() = {
+            let tracked = self.core.tracked();
+            std::iter::once(tracked.kept.as_str())
+                .chain(tracked.proposals.iter().map(|p| p.new.as_str()))
+                .flat_map(|text| text.split('\n'))
                 .flat_map(page::links)
                 .filter_map(|(_, to)| match to {
                     LinkTo::Page(name) if !self.core.has_file(&self.core.page_named(&name)) => Some(name),
                     _ => None,
                 })
-                .collect();
-            let editor = match self.editor.clone() {
-                Some(editor) => {
-                    // (read again from its host: given to the box unless it's being typed in, so nothing typed since
-                    // the last save is lost; given once it's left)
-                    let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
-                    if self.editor_stale && !typing {
-                        self.editor_stale = false;
-                        frontend_gpui::page_editor::set_text(&editor, &kept, window, cx);
-                    }
-                    editor
-                }
-                None => {
-                    let editor = frontend_gpui::page_editor::new_input(&kept, &self.scroll, self.empty.clone(), window, cx);
-                    self._editor_sub = Some(frontend_gpui::page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
-                        if text != this.core.tracked().kept {
-                            this.page.set_text(&text);
-                            this.core.typed(&text, Instant::now());
-                            this.arm(cx);
-                        }
-                    }));
-                    self.editor_stale = false;
-                    self.editor = Some(editor.clone());
-                    editor
-                }
-            };
-            let me = cx.entity().downgrade();
-            vec![frontend_gpui::page_editor::view("docs-text", &editor, self.page.body, move |to, _, cx| {
-                let _ = me.update(cx, |this, cx| this.follow(to, cx));
-            })]
-        } else {
-            self.editor_stale = true;
-            let rows = self.rows();
-            page_lines::rows_view(self, rows, window, cx)
+                .collect()
         };
+        let editor = self.editor(window, cx);
+        let (under, over) = self.changes(&editor, window, cx);
+        let me = cx.entity().downgrade();
+        let text = page_editor::view("docs-text", &editor, self.body, self.can_write(), move |to, _, cx| {
+            let _ = me.update(cx, |this, cx| this.follow(to, cx));
+        });
+        let lines = div().relative().w_full().children(under).child(text).children(over);
         let width = if self.full_width { 100_000. } else { WIDTH };
         div()
             .id("docs-page")
@@ -559,11 +631,11 @@ impl DocsPane {
                     .w_full()
                     .max_w(px(width))
                     .mx_auto()
-                    .px(px(page_lines::MARGIN))
+                    .px(px(MARGIN))
                     .pt(px(7.))
                     .pb(px(40.))
                     .text_color(theme.foreground)
-                    .children(lines),
+                    .child(lines),
             )
             .into_any_element()
     }
@@ -699,7 +771,6 @@ impl DocsPane {
     }
 }
 
-/// A diff colour as Record draws a change: the light theme's, at alpha.
 impl Render for DocsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -856,7 +927,7 @@ impl Render for DocsPane {
                 if let Some(kind) = &mark
                     && matches!(kind.as_str(), "added" | "edited" | "moved" | "removed")
                 {
-                    label = label.bg(page_lines::diff_bg(kind, 0.28));
+                    label = label.bg(diff_bg(kind, 0.28));
                     if kind == "removed" {
                         label = label.line_through();
                     }
@@ -1028,33 +1099,10 @@ pub(super) fn hold_fill(fill: f32) -> gpui::Div {
         .w(relative(fill)).rounded(px(6.)).bg(gpui::hsla(0., 0., 1., 0.32))
 }
 
-impl PageHost for DocsPane {
-    fn page_lines(&self) -> &PageLines {
-        &self.page
-    }
-
-    fn page_lines_mut(&mut self) -> &mut PageLines {
-        &mut self.page
-    }
-
-    fn written(&self, name: &str) -> bool {
-        self.core.has_file(&self.core.page_named(name))
-    }
-
-    fn can_write(&self) -> bool {
-        self.core.sensitive && self.core.editable
-    }
-
-    /// Kept as the page's text, its save timer set (core.typed).
-    fn lines_changed(&mut self, cx: &mut Context<Self>) {
-        let kept = self.page.text();
-        if kept != self.core.tracked().kept {
-            self.core.typed(&kept, Instant::now());
-            self.arm(cx);
-        }
-    }
-
-    fn follow(&mut self, to: LinkTo, cx: &mut Context<Self>) {
-        DocsPane::follow(self, to, cx);
-    }
+/// A diff colour (client_core::review's one diff palette) at an alpha.
+fn diff_bg(kind: &str, alpha: f32) -> Hsla {
+    let [r, g, b] = client_core::review::diff_color(kind);
+    let mut c: Hsla = rgba(u32::from_be_bytes([r, g, b, 0xff])).into();
+    c.a = alpha;
+    c
 }

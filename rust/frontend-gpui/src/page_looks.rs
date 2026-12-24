@@ -1,6 +1,6 @@
 //! How a page's Markdown looks, said once: its lines are read by client_core::markdown_page::line_looks, and drawn by
-//! what's here whether the page is the one box it's written in (page_editor: Record's notes, the Memory and docs
-//! pages) or line by line under an agent's changes (page_lines). The sizes are a chat's message's at the text's own
+//! what's here in the box it's written in (page_editor: Record's notes, the Memory and docs pages), and in those that
+//! show what an agent's changes put in. The sizes are a chat's message's at the text's own
 //! size, in proportion at any other (a page's zoom); a quote's and a bullet's come from the theme's markdown.* tokens.
 
 use std::collections::BTreeSet;

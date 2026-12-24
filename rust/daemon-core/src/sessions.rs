@@ -293,6 +293,21 @@ fn prepare_mode(session: &mut Session, mode: String) {
     }
 }
 
+fn local_claude(model: Option<&str>) -> bool {
+    program(model) == "claude" && crate::models::proxied(model).is_none()
+}
+
+/// A saved choice belongs to the local Claude launch that refused it.
+/// Never revive it when a chat comes back from a different provider.
+pub(crate) fn cancel_incompatible_mode(server: &Server, session: &mut Session) {
+    if session.meta.bypass_on_restart && !local_claude(session.meta.model.as_deref()) {
+        session.meta.bypass_on_restart = false;
+        let note = crate::wording::say("chat_header.mode_cancelled", &[]);
+        server.session_event(session, crate::server::claude(session.session_id(),
+            &json!({"type":"_note","text":note})), false, None);
+    }
+}
+
 /// A failed spawn must leave both the old mode and the saved choice intact.
 fn launch_local<T, E>(session: &mut Session, deferred: bool, spawn: impl FnOnce(&Session) -> Result<T, E>) -> Result<T, E> {
     if !deferred {
@@ -336,22 +351,22 @@ fn finish_mode(session: &mut Session, route: &str, accepted: bool, error: Option
         // Only this specific Claude launch constraint permits deferral. In
         // particular a policy denial must never elevate the next process.
         if !change.superseded && change.mode == "bypassPermissions"
-            && program(session.meta.model.as_deref()) == "claude"
-            && crate::models::proxied(session.meta.model.as_deref()).is_none()
+            && local_claude(session.meta.model.as_deref())
             && error == Some("Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions")
         {
             session.meta.bypass_on_restart = true;
             return true;
         }
-        return false;
+    } else {
+        session.pending_modes.drain(..index);
+        session.meta.mode = Some(change.mode);
     }
-    session.pending_modes.drain(..index);
-    let bypass = !change.superseded && change.mode == "bypassPermissions";
-    session.meta.mode = Some(change.mode);
-    if bypass {
+    // A superseded Bypass can still be the last confirmed mode when
+    // every newer choice was refused. Wait for those answers first.
+    if session.pending_modes.is_empty() && session.meta.mode.as_deref() == Some("bypassPermissions") {
         allow_waiting(session);
     }
-    true
+    accepted
 }
 
 /// Every tool permission the chat's agent waits on allowed, as it was asked (its questions, AskUserQuestion, still
@@ -959,16 +974,7 @@ fn session_request(
             // (what the head sends on to the agent, read once: the line itself passed on)
             let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
             let going = said.is("user");
-            let command_perm = said.is("control_response")
-                && said.response.response.behavior.as_deref() != Some("deny")
-                && ask_key(&said.response.request_id)
-                    .and_then(|id| session.asks.get(&id))
-                    .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
-            let command_mode = said.is("control_request")
-                && said.request.subtype.as_deref() == Some("set_permission_mode")
-                && !safe_mode(said.request.mode.as_deref());
-            if (command_perm || command_mode || going && unsafe_session(session))
-                && !server.allowed(conn, "shell", Some(session))
+            if input_needs_shell(session, &said) && !server.allowed(conn, "shell", Some(session))
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
             }
@@ -1743,6 +1749,10 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             proc.stop(true, true);
         }
     }
+    if session.meta.bypass_on_restart && !local_claude(session.meta.model.as_deref()) {
+        cancel_incompatible_mode(server, session);
+        session.save(&server.dir)?;
+    }
     let adapter = !matches!(program(session.meta.model.as_deref()), "claude" | "apple" | "pi");
     if let Some(cwd) = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir()) {
         // (gone, and not made again before this: restore_folder's)
@@ -2071,6 +2081,7 @@ fn input(
                         session.meta.init = None;
                     }
                     session.meta.model = next;
+                    cancel_incompatible_mode(server, session);
                 }
                 "set_permission_mode" => {
                     if let Some(mode) = set("mode") {
@@ -2492,7 +2503,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             crate::tasks::agent_gone(server, &sid);
             crate::shellmcp::release(&sid);
             session.process = None;
-            session.pending_modes.clear();
+            cancel_routes(&mut session, |conn, reply| server.send(conn, reply));
             session.context_route = None;
             session.context_pending = false;
             session.busy = false;
@@ -2517,11 +2528,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 "claude exited ({})",
                 code.map_or_else(|| "None".to_owned(), |code| code.to_string())
             );
-            for (conn, theirs) in session
-                .init
-                .drain(..)
-                .chain(std::mem::take(&mut session.routes).into_values())
-            {
+            for (conn, theirs) in session.init.drain(..) {
                 server.send(
                     conn,
                     crate::server::claude(&sid, &json!({"type":"control_response","response":{
@@ -3483,6 +3490,18 @@ fn safe_mode(mode: Option<&str>) -> bool {
     matches!(mode, None | Some("default" | "plan" | "acceptEdits"))
 }
 
+fn input_needs_shell(session: &Session, said: &crate::agentmsg::HeadSaid) -> bool {
+    let command_perm = said.is("control_response")
+        && said.response.response.behavior.as_deref() != Some("deny")
+        && ask_key(&said.response.request_id)
+            .and_then(|id| session.asks.get(&id))
+            .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
+    let command_mode = said.is("control_request")
+        && said.request.subtype.as_deref() == Some("set_permission_mode")
+        && !safe_mode(said.request.mode.as_deref());
+    command_perm || command_mode || said.is("user") && unsafe_session(session)
+}
+
 fn unsafe_session(session: &Session) -> bool {
     !safe_mode(session.meta.mode.as_deref())
         || session.meta.bypass_on_restart
@@ -3582,10 +3601,15 @@ mod tests {
         session.process = Some(agent::Agent::proxied(1, input));
         prepare_mode(&mut session, "auto".into());
         request_mode(&mut session.pending_modes, "one".into(), "auto".into());
+        let wire = json!({"op":"input","session":"chat","msg":{"type":"user","message":{"role":"user","content":"check"}}});
+        assert!(matches!(Request::decode(&wire), Ok(Request::Input(_))));
+        let send = crate::agentmsg::HeadSaid::of(&wire["msg"]);
+        assert!(input_needs_shell(&session, &send));
         assert!(unsafe_session(&session));
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "one", false, Some("denied")));
         assert!(!unsafe_session(&session));
+        assert!(!input_needs_shell(&session, &send));
         session.process.as_mut().unwrap().stopping = true;
         prepare_mode(&mut session, "plan".into());
         assert_eq!(session.meta.mode.as_deref(), Some("plan"));
@@ -3593,6 +3617,7 @@ mod tests {
 
     #[test]
     fn permission_mode_only_defers_the_claude_launch_refusal() {
+        assert!(!local_claude(Some("agent/remote/sonnet")));
         let why = "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions";
         let mut session = Session::default();
         session.meta.mode = Some("default".into());
@@ -3670,6 +3695,25 @@ mod tests {
         assert!(session.asks.contains_key("question"));
         assert!(!session.asks.contains_key("waiting"));
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn permission_mode_superseded_bypass_waits_until_newer_choices_fail() {
+        for newer_first in [true, false] {
+            let mut session = Session::default();
+            let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            session.process = Some(agent::Agent::proxied(1, input));
+            session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+            request_mode(&mut session.pending_modes, "old".into(), "bypassPermissions".into());
+            request_mode(&mut session.pending_modes, "new".into(), "plan".into());
+            let order = if newer_first { ["new", "old"] } else { ["old", "new"] };
+            finish_mode(&mut session, order[0], order[0] == "old", None);
+            assert!(sent.try_recv().is_err());
+            finish_mode(&mut session, order[1], order[1] == "old", None);
+            assert_eq!(session.meta.mode.as_deref(), Some("bypassPermissions"));
+            assert!(sent.try_recv().is_ok());
+            assert!(session.asks.is_empty());
+        }
     }
 
     #[test]

@@ -704,8 +704,22 @@ impl Client {
         content: &str,
         attachments: &[crate::inboxask::Attachment],
     ) -> Result<String, Error> {
+        let uuid = Uuid::new_v4().to_string();
+        self.send_chat_as(session, &uuid, content, attachments).await?;
+        Ok(uuid)
+    }
+
+    /// send_chat_with, with the uuid the message already has (outbox).
+    pub async fn send_chat_as(
+        &self,
+        session: &str,
+        uuid: &str,
+        content: &str,
+        attachments: &[crate::inboxask::Attachment],
+    ) -> Result<(), Error> {
         if attachments.is_empty() {
-            return self.send_chat(session, content).await;
+            let message = UserMessage { role: "user", content };
+            return self.send_agent_msg(session, &UserEnvelope { kind: "user", uuid: uuid.to_owned(), message }).await;
         }
         // (no text block when nothing's written: an empty one is refused)
         let mut blocks = Vec::new();
@@ -720,38 +734,13 @@ impl Client {
                 .iter()
                 .map(|a| OutgoingBlock::Attachment(a.typed_block())),
         );
-        let uuid = Uuid::new_v4().to_string();
-        self.send_agent_msg(
-            session,
-            &UserEnvelope {
-                kind: "user",
-                uuid: uuid.clone(),
-                message: UserMessage {
-                    role: "user",
-                    content: blocks,
-                },
-            },
-        )
-        .await?;
-        Ok(uuid)
+        let message = UserMessage { role: "user", content: blocks };
+        self.send_agent_msg(session, &UserEnvelope { kind: "user", uuid: uuid.to_owned(), message }).await
     }
 
     /// What's typed, sent to the chat: the uuid it was sent with.
     pub async fn send_chat(&self, session: &str, content: &str) -> Result<String, Error> {
-        let uuid = Uuid::new_v4().to_string();
-        self.send_agent_msg(
-            session,
-            &UserEnvelope {
-                kind: "user",
-                uuid: uuid.clone(),
-                message: UserMessage {
-                    role: "user",
-                    content,
-                },
-            },
-        )
-        .await?;
-        Ok(uuid)
+        self.send_chat_with(session, content, &[]).await
     }
 
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.

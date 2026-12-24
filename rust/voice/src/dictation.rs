@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug, PartialEq, Eq)]
 pub enum SpaceAction {
     Draft(String),
-    Send(String),
-    /// Shift+Space held. Empty text promotes the last queued message.
-    SendNow(String),
+    /// What's in the box is to be sent: the head takes it out there and then (Dictation::leave). `now`: Shift+Space
+    /// held, the queue jumped (an empty box: the last queued message sent now).
+    Send { now: bool },
     Call,
     Configure,
 }
@@ -180,13 +180,13 @@ pub struct Dictation {
     input_only: bool,
     /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Space or Enter sends.
     hands_free: bool,
-    /// Space or Enter pressed while dictating: send once the last words are in.
-    sending: bool,
     /// Capture stopped, but a local decoder may still be working on the tail.
     drain_started: Option<Instant>,
-    /// A send asked for while listening (Space or Shift+Space held, Enter): it goes once no phrase is mid-way
-    /// (the one being said lands first), and dictation goes on listening for the next message.
+    /// A send asked for (Space or Shift+Space held, Enter, the card's ↵): decided at the next look, never waiting for
+    /// the recogniser, whose last words follow the message out (Leaving).
     asked: bool,
+    /// The send asked for ends the dictation too (the floating card's ↵).
+    ending: bool,
     /// Shift+Space held requests the same queue jump as the composer.
     now: bool,
     /// Space (or Shift+Space) down while dictating: let go past hold.send, it sends (Shift: now).
@@ -223,9 +223,9 @@ impl Dictation {
             input,
             input_only: false,
             hands_free: false,
-            sending: false,
             drain_started: None,
             asked: false,
+            ending: false,
             now: false,
             pressed: SendKey::default(),
             due: None,
@@ -337,59 +337,50 @@ impl Dictation {
         true
     }
 
-    /// Space or Shift+Space held, or Enter, while dictating: what's in the box sent once the phrase being said has
-    /// landed, and dictation goes on listening for the next message (owner, 2026-12-16: sending shouldn't stop
-    /// it). Stopped already (finishing its last words): sent once they're in. Inbox and Feedback boxes have
-    /// nothing to send to: there it only stops.
+    /// Space or Shift+Space held, or Enter, while dictating: what's in the box sent, and dictation goes on listening
+    /// for the next message (owner, 2026-12-16: sending shouldn't stop it). Inbox and Feedback boxes have nothing to
+    /// send to: there it only stops.
     pub fn send(&mut self) {
         if self.input_only {
             return self.release();
         }
-        if self.listening() {
-            self.asked = true;
-            return;
-        }
-        self.sending = self.recording();
-        self.release();
+        self.asked = self.recording();
     }
 
-    /// Stop capturing and send only after the recognizer drains the last phrase.
-    /// Use the same stopped-recording path as Enter, including draft-only editors.
+    /// The floating card's ↵: sent as `send` does, and the microphone off.
     pub fn finish_and_send(&mut self) {
         if self.listening() {
             self.pressed = SendKey::default();
             self.now = false;
-            self.sending = !self.input_only;
+            self.send();
+            self.ending = self.asked;
+        }
+    }
+
+    /// The send asked for couldn't go (a chat that takes none now): its words stay in the box, and the microphone
+    /// goes off if it was to.
+    pub fn stayed(&mut self) {
+        if std::mem::take(&mut self.ending) {
             self.release();
         }
     }
 
-    pub fn finishing_send(&self) -> bool {
-        self.finishing() && self.sending
-    }
-
-    /// The editor now owns the draft. Late words may complete it, never submit it.
-    pub fn disarm_send(&mut self) {
-        if self.finishing() {
-            self.sending = false;
-            self.now = false;
-        }
-    }
-
-    /// A send asked for while listening, once no phrase is mid-way: what's in the box, if anything.
-    fn asked_send(&mut self) -> Option<Result<SpaceAction, String>> {
-        if !self.asked || self.pending_phrases != 0 || !self.preview.text().is_empty() || self.release.is_none() {
-            return None;
-        }
-        self.asked = false;
-        if self.prefix.trim().is_empty() {
-            if std::mem::take(&mut self.now) {
-                return Some(Ok(SpaceAction::SendNow(String::new())));
+    /// The box (holding `current`) sent, however it was: its dictation's words leave with it, those the recogniser
+    /// hasn't given yet too. One still listening goes on into the emptied box, from this moment's sound on; one
+    /// stopped, or `end`ed by this send, is over, its slot free for another.
+    pub fn leave(slot: &mut Option<Self>, current: &str, end: bool) -> Option<Leaving> {
+        let d = slot.as_mut().filter(|d| d.recording())?;
+        d.edited(current);
+        let onward = if end || d.ending { None } else { d.retarget("") };
+        let mut words = match onward {
+            Some(old) => old,
+            None => {
+                d.release();
+                slot.take()?
             }
-            return None;
-        }
-        let text = self.prefix.clone();
-        self.sent(text)
+        };
+        words.asked = false;
+        Some(Leaving { words, since: Instant::now() })
     }
 
     /// Space down while dictating (`now`: Shift+Space): what letting it go does is Dictation::key_up's.
@@ -454,7 +445,7 @@ impl Dictation {
     }
 
     /// Keep one capture and decoder. Each destination owns its own ordered stream
-    /// of words. The previous one drains as a draft, never as a pending send.
+    /// of words. The previous one drains to whatever it was written for: a draft left behind, or a message sent.
     pub fn retarget(&mut self, draft: &str) -> Option<Self> {
         let (tx, events) = mpsc::unbounded_channel();
         self.release.as_ref()?.send(Capture::Route(tx)).ok()?;
@@ -468,7 +459,7 @@ impl Dictation {
         next.events = Some(events);
         next.received = self.received.clone();
         next.muted = self.muted.clone();
-        self.sending = false;
+        self.asked = false;
         self.drain_started = Some(Instant::now());
         Some(std::mem::replace(self, next))
     }
@@ -490,23 +481,6 @@ impl Dictation {
 
     pub fn is_hands_free(&self) -> bool {
         self.hands_free
-    }
-
-    /// Hands up to Space's send: what's in the box (the draft before dictating, and every phrase since).
-    fn sent(&mut self, text: String) -> Option<Result<SpaceAction, String>> {
-        self.sending = false;
-        self.asked = false;
-        self.due = None;
-        self.spoke = false;
-        self.prefix.clear();
-        self.rendered.clear();
-        Some(Ok(if text.trim().is_empty() {
-            SpaceAction::Draft(String::new())
-        } else if std::mem::take(&mut self.now) {
-            SpaceAction::SendNow(text)
-        } else {
-            SpaceAction::Send(text)
-        }))
     }
 
     /// Inbox and Feedback have no spoken output. Pauses commit words to
@@ -589,10 +563,27 @@ impl Dictation {
         let Some(d) = active.filter(|d| d.recording() && d.rendered == current) else {
             return append(current);
         };
-        d.disarm_send();
         d.prefix = append(&d.prefix);
         d.rendered = d.editor_text(d.preview.text());
         d.rendered.clone()
+    }
+
+    /// The box holds `current`: what the user changed in it is theirs.
+    fn edited(&mut self, current: &str) {
+        if current != self.rendered {
+            if self.finishing() && self.edited_chars == 0
+                && (!self.preview.text().is_empty() || !self.trailing.is_empty())
+                && let Some(spoken) = self.rendered.strip_suffix(&self.trailing)
+                && let Some(suffix) = current.strip_prefix(spoken)
+            {
+                self.trailing = suffix.to_owned();
+            } else {
+                self.trailing.clear();
+                self.edited_chars = self.edited_chars.max(self.preview.text().chars().count());
+                self.prefix = current.to_owned();
+            }
+            self.rendered = current.to_owned();
+        }
     }
 
     /// The composer owns edits (including returning a queued message).
@@ -609,20 +600,8 @@ impl Dictation {
             } else {
                 self.rendered = current.to_owned();
             }
-        } else if current != self.rendered {
-            self.disarm_send();
-            if self.finishing() && self.edited_chars == 0
-                && (!self.preview.text().is_empty() || !self.trailing.is_empty())
-                && let Some(spoken) = self.rendered.strip_suffix(&self.trailing)
-                && let Some(suffix) = current.strip_prefix(spoken)
-            {
-                self.trailing = suffix.to_owned();
-            } else {
-                self.trailing.clear();
-                self.edited_chars = self.edited_chars.max(self.preview.text().chars().count());
-                self.prefix = current.to_owned();
-            }
-            self.rendered = current.to_owned();
+        } else {
+            self.edited(current);
         }
         if let Some((at, initial)) = self.closing {
             let t = (at.elapsed().as_secs_f32() / 0.12).min(1.);
@@ -702,6 +681,10 @@ impl Dictation {
                 Tier::Dictate => self.begin().err().map(|e| Err(e.to_string())),
             };
         };
+        // (decided before the recogniser's looked at: it going, or being slow, keeps no message back)
+        if std::mem::take(&mut self.asked) {
+            return Some(Ok(SpaceAction::Send { now: std::mem::take(&mut self.now) }));
+        }
         // (Space held while dictating: the chip says what letting it go does)
         if !self.input_only && self.closing.is_none() {
             let (label, fill, expansion) = self.pressed.hint().unwrap_or(("", 0., 0.));
@@ -769,20 +752,13 @@ impl Dictation {
                         break;
                     }
                     if self.release.is_some() {
-                        // (the recognizer gone mid-dictation: what was asked to be sent still goes)
-                        if let Some(sent) = self.asked_send() {
-                            return Some(sent);
-                        }
                         return Some(Err("Dictation stopped".into()));
                     }
-                    if self.sending && (self.pending_phrases != 0 || self.preview.unsent().is_some()) {
+                    if self.pending_phrases != 0 || self.preview.unsent().is_some() {
                         return Some(Err("Dictation stopped before the last words arrived".into()));
                     }
                     let mut text = std::mem::take(&mut self.prefix);
                     text.push_str(&std::mem::take(&mut self.trailing));
-                    if self.sending {
-                        return self.sent(text);
-                    }
                     self.rendered.clear();
                     return Some(Ok(SpaceAction::Draft(text)));
                 }
@@ -790,17 +766,46 @@ impl Dictation {
             }
         }
         self.preview.tick();
-        if let Some(sent) = self.asked_send() {
-            return Some(sent);
-        }
         if self.pending_phrases == 0 && self.due.is_some_and(|at| Instant::now() >= at)
             && self.preview.text().is_empty()
             && self.release.is_some()
         {
-            let text = self.prefix.clone();
-            return self.sent(text);
+            self.due = None;
+            self.spoke = false;
+            return Some(Ok(SpaceAction::Send { now: false }));
         }
         None
+    }
+}
+
+/// How long a message waits for a recogniser that's captioned its last words and then gone quiet: they're sent as
+/// captioned. One that's given nothing for them has as long as any dictation's last words (Dictation::poll).
+const CAPTIONED: Duration = Duration::from_secs(10);
+
+/// A dictated message on its way out of its box: its words so far, the recogniser's last still to come. They go in
+/// this message, never back in a box.
+pub struct Leaving {
+    words: Dictation,
+    since: Instant,
+}
+
+impl Leaving {
+    /// Its words as heard so far.
+    pub fn heard(&self) -> String {
+        self.words.recovery_draft()
+    }
+
+    /// Its words, once they're all in: what was heard of them, and why that's not all, if the recogniser failed or
+    /// never answered.
+    pub fn poll(&mut self) -> Option<(String, Option<String>)> {
+        match self.words.poll() {
+            Some(Ok(SpaceAction::Draft(text))) => return Some((text, None)),
+            Some(Err(why)) => return Some((self.heard(), Some(why))),
+            _ => {}
+        }
+        let captioned = self.words.pending_phrases <= 1 && self.words.preview.unsent().is_some();
+        (captioned && self.since.elapsed() >= CAPTIONED)
+            .then(|| (self.heard(), Some("Dictation timed out waiting for the last words".into())))
     }
 }
 

@@ -1,0 +1,592 @@
+//! Everything the window sends, by one path (client_core::outbox): a chat's box however it's sent (⌘↵, its button, Space
+//! held, a pause, the floating card's ↵), a call's turns, Meta's box, a reply to an ask. The words leave the box and are
+//! shown as said at once; the last of a dictated message's are settled into it on its way out. Only a refused message
+//! comes back, to the box it was written in.
+
+use std::{sync::Arc, time::Duration};
+
+use client_core::{
+    copy::say,
+    history::{ChatBlock, ChatHistory},
+    inbox::AskRef,
+    outbox::{Message, To},
+    state::{HostItem, Transcript},
+    wire::types::{QueuedMessage, SessionState},
+};
+use gpui::{Context, Window};
+
+use super::{QueueChange, Shell, attachments, side_panel};
+
+/// How long a message nothing's been heard of yet waits to be shown (as "…"): most have no words to come, or give them
+/// sooner than this.
+const UNHEARD: Duration = Duration::from_millis(150);
+
+/// What goes with a message, kept to give back if it's refused.
+#[derive(Default)]
+pub(super) struct Parts {
+    attachments: Vec<attachments::Held>,
+    /// Written in a chat's box as its reply to one of its asks.
+    reply: Option<(HostItem, AskRef)>,
+    /// A call's turn: words only, never one of Baude's commands.
+    spoken: bool,
+    /// As the chat shows it.
+    blocks: Vec<Arc<ChatBlock>>,
+}
+
+/// How what's in a box is sent.
+#[derive(Clone, Copy, Default)]
+pub(super) struct How {
+    /// The queue jumped (⌘↵ or Shift+Space held).
+    pub now: bool,
+    /// By dictation: the conversation's left where it's scrolled to (owner, 2026-12-15).
+    pub dictated: bool,
+}
+
+/// Words to put back in a chat's box (None: a new chat's) as the window's next drawn.
+pub(super) struct PutBack {
+    pub owner: Option<HostItem>,
+    pub text: String,
+    /// A message, a paragraph of its own; else a call's words, after what's typed.
+    pub message: bool,
+}
+
+fn after(before: &str, text: &str) -> String {
+    [before, text].into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// A message's blocks as its transcript's copy will be drawn.
+fn blocks(id: &str, text: &str, attached: &[attachments::Held]) -> Vec<Arc<ChatBlock>> {
+    let attached: Vec<_> = attached.iter().map(attachments::Held::attachment).collect();
+    let mut transcript = Transcript::default();
+    transcript.push_live(client_core::network::said_frame(id, text, &attached));
+    ChatHistory::read(&transcript).blocks.clone()
+}
+
+impl Shell {
+    /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_box(How::default(), window, cx);
+    }
+
+    /// send, `how`. Nothing's taken from the box unless it goes: a chat that takes nothing now leaves it as it is.
+    pub(super) fn send_box(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attach_failed() || self.read_only().0 { return; }
+        let owner = self.box_key();
+        let raw = self.composer.read(cx).value().to_string();
+        // (what's written as Markdown: its bullets "-" again, as GTK sends it)
+        let text = client_core::markdown_box::to_markdown(&raw);
+        let speaking = self.voice.dictating_into(owner.as_ref(), false);
+        let attached = self.attachments.get(&owner).is_some_and(|h| !h.is_empty());
+        if raw.trim().is_empty() && !attached && !speaking {
+            if how.now { self.send_last_queued(owner, cx); }
+            return;
+        }
+        let command = text.trim_start().starts_with('/');
+        // (replying to one of the chat's asks: what's written goes to it, what's attached with it (P837-1); Baude's own
+        // /commands still the chat's; a model's own question (AskUserQuestion) takes words alone, so with files attached
+        // it's the chat's: the reply let go of, not shown as if it were)
+        let reply = self.replying.clone().filter(|(chat, _)| Some(chat) == owner.as_ref() && !command);
+        let reply = reply.filter(|(_, ask)| !attached || !ask.ask.question.as_ref().is_some_and(Option::is_some));
+        if reply.is_none() {
+            if !speaking && self.command(&text, Some(window), cx) { return; }
+            // (a chat being started or moved: what's typed waits for it in the box, unless it's what starts it)
+            if self.pending && owner.is_some() { return; }
+            // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+            if self.context_exhausted() && !command { return; }
+        }
+        if !how.dictated && !raw.trim().is_empty() {
+            self.list.set_follow_mode(gpui::FollowMode::Tail);
+            self.list.scroll_to_end();
+        }
+        let words = speaking.then(|| self.dictation_leaves(&raw, false, cx)).flatten();
+        self.empty_box(window, cx);
+        let attachments = self.attachments.remove(&owner).unwrap_or_default();
+        if !command { self.replying = None; }
+        let to = match (&reply, owner) {
+            (Some((_, ask)), _) => To::Ask(HostItem { host: ask.host.clone(), id: ask.ask.id.clone() }),
+            (None, Some(chat)) => To::Chat(chat),
+            (None, None) => To::New,
+        };
+        // (a revert waiting: made first, what's sent held till the chat's cut back: revert.rs)
+        if matches!(to, To::Chat(_)) { self.commit_revert(cx); }
+        self.put_out(to, raw, words, how.now, Parts { attachments, reply, ..Default::default() }, cx);
+    }
+
+    /// The open chat's box emptied by a send, its drafts with it.
+    fn empty_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let typed = composer.read(cx).value();
+        if !typed.is_empty() {
+            self.draft_sent = Some(typed.to_string());
+            composer.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if let Some(chat) = &self.view.selected_chat { self.drafts.remove(chat); }
+    }
+
+    /// Meta's box sent.
+    pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.meta.input.clone();
+        let text = input.read(cx).value().to_string();
+        let speaking = self.voice.dictating_into(None, true);
+        if text.trim().is_empty() && !speaking { return; }
+        let words = speaking.then(|| self.dictation_leaves(&text, false, cx)).flatten();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.put_out(To::Meta, text, words, false, Parts::default(), cx);
+    }
+
+    /// An ask's own box sent to it.
+    pub(super) fn send_reply(&mut self, input: &gpui::Entity<super::InputState>, ask: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        let text = input.read(cx).value().to_string();
+        let speaking = self.voice.draft_target == Some(input.entity_id());
+        if text.trim().is_empty() && !speaking && self.ask_attachments.get(&ask).is_none_or(Vec::is_empty) { return; }
+        let words = speaking.then(|| self.dictation_leaves(&text, true, cx)).flatten();
+        self.stop_draft(input);
+        input.update(cx, |s, cx| s.set_value("", window, cx));
+        let attachments = self.ask_attachments.remove(&ask).unwrap_or_default();
+        self.put_out(To::Ask(ask), text, words, false, Parts { attachments, ..Default::default() }, cx);
+    }
+
+    /// A call's turn said to a chat (None: one started with it), queued if it's at a turn.
+    pub(super) fn say_spoken(&mut self, owner: Option<HostItem>, text: String, now: bool, cx: &mut Context<Self>) {
+        let to = owner.map_or(To::New, To::Chat);
+        self.put_out(to, text, None, now, Parts { spoken: true, ..Default::default() }, cx);
+    }
+
+    /// The one way out: text on its way to `to`, the words a recogniser still has for it to come.
+    fn put_out(&mut self, to: To, text: String, words: Option<super::voice::Leaves>, now: bool, parts: Parts, cx: &mut Context<Self>) {
+        let text = words.as_ref().map_or(text, |w| w.words.heard());
+        let id = self.outbox.add(to.clone(), text, words.is_some(), now, parts);
+        self.outgoing_changed(&id, cx);
+        match words {
+            Some(words) => self.hear_out(id, words, cx),
+            None => self.pump(&to, cx),
+        }
+    }
+
+    /// A message's last words taken as the recogniser gives them; settled, it goes.
+    fn hear_out(&mut self, id: String, mut leaving: super::voice::Leaves, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let more = weak.update(cx, |this, cx| {
+                    let Some(m) = this.outbox.get(&id) else { return false };
+                    // (looked up each time: a new chat's message is that chat's once it's started)
+                    let (to, before, quiet) = (m.to.clone(), m.text.clone(), m.at.elapsed() < UNHEARD * 2);
+                    match leaving.words.poll() {
+                        None => {
+                            let heard = leaving.words.heard();
+                            if heard != before {
+                                this.outbox.heard(&id, heard);
+                                this.outgoing_changed(&id, cx);
+                            } else if quiet && heard.trim().is_empty() {
+                                cx.notify();
+                            }
+                            true
+                        }
+                        Some((text, why)) => {
+                            let nothing = text.trim().is_empty();
+                            this.outbox.settle(&id, text);
+                            this.outgoing_changed(&id, cx);
+                            if let Some(why) = why {
+                                this.words_missed(leaving.card.take(), nothing, why, cx);
+                            }
+                            this.pump(&to, cx);
+                            false
+                        }
+                    }
+                });
+                if !more.unwrap_or(false) { break; }
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A message's words changed: drawn as they are now.
+    fn outgoing_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(m) = self.outbox.get_mut(id) else { return };
+        if m.to == To::Meta {
+            let text = m.text.trim().to_owned();
+            self.meta_sending(&text);
+        } else {
+            let text = client_core::markdown_box::to_markdown(&m.text);
+            let shown = if text.trim().is_empty() && m.with.attachments.is_empty() { "…" } else { text.trim() };
+            m.with.blocks = blocks(id, shown, &m.with.attachments);
+        }
+        cx.notify();
+    }
+
+    /// What's next in `to`'s line sent, unless it can't take it yet: called as a message settles, as one's answered,
+    /// and as what kept the line waiting is over.
+    pub(super) fn pump(&mut self, to: &To, cx: &mut Context<Self>) {
+        loop {
+            match to {
+                To::Meta if self.meta.starting || self.meta.resuming => return,
+                To::Chat(chat) if self.revert_going(chat) => return,
+                _ => {}
+            }
+            let Some(id) = self.outbox.next(to).map(|m| m.id.clone()) else { return };
+            self.dispatch(&id, cx);
+            // (its host's to answer: the line goes on then)
+            if self.outbox.get(&id).is_some() { return; }
+        }
+    }
+
+    fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(m) = self.outbox.get(id) else { return };
+        let (to, now, behind, spoken, attached) = (m.to.clone(), m.now, m.behind, m.with.spoken, !m.with.attachments.is_empty());
+        let text = client_core::markdown_box::to_markdown(&m.text);
+        // (nothing was said after all: Shift+Space over an empty box sends the last queued message now)
+        if text.trim().is_empty() && !attached {
+            self.outbox.take(id);
+            if to == To::Meta { self.meta_sending(""); }
+            if now && let To::Chat(chat) = to { self.send_last_queued(Some(chat), cx); }
+            return cx.notify();
+        }
+        // (a command dictated, or typed and dictated after: known for one only now)
+        if !spoken && client_core::slash::local(&text).is_some() | client_core::side_panel::side_questions::btw(&text).is_some() {
+            let here = match &to {
+                To::Chat(chat) => self.box_key().as_ref() == Some(chat),
+                To::New => self.box_key().is_none(),
+                _ => false,
+            };
+            if matches!(to, To::Chat(_) | To::New) {
+                let Some(m) = self.outbox.take(id) else { return };
+                if !here || !self.command(&text, None, cx) || self.command_left {
+                    self.give_back(m, None, cx);
+                }
+                return;
+            }
+        }
+        match to {
+            To::Meta => {
+                self.outbox.take(id);
+                let text = text.trim().to_owned();
+                // ("clear" or "/clear": a new conversation, as Rotate, never sent)
+                if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+                    self.meta_sending("");
+                    return self.meta_rotate(cx);
+                }
+                self.meta_say(text, cx);
+            }
+            To::Ask(ask) => self.deliver_reply(id, ask, text.trim().to_owned(), cx),
+            To::New => {
+                // (one already being started, by New session or by the message before: this goes to it)
+                if self.pending { return; }
+                if spoken { self.voice_starting(); }
+                self.start(self.cwd.clone(), cx);
+                if !self.pending {
+                    if spoken { self.voice_not_started(); }
+                    for m in self.outbox.not_started() { self.give_back(m, None, cx); }
+                }
+            }
+            To::Chat(chat) if !attached && self.would_wait(&chat, behind, cx) => {
+                let queued = client_core::queue::message_as(id.to_owned(), text.trim());
+                self.queue_then(chat, QueueChange::Add(queued), now.then(|| QueueChange::SendNow(id.to_owned())), cx);
+            }
+            To::Chat(chat) => self.deliver(chat, id.to_owned(), text.trim().to_owned(), cx),
+        }
+    }
+
+    /// Whether a message to chat is queued, not sent at once: written while its agent's at a turn (kept by its host and
+    /// sent as the turn ends: P288-1), behind another beginning one, or its subscription's disabled or used up (held by
+    /// its host till it's back, a zzz beside it).
+    fn would_wait(&self, chat: &HostItem, behind: bool, cx: &mut Context<Self>) -> bool {
+        let busy = if self.view.selected_chat.as_ref() == Some(chat) {
+            self.chat_busy()
+        } else {
+            self.network.read(|app| app.session(chat).is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting))))
+        };
+        behind || busy || self.chat_asleep(chat, cx)
+    }
+
+    /// The messages on their way to the open chat (or the new one being written) that it doesn't show itself yet: those
+    /// drawn as said, and those to be queued.
+    pub(super) fn outgoing_shown(&self, queued: &[QueuedMessage], cx: &mut Context<Self>) -> (Vec<Vec<Arc<ChatBlock>>>, Vec<QueuedMessage>) {
+        let open = self.box_key();
+        let to = open.clone().map_or(To::New, To::Chat);
+        let (mut said, mut waiting) = (Vec::new(), Vec::new());
+        for m in self.outbox.iter().filter(|m| m.to == to) {
+            let unheard = m.text.trim().is_empty() && m.with.attachments.is_empty() && m.at.elapsed() < UNHEARD;
+            if unheard || self.history.shows_turn(&m.id) || queued.iter().any(|q| q.id == m.id) { continue; }
+            let queues = m.waiting() && m.with.attachments.is_empty()
+                && open.as_ref().is_some_and(|chat| self.would_wait(chat, m.behind, cx));
+            if queues {
+                let text = if m.text.trim().is_empty() { "…" } else { m.text.trim() };
+                waiting.push(client_core::queue::message_as(m.id.clone(), &client_core::markdown_box::to_markdown(text)));
+            } else {
+                said.push(m.with.blocks.clone());
+            }
+        }
+        (said, waiting)
+    }
+
+    /// Those their chat's own history shows let go of: called as it's read.
+    pub(super) fn outgoing_seen(&mut self) {
+        let (open, history, wells) = (&self.view.selected_chat, &self.history, &self.wells);
+        self.outbox.shown(|m| {
+            let To::Chat(chat) = &m.to else { return true };
+            let mut shown = wells.iter().filter(|w| w.selected_chat.as_ref() == Some(chat)).map(|w| &w.history)
+                .chain((open.as_ref() == Some(chat)).then_some(history)).peekable();
+            shown.peek().is_none() || shown.any(|h| h.shows_turn(&m.id))
+        });
+    }
+
+    /// A queued message's ✕, ↑ or ⟳ on one not given to its host yet: done here. false: its host's to do.
+    pub(super) fn change_outgoing(&mut self, change: &QueueChange, cx: &mut Context<Self>) -> bool {
+        let id = match change {
+            QueueChange::Add(_) => return false,
+            QueueChange::Drop(id) | QueueChange::SendNow(id) => id,
+        };
+        let Some(m) = self.outbox.get_mut(id).filter(|m| m.waiting()) else { return false };
+        if matches!(change, QueueChange::SendNow(_)) {
+            m.now = true;
+        } else if let Some(m) = self.outbox.take(id) {
+            self.pump(&m.to, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The last message queued in a chat sent now.
+    fn send_last_queued(&mut self, chat: Option<HostItem>, cx: &mut Context<Self>) {
+        if let Some(chat) = chat
+            && let Some(last) = self.network.read(|app| client_core::queue::queued(app, &chat)).pop()
+        {
+            self.queue_change(chat, QueueChange::SendNow(last.id), cx);
+        }
+    }
+
+    /// Baude's own commands, handled here and never sent (/btw a question on the side, even mid-turn; /new and /clear a
+    /// fresh session; /cd another folder; /login, /logout), for the open chat. window: its box still holds the command,
+    /// emptied as it's done; none: it's left the box already. false: no command. One that couldn't be done leaves
+    /// command_left set, and the box as it was.
+    fn command(&mut self, text: &str, mut window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        use client_core::slash::Local;
+        self.command_left = false;
+        let mut done = |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some(window) = window.as_deref_mut() { this.empty_box(window, cx); }
+        };
+        if let Some(question) = client_core::side_panel::side_questions::btw(text) {
+            match question.filter(|_| side_panel::lists::chat_item(self).is_some()) {
+                Some(question) => {
+                    done(self, cx);
+                    side_panel::side_questions::ask(self, &question, cx);
+                    self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+                }
+                None => self.command_left = true,
+            }
+            return true;
+        }
+        match client_core::slash::local(text) {
+            Some(Local::New) => {
+                // (a start already under way: left typed, nothing switched)
+                if self.pending {
+                    self.command_left = true;
+                    return true;
+                }
+                done(self, cx);
+                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                let cwd = self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone());
+                if let Some(item) = self.view.selected_chat.clone() {
+                    self.new_host = Some(item.host);
+                }
+                self.start(cwd, cx);
+            }
+            Some(Local::Cd(path)) => {
+                // (emptied only once it's moved: refused, what was typed stays)
+                if self.cd(&path, cx) { done(self, cx) } else { self.command_left = true }
+            }
+            // (/login: claude auth login on the open chat's host, the card at its end; /logout: signed out here)
+            Some(Local::Login(args)) => {
+                done(self, cx);
+                self.login_start(args, cx);
+            }
+            Some(Local::Logout) => {
+                done(self, cx);
+                self.logout(cx);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// Text sent to chat with what's attached, shown said from the moment it was sent till its transcript has it.
+    fn deliver(&mut self, chat: HostItem, id: String, text: String, cx: &mut Context<Self>) {
+        if self.view.selected_chat.as_ref() == Some(&chat) { self.telemetry_turn_sent(cx); }
+        let Some(client) = self.network.client(&chat.host) else {
+            return self.refused(&id, say("sidebar.no_connection", &[]), cx);
+        };
+        self.with_chat_well(&chat, |this| this.failure = None);
+        let attachments: Vec<_> = self.outbox.get(&id)
+            .map(|m| m.with.attachments.iter().map(attachments::Held::attachment).collect())
+            .unwrap_or_default();
+        // (held by its host for its subscription: listed in its queue, not shown as said)
+        let held = self.chat_asleep(&chat, cx);
+        let network = self.network.clone();
+        let (item, uuid, said) = (chat.clone(), id.clone(), text.clone());
+        let task = self.runtime.spawn(async move {
+            client.send_chat_as(&item.id, &uuid, &said, &attachments).await.map_err(|e| e.to_string())?;
+            if !held {
+                // (its pictures with it: the transcript's copy, the same message, is left out as it comes)
+                network.said_with(&item.host, &item.id, &uuid, &said, &attachments);
+            }
+            Ok::<(), String>(())
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(why) = result { return this.refused(&id, why, cx); }
+                if held { this.outbox.take(&id); } else { this.outbox.gone(&id); }
+                this.child_drafts.sent(&chat);
+                if this.pending_chat.as_ref() == Some(&chat) {
+                    this.pending_parent = None;
+                    this.pending_chat = None;
+                }
+                if this.drafts.get(&chat).is_none() { this.carried_children.remove(&chat); }
+                if this.view.selected_chat.as_ref() == Some(&chat) && ["/clear", "/compact"].iter().any(|c| text.starts_with(c)) {
+                    this.ask_usage_after(Duration::from_millis(1500), cx);
+                }
+                this.pump(&To::Chat(chat), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Text sent to an ask (inbox_say), from its own box or its chat's.
+    fn deliver_reply(&mut self, id: &str, ask: HostItem, text: String, cx: &mut Context<Self>) {
+        let Some(m) = self.outbox.get(id) else { return };
+        let (attached, own_box) = (m.with.attachments.iter().map(attachments::Held::attachment).collect::<Vec<_>>(), m.with.reply.is_none());
+        let Some(client) = self.network.client(&ask.host) else {
+            return self.refused(id, say("sidebar.no_connection", &[]), cx);
+        };
+        let item = ask.clone();
+        let task = self.runtime.spawn(async move { client.inbox_say(&item.id, &text, &attached).await.map_err(|e| e.to_string()) });
+        let id = id.to_owned();
+        cx.spawn(async move |weak, cx| {
+            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(why) = result { return this.refused(&id, why, cx); }
+                this.outbox.take(&id);
+                if own_box { this.ask_answered(&ask, cx); }
+                this.pump(&To::Ask(ask), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A message its host wouldn't take, or that couldn't reach it: given back, why said, and its line gone on with.
+    pub(super) fn refused(&mut self, id: &str, why: String, cx: &mut Context<Self>) {
+        let Some(m) = self.outbox.take(id) else { return };
+        let to = m.to.clone();
+        self.give_back(m, Some(why), cx);
+        self.pump(&to, cx);
+    }
+
+    /// Everything waiting to go to a chat given back (its revert was refused, or let go of).
+    pub(super) fn give_back_waiting(&mut self, chat: &HostItem, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.outbox.iter().filter(|m| matches!(&m.to, To::Chat(c) if c == chat) && m.waiting()).map(|m| m.id.clone()).collect();
+        for id in ids {
+            if let Some(m) = self.outbox.take(&id) { self.give_back(m, None, cx); }
+        }
+    }
+
+    /// A message back in the box it was written in, with what went with it, after anything written there since.
+    pub(super) fn give_back(&mut self, m: Message<Parts>, why: Option<String>, cx: &mut Context<Self>) {
+        let Message { to, text, with: Parts { attachments, reply, .. }, .. } = m;
+        cx.notify();
+        let owner = match (to, reply) {
+            (To::Chat(chat), _) => Some(chat),
+            (To::New, _) => None,
+            (To::Ask(_), Some((chat, ask))) => {
+                // (still replying, while it's the same chat: sent again, it goes to the ask)
+                if self.view.selected_chat.as_ref() == Some(&chat) && self.replying.is_none() {
+                    self.replying = Some((chat.clone(), ask));
+                }
+                Some(chat)
+            }
+            (To::Ask(ask), None) => {
+                if !attachments.is_empty() {
+                    self.ask_attachments.entry(ask.clone()).or_default().splice(0..0, attachments);
+                }
+                if let Some(input) = self.inbox_inputs.writes.get(&ask).cloned() {
+                    let handle = self.window;
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| input.update(cx, |s, cx| {
+                            let now = after(&s.value(), &text);
+                            s.set_value(now, window, cx);
+                        }));
+                    });
+                }
+                if let Some(why) = why { self.toast(why, cx); }
+                return;
+            }
+            (To::Meta, _) => return,
+        };
+        if !attachments.is_empty() {
+            self.attachments.entry(owner.clone()).or_default().splice(0..0, attachments);
+        }
+        let shown = match &owner {
+            Some(chat) => self.well_for_chat(chat),
+            None => self.view.selected_chat.is_none().then(|| self.active_well()),
+        };
+        match (shown, owner) {
+            (Some(well), owner) => {
+                if why.is_some() { self.with_well(well, |this| this.failure = why); }
+                self.put_in_box.push(PutBack { owner, text, message: true });
+            }
+            (None, Some(chat)) => {
+                let kept = self.drafts.get(&chat).map(|t| t.to_string()).unwrap_or_default();
+                self.drafts.insert(chat.clone(), after(&kept, &text).into());
+                self.carried_children.insert(chat);
+            }
+            // (written for a new chat, another opened since: its words said nowhere else)
+            (None, None) => {
+                if let Some(why) = why { self.toast(why, cx); }
+                self.put_in_box.push(PutBack { owner: self.box_key(), text, message: true });
+            }
+        }
+    }
+
+    /// Words put back in their boxes: a refused message, a hung-up call's.
+    pub(super) fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for PutBack { owner, text, message } in std::mem::take(&mut self.put_in_box) {
+            let mut put = |this: &mut Self| {
+                let composer = this.composer.clone();
+                let typed = composer.read(cx).value();
+                let now = if message {
+                    let dictating = this.voice.dictating_into(owner.as_ref(), false);
+                    baude_voice::Dictation::restore(this.voice.dictation.as_mut().filter(|_| dictating), &typed, &text)
+                } else {
+                    super::voice::joined_words(&typed, &text)
+                };
+                // (only the active box's changes are followed: another's kept here)
+                if this.drawing_inactive && let Some(chat) = &owner {
+                    this.drafts.insert(chat.clone(), now.clone().into());
+                    this.carried_children.insert(chat.clone());
+                }
+                composer.update(cx, |input, cx| input.set_transcript(now, window, cx));
+            };
+            match &owner {
+                Some(chat) => { let _ = self.with_chat_well(chat, put); }
+                None => put(self),
+            }
+        }
+    }
+
+    /// What's still waiting to go to a chat (None: a new one), as text: kept with its draft over a restart.
+    pub(super) fn unsent_with(&self, owner: Option<&HostItem>, draft: &str) -> String {
+        let to = owner.cloned().map_or(To::New, To::Chat);
+        self.outbox.iter().filter(|m| m.to == to && m.waiting()).fold(draft.to_owned(), |all, m| after(&all, &m.text))
+    }
+
+    /// The chats with something still waiting to go to them.
+    pub(super) fn unsent_chats(&self) -> impl Iterator<Item = &HostItem> {
+        self.outbox.iter().filter(|m| m.waiting()).filter_map(|m| match &m.to {
+            To::Chat(chat) => Some(chat),
+            _ => None,
+        })
+    }
+}

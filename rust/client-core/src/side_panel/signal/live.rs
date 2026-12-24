@@ -416,7 +416,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         r.data.issue = gh.issue;
         return r;
     }
-    if let Some(t) = tables.iter().find(|t| t.name == surface) {
+    if entry.kind == "symbol" && let Some(t) = tables.iter().find(|t| t.name == surface) {
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = t.name.clone();
         r.data.catalogue = Some(true);

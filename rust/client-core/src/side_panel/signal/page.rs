@@ -852,11 +852,18 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
         let state = signal.live.lock().unwrap();
         let entry = state.catalogue.as_ref()?.1.get(surface)?;
         if entry.kind == "k8s" {
-            if let Some((_, at)) = entry.sources.iter().find(|(what, _)| what.ends_with(" running")) {
-                let (cluster, ns) = at.split_once(" · ").unwrap_or((at, ""));
-                context = (!cluster.is_empty()).then(|| cluster.to_owned());
-                namespace = (!ns.is_empty()).then(|| ns.to_owned());
-            } else if entry.hint.as_deref() == Some("context") {
+            let mut running = entry.sources.iter().filter(|(what, _)| what.ends_with(" running"));
+            if let Some((_, at)) = running.next() {
+                // A catalogue row can stand for several deployments. Never infer
+                // a namespace or cluster from the order the host returned them in.
+                if running.all(|(_, other)| other == at) {
+                    let (cluster, ns) = at.split_once(" · ").unwrap_or((at, ""));
+                    context = (!cluster.is_empty()).then(|| cluster.to_owned());
+                    namespace = (!ns.is_empty()).then(|| ns.to_owned());
+                }
+            } else if entry.hint.as_deref() == Some("context")
+                && !entry.sources.iter().any(|(what, _)| what == &crate::copy::say("lookup.kubeconfig_cluster", &[]))
+            {
                 context = Some(entry.sources.iter().find(|(_, at)| !at.is_empty())
                     .map_or_else(|| surface.to_owned(), |(_, at)| at.clone()));
             }
@@ -902,13 +909,32 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
             target.column = column;
         }
         if target.table.is_some() || target.column.is_some() || !target.database.is_empty() {
-            if let Some(signal) = signal {
+            if target.container.is_empty() && target.database.is_empty() && target.schema.is_empty() {
+                // Definitions do not name a server. Search every database on the
+                // worker (including Arango edge collections), then try the source.
+                if let Some((table, column)) = signal.as_ref().and_then(|s|
+                    s.locate_db(target.table.as_deref(), target.column.as_deref()))
+                {
+                    target.container = table.container;
+                    target.database = table.database;
+                    target.schema = table.schema;
+                    target.table = Some(table.name);
+                    target.column = column;
+                } else {
+                    if let Some(loc) = r.locations.iter().find(|l| matches!(l.role.as_str(), "table" | "column")) {
+                        let (path, line, how) = super::locate(&root, loc);
+                        if how != "lost" {
+                            return Destination::Link(Click::Open { path, line });
+                        }
+                    }
+                    return Destination::Link(Click::Popover);
+                }
+            } else if let Some(signal) = signal {
                 let state = signal.live.lock().unwrap();
                 if let Some(t) = state.databases.as_ref().and_then(|(_, tables, _)| tables.iter().find(|t|
                     (target.container.is_empty() || target.container == t.container)
                     && (target.database.is_empty() || target.database == t.database)
-                    && target.table.as_ref().is_none_or(|n| n == &t.name)
-                    && target.column.as_ref().is_none_or(|n| t.columns.contains(n)))) {
+                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str)))) {
                     target.container = t.container.clone();
                     target.database = t.database.clone();
                     target.schema = t.schema.clone();
@@ -1199,6 +1225,62 @@ mod tests {
             if context.as_deref() == Some("cluster") && namespace.as_deref() == Some("shop") && resource == "deployments" && name == "queue-worker"));
         std::fs::remove_file(path).unwrap();
         assert!(matches!(destination(folder, "run"), Destination::Link(Click::Popover)));
+    }
+
+    #[test]
+    fn cached_table_does_not_replace_a_different_kind() {
+        use super::super::live::{Entry, Table, catalogue_ref};
+        let tables = [Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
+            schema: "sales".into(), name: "payments".into(), columns: vec![] }];
+        for kind in ["k8s", "file", "branch"] {
+            let item = catalogue_ref("payments", &Entry { kind: kind.into(), ..Default::default() }, &tables);
+            assert_eq!(item.kind, kind);
+            assert!(item.data.db.is_none());
+        }
+    }
+
+    #[test]
+    fn multiple_workloads_do_not_select_an_arbitrary_namespace() {
+        use super::super::live::Entry;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let entry = Entry { kind: "k8s".into(), sources: ["studio · shop", "studio · archive"]
+            .map(|at| ("Deployment running".into(), at.into())).into(), ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("payments".into(), entry)].into()));
+        assert!(matches!(destination(folder, "payments"), Destination::Kubernetes { context: None, namespace: None, .. }));
+    }
+
+    #[test]
+    fn table_definition_uses_live_edge_collection_else_its_source() {
+        use super::super::{glossary::{Glossary, place}, live::Table};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("schema.sql"), "create table user (id int);").unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        let mut r = Ref::new("user", "symbol", "resolved");
+        r.locations.push(refs::Loc::new("table", "schema.sql", Some(1)));
+        glossary.save(&r, true, None);
+        drop(glossary);
+        let signal = Signal::for_folder(folder, true);
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
+        let table = Table { container: "graph".into(), engine: "arango".into(), database: "shop".into(),
+            schema: "".into(), name: "e_user".into(), columns: vec![] };
+        signal.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
+        assert!(matches!(destination(folder, "user"), Destination::Database(t)
+            if t.container == "graph" && t.table.as_deref() == Some("e_user")));
+    }
+
+    #[test]
+    fn cluster_without_a_context_stays_a_reference() {
+        use super::super::live::Entry;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let cluster = Entry { kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![(crate::copy::say("lookup.kubeconfig_cluster", &[]), String::new())], ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("lab".into(), cluster)].into()));
+        assert!(matches!(destination(folder, "lab"), Destination::Link(_)));
     }
 
     #[test]

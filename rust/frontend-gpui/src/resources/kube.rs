@@ -253,6 +253,11 @@ pub trait KubeOps: ResCore {
         if let Some(e) = error {
             return k.frame.say(format!("{}: {e}", k.host_name));
         }
+        if let Some(context) = asked.as_ref().filter(|c| !k.contexts.iter().any(|x| &x.name == *c)) {
+            k.scene = None;
+            self.kube_clear_context(context.clone(), cx);
+            return;
+        }
         if names == 0 {
             let place = if place.is_empty() { say("kube.no_kubeconfig", &[]) } else { place };
             return k.frame.say(say("kube.no_context", &[("where", place.into())]));
@@ -260,11 +265,6 @@ pub trait KubeOps: ResCore {
         // (the one shown was removed: no other is picked for you)
         if asked.is_none() && let Some(gone) = k.removed.clone() {
             return k.frame.say(say("kube.removed_status", &[("context", gone.as_str().into())]));
-        }
-        // Never narrow another cluster to the name picked in a missing context.
-        if let Some(context) = asked.as_ref().filter(|c| !k.contexts.iter().any(|x| &x.name == *c)) {
-            k.scene = None;
-            return k.frame.say(say("kube.removed_status", &[("context", context.as_str().into())]));
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
         // (the context shown, if there is one and it's still there: kept)
@@ -391,7 +391,15 @@ pub trait KubeOps: ResCore {
     fn kube_cluster_removed(&mut self, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         let Some(name) = k.context.clone() else { return };
+        self.kube_clear_context(name, cx);
+    }
+
+    fn kube_clear_context(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(k) = self.views_mut().kube.as_mut() else { return };
         k.stop_watch();
+        k.page = None;
+        k.custom.clear();
+        k.namespaces.clear();
         k.removed = Some(name.clone());
         k.context = None;
         k.server.clear();
@@ -1137,7 +1145,7 @@ pub trait KubeOps: ResCore {
                 let namespace = scene.namespace.take();
                 k.frame.clear_filter = false;
                 k.frame.filter.update(cx, |input, cx| input.set_value(name, window, cx));
-                self.kube_show_namespaces(namespace.map(|ns| vec![ns]), cx);
+                if let Some(ns) = namespace { self.kube_show_namespaces(Some(vec![ns]), cx); }
                 self.res_refilter(Which::Kube, cx);
             } else {
                 self.res_note(Which::Kube, &say("kube.no_page", &[("kind", resource.into()), ("name", name.into())]), cx);

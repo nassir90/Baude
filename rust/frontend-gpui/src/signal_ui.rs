@@ -53,7 +53,7 @@ pub trait SignalHost: Sized + 'static {
             git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
         }
     }
-    fn signal_unresolved(&mut self, surface: &str, cx: &mut Context<Self>) {
+    fn signal_unresolved(&mut self, surface: &str, _window: &mut Window, cx: &mut Context<Self>) {
         show_ref(self, surface, cx);
     }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
@@ -1285,8 +1285,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                 Destination::Link(Click::Open { path, line }) => this.signal_open_code(&path, line, cx),
                 Destination::Link(Click::Git { rev, sha, folder }) => show_git(this, rev, sha, folder, cx),
                 Destination::Link(Click::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => cx.open_url(&url),
-                Destination::Link(Click::Schema) => open_name(this, &surface, cx),
-                _ => this.signal_unresolved(&surface, cx),
+                _ => this.signal_unresolved(&surface, window, cx),
             }
             cx.notify();
         });

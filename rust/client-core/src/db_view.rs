@@ -28,9 +28,13 @@ impl Target {
     }
 
     pub fn matches(&self, t: &DbTable) -> bool {
-        (self.schema.is_empty() || self.schema == t.schema)
-            && self.table.as_ref().is_none_or(|n| n == &t.name)
-            && self.column.as_ref().is_none_or(|n| t.columns.iter().flatten().any(|c| &c.name == n))
+        self.matches_parts(&t.schema, &t.name, t.columns.iter().flatten().map(|c| c.name.as_str()))
+    }
+
+    pub fn matches_parts<'a>(&self, schema: &str, name: &str, mut columns: impl Iterator<Item = &'a str>) -> bool {
+        (self.schema.is_empty() || self.schema == schema)
+            && self.table.as_deref().is_none_or(|n| n == name)
+            && self.column.as_deref().is_none_or(|n| columns.any(|column| column == n))
     }
 }
 

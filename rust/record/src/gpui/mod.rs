@@ -2147,6 +2147,10 @@ impl Record {
                 }
             }
         }
+        self.missing_reference(name, folder.as_deref(), window, cx);
+    }
+
+    fn missing_reference(&self, name: &str, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let said = match folder {
             Some(f) => say("references.not_found_in", &[("name", name.into()), ("folders", short_dir(&f).as_str().into())]),
             None => say("references.not_found_no_folder", &[("name", name.into())]),
@@ -5332,8 +5336,8 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 
     fn signal_selection(&self) -> u64 { self.project.selection }
 
-    fn signal_unresolved(&mut self, surface: &str, cx: &mut Context<Self>) {
-        frontend_gpui::signal_ui::open_name(self, surface, cx);
+    fn signal_unresolved(&mut self, surface: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
     }
 
     fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {

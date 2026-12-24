@@ -99,6 +99,7 @@ pub(super) struct Look {
 }
 
 pub(super) trait Act: 'static {
+    fn floating(&self) -> bool;
     fn pause(&self, cx: &mut App);
     fn choose(&self, window: &mut Window, cx: &mut App);
     fn end(&self, cx: &mut App);
@@ -139,7 +140,10 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
         .when(look.can_send && look.status.is_none(), |row| {
             let send = button("voice-send", "Finish dictation and send", theme.primary, theme.primary_hover)
                 .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
-                .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.send(cx)));
+                .when_some(acts.clone(), |el, a| el.on_click(move |ev, _, cx| {
+                    // In the viewer, ↵ appears where the mic was. Ignore the second click of a double-click.
+                    if ev.click_count() <= 1 { a.send(cx); }
+                }));
             row.child(div().flex_1()).child(send)
         });
     let switch = |id: &'static str| {
@@ -159,8 +163,9 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
         .rounded(px(look.radius)).bg(theme.popover).text_color(ink)
         .border_1().border_color(theme.border).shadow_md()
         .child(view::row().gap(px(10.))
-            .child(div().flex_none().cursor_move()
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+            .child(div().flex_none().when(acts.as_ref().is_some_and(|a| a.floating()), |face| {
+                face.cursor_move().on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+            })
                 .child(bot_face(&look.face, look.picture, 44.)))
             .child(view::column().flex_1().gap(px(4.)).child(title)
                 .child(controls)))
@@ -181,7 +186,7 @@ pub(super) fn picture(shell: &Shell, item: &HostItem, chat: &super::Session) -> 
     shell.bot_pictures.get(&(item.host.clone(), item.id.clone(), stamp.to_string())).cloned()
 }
 
-type Pick = Rc<dyn Fn(HostItem, &mut App)>;
+type Pick = Rc<dyn Fn(HostItem, &mut Window, &mut App)>;
 
 struct Sessions {
     owner: gpui::WeakEntity<Shell>,
@@ -255,23 +260,27 @@ impl gpui::Render for Sessions {
             return div().into_any_element();
         };
         let shell = owner.read(cx);
-        if !shell.voice.widget_active(self.epoch) {
+        if !shell.voice.floating || !shell.voice.widget_active(self.epoch) {
             window.remove_window();
             return div().into_any_element();
         }
-        let mut state = shell.view.clone();
-        state.sidebar_query = self.search.read(cx).value().to_string();
-        let mut groups = shell.network.read(|app| desktop::sidebar_groups(app, &state, None, &[]));
-        desktop::hide_meta_chats(&mut groups, shell.meta.chat().as_ref(), shell.area.settings.meta_chats.as_deref().unwrap_or_default());
-        let target = shell.voice.widget_target();
         view::column().size_full().bg(cx.theme().popover).p(px(6.))
             .capture_action(|_: &gpui_kit::input::Escape, window, cx| {
                 cx.stop_propagation();
                 window.remove_window();
             })
-            .child(session_list(shell, &self.search, &groups, target, self.pick.clone(), cx))
+            .child(sessions(shell, &self.search, self.pick.clone(), cx))
             .into_any_element()
     }
+}
+
+pub(super) fn sessions(shell: &Shell, search: &Entity<InputState>, pick: Pick, cx: &App) -> AnyElement {
+    let mut state = shell.view.clone();
+    state.sidebar_query = search.read(cx).value().to_string();
+    let mut groups = shell.network.read(|app| desktop::sidebar_groups(app, &state, None, &[]));
+    desktop::hide_meta_chats(&mut groups, shell.meta.chat().as_ref(), shell.area.settings.meta_chats.as_deref().unwrap_or_default());
+    let target = shell.voice.widget_target();
+    session_list(shell, search, &groups, target, pick, cx)
 }
 
 fn session_list(
@@ -308,10 +317,7 @@ fn session_list(
             let entry = if allowed {
                 let pick = pick.clone();
                 entry.cursor_pointer().hover(|el| el.bg(theme.foreground.opacity(0.08)))
-                    .on_click(move |_, window, cx| {
-                        pick(item.clone(), cx);
-                        window.remove_window();
-                    })
+                    .on_click(move |_, window, cx| pick(item.clone(), window, cx))
             } else { entry.opacity(0.5) };
             let tree = tree::Geometry::of(&group.rows, i, group.bots);
             list = list.child(tree::wrap(entry.into_any_element(), tree.segments(height, theme.foreground.opacity(0.35))));
@@ -333,7 +339,7 @@ pub(super) fn scene_card(which: &str, shell: &Shell, cx: &App) -> AnyElement {
         let target = rows[0].item();
         let group = SidebarGroup { key: "bots".into(), title: String::new(), tooltip: String::new(), rows, bots: true, current: false, start_in: None };
         return anchor.w(px(324.)).rounded_lg().bg(theme.popover).shadow_md().p(px(6.))
-            .child(session_list(shell, &shell.model_search, &[group], Some(&target), Rc::new(|_, _| {}), cx)).into_any_element();
+            .child(session_list(shell, &shell.model_search, &[group], Some(&target), Rc::new(|_, _, _| {}), cx)).into_any_element();
     }
     let look = Look {
         name: "Backstudy Optimisation".into(), face: "Backstudy Optimisation".into(), picture: None, radius,

@@ -806,7 +806,7 @@ impl Paragraph {
                 let menu = node_cx.picture_lines && image.link.is_none();
                 // (such a view's pictures are at most this on their longer side)
                 const LONGEST: f32 = 480.;
-                let shrink = |size: gpui::Size<Pixels>| {
+                let shrink = |size: gpui::Size<gpui::Pixels>| {
                     let long = f32::from(size.width.max(size.height));
                     if node_cx.picture_lines && long > LONGEST { LONGEST / long } else { 1. }
                 };

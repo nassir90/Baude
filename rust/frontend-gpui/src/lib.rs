@@ -90,10 +90,12 @@ pub mod model_palette;
 pub mod host_pages;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
-pub mod http;
+/// What the apps' pictures from the web are fetched with.
 #[cfg(feature = "gpui")]
+pub mod http;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
+/// Where a chat's picture is from: the link over it, and its menu, Baude's and Record's.
 #[cfg(feature = "gpui")]
 pub mod picture_links;
 #[cfg(all(feature = "gpui", target_os = "macos"))]

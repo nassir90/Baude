@@ -21,7 +21,7 @@ use client_core::{
 };
 use frontend_gpui::media::{self, Preview, play::{self, Playing}};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled,
     Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
 };
 use gpui_kit::{
@@ -94,8 +94,8 @@ impl File {
             data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::from(Vec::new())),
             name: self.name(),
             path: self.from.is_none().then(|| self.path.to_string_lossy().into_owned()),
-            url: None,
             media: Some(self.clone()),
+            ..Shown::default()
         }
     }
 }
@@ -396,7 +396,7 @@ impl Shell {
         }
         // (the box the click took the keys from: theirs again once what's come is left, if they've gone nowhere since)
         let pressed = self.pressed_from.clone();
-        let listed = self.listed(&from.0, &path, cx);
+        let listed = self.item_there(&from.0, &path, cx);
         cx.spawn(async move |weak, cx| {
             let item = listed.await;
             if item.as_ref().is_some_and(|i| i.dir) {
@@ -444,7 +444,7 @@ impl Shell {
     }
 
     /// What a host says is at path there.
-    fn listed(&self, host: &str, path: &Path, cx: &Context<Self>) -> Task<Option<host_files::Item>> {
+    fn item_there(&self, host: &str, path: &Path, cx: &Context<Self>) -> Task<Option<host_files::Item>> {
         let Some(client) = self.network.client(host) else { return Task::ready(None) };
         let (host, path) = (host.to_owned(), path.to_owned());
         let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&path)).await.remove(&path) });
@@ -453,7 +453,7 @@ impl Shell {
 
     /// A picture's file on a host (its chat) brought here unasked: None, it isn't there, or isn't small enough for that.
     pub(super) fn light_file(&self, from: (String, String), path: PathBuf, cx: &mut Context<Self>) -> Task<Option<PathBuf>> {
-        let listed = self.listed(&from.0, &path, cx);
+        let listed = self.item_there(&from.0, &path, cx);
         cx.spawn(async move |weak, cx| {
             let file = there(&from, &path, &listed.await?).filter(|f| f.kind == Kind::Image && f.light())?;
             weak.update(cx, |this, cx| this.bring(&file, Arc::default(), cx)).ok()?.await.ok()
@@ -462,7 +462,7 @@ impl Shell {
 
     /// A path on a host (its chat) brought here and opened in the app the system opens it with, whatever it is.
     pub(super) fn open_path_outside(&mut self, from: (String, String), path: PathBuf, cx: &mut Context<Self>) {
-        let listed = self.listed(&from.0, &path, cx);
+        let listed = self.item_there(&from.0, &path, cx);
         cx.spawn(async move |weak, cx| {
             // (not listed there: fetched all the same, for its host to say why not)
             let stamp = listed.await.map(|i| i.stamp).unwrap_or_default();

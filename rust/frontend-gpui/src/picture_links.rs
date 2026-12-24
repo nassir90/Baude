@@ -6,7 +6,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use client_core::copy::say;
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful,
+    AnyElement, App, AppContext as _, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_kit::{ActiveTheme as _, menu::PopupMenuItem};

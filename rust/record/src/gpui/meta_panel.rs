@@ -764,7 +764,7 @@ impl Record {
 }
 
 fn passage(theme: &gpui_kit::Theme, text: String) -> gpui::AnyElement {
-    div().border_l_2().border_color(theme.primary).pl(px(8.)).text_sm()
+    div().flex_none().border_l_2().border_color(theme.primary).pl(px(8.)).text_sm()
         .text_color(theme.muted_foreground).line_clamp(3).child(text).into_any_element()
 }
 

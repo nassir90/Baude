@@ -291,6 +291,12 @@ pub struct InputState {
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) last_selected_range: Option<Selection>,
     pub(super) selecting: bool,
+    /// Where the last click in a page was.
+    clicked: Option<usize>,
+    /// What of the theme a page's lines were last laid out in.
+    page_theme: Option<(gpui::Hsla, gpui::Hsla, gpui::Hsla, SharedString)>,
+    /// The caret's last move was up or down: it keeps to the column it had before.
+    pub(super) went_vertically: bool,
     pub(super) size: Size,
     pub(super) disabled: bool,
     pub(super) masked: bool,
@@ -353,24 +359,60 @@ pub type MenuPrefix = std::rc::Rc<dyn Fn(usize, &str, &gpui::App) -> Vec<crate::
 
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub enum PageLine {
+/// How a line of a page is drawn (InputState::page_layout): its default is a plain line, as any input's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageLine {
+    /// Its words' size and its rows' height, against the box's.
+    pub scale: f32,
+    /// The weight and family its words are mostly in, for wrapping them; the family's drawn too, a weight's the
+    /// styler's to give.
+    pub weight: Option<gpui::FontWeight>,
+    pub family: Option<SharedString>,
+    /// The space either side of its rows.
+    pub inset: Pixels,
+    pub right: Pixels,
+    /// The space above and below the line, against the box's font size.
+    pub above: f32,
+    pub below: f32,
+    /// How many bytes at its start hang in the inset, before its words (a list's bullet).
+    pub hang: usize,
+    pub mark: LineMark,
+    /// What's drawn other than its source: markup hidden, words put in.
+    pub spans: super::LineSpans,
+}
+
+/// What's drawn with a line's words.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineMark {
     #[default]
-    Body,
-    Heading(f32),
-    Quote(Pixels),
+    None,
+    /// A bar down its left, the theme's quote_width.
+    Quote,
+    /// Shaded from side to side.
+    Shade(gpui::Hsla),
+    /// A rule across it, this thick, if it draws no words.
+    Rule(gpui::Hsla, Pixels),
 }
 
-impl PageLine {
-    pub(super) fn scale(self) -> f32 {
-        if let Self::Heading(scale) = self { scale } else { 1. }
-    }
-
-    pub(super) fn inset(self) -> Pixels {
-        if let Self::Quote(inset) = self { inset } else { px(0.) }
+impl Default for PageLine {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            weight: None,
+            family: None,
+            inset: px(0.),
+            right: px(0.),
+            above: 0.,
+            below: 0.,
+            hang: 0,
+            mark: LineMark::None,
+            spans: super::LineSpans::default(),
+        }
     }
 }
 
+/// Each line of a page's text as it's drawn, given the lines whose markup is to show (the caret's).
+pub type PageLayout = Rc<dyn Fn(&str, &std::collections::BTreeSet<usize>, &App) -> Vec<PageLine>>;
 
 impl EventEmitter<InputEvent> for InputState {}
 
@@ -419,6 +461,9 @@ impl InputState {
             ime_marked_range: None,
             input_bounds: Bounds::default(),
             selecting: false,
+            clicked: None,
+            page_theme: None,
+            went_vertically: false,
             disabled: false,
             masked: false,
             clean_on_escape: false,
@@ -484,9 +529,60 @@ impl InputState {
     }
 
     /// Optional per-paragraph geometry shared by wrapping, shaping and hit testing.
-    pub fn page_layout(mut self, layout: fn(&str, &App) -> Vec<PageLine>) -> Self {
-        self.text_wrapper.page_layout = Some(layout);
+    pub fn page_layout(
+        mut self,
+        layout: impl Fn(&str, &std::collections::BTreeSet<usize>, &App) -> Vec<PageLine> + 'static,
+    ) -> Self {
+        self.text_wrapper.page_layout = Some(Rc::new(layout));
         self
+    }
+
+    /// The page laid out again: something its layout reads other than its text has changed (an insert put in or
+    /// taken away). The text, the caret and undo stay as they are.
+    pub fn refresh_page_layout(&mut self, cx: &mut Context<Self>) {
+        self.text_wrapper.relayout(cx);
+        self.mode.update_auto_grow(&self.text_wrapper);
+        cx.notify();
+    }
+
+    /// The markup of the caret's line shown while the page is written in, and only that line's. A drag keeps what
+    /// showed as it began, so the words don't move under the pointer.
+    fn reveal_caret_line(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.text_wrapper.page_layout.is_none() {
+            return;
+        }
+        // (a page's lines hold colours and fonts: another theme's asked for)
+        let theme = crate::ActiveTheme::theme(&**cx);
+        let look = (theme.foreground, theme.background, theme.border, theme.mono_font_family.clone());
+        if self.page_theme.as_ref() != Some(&look) {
+            self.page_theme = Some(look);
+            self.refresh_page_layout(cx);
+        }
+        if self.selecting {
+            return;
+        }
+        let mut lines = std::collections::BTreeSet::new();
+        if self.focus_handle.is_focused(window) || self.is_context_menu_open(cx) {
+            lines.insert(self.text.offset_to_point(self.cursor()).row);
+        }
+        // (a match of Find's in markup or an address: shown, or there'd be nothing to see)
+        let matches = self.search_panel.as_ref().and_then(|p| p.read(cx).matcher().map(|m| m.matched_ranges.clone()));
+        if let Some(matches) = matches.filter(|m| !m.is_empty()) {
+            let hiding = self.text_wrapper.hiding(cx);
+            for range in matches.iter() {
+                let row = self.text.offset_to_point(range.start).row;
+                let start = self.text.line_start_offset(row);
+                if hiding.get(row).is_some_and(|line| {
+                    line.spans.hidden().iter().any(|h| start + h.start < range.end && range.start < start + h.end)
+                }) {
+                    lines.insert(row);
+                }
+            }
+        }
+        if lines != self.text_wrapper.revealed {
+            self.text_wrapper.revealed = lines;
+            self.refresh_page_layout(cx);
+        }
     }
 
     /// Set Input to use multi line mode.
@@ -986,11 +1082,11 @@ impl InputState {
     }
 
     pub(super) fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor()), cx);
+        self.select_to(self.past_hidden(self.previous_boundary(self.cursor()), false), cx);
     }
 
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor()), cx);
+        self.select_to(self.past_hidden(self.next_boundary(self.cursor()), true), cx);
     }
 
     pub(super) fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -1398,7 +1494,14 @@ impl InputState {
         }
 
         self.selecting = true;
-        let offset = self.index_for_mouse_position(event.position);
+        let mut offset = self.index_for_mouse_position(event.position);
+        if self.text_wrapper.page_layout.is_some() {
+            // (a double click's second is where its first was: that one showed the line's markup, which moved the words)
+            if event.click_count > 1 && let Some(first) = self.clicked {
+                offset = first.min(self.text.len());
+            }
+            self.clicked = Some(offset);
+        }
 
         if self.handle_click_hover_definition(event, offset, window, cx) {
             return;
@@ -1434,6 +1537,16 @@ impl InputState {
         }
         self.selecting = false;
         self.selected_word_range = None;
+        if self.text_wrapper.page_layout.is_some() {
+            _cx.notify();
+        }
+    }
+
+    /// A page's drag let go of outside it: over, or its caret's line would keep its markup hidden.
+    pub(super) fn on_mouse_up_out(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting && self.text_wrapper.page_layout.is_some() {
+            self.on_mouse_up(event, window, cx);
+        }
     }
 
     pub(super) fn on_mouse_move(
@@ -2402,6 +2515,7 @@ impl Render for InputState {
             self._pending_update = false;
         }
 
+        self.reveal_caret_line(window, cx);
         let tables = self.page_tables(window, cx);
         div()
             .id("input-state")

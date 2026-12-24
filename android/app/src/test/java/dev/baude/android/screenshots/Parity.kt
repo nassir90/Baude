@@ -66,7 +66,8 @@ import java.time.Duration
  * tests/parity/out/phone/<scene>.json, in the shape tests/parity/dump.py writes for Baude (the text, buttons, inputs,
  * switches and images a user sees, top to bottom; read from Compose's semantics). A scene the phone has no screen for
  * is written {"missing": …}. A menu or dialog in a window of its own is in the dump but not in the picture (Roborazzi's
- * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig, not a test: nothing's checked. In android/:
+ * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig: a scene that can't be
+ * drawn fails (those known not to be, NOT_DRAWN, are skipped), but what's drawn isn't checked. In android/:
  *     ./gradlew --offline testDebugUnitTest --tests '*Parity*' */
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
@@ -364,11 +365,13 @@ abstract class Parity(private val theme: String, private val scene: String) {
     @Test fun draw() {
         val sc = scenes().first { it.getString("name") == scene }
         val made = runCatching { draw(sc) }
-        if (made.isFailure) {
-            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
-                .put("missing", "failed: ${made.exceptionOrNull()}"))
-            return
+        val known = NOT_DRAWN[scene]
+        made.exceptionOrNull()?.let { e ->
+            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone").put("missing", "failed: $e"))
+            org.junit.Assume.assumeTrue("not drawn: $known", known == null) // (skipped, saying why; any other fails)
+            throw e
         }
+        if (known != null) org.junit.Assert.fail("$scene is drawn again: take it out of NOT_DRAWN ($known)")
         if (made.getOrNull() == false) {
             if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
                 .put("missing", "no phone screen"))
@@ -1205,6 +1208,29 @@ abstract class Parity(private val theme: String, private val scene: String) {
         File(out, "$name.json").writeText(o.toString(1))
     }
 }
+
+/** The scenes that can't be drawn now, and why (BaudeInternal#713): skipped. One that's drawn again fails till it's taken out. */
+private val NOT_DRAWN: Map<String, String> = listOf(
+    "kubernetes", "kubernetes-column-filter", "kubernetes-shell", "kubernetes-dock", "kubernetes-contexts",
+    "kubernetes-removed", "pop-kube-categories", "pop-kube-context", "pop-kube-namespaces",
+    "pop-kube-column-filter", "pop-kube-pod-menu", "pop-kube-delete-dialog", "pop-kube-logs-container"
+).associateWith { "nothing labelled \"CPU\" on its pods page" } + mapOf(
+    "docker-column-filter" to "nothing labelled \"All\" on the Docker page",
+    "pop-docker-column-filter" to "nothing labelled \"All\" on the Docker page",
+    "panel-files-menu" to "no \"tests\" folder in the Files panel to hold",
+    "pop-files-row-menu" to "no \"tests\" folder in the Files panel to hold",
+    "pop-host-command-dialog" to "the host's menu has no \"Host Command…\" any more",
+    "pop-group-name-dialog" to "its step asks for \"New Group…\", and the menu says \"New Group\"",
+    "pop-rename-session" to "its step asks for \"Rename…\", and the menu says \"Rename\"",
+    "pop-move-to-trash" to "its step asks for \"Move to Trash…\", and the menu says \"Move to Trash\"",
+    "pop-make-bot" to "its step asks for \"Promote…\", and the menu says \"Promote\"",
+    "pop-meta-trash-confirm" to "its step asks for \"Move to Trash…\", and the menu says \"Move to Trash\"",
+    "pop-mesh-rename" to "its step asks for \"Rename…\", and the menu says \"Rename\"",
+    "pop-mesh-remove" to "its step asks for \"Remove…\", and the menu says \"Remove\"",
+    "pop-phone-trash" to "its step asks for \"Move to Trash…\", and the button says \"Move to Trash\"",
+    "pop-fixes-merge" to "no issue listed on the Ongoing page, so no \"Merge\"",
+    "pop-fixes-discard" to "no issue listed on the Ongoing page, so no \"Discard\"",
+)
 
 /** tests/parity/scenes.json's scenes, then popups.json's (every popup, menu and dialog opened: "pop-…"). */
 private val sceneFiles = listOf("scenes.json", "popups.json").map { File("../../tests/parity/$it") }

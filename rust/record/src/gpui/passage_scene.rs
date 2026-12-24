@@ -146,6 +146,40 @@ impl Record {
         let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!("no note") };
         let input = note.text.clone();
         let raw = input.read(cx).value();
+        if mode == "anchor" {
+            let scroll = self.note_scroll.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                scroll.set_offset(gpui::point(px(0.), px(-1200.)));
+                frame(cx).await;
+                assert!(scroll.offset().y < px(-1000.));
+                let at = cx.update(|_, cx| {
+                    let p = scroll.bounds().origin + gpui::point(px(100.), px(1.));
+                    input.read(cx).index_for_mouse_position(p)
+                }).unwrap();
+                let top = |cx: &mut gpui::AsyncWindowContext| {
+                    cx.update(|_, cx| input.read(cx).bounds_for_offset(at).unwrap().top()).unwrap()
+                };
+                let before = top(cx);
+                assert!((before - scroll.bounds().top()).abs() < px(40.));
+                for key in ["=", "=", "-"] {
+                    let keystroke = gpui::Keystroke {
+                        key: key.into(),
+                        modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() },
+                        ..Default::default()
+                    };
+                    cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                    for _ in 0..8 {
+                        frame(cx).await;
+                        if (top(cx) - before).abs() < px(4.) { break; }
+                    }
+                    eprintln!("page anchor {at}: {before:?} -> {:?} after {key}", top(cx));
+                    assert!((top(cx) - before).abs() < px(40.));
+                }
+                assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
+                eprintln!("Page check passed anchor");
+            }).detach();
+            return;
+        }
         let start = raw.find("| Station |").unwrap();
         cx.spawn_in(window, async move |weak, cx| {
             let at = cx.update(|_, cx| input.read(cx).bounds_for_offset(start).unwrap()).unwrap();

@@ -202,6 +202,7 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
+    zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
@@ -439,6 +440,7 @@ impl Record {
             current: None,
             tabs: Vec::new(),
             note_scroll: gpui::ScrollHandle::new(),
+            zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
             project: Reading::default(),
@@ -2906,7 +2908,7 @@ impl Record {
         self.store.reading_zoom(self.res_settings.zoom_default()) as f32
     }
 
-    fn zoom_reading(&mut self, step: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn zoom_reading(&mut self, step: Option<f64>, cx: &mut Context<Self>) {
         self.store.zoom_by(step, self.res_settings.zoom_default());
         self.save_soon(cx);
         // Keep a byte inside the first visible line in place across rewrapping.
@@ -2917,19 +2919,7 @@ impl Record {
             let text = input.read(cx);
             let at = text.index_for_mouse_position(gpui::point(scroll.bounds().left(), top + px(1.)));
             if scroll.offset().y < px(0.) && let Some(before) = text.bounds_for_offset(at) {
-                let weak = cx.entity().downgrade();
-                window.on_next_frame(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
-                            && let Some(after) = input.read(cx).bounds_for_offset(at)
-                        {
-                            let mut offset = scroll.offset();
-                            offset.y += before.top() - after.top();
-                            scroll.set_offset(offset);
-                            cx.notify();
-                        }
-                    });
-                });
+                self.zoom_anchor = Some((input, at, before.top()));
             }
         }
         cx.notify();
@@ -3958,6 +3948,20 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The input records its new line bounds in paint. Defer from this
+        // render rather than guessing when a display callback will run.
+        if let Some((input, at, before)) = self.zoom_anchor.take() {
+            cx.defer_in(window, move |this, _, cx| {
+                if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
+                    && let Some(after) = input.read(cx).bounds_for_offset(at)
+                {
+                    let mut offset = this.note_scroll.offset();
+                    offset.y += before - after.top();
+                    this.note_scroll.set_offset(offset);
+                    cx.notify();
+                }
+            });
+        }
         #[cfg(target_os = "linux")]
         {
             use client_core::prefs::GeneralSettings as _;
@@ -4379,7 +4383,7 @@ impl Render for Record {
                             "-" | "_" => Some(-client_core::prefs::ZOOM_STEP),
                             _ => Some(client_core::prefs::ZOOM_STEP),
                         };
-                        this.zoom_reading(step, window, cx);
+                        this.zoom_reading(step, cx);
                     }
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))

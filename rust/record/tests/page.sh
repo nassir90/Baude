@@ -33,8 +33,17 @@ p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"H
 PY
 
 cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
-for mode in view selection drag edit zoom change; do
+for mode in view selection drag edit zoom change anchor; do
     cp "$sandbox/baseline.json" "$RECORD_DATA/records.json"
+    if test "$mode" = anchor; then
+        python3 - <<'LONG'
+import os,json,pathlib
+p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
+data=json.loads(p.read_text())
+data['records'][0]['pages']['Home'] += ''.join(f'\nStation {i} — Water levels are stable.' for i in range(100))
+p.write_text(json.dumps(data))
+LONG
+    fi
     if test "$mode" = view; then
         "$1" --snapshot "$sandbox/view.png" --size 1100x720 --scene light --scene right-shut
         continue

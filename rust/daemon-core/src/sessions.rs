@@ -1894,9 +1894,27 @@ fn input(
     let said = crate::agentmsg::HeadSaid::of(&value);
     // Direct and held sends use the acting connection. The host's own
     // deliveries (conn 0) check their saved writers before joining text.
-    if !start && conn != 0 && let Some(needs_shell) = input_access(session, &said, &value) {
-        Writer::from_connection(server, conn).check(server, session, needs_shell)
-            .map_err(|cap| Failure::Reply(agent_access::refusal(req_of(msg), cap).into()))?;
+    if !start && conn != 0 && let Some(needs_shell) = input_access(session, &said, &value)
+        && let Err(cap) = Writer::from_connection(server, conn).check(server, session, needs_shell)
+    {
+        let refused = || Failure::Reply(agent_access::refusal(req_of(msg), cap).into());
+        if !said.is("control_response") || said.response.response.behavior.as_deref() != Some("deny") {
+            return Err(refused());
+        }
+        // Anyone who can interrupt may decline a pending tool. Never pass
+        // their envelope through: the agent can read fields beyond message.
+        let pending = ask_key(&said.response.request_id).and_then(|id| session.asks.get(&id))
+            .ok_or_else(refused)?;
+        if pending["request"]["tool_name"] == "AskUserQuestion"
+            && value["response"]["response"].get("message")
+                .is_some_and(|text| !text.is_null() && text.as_str() != Some(""))
+        {
+            // A denial with text is the protocol for a free-form answer.
+            return Err(refused());
+        }
+        value = control(&pending["request_id"], json!({
+            "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
+        }));
     }
     match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio
@@ -3541,7 +3559,9 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             false,
         );
         if result.is_err() {
-            // Restore the original attribution along with any unsent turns.
+            // A launch failure is not an access change. Restore the original
+            // queue, then wait for a deliberate retry instead of every host look.
+            session.queue_access_held = false;
             session.meta.queue_writers = writers;
             let taken: BTreeSet<_> = going[..offset].iter().map(|t| t.id.as_str()).collect();
             let remaining: Vec<_> = turns.iter().filter(|t| !taken.contains(t.id.as_str())).cloned().collect();
@@ -3589,8 +3609,8 @@ fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid, raw: &Value
         return Some(false);
     }
     Some(match said.kind.as_deref() {
-        // The same management permission that allows interrupt also allows declining a prompt.
-        Some("control_response") if said.response.response.behavior.as_deref() == Some("deny") => return None,
+        // A deny can carry a message. Require ordinary send access for the original payload.
+        Some("control_response") if said.response.response.behavior.as_deref() == Some("deny") => false,
         Some("control_response") => ask_key(&said.response.request_id)
                 .and_then(|id| session.asks.get(&id))
                 .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"])),

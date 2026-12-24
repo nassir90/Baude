@@ -407,7 +407,7 @@ fn restricted_inbox_answers_and_permission_text_leave_the_ask_open() {
         "response":{"subtype":"success","request_id":"pending","response":{"behavior":behavior,"message":"example"}}}})
     };
     assert_denied(&mut head, answer("allow"), "shell");
-    assert_eq!(allowed(&mut head, answer("deny"))["op"], "accepted");
+    assert_denied(&mut head, answer("deny"), "shell");
     let reply = owner.ask(json!({"op":"inbox_press","ask":aid,"button":0}));
     assert_ne!(reply["op"], "error", "{reply}");
 }
@@ -740,6 +740,7 @@ fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
     let reset = "44444444-4444-4444-8444-444444444444";
     let fix = "55555555-5555-4555-8555-555555555555";
     let inbox = "66666666-6666-4666-8666-666666666666";
+    let waiting = "88888888-8888-4888-8888-888888888888";
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -759,6 +760,15 @@ fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
             {"kind":"comment","id":"123","who":"Reviewer","url":"example","body":"review-item"}]}}),
         ),
         (inbox, json!({})),
+        (
+            waiting,
+            json!({
+                "waits_on":[{"session":queued,"kind":"chat","notify":true,"followed":true,
+                    "until":now+86400.0,"skip":0}],
+                "reports":[{"id":"99999999-9999-4999-8999-999999999999","text":"legacy-report",
+                    "retry":now+3.0,"at":now}]
+            }),
+        ),
     ] {
         spec["id"] = json!(id);
         spec["cwd"] = json!(home.path());
@@ -790,6 +800,8 @@ fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
     };
     assert_eq!(disk(reset)["queue_writers"][TURN], "Host");
     assert_eq!(disk(fix)["autofix"]["writer"], "Host");
+    assert_eq!(disk(waiting)["waits_on"][0]["writer"], "Host");
+    assert_eq!(disk(waiting)["reports"][0]["writer"], "Host");
     assert!(owner.listing(reset)["delivery_hold"].is_null());
     let sent = received(
         &log,
@@ -799,6 +811,7 @@ fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
             "failed-build",
             "review-item",
             "saved-answer",
+            "legacy-report",
         ],
     );
     for marker in [
@@ -807,6 +820,7 @@ fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
         "failed-build",
         "review-item",
         "saved-answer",
+        "legacy-report",
     ] {
         assert_eq!(sent.matches(marker).count(), 1, "{sent}");
     }
@@ -1018,6 +1032,15 @@ fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
 
 #[test]
 fn wait_report_keeps_its_member_across_mode_change_and_restart() {
+    wait_report(false);
+}
+
+#[test]
+fn replacing_a_members_wait_uses_the_owners_registration() {
+    wait_report(true);
+}
+
+fn wait_report(replace: bool) {
     let (home, caller) = restricted_writer();
     fixture_agent(home.path(), false);
     let cli = home.path().join("claude");
@@ -1044,18 +1067,29 @@ fn wait_report_keeps_its_member_across_mode_change_and_restart() {
     wait["on"]["until"] = json!(epoch() + 60.0);
     // This is the first turn and the source has no previous result to skip.
     wait["on"]["skip"] = json!(0);
-    allowed(&mut member, wait);
+    allowed(&mut member, wait.clone());
     let file = path.join(format!("{sid}.json"));
     let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         disk()["waits_on"][0]["writer"]["Member"]["id"],
         "22222222-2222-4222-8222-222222222222"
     );
+    if replace {
+        wait["on"]["title"] = json!("Latest registration");
+        allowed(&mut owner, wait);
+        assert_eq!(disk()["waits_on"][0]["writer"], "Host");
+    }
     owner.choose(&sid, "bypassPermissions");
     assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
     // Let the host attach to the source before it emits a reply.
     std::thread::sleep(Duration::from_millis(350));
     fs::write(release, "").unwrap();
+    if replace {
+        let delivered = received(&log, &["wait-result"]);
+        assert_eq!(delivered.matches("wait-result").count(), 1);
+        assert!(owner.listing(&sid)["delivery_hold"].is_null());
+        return;
+    }
     for _ in 0..200 {
         if disk()["reports"][0]["text"].is_string() {
             break;
@@ -1098,38 +1132,133 @@ fn wait_report_keeps_its_member_across_mode_change_and_restart() {
 
 #[test]
 fn management_writer_can_deny_a_waiting_tool_without_shell() {
+    denial_payload("bypassPermissions", false, false);
+    denial_payload("auto", false, false);
+    denial_payload("default", true, false);
+}
+
+#[test]
+fn restricted_question_text_stays_pending_and_permitted_denials_keep_the_message() {
+    denial_payload("bypassPermissions", false, true);
+    denial_payload("default", false, false);
+}
+
+fn denial_payload(mode: &str, bot: bool, question: bool) {
     let (home, caller) = restricted_writer();
     let socket = home.path().join("run/host.sock");
     let log = home.path().join("received");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let mut spec = json!({"id":sid,"cwd":home.path(),"mode":mode});
+    if bot {
+        spec["bot"] = json!({"name":"Example"});
+        fs::write(
+            home.path().join("state/access.json"),
+            r#"{"rules":{"shell":{"who":"everybody"},"browser_write":{"who":"nobody"}}}"#,
+        )
+        .unwrap();
+    }
+    fs::write(
+        home.path().join(format!("state/sessions/{sid}.json")),
+        spec.to_string(),
+    )
+    .unwrap();
+    let tool = if question { "AskUserQuestion" } else { "Bash" };
     fs::write(home.path().join("claude"),r#"#!/bin/sh
 while IFS= read -r line; do
     case "$line" in
       *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
-      *user*) echo '{"type":"control_request","request_id":"pending","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}' ;;
       *control_response*) printf '%s\n' "$line" >> "$HOME/received" ;;
+      *user*) echo '{"type":"control_request","request_id":"pending","request":{"subtype":"can_use_tool","tool_name":"TOOL","input":{"questions":[{"question":"Color?","options":[{"label":"Blue"}]}]}}}' ;;
     esac
 done
-"#).unwrap();
+"#.replace("TOOL", tool)).unwrap();
     let _daemon = serve(home, &socket);
     let mut local = Head::new(&socket, None);
-    let start = allowed(
-        &mut local,
-        json!({"op":"start","mode":"bypassPermissions","attach":true,"prompt":"hello"}),
-    );
-    let sid = &start["session"]["id"];
+    local.listing(sid);
+    allowed(&mut local, ordinary_request(sid));
     local.until(|e| e["msg"]["request_id"] == "pending");
     let mut member = Head::new(&socket, Some(caller));
     let answer = |behavior: &str| {
-        json!({"op":"input","session":sid,"msg":{"type":"control_response","response":{
-        "request_id":"pending","subtype":"success","response":{"behavior":behavior,"message":"Declined"}}}})
+        json!({"op":"input","session":sid,"msg":{"type":"control_response",
+        "extra":"outside","response":{"request_id":"pending","subtype":"success","extra":"wrapper",
+        "response":{"behavior":behavior,"message":"Member text","extra":"inside","updatedInput":{"answer":"test"}}}}})
     };
-    assert_denied(&mut member, answer("allow"), "shell");
-    assert_eq!(allowed(&mut member, answer("deny"))["op"], "accepted");
+    let cap = if bot { "browser_write" } else { "shell" };
+    assert_denied(&mut member, answer("allow"), cap);
+    if question {
+        assert_denied(&mut member, answer("deny"), cap);
+        let attached = allowed(&mut local, json!({"op":"attach","session":sid,"live":true}));
+        assert_eq!(attached["asks"][0]["request_id"], "pending", "{attached}");
+        assert!(!log.exists());
+        allowed(&mut local, answer("deny"));
+    } else {
+        allowed(&mut member, answer("deny"));
+    }
     let sent = received(&log, &["deny"]);
-    assert!(!sent.contains("allow"));
+    let payload: Value = serde_json::from_str(sent.trim()).unwrap();
+    if question || (!bot && mode == "default") {
+        assert_eq!(payload["response"]["response"]["message"], "Member text");
+    } else {
+        assert_eq!(
+            payload,
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"pending",
+            "response":{"behavior":"deny","message":"Permission to use this tool was declined."}}})
+        );
+    }
     let attached = allowed(&mut local, json!({"op":"attach","session":sid,"live":true}));
     assert!(
         attached["asks"].as_array().unwrap().is_empty(),
         "{attached}"
     );
+}
+
+#[test]
+fn failed_launch_after_a_partial_queue_does_not_repeat_on_the_idle_watch() {
+    let (home, _) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let file = home.path().join(format!("state/sessions/{sid}.json"));
+    fs::write(&file,json!({
+        "id":sid,"mode":"bypassPermissions","cwd":home.path().join("missing"),
+        "queue":{"rev":1,"turns":[{"id":TURN,"text":"held-first","content":"held-first"}]},
+        "queue_writers":{(TURN):{"Member":{"id":"22222222-2222-4222-8222-222222222222","verified":true}}}
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    assert!(owner.listing(sid)["delivery_hold"].is_string());
+    let request = json!({"op":"queue","session":sid,"req":44,"add":[{
+        "id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","text":"owner-second","content":"owner-second"}]});
+    writeln!(owner.0, "{request}").unwrap();
+    let changes = std::cell::Cell::new(0);
+    let count = |v: &Value| {
+        if v["op"] == "queue_changed" {
+            changes.set(changes.get() + 1)
+        }
+    };
+    let reply = owner.until(|v| {
+        count(v);
+        v["req"] == 44
+    });
+    assert_eq!(reply["op"], "queue", "{reply}");
+    assert_eq!(
+        reply["queue"]["turns"].as_array().unwrap().len(),
+        2,
+        "{reply}"
+    );
+    // One add, one removal for delivery, one restoration after the missing
+    // folder prevents launch. No new revisions or notifications on subsequent looks.
+    assert_eq!(changes.get(), 3);
+    std::thread::sleep(Duration::from_secs(2));
+    writeln!(
+        owner.0,
+        "{}",
+        json!({"op":"attach","session":sid,"live":true,"req":45})
+    )
+    .unwrap();
+    let later = owner.until(|v| {
+        count(v);
+        v["req"] == 45
+    });
+    assert_eq!(later["queue"], reply["queue"]);
+    assert_eq!(changes.get(), 3);
 }

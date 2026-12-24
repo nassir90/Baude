@@ -193,13 +193,14 @@ fun Modifier.spot(key: String, laid: (IntSize) -> Unit = {}): Modifier {
 
 /** A picture in a chat: a tap opens it large, a long press opens its menu (view, copy, open elsewhere). */
 @Composable
-fun ImageTouch(key: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun ImageTouch(key: String, modifier: Modifier = Modifier, visible: Boolean = true, content: @Composable () -> Unit) {
     val opener = LocalImageOpener.current
     val item = LocalImageItem.current
     var menu by remember { mutableStateOf<Offset?>(null) }
     var height by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    Box(modifier.spot(key) { height = it.height }.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
+    val tracked = if (visible) modifier.spot(key) { height = it.height } else modifier
+    Box(tracked.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
         .pointerInput(key) { detectTapGestures(onTap = { opener(key) }, onLongPress = { menu = it }) }) {
         content()
         menu?.let { at ->

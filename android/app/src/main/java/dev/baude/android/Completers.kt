@@ -43,7 +43,7 @@ import org.json.JSONObject
 /** One row of a pick list: a logo, a name and a dimmed line about it (tip: its fuller description). */
 class PickRow(val icon: ImageVector, val name: String, val about: String, val tip: String? = null)
 
-/** A list to pick from as you type, the focus left in the text (widgets.PickList): rows, and under them how many there
+/** A list to pick from as you type, the focus left in the text: rows, and under them how many there
  * are at the right and, at the left, dots while more are on their way. */
 @Composable
 fun PickList(rows: List<PickRow>, lit: Int, note: String, coming: Boolean, width: Dp, aboutEnd: Boolean,
@@ -149,7 +149,7 @@ object SlashCommands {
 
 private fun JSONArray?.texts(): List<String> = if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).ifEmpty { null } }
 
-/** The / list over the box (chatinput.SlashCompleter): where its /word is, what's typed after it, and what matches. */
+/** The / list over the box: where its /word is, what's typed after it, and what matches. */
 class SlashView(val start: Int, val query: String, val matches: List<JSONObject>)
 
 object SlashList {
@@ -216,8 +216,8 @@ object SlashList {
 
 private val REF_STEPS = longArrayOf(3600, 86400, 7 * 86400, 30 * 86400)
 
-/** The @ list over a chat's box (chatinput.ChatRefCompleter, metalook.RefCompleter): every host's chats by their
- * titles, then the names the chat's folder has; ranked as lookup.ref_palette_rank does. */
+/** The @ list over a chat's box: every host's chats by their
+ * titles, then the names the chat's folder has; the best match first. */
 object MentionList {
     val REF_RE = Regex("""(?<![\w@])@(?:\{([^}\n]+)\}|([\w][\w./:\-]*[\w/]|\w))""")
     private val BARE = Regex("""[\w][\w./:\-]*[\w/]|\w""")
@@ -238,7 +238,7 @@ object MentionList {
                 val when_ = (s.said ?: s.updated)?.toDouble()
                 val folder = s.cwd?.takeIf { it.isNotBlank() }?.let { shortPath(h, it) } ?: Wording.Chats.noFolder
                 val where = if (h != at) "${Mesh.label(h)} · $folder" else folder
-                // (the line says the folder's last part; its description, the whole: widgets.folder_leaf)
+                // (the line says the folder's last part; its description, the whole)
                 val leaf = folder.trimEnd('/').substringAfterLast('/').ifEmpty { folder }
                 val line = if (h != at) "${Mesh.label(h)} · $leaf" else leaf
                 Ref(named(s).orEmpty(), null, "", "claude", Wording.Chats.chat,
@@ -282,7 +282,7 @@ object MentionList {
     }
 
     /** How well a name matches what's typed (lower is better; a list of numbers compared in turn), or null
-     * (lookup.ref_palette_rank). */
+ */
     private fun rank(r: Ref, q: String, now: Double): List<Double>? {
         val name = (r.label ?: r.surface).lowercase()
         val words = q.split(SPACES).filter { it.isNotEmpty() }
@@ -324,7 +324,7 @@ object MentionList {
         return at to typed.substring(1).trimStart('{')
     }
 
-    /** A name's row (widgets.RefRow): its logo, its name, and where it is, never its kind (the logo says that). */
+    /** A name's row: its logo, its name, and where it is, never its kind (the logo says that). */
     fun row(r: Ref) = PickRow(refIcon(r.icon), r.label ?: r.surface, if (r.summary != r.what) r.summary else "", r.where)
 
     /** The names the box colours: every @name an item knows (its surface, or as the catalogue spells it). */

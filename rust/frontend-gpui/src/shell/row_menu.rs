@@ -146,7 +146,7 @@ impl Shell {
         }
     }
 
-    /// An op on a chat by its host; a refusal said in the status line with Python's words.
+    /// An op on a chat by its host; a refusal said in the status line.
     pub(super) fn host_does<F, Fut, T>(&mut self, item: HostItem, op: &'static str, cx: &mut Context<Self>, run: F)
     where
         F: FnOnce(client_core::connection::Client, String) -> Fut,
@@ -273,7 +273,7 @@ impl Shell {
         self.refresh(cx);
     }
 
-    /// Delete Group: its chats in none, said with Undo (sessionsidebar.delete_group_with_undo).
+    /// Delete Group: its chats in none, said with Undo.
     pub(super) fn delete_group(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(file) = &self.area.file else { return };
         let mut before = None;
@@ -339,7 +339,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Delete, on a chat whose host isn't there: taken off the list till its host's back (Python's hide_remote).
+    /// Delete, on a chat whose host isn't there: taken off the list till its host's back.
     fn hide_chat(&mut self, item: &HostItem, cx: &mut Context<Self>) {
         let updated = self.network.read(|app| {
             app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?.updated.clone().flatten()
@@ -351,7 +351,7 @@ impl Shell {
                 s.hidden_remote.get_or_insert_with(Default::default).insert(item.id.clone(), hidden);
             });
         }
-        // (the open chat taken off the list: a new one in its place, as Python's)
+        // (the open chat taken off the list: a new one in its place)
         if self.view.selected_chat.as_ref() == Some(item) {
             let cwd = self.cwd.clone();
             self.start(cwd, cx);
@@ -544,8 +544,8 @@ impl Shell {
     }
 
     /// The right-click menu open now, over the window: a click off it closes it.
-    pub(super) fn row_menu_view(&self) -> Option<AnyElement> {
-        self.row_menu_open.as_ref().map(MenuAt::view)
+    pub(super) fn row_menu_view(&self, window: &Window) -> Option<AnyElement> {
+        self.row_menu_open.as_ref().filter(|m| m.over(window.window_handle())).map(MenuAt::view)
     }
 }
 

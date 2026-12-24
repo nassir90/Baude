@@ -15,20 +15,6 @@
     "A file on another host in the mesh: fetched from it and shown with the note \"on <host>\" and a Download button in its bar; binary or >4 MiB files (such as .zip archives) prompt to save and stream-download across the mesh; unreadable files say \"<path> on <host>: <why>\"",
     "Keys: back and forward (Alt+Left, Alt+Right; ⌥⌘← ⌥⌘→ on macOS) step through the tabs and lines shown, as a browser's history; up (Alt+Up) goes to the file's folder in the Files page with the file selected"
   ],
-  "code": [
-    "codeview.py:CodePage",
-    "codeview.py:CodeView",
-    "codeview.py:FindInText",
-    "codeview.py:python_context",
-    "pickers.py:LineGutter",
-    "codespans.py:code_spans",
-    "codespans.py:code_style",
-    "markdownview.py:open_code",
-    "windowsignal.py:WindowSignal.show_code",
-    "windowsignal.py:WindowSignal.open_location",
-    "windowsignal.py:WindowSignal.go_up",
-    "record.py:RecordWindow.show_code"
-  ],
   "copy": [
     "code_view",
     "file_view",
@@ -278,8 +264,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "38b-code-view"
   ]
 }

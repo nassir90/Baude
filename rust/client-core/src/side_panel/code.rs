@@ -1,4 +1,4 @@
-//! A command drawn in the code's colours (toolcards.paint_command, codespans.code_spans): a process's title, its
+//! A command drawn in the code's colours: a process's title, its
 //! command on its page. Light or dark as the theme is.
 
 use std::sync::OnceLock;
@@ -14,7 +14,7 @@ fn theme(dark: bool) -> &'static Theme {
     &sets().1[usize::from(dark)]
 }
 
-/// Which TextMate scopes each syntax.* token colours (codespans.CODE_STYLES' Pygments token kinds, as the scopes
+/// Which TextMate scopes each syntax.* token colours (Pygments' token kinds, as the scopes
 /// syntect's grammars name them): the most specific selector wins, so `keyword.operator` over `keyword`.
 const SCOPES: [(&str, &str); 27] = [
     ("keyword", "keyword, storage.modifier, keyword.control, storage.type.function, storage.type.class, storage.type.struct, storage.type.enum, storage.type.impl, storage.type.trait"),
@@ -56,7 +56,7 @@ fn token_rgb(mode: &str, name: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-/// The code's colours for light or dark: the syntax.* tokens (Pygments' default and github-dark, Python's), plain text
+/// The code's colours for light or dark: the syntax.* tokens (Pygments' default and github-dark), plain text
 /// syntax.name's.
 fn from_tokens(mode: &str) -> Theme {
     use std::str::FromStr;
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn colours_are_the_tokens_pythons() {
-        // (Python's Pygments default: a keyword green, a string red, a comment teal; github-dark's in dark)
+        // (Pygments' default: a keyword green, a string red, a comment teal; github-dark's in dark)
         let colour_of = |code: &str, lang: &str, dark: bool, word: &str| {
             let at = code.find(word).unwrap();
             super::spans(code, lang, dark).into_iter().find(|(a, b, _)| *a <= at && at < *b).map(|(_, _, c)| c)

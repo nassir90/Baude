@@ -1,4 +1,4 @@
-//! The Tasks page (schema/ui/Tasks.panel.json, taskspage.TasksPage): the open Bot's tasks and the scripts it ran once,
+//! The Tasks page (schema/ui/Tasks.panel.json): the open Bot's tasks and the scripts it ran once,
 //! a task's page, a run's, and their dialogs (drawn over the window as an Adw.AlertDialog is). What it reads, sends
 //! and says is client_core::side_panel::tasks's.
 

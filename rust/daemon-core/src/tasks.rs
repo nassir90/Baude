@@ -1,14 +1,14 @@
-//! A Bot's tasks (baudelib/tasks.py, docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
+//! A Bot's tasks (docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
 //! their triggers fires (a schedule; a git push to a branch of a repo on the host, seen by polling its head), each run
 //! given its form filled, its Bot asked over the wire when the script can't decide or fails (task_ask), and kept
-//! with its log. Scripts stay Python (sdk/python/baudetask.py): the daemon starts them.
+//! with its log. Scripts are Python (sdk/python/baudetask.py): the daemon starts them.
 //!
 //! Kept in the Bot's folder (bot_dir), tasks/: tasks.json, scripts/<version>.<ext>, runs/<id>.json and runs/<id>.log
-//! (JSON lines), the latest RUNS_KEPT of them, as Python keeps them, byte for byte.
+//! (JSON lines), the latest RUNS_KEPT of them.
 //!
-//! Concurrency: a run is a tokio task; its script's output read by two more. Python's threads waiting on Events
-//! (an ask of a Bot, its turn, a chat's reports) are tasks looking at the state under the one lock every 0.25 s, as
-//! Python's waits did.
+//! Concurrency: a run is a tokio task; its script's output read by two more. What waits
+//! (an ask of a Bot, its turn, a chat's reports) are tasks looking at the state under the one lock every 0.25
+//! s.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -98,9 +98,9 @@ fn not_as_asked(wrong: &str) -> String {
     say_with("tasks.not_as_asked", &[("wrong", wrong.into())])
 }
 
-// ---------------------------------------------------------------------------------------------------- Python's ways
+// ---------------------------------------------------------------------------------------------------- small conversions
 
-/// An agent's result (any JSON its agent said) as Python's str() says it, for other modules.
+/// An agent's result (any JSON its agent said), for other modules.
 pub(crate) fn text_of(value: &Value) -> String {
     given::py_str(value)
 }
@@ -250,7 +250,7 @@ fn valid_at(at: &str) -> bool {
         && m.as_bytes()[1].is_ascii_digit()
 }
 
-/// A trigger as a head gives it (each field read as Python's int() and str() took it).
+/// A trigger as a head gives it (each field read as a number or text, whichever way it's sent).
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct GivenTrigger {
@@ -981,7 +981,7 @@ fn runner(server: &mut Server, task: &KeptTask) -> Vec<String> {
 }
 
 /// The Python a task's script runs on: python3 on PATH, as that Python says its own path (sys.executable).
-pub(crate) fn python_of(server: &mut Server) -> String {
+fn python_of(server: &mut Server) -> String {
     server
         .tasks
         .python
@@ -1850,7 +1850,7 @@ pub(crate) fn takes(request: &Request) -> bool {
 }
 
 /// Does a chat's task request need a shell's worth of leave too: a task run, bound, or set is a script run on this host
-/// with its Bot's authority, each triggered run after it too (P537; access.py's).
+/// with its Bot's authority, each triggered run after it too (P537).
 pub(crate) fn needs_shell(request: &Request) -> bool {
     match request {
         Request::RunTask(_) | Request::TaskBind(_) => true,
@@ -2438,11 +2438,7 @@ async fn run_script(
             .unwrap_or(st_folder);
         let bot = bot_of(&server, &rid, token);
         let bot_json = serde_json::to_string(&bot).unwrap_or_default();
-        // (the SDK's place since the Python sunset; an older checkout's, baudelib/script, else)
-        let script_dir = [server.checkout.join("sdk/python"), server.checkout.join("baudelib/script")]
-            .into_iter()
-            .find(|d| d.is_dir())
-            .unwrap_or_else(|| server.checkout.join("sdk/python"));
+        let script_dir = server.checkout.join("sdk/python");
         let python_path = match std::env::var("PYTHONPATH").ok().filter(|p| !p.is_empty()) {
             Some(p) => format!("{}:{p}", script_dir.display()),
             None => script_dir.display().to_string(),

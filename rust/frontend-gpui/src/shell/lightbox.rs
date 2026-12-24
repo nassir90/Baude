@@ -1,4 +1,4 @@
-//! A chat's pictures opened large over the window, as GTK's lightbox (lightbox.Lightbox, imageviews.ImageActions):
+//! A chat's pictures opened large over the window, as GTK's lightbox:
 //! flown out of the picture clicked (out of the middle if it isn't in sight) as what's behind dims nearly away, and back
 //! into it as it closes; a bar with its name, its size, Copy, Show in folder, Open and ✕; ← and → (and the side
 //! arrows) step through every picture in the conversation; zoomed by a mouse wheel, a pinch, a double click, + and −
@@ -349,7 +349,7 @@ pub(super) fn with_menu(
             .when(me.media.as_ref().is_none_or(|f| f.from.is_none()), |menu| {
                 menu.item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
             });
-        // (a web picture's: the original where it came from (imageviews.image_menu))
+        // (a web picture's: the original where it came from)
         let menu = menu.when_some(me.url.clone(), |menu, url| {
             menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
         });
@@ -624,6 +624,7 @@ impl Shell {
     pub(super) fn lightbox_left(&mut self, frame: Option<u64>) {
         let id = frame.unwrap_or(self.window.window_id().as_u64());
         self.lightbox.take_if(|l| l.window.window_id().as_u64() == id);
+        self.row_menu_open.take_if(|m| m.over_id().as_u64() == id);
     }
 
     /// A press begins in window: what has its focus, before what's pressed takes it (focus_before).
@@ -740,7 +741,7 @@ impl Shell {
         {
             let from = (chat.host, chat.id);
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
-            self.open_there(from, path.into(), beside, cx);
+            self.open_there(from, path.into(), beside, window.window_handle(), cx);
         }
         let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle() && l.over_dialog == over_dialog)?;
         let shown = l.items.get(l.at)?.clone();
@@ -844,7 +845,7 @@ impl Shell {
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
                     .on_click(move |_, _, cx| open_outside(&s3, &shell, cx)),
             )
-            // (one fetched from the web: Open in Browser, its original there (lightbox.py's browser button))
+            // (one fetched from the web: Open in Browser, its original there)
             .when_some(shown.url.clone(), |bar, url| {
                 bar.child(
                     button("lightbox-browser", say("images.open_in_browser", &[]), say("images.open_original_in_browser", &[]))

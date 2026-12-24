@@ -1,4 +1,4 @@
-//! Signal in the GPUI window (windowsignal.WindowSignal, sidepanel.SignalPage, refpopovers): the side panel's Signal
+//! Signal in the GPUI window: the side panel's Signal
 //! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
 //! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
 //! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
@@ -640,11 +640,13 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
 
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
 /// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
+/// red_words: words of its prose drawn in red, as TextView::red_words has them.
 pub fn reply<H: SignalHost>(
     text: &str,
     index: usize,
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
+    red_words: Option<&gpui_kit::text::WordFinder>,
     markdown: &dyn Fn(SharedString, &str, &mut Window, &mut App) -> AnyElement,
     window: &mut Window,
     cx: &mut App,
@@ -669,7 +671,7 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
-    let artifacts = std::cell::RefCell::new(Vec::new());
+    let addresses = std::cell::RefCell::new(Vec::new());
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
     let mut n = 0usize;
@@ -687,15 +689,24 @@ pub fn reply<H: SignalHost>(
                  prev_depth: &mut Option<usize>,
                  window: &mut Window,
                  cx: &mut App| {
-        if let Some((plain, runs, linked, level, depth)) = block.take() {
+        if let Some((plain, mut runs, linked, level, depth)) = block.take() {
             if plain.trim().is_empty() {
                 return;
+            }
+            // (not over code or a link; found here, before a link's logo or count goes into the text)
+            for r in red_words.map(|find| find(&plain)).unwrap_or_default() {
+                let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+                let taken = linked.iter().any(|(l, _)| over(l))
+                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Link(_) | Style::Elsewhere) && over(c));
+                if !taken {
+                    runs.push((r, Style::Red));
+                }
             }
             *n += 1;
             let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
             *prev_depth = Some(depth);
             let drawn = paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, &artifacts.borrow(), shell, metrics, &theme, &base, window, cx,
+                index, *n, plain, runs, linked, level, depth, &found, &addresses.borrow(), shell, metrics, &theme, &base, window, cx,
             );
             out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
         }
@@ -782,13 +793,14 @@ pub fn reply<H: SignalHost>(
                 ));
             }
             Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
-            Event::Start(Tag::Link { dest_url, .. }) if client_core::side_panel::artifacts::url_re()
-                .find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) => {
-                let mut urls = artifacts.borrow_mut();
-                styles.push(Style::Artifact(urls.len()));
+            // (a link as written, on the web: Signal's own are found by name, below)
+            Event::Start(Tag::Link { dest_url, .. }) if ["https://", "http://", "mailto:"].iter().any(|s| dest_url.starts_with(s)) => {
+                let mut urls = addresses.borrow_mut();
+                styles.push(Style::Link(urls.len()));
                 urls.push(dest_url.to_string());
             }
-            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Artifact(_))) => {
+            Event::Start(Tag::Link { .. }) => styles.push(Style::Elsewhere),
+            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Link(_) | Style::Elsewhere)) => {
                 styles.pop();
             }
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
@@ -811,7 +823,7 @@ pub fn reply<H: SignalHost>(
                 if code {
                     b.1.push((span.clone(), Style::Code));
                 }
-                if styles.iter().any(|s| matches!(s, Style::Artifact(_))) {
+                if styles.iter().any(|s| matches!(s, Style::Link(_))) {
                     continue;
                 }
                 // (the Signal links in this stretch of the source, where they land in the plain text)
@@ -844,11 +856,16 @@ pub fn reply<H: SignalHost>(
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
-    Artifact(usize),
+    /// A link as written: which of the block's addresses.
+    Link(usize),
+    /// A link's words that open nothing from here (a file beside another): as the text around them.
+    Elsewhere,
     Bold,
     Italic,
     Strike,
     Code,
+    /// A word marked in red (reply's red_words).
+    Red,
 }
 
 /// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
@@ -864,7 +881,7 @@ fn paragraph<H: SignalHost>(
     level: u8,
     depth: usize,
     found: &[Link],
-    artifacts: &[String],
+    addresses: &[String],
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
     theme: &Theme,
@@ -924,10 +941,10 @@ fn paragraph<H: SignalHost>(
         .filter(|(r, _)| {
             !linked.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
                 && !counts.iter().any(|c| c.start < r.end && r.start < c.end)
-                && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Artifact(_)) && c.start < r.end && r.start < c.end)
+                && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Link(_)) && c.start < r.end && r.start < c.end)
         })
         .chain(runs.iter().filter_map(|(r, st)| match st {
-            Style::Artifact(i) => Some((r.clone(), artifacts[*i].clone())),
+            Style::Link(i) => Some((r.clone(), addresses[*i].clone())),
             _ => None,
         }))
         .collect();
@@ -964,7 +981,7 @@ fn paragraph<H: SignalHost>(
         let mut run = gpui::TextRun {
             len: b - a,
             font,
-            color: base.color,
+            color: if has(Style::Red) { theme.danger } else { base.color },
             background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
             underline: None,
             strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {
@@ -1127,7 +1144,7 @@ fn paragraph<H: SignalHost>(
                         gpui::size(px(logo_px), px(logo_px)),
                     );
                     // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the
-                    // text's: widgets.REF_ICON_TINTS)
+                    // text's)
                     let tint = match *icon {
                         "pr_open" => crate::theme::token("signal.pr-open", cx),
                         "pr_merged" => crate::theme::token("signal.pr-merged", cx),

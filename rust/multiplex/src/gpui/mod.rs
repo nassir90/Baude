@@ -82,7 +82,7 @@ pub struct Multiplex {
     pane: Entity<Pane>,
     window: Option<gpui::WindowHandle<Root>>,
     _subscriptions: Vec<Subscription>,
-    /// The theme's look over its scene, and the scene's latest frame (themescene.window's).
+    /// The theme's look over its scene, and the scene's latest frame.
     dress: frontend_gpui::scene::Dress,
     backdrop: Option<frontend_gpui::scene::Backdrop>,
     frame: Option<std::sync::Arc<gpui::RenderImage>>,

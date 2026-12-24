@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Bounds, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Point, Styled as _, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Point, Styled as _, Subscription, Window, WindowId, anchored, deferred, div, px,
 };
 
 mod app_menu_bar;
@@ -21,6 +21,7 @@ pub use popup_menu::{PopupMenu, PopupMenuItem};
 pub struct MenuAt {
     menu: Entity<PopupMenu>,
     at: Point<Pixels>,
+    window: AnyWindowHandle,
     _closed: Subscription,
 }
 
@@ -55,7 +56,16 @@ impl MenuAt {
             cx.notify();
         });
         cx.notify();
-        Self { menu, at, _closed }
+        Self { menu, at, window: window.window_handle(), _closed }
+    }
+
+    /// Whether window is the one it opened in: the one to draw it.
+    pub fn over(&self, window: AnyWindowHandle) -> bool {
+        self.window == window
+    }
+
+    pub fn over_id(&self) -> WindowId {
+        self.window.window_id()
     }
 
     pub fn view(&self) -> AnyElement {

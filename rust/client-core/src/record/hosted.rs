@@ -1,4 +1,4 @@
-//! A host's notebooks as Record lists them (recordhosts.py): any host's, through its connection (op notes), and its
+//! A host's notebooks as Record lists them: any host's, through its connection (op notes), and its
 //! Bots' docs among them, each a notebook of its own (ids "bot:SESSION", shown under the left bar's Bots tab apart from
 //! the notebooks; this machine's own notebooks are records.json's, and only its Bots' docs come from its host). A
 //! change goes back through the same op, each page with its text as it was, so one made there meanwhile is merged
@@ -931,7 +931,7 @@ impl Books {
     }
 }
 
-/// What's said over the notebooks while the host whose they are can't be read (recordhosts.host_state): deactivated,
+/// What's said over the notebooks while the host whose they are can't be read: deactivated,
 /// looked for still, or out of reach (and why it was, as the last try said); None while it's there. name: what the
 /// window calls it.
 pub fn host_said(remote: Option<&crate::hosts::Remote>, name: &str) -> Option<String> {

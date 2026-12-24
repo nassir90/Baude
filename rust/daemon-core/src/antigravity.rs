@@ -1,4 +1,4 @@
-//! Google Antigravity's `agy acp` agent (baudelib/antigravity.py): a chat's ACP session (newline-delimited JSON-RPC
+//! Google Antigravity's `agy acp` agent: a chat's ACP session (newline-delimited JSON-RPC
 //! over stdio) said as Claude Code's stream-json (AgyWire, an agent.rs Wire), agy's subagents followed in its own
 //! records, a disposable session asked whether an account's signed in and what models it offers (probe), and the
 //! catalog hello lists (models).
@@ -705,7 +705,7 @@ pub(crate) fn default_choice() -> Choice {
     }
 }
 
-/// Models in agy's ACP session config, grouped choices included (models.py's antigravity_choices).
+/// Models in agy's ACP session config, grouped choices included.
 fn choices(options: &[OptionEntry]) -> Vec<Choice> {
     let mut out = vec![default_choice()];
     let mut seen = HashSet::new();
@@ -2376,7 +2376,7 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-// ---- the catalog: each account's models, and whether the CLI's own sign-in is signed in (server.py's)
+// ---- the catalog: each account's models, and whether the CLI's own sign-in is signed in
 
 #[derive(Default)]
 struct Catalogs {

@@ -8,37 +8,9 @@
     "the Sessions sidebar button in the header bar (tooltip \"Sessions sidebar (Ctrl+B)\")"
   ],
   "code": [
-    "sessionsidebar.py:SessionSidebar",
-    "sessionsidebar.py:SessionSidebar.groups",
-    "sessionsidebar.py:SessionSidebar.section_of",
-    "baudelib/desktopchats.py:DesktopChats",
-    "sessionsidebar.py:SessionSidebar.fill",
-    "sessionsidebar.py:SessionSidebar.session_row",
-    "sessionsidebar.py:SessionSidebar.bot_row",
-    "sessionsidebar.py:SessionSidebar.header_row",
-    "sessionsidebar.py:StatusDot",
-    "sessionlist.py:fork_tree",
-    "sessionlist.py:list_sessions",
-    "sessionlist.py:session_group",
-    "sessionlist.py:date_group",
-    "sessionlist.py:chat_group",
-    "sessionlist.py:remote_info",
-    "sessionlist.py:started_elsewhere",
     "Home.kt:startedElsewhere",
-    "markdownview.py:group_header",
-    "pickers.py:TreeList",
-    "pickers.py:FadeLabel",
-    "chatparts.py:HostState",
-    "chatparts.py:UpdateBar",
-    "pickers.py:sidebar_action",
-    "sidebarmenu.py:SidebarMenu.open_folder",
-    "windowremote.py:WindowRemote.ask_host_folder",
-    "baudelib/hostfiles.py:list_dir",
     "Home.kt:OpenFolder",
-    "inboxview.py:InboxRow",
-    "Inbox.kt:InboxRow",
-    "shareddocs.py:SharedPage",
-    "sessionsidebar.py:SessionSidebar"
+    "Inbox.kt:InboxRow"
   ],
   "copy": [
     "sidebar",
@@ -966,30 +938,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "50-sessions-sidebar",
-    "53e-desktop-group",
-    "55x-network-desktop",
-    "50b-sidebar-search",
-    "50c-dot-working",
-    "50d-dot-waiting",
-    "50e-dot-done",
-    "50f-fork-tree",
-    "53c-folder-collapse",
-    "53d-live-tail",
-    "55b-network-group",
-    "55l-network-hosts",
-    "55m-network-all",
-    "55r-network-host-gone",
-    "55r2-network-host-unknown",
-    "55t-network-host-deactivated",
-    "55f-network-folder-new-session",
-    "55f2-network-folder-new-session-sent",
-    "55f3-network-open-folder",
-    "55f4-network-open-folder-typed",
-    "55f5-network-open-folder-browsed",
-    "55f6-network-open-folder-opened",
-    "61-bot-child-persist"
   ]
 }

@@ -1,4 +1,4 @@
-//! The Files page (codeview.FilesPage, schema/ui/Files.panel.json): the chat's folder as a tree (closed and open folder
+//! The Files page (schema/ui/Files.panel.json): the chat's folder as a tree (closed and open folder
 //! icons, no expanders; joined tree lines from each open folder to its last row; what git ignores dimmed; the system's
 //! thumbnails), or one folder at a time as a gallery (its folders as buttons, then its pictures in justified rows).
 //! What's read and laid out is client_core::side_panel::files'. A view of its own (FilesPage), given the folder of the

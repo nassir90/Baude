@@ -4,14 +4,6 @@
     "baude",
     "record"
   ],
-  "code": [
-    "markdownview.py:MarkdownView.render_image",
-    "imageviews.py:image_widget",
-    "imageviews.py:with_image_link",
-    "imageviews.py:image_link_markup",
-    "imageviews.py:make_image_interactive",
-    "imageviews.py:fetch_web_image"
-  ],
   "copy": [
     "images"
   ],
@@ -88,9 +80,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "31-markdown-image",
-    "26-image-viewer"
   ]
 }

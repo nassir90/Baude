@@ -1,4 +1,4 @@
-//! What ☰ → Docker and ☰ → Kubernetes are both made of, with no toolkit (kubeview.ResourceView, ColumnFilters): a
+//! What ☰ → Docker and ☰ → Kubernetes are both made of, with no toolkit (ColumnFilters): a
 //! page's rows, sorted by any column (numbers before text, nothing last), the filter box and the column filters that
 //! hide rows, the status line's count; and Docker's asks of its host (the docker and docker_follow ops).
 

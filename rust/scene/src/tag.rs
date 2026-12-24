@@ -1,8 +1,8 @@
-//! A present's tag: its name written on the tag's paper, as scenerender.py's _tag draws it with cairo and Pango (here
+//! A present's tag: its name written on the tag's paper (drawn with
 //! tiny-skia and ab_glyph, in the package's label font). Paper (tag.paper, #aarrggbb or #rrggbb) rounded at its
 //! corners; a hole for its string unless tag.hole is "none"; its words centred with align "center", a soft glow of
 //! tag.glow behind them, in up to tag.lines lines, smaller till they fit. Pixels are premultiplied RGBA, as cairo's
-//! are, so the shader sees what it sees in the Python app.
+//! are.
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use serde_json::Value;

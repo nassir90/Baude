@@ -1,5 +1,5 @@
 //! The window drawn: the header bar, the sessions sidebar, the chat (transcript, composer, status line) and the side
-//! panel, in the Python app's layout (baudewindow.py, sessionsidebar.py, chatview.py, composerview.py, sidepanel.py)
+//! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
 #[allow(unused_imports)]
@@ -43,7 +43,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
     })
 }
 
-/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
+/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
@@ -167,7 +167,7 @@ impl Shell {
         if frontend_gpui::signal_ui::dismiss_popover(self) {
             return true;
         }
-        if self.row_menu_open.take().is_some() {
+        if self.row_menu_open.take_if(|m| m.over(window.window_handle())).is_some() {
             return true;
         }
         if self.lightbox_over(window) {
@@ -190,21 +190,28 @@ impl Shell {
         {
             return true;
         }
+        if self.escape_chat(modifiers, window, cx) {
+            return true;
+        }
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Escape in the active chat, whichever window it's in: its selection let go of, its find closed, else what's being
+    /// dictated into its box.
+    pub(super) fn escape_chat(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
-        } else if modifiers != gpui::Modifiers::default() {
-            return false;
-        } else if self.escape_dictation(window, cx) {
-            return true;
-        } else if self.chat_busy() && !self.read_only().0
-            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
-        {
-            self.stop_turn(cx);
         } else {
-            return false;
+            return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
         true
     }
@@ -649,7 +656,7 @@ impl Render for Shell {
             .children(kube)
             .children(databases)
             .children(self.lightbox_view(false, window, cx))
-            .children(self.row_menu_view())
+            .children(self.row_menu_view(window))
             .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
@@ -855,7 +862,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                         anchored()
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
-                            // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
+                            // (over the scene: what's under it isn't the scene's to pick)
                             .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
                     )
                     .with_priority(1),
@@ -892,8 +899,8 @@ fn tail() -> impl IntoElement {
 }
 
 impl Shell {
-    /// What the window shows, told to the theme's scene (themescene.py's Backdrop.look, BaudeWindow.scene_shot and
-    /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
+    /// What the window shows, told to the theme's
+    /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
@@ -1069,8 +1076,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
-    /// A new chat's mode, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
-    /// The health light's list opened: an OOM kill's report shown, so its host lets it go (healthlight.fill).
+    /// A new chat's mode, not the last one's: Codex's manual, else auto.
+    /// The health light's list opened: an OOM kill's report shown, so its host lets it go.
     fn health_seen(&mut self, _cx: &mut Context<Self>) {
         use client_core::wire::types::HealthItemKind;
         let oom = self.frame.local_health.as_ref().is_some_and(|(_, h)| h.items.iter().any(|i| i.kind == HealthItemKind::Oom));
@@ -1120,7 +1127,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
-        // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
+        // (over a scene the skin's header ink, else the package's)
         let header_ink = skin.header_ink().filter(|_| skin.scened()).or(header_css.color.map(hsla));
         let ink = header_ink.unwrap_or(theme.foreground);
         let title = if self.aside == Some(super::Aside::Meta) {
@@ -1576,7 +1583,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     fn aside_page(&mut self, aside: super::Aside, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
-        // setting): shareddocs.SharedPage)
+        // setting))
         if aside == super::Aside::Shared
             && let Some(pane) = self.shared.clone()
         {
@@ -1610,7 +1617,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         )
     }
 
-    /// A group's heading (markdownview.group_header): its name small, bold and faint (the window's folder's in the
+    /// A group's heading: its name small, bold and faint (the window's folder's in the
     /// accent), an arrow beside it that folds it, shown while the pointer's near or while it's folded; its + at the end
     /// starts a chat in its folder, on its host.
     #[allow(clippy::too_many_arguments)]
@@ -1725,7 +1732,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let look = &skin.look;
         let dressed = look.dressed();
         let dim = theme.muted_foreground;
-        // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
+        // (by its name; one kept that isn't reached, by the name it had)
         let new_key = self.host_for_new();
         let host = if self.scene_host_hold { "Studio".to_owned() } else { new_key
             .as_ref()
@@ -1733,8 +1740,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .map(|h| h.name.clone())
             .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
             .unwrap_or_else(|| say("senders.local", &[])) };
-        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
-        // (sidebarmenu.show_host_state), quietly)
+        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
+        // quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
             let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
             self.network.read(|app| desktop::host_state(app, &key, &name))
@@ -1751,7 +1758,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // IceWM's raised buttons, New session, the first box's, its Start button with its picture), else libadwaita's
         // flat rows)
         let nav_path = |first: bool, current: bool| {
-            // (GTK's: flat buttons, as pickers.sidebar_action made them, so a package's selectors match as they did there)
+            // (GTK's: flat buttons, so a package's selectors match)
             let classes: &'static [&'static str] = if current { &["flat", "sidebar-action", "current"] } else { &["flat", "sidebar-action"] };
             [
                 FRAME,
@@ -2001,7 +2008,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
-            // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
+            // (the Bots have no heading of their own: their pictures say it)
             if !group.bots {
                 rows = rows.child(self.group_heading(group, folded, first_header, dressed, folder_ink, metrics, skin, cx));
                 first_header = false;
@@ -2009,7 +2016,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             if folded && !group.bots {
                 continue;
             }
-            // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
+            // (a skin's cards: each top-level chat and the sub-chats under it one card (card-top … card-bottom),
             // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
             let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
@@ -2050,7 +2057,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         None => super::prefs_kit::avatar(&title, size),
                     }
                 };
-                // (its line: Title ··· [cloud] [zzz] [dot], pickers.row_line's; a Bot's picture and name in its place)
+                // (its line: Title ··· [cloud] [zzz] [dot]; a Bot's picture and name in its place)
                 let mut line = row()
                     .flex_1()
                     .min_w_0()
@@ -2071,7 +2078,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let line = line
                     .child(
-                        // (cut where it's too long, faded out there, never "…": pickers.FadeLabel)
+                        // (cut where it's too long, faded out there, never "…")
                         div()
                             .flex_1()
                             .min_w_0()
@@ -2094,7 +2101,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
                                 el.when_some(label.color, |el, color| el.text_color(hsla(color)))
                             })
-                            // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
+                            // (what's searched for shaded in its name, found.match's tint)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
                     .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
@@ -2117,7 +2124,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                         )
                     })
-                    // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
+                    // (answers held for it (P314-1): a small "held" tag, dim)
                     .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
                         el.child(
                             div()
@@ -2144,7 +2151,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     .children(dot.map(|(colour, tip)| {
                         let colour = if chat_row.asleep { dim } else { colour };
-                        // (a working chat's pulsing, as Python's StatusDot: a view of its own, so its frames draw it
+                        // (a working chat's pulsing: a view of its own, so its frames draw it
                         // alone, not the window)
                         let pulsing = chat_row.dot == Dot::Working && !chat_row.asleep;
                         let drawn: AnyElement = if pulsing {
@@ -2206,7 +2213,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
                             this.drop_chats(drag, &target, &name, &ancestors, cx);
                         })))
-                    // (its menu, Python's whole: client_core::row_menu)
+                    // (its menu: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -2400,7 +2407,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
-                // (healthlight.fill: this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
+                // (this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
                 // link is), the memory line, then Recent: the notices shown lately, each with its button still working)
                 let look = super::prefs_kit::Look::of(cx);
                 let row_of = |icon: &str, title: String, sub: Option<String>| {
@@ -2507,7 +2514,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     this.refresh(cx);
                 });
                 entries = if menu == Menu::Groups {
-                    // (a group right-clicked: Rename Group…, Delete Group (sessionsidebar.group_menu))
+                    // (a group right-clicked: Rename Group…, Delete Group)
                     let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, window: &mut Window, cx: &mut Context<Shell>| {
                         this.group_menu_at(key, at, window, cx);
                     });
@@ -2549,7 +2556,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             )),
                         );
                     }
-                    // (and New Group…, no chat moved to it: sessionsidebar's ask_new_group(None))
+                    // (and New Group…, no chat moved to it)
                     entries = entries.child(
                         menu_button("groups-new", format!("{}…", say("sidebar.new_group_ellipsis", &[])), false)
                             .cursor_pointer()
@@ -2756,7 +2763,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
-        // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
+        // (the transcript's column as Adw.Clamp sizes one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
         let left = self.left_edge();
         let right = match self.panel_width_now() {
@@ -2948,7 +2955,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
-                // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
+                // bubble against the chat's right edge as every other's)
                 // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
                 let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
                 let button = div()
@@ -3011,7 +3018,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;
         let glass = skin.look.glass.filter(|_| skin.scened());
-        // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
+        // (while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
         // (a skin without gutters: the chat no inset card, no edge or corners)
@@ -3458,7 +3465,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .px(px(10.))
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
-                    // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
+                    // resumes; a read-only chat's too)
                     // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
                     // off, the window's width with it on; this column's own 10 taken off the rows' inset)
                     .when(!end_lines.is_empty() || login_card.is_some(), |c| {
@@ -3488,8 +3495,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        // (the conversation more than its model's window holds: said over the box, in plain grey:
-                        // chatparts.Exhausted)
+                        // (the conversation more than its model's window holds: said over the box, in plain grey)
                         c.when(exhausted, |c| {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
@@ -3631,7 +3637,7 @@ fn menu_button(
         .when(selected, |button| button.selected(true))
 }
 
-/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face, GTK's sender_face), only when that
+/// The picture by a message from or to another chat, only when that
 /// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
 /// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
 pub(super) fn sender_face(
@@ -3768,8 +3774,8 @@ pub(super) fn transcript_item(
     transcript_item_beside(skin, item, index, key, disclosed, asks, shell, metrics, dark, None, window, cx)
 }
 
-/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its ⟳: pre-Sayonara's
-/// UserTurn), the bubble against the chat's right edge as every other's.
+/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its
+/// ⟳), the bubble against the chat's right edge as every other's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item_beside(
     skin: &Skin,
@@ -3883,8 +3889,7 @@ pub(super) fn transcript_item_beside(
                 bubble, &format!("sender:{key}"), said.trim(), &cards, window, cx,
             ))
         }
-        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
-        // composerview.start_prompt_view)
+        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours)
         ChatBlock::StartPrompt(text) => div()
             .flex()
             .flex_col()
@@ -3923,7 +3928,7 @@ pub(super) fn transcript_item_beside(
                     let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                         markdown_as((id, key).into(), md, window, cx).into_any_element()
                     };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
                         .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
                 },
                 cx,
@@ -3931,7 +3936,7 @@ pub(super) fn transcript_item_beside(
             if let Some(pieces) = pieces {
                 column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
             } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
                     Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
                     None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
                 }
@@ -3942,7 +3947,7 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
-        // (where Claude Code compacted the conversation, chatparts.CompactMark: a quiet line between two rules saying
+        // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
             use client_core::history::CompactState;
@@ -3998,7 +4003,7 @@ pub(super) fn transcript_item_beside(
                     ))
                 }))
         }
-        // (a background task's ending: one quiet line, chatparts.task_note_line; red if it failed)
+        // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
             .text_size(px(metrics.body * 0.85))
             .opacity(0.6)
@@ -4016,8 +4021,7 @@ pub(super) fn transcript_item_beside(
         }
         ChatBlock::Note(note) => {
             let git = note.git.clone();
-            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
-            // windowdrafts' untrusted_note)
+            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead)
             let trust = note.trust.clone();
             let host = cards.asks.chat.as_ref().map(|c| c.host.clone()).unwrap_or_default();
             let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&super::tool_cards::trust_key(&host, &t.folder)).copied());
@@ -4079,9 +4083,9 @@ pub(super) fn transcript_item_beside(
             window,
             cx,
         )),
-        // (a run of calls folded into a line, toolcards.ToolGroup)
+        // (a run of calls folded into a line)
         ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
-        // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
+        // (an Inbox answer as its asker's told it: a card at the right as your messages are)
         ChatBlock::InboxReply(reply) => {
             let dim = theme.muted_foreground;
             // (in the bubble yours are in, dressed as the skin dresses it: .user-bubble.inbox-reply)
@@ -4224,7 +4228,7 @@ fn fold(
 
 
 
-/// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,
+/// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
 /// grey, at the right as yours are, their Markdown kept; ✕, ↑ and ⟳ beside one with the pointer on it, round buttons
 /// of one size, level with its last line.
 #[allow(clippy::too_many_arguments)]
@@ -4264,7 +4268,7 @@ fn queued_turns(
     };
     let icon = |path: &'static str| svg().path(path).size(px(12.)).text_color(dim);
     let mut col = column().w_full().pb(px((chat_v - m.message / 2.).max(0.)));
-    // (what its host held for it, over what's queued (chatparts.HeldTurn): grey as a queued one, who it's from at its
+    // (what its host held for it, over what's queued: grey as a queued one, who it's from at its
     // top, ✕ and ↑ beside it with the pointer on it: P314-1, P333-1)
     for h in held {
         let group = SharedString::from(format!("held-{}", h.id));

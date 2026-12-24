@@ -7,7 +7,6 @@
     "A Signal link's popover: a database icon button (Show it in its database's schema diagram), on a name that is a table or column",
     "⌘K / Ctrl+K glossary: a table in its database's diagram"
   ],
-  "code": ["schemaview.py:SchemaView", "schemaview.py:SchemaCanvas", "schemaview.py:schema_layout", "schemaview.py:pg_normalize", "schemaview.py:arango_normalize", "schemaview.py:db_find", "windowsignal.py:WindowSignal.open_db_name", "windowsignal.py:WindowSignal.show_schema_for", "record.py:RecordWindow.open_viewer", "kubehost.py:Host", "viewwindow.py:Out", "viewwindow.py:ViewWindow"],
   "copy": ["databases", "common"],
   "parts": [
     {
@@ -173,6 +172,5 @@
   "decisions": [
     {"said": "\"Database Schemas\" should just be \"Databases\"", "rule": "Every app (desktop and phone) calls this view Databases: the ☰ menu row, the view's title, its out-in-its-own-window title and every mention in copy and docs. It is not called Database Schemas or Database schema.", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#255"}]},
     {"said": "Kubernetes and Database Schemas should run on the host picked in the left pane, as Terminal does", "rule": "Every app's Kubernetes and database views read the clusters and databases of the host picked in the window's host picker (the host ☰ → Terminal opens new terminals on), through that host's host process, and their bar names that host", "decided": "2026-11-22", "source": [{"issue": "BaudeInternal#182"}]}
-  ],
-  "scenes": ["38c-schema-diagram", "38c-schema-host", "39b-missing-docker"]
+  ]
 }

@@ -1,4 +1,4 @@
-//! The Kubernetes view's data (kubedata.py's part hostkube reaches): kubectl's answers as Freelens' pages and columns,
+//! The Kubernetes view's data: kubectl's answers as Freelens' pages and columns,
 //! what a failure means (diagnose), a pod's containers and status, an object's references in its YAML, a custom
 //! resource's printer columns (a JSONPath subset read here, no eval), and Home's totals of the stack's CPU and memory.
 //!
@@ -56,7 +56,7 @@ pub(crate) fn get<'a>(o: &'a Value, k: &str) -> Option<&'a Value> {
     o.as_object()?.get(k).filter(|v| !v.is_null())
 }
 
-/// a or b, as Python's.
+/// a or b.
 fn or<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a Value> {
     match a {
         Some(v) if py::truthy(v) => Some(v),
@@ -446,7 +446,7 @@ pub(crate) fn quantity(text: &str) -> Option<f64> {
     Some(n * scale)
 }
 
-/// wording.format_bytes(n, "iec").
+/// n bytes in words, in powers of 1024.
 pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
     let Some(n) = n else {
         return "N/A".into();
@@ -1338,7 +1338,7 @@ fn jp_descend(n: &Value, name: &str, out: &mut Vec<Value>) {
     }
 }
 
-/// Python's list slicing n[a:b:c] (None: a step of 0, a ValueError).
+/// The items of n a slice [a:b:c] takes, negative places counted from the end (None: a step of 0).
 fn py_slice(n: &[Value], a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Option<Vec<Value>> {
     let len = n.len() as i64;
     let step = c.unwrap_or(1);
@@ -1374,7 +1374,7 @@ fn py_slice(n: &[Value], a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Opti
     Some(out)
 }
 
-/// The values at a JSONPath's steps in o ([] where it has none); None where Python raises.
+/// The values at a JSONPath's steps in o ([] where it has none); None where the path can't be read.
 fn jsonpath_find(o: &Value, steps: &[Step]) -> Option<Vec<Value>> {
     if steps.is_empty() {
         return Some(vec![]);
@@ -1535,13 +1535,13 @@ static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A column from a printer column ({name, type, jsonPath}).
-/// A field read as Python's `x or None` then str() has it: its text if it's truthy, else none.
+/// A field as text: its text if it's truthy, else none.
 fn said_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let v = Value::deserialize(d).unwrap_or(Value::Null);
     Ok(py::truthy(&v).then(|| py::str_of(&v)))
 }
 
-/// A number read as Python's float of `x or 0` has it.
+/// A field as a number, 0 where it's empty.
 fn f_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     let v = Value::deserialize(d).unwrap_or(Value::Null);
     Ok(if py::truthy(&v) { py::f(&v) } else { 0.0 })
@@ -3476,7 +3476,7 @@ fn share(n: Option<f64>, of: Option<f64>) -> String {
     }
 }
 
-/// Python's round(x, 2).
+/// x to 2 places, ties to even.
 fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
 }

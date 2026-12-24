@@ -4,7 +4,7 @@ import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** Ed25519 (RFC 8032), as baudelib/ed25519.py has it, the same so each checks the other's: the phone's key as a member
+/** Ed25519 (RFC 8032), the same so each checks the other's: the phone's key as a member
  * of the mesh (PhoneLink), which signs the tunnels it opens, and what checks the opens made to it. */
 object Ed25519 {
     private val P = BigInteger.TWO.pow(255) - BigInteger.valueOf(19)

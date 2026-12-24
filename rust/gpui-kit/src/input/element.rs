@@ -170,6 +170,12 @@ impl TextElement {
             }
         }
 
+        if state.after_table_caret() {
+            let below = point(px(0.), text_wrapper.page_height(line_height));
+            cursor_pos = Some(below);
+            cursor_start = Some(below);
+            cursor_end = Some(below);
+        }
         if let (Some(cursor_pos), Some(cursor_start), Some(cursor_end)) =
             (cursor_pos, cursor_start, cursor_end)
         {
@@ -946,7 +952,7 @@ impl Element for TextElement {
                 style.min_size.height = if state.text_wrapper.tables.is_empty() {
                     (rows * line_height).into()
                 } else {
-                    state.text_wrapper.page_height(line_height).max(line_height).into()
+                    (state.text_wrapper.page_height(line_height).max(line_height) + usize::from(state.after_table_caret()) * line_height).into()
                 };
             } else {
                 style.min_size.height = line_height.into();
@@ -1161,7 +1167,7 @@ impl Element for TextElement {
 
         let content_height = if state.text_wrapper.tables.is_empty() {
             state.text_wrapper.len() as f32 * line_height
-        } else { state.text_wrapper.page_height(line_height) };
+        } else { state.text_wrapper.page_height(line_height) + usize::from(state.after_table_caret()) * line_height };
         let empty_bottom_height = if state.mode.is_code_editor() {
             bounds
                 .size

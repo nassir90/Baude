@@ -1256,12 +1256,17 @@ impl Node {
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }
         }
-        let widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
-        let least: Vec<f32> = if wrapped {
+        let mut widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
+        let mut least: Vec<f32> = if wrapped {
             cols.iter().map(|&n| n.min(SQUEEZED) as f32 * CHAR_REM + PAD_REM).collect()
         } else {
             widths.clone()
         };
+        if click.is_some() && let (Some(width), Some(min)) = (widths.last_mut(), least.last_mut()) {
+            let button = 34. / f32::from(window.rem_size());
+            *width += button;
+            *min += button;
+        }
         let total_least: f32 = least.iter().sum();
         // (each table its own scroll, kept by where it is in its document: never another table's)
         let key = ElementId::Name(SharedString::from(format!("md-table-{:p}", table as *const Table)));

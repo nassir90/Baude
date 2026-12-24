@@ -2105,7 +2105,7 @@ impl Record {
     fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::markdown_page::LinkTo;
         #[cfg(feature="snapshot")]
-        if std::env::var("RECORD_ACT").as_deref()==Ok("page-check-web") && matches!(&to,LinkTo::Uri(_)) {
+        if matches!(std::env::var("RECORD_ACT").as_deref(),Ok("page-check-web" | "page-check-mail" | "page-check-rightlink")) && matches!(&to,LinkTo::Uri(_)) {
             panic!("table URL reached the editor as well as the cell");
         }
         let page = match to {
@@ -2910,6 +2910,15 @@ impl Record {
                 }),
             )
         });
+    }
+
+    fn reading_shortcuts(&self, window: &Window, cx: &App) -> bool {
+        let meta = self.right_open && self.right_page == 0;
+        match self.tabs.get(self.selected) {
+            Some(Tab::Note(_) | Tab::Chat(_)) => true,
+            Some(Tab::Code(tab)) => meta && !gpui::Focusable::focus_handle(tab.view.read(cx), cx).contains_focused(window, cx),
+            _ => meta,
+        }
     }
 
     fn reading_zoom(&self) -> f32 {
@@ -3802,13 +3811,7 @@ impl Record {
                                     let text = text.clone();
                                     move |_, window, cx| {
                                         text.update(cx, |t, cx| {
-                                            let end = t.value().len();
-                                            if t.ends_in_table() {
-                                                t.replace_range(end..end, "\n", window, cx);
-                                            } else {
-                                                t.set_cursor(end, window, cx);
-                                            }
-                                            t.focus(window, cx);
+                                            t.place_at_page_end(window, cx);
                                         })
                                     }
                                 }),
@@ -4405,7 +4408,7 @@ impl Render for Record {
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
                     ("=" | "+" | "-" | "_" | "0", _) if reading_visible
-                        && !matches!(this.tabs.get(this.selected), Some(Tab::Code(_)))
+                        && this.reading_shortcuts(window, cx)
                         && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
                         let step = match ev.keystroke.key.as_str() {
                             "0" => None,

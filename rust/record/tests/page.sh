@@ -33,7 +33,7 @@ p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"H
 PY
 
 cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
-for mode in ${PAGE_CASES:-view selection dark long links menu web typing reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
+for mode in ${PAGE_CASES:-view selection dark long links menu web mail rightlink after paragraph routing typing reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
     action=${mode%[123]}
     steps=${mode#"$action"}
     theme=light
@@ -48,7 +48,7 @@ data['records'][0]['pages']['Home'] += ''.join(f'\nStation {i} — Water levels 
 p.write_text(json.dumps(data))
 LONG
     fi
-    if test "$mode" = long || test "$mode" = links || test "$mode" = web || test "$mode" = typing || test "$mode" = wrap; then
+    case "$mode" in long|links|web|mail|rightlink|after|paragraph|typing|wrap)
         MODE=$mode python3 - <<'URL'
 import os,json,pathlib
 p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
@@ -57,9 +57,11 @@ pages=data['records'][0]['pages']
 if os.environ['MODE']=='links':
     pages['Maps']='North trail map'
     pages['Home']=pages['Home'].replace('| North |','| **Trail:** [[Maps]] |').replace('| Valley |','| @Rain |')
-elif os.environ['MODE']=='web':
+elif os.environ['MODE']=='mail':
+    pages['Home']=pages['Home'].replace('| North |','| [North](mailto:route@example.org) |')
+elif os.environ['MODE'] in ('web','rightlink'):
     pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/map) |')
-elif os.environ['MODE']=='typing':
+elif os.environ['MODE'] in ('typing','after','paragraph'):
     pages['Home']=pages['Home'].split('\n\nVisit')[0]
 elif os.environ['MODE']=='wrap':
     pages['Home']=pages['Home'].replace('| Valley |', '| Lower valley, past the old stone bridge and along the river on the east side of the northern trail |')
@@ -67,7 +69,8 @@ else:
     pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/'+'street/'*200+') |')
 p.write_text(json.dumps(data))
 URL
-    fi
+    ;;
+    esac
     log="$sandbox/$mode.log"
     RECORD_PAGE_STEPS="$steps" RECORD_ACT="page-check-$action" "$1" --snapshot "$sandbox/$mode.png" --size 1100x720 --scene "$theme" --scene right-shut >"$log" 2>&1 || { tail "$log";exit 1; }
     grep "Page check passed $action" "$log" || { tail "$log"; exit 1; }

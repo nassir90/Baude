@@ -123,11 +123,15 @@ pub(super) fn reparse(text: &str, previous: &[Preview]) -> Vec<Preview> {
 impl InputState {
     /// None inside a preview means blank space, not the Markdown behind it.
     pub fn page_hit(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
-        self.cell_offset(point)
+        self.cell_offset(point, false)
             .unwrap_or_else(|| Some(self.index_for_mouse_position(point)))
     }
 
-    pub(super) fn cell_offset(&self, point: gpui::Point<gpui::Pixels>) -> Option<Option<usize>> {
+    pub(super) fn cell_offset(
+        &self,
+        point: gpui::Point<gpui::Pixels>,
+        nearest: bool,
+    ) -> Option<Option<usize>> {
         let table = self
             .text_wrapper
             .tables
@@ -156,8 +160,42 @@ impl InputState {
                         .raw
                         .is_char_boundary(byte)
                         .then_some(table.bytes.start + byte)
+                })
+                .or_else(|| {
+                    if !nearest {
+                        return None;
+                    }
+                    // A drag needs an insertion point even when the pointer is
+                    // in padding. Link lookup must still require an actual glyph.
+                    table
+                        .cells
+                        .borrow()
+                        .iter()
+                        .flat_map(|(range, _, layout)| {
+                            let b = layout.bounds();
+                            let y = point.y.clamp(b.top(), b.bottom());
+                            [(b.left(), range.start), (b.right(), range.end)].map(|(x, byte)| {
+                                let delta = gpui::point(x, y) - point;
+                                (delta.magnitude(), table.bytes.start + byte)
+                            })
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, byte)| byte)
                 }),
         )
+    }
+
+    pub fn place_at_page_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_cursor(self.text.len(), window, cx);
+        self.after_table = self.ends_in_table();
+        self.focus(window, cx);
+    }
+
+    pub(super) fn after_table_caret(&self) -> bool {
+        self.after_table
+            && self.cursor() == self.text.len()
+            && self.ends_in_table()
+            && self.text_wrapper.tables.last().is_some_and(|t| t.shown)
     }
 
     pub fn ends_in_table(&self) -> bool {
@@ -218,7 +256,10 @@ impl InputState {
             {
                 false
             } else if selection.is_empty() {
-                !focused || selection.start < table.bytes.start || selection.start > table.bytes.end
+                !focused
+                    || self.after_table
+                    || selection.start < table.bytes.start
+                    || selection.start > table.bytes.end
             } else {
                 selection.end <= table.bytes.start || selection.start >= table.bytes.end
             };

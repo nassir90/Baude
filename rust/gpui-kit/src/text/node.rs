@@ -1242,7 +1242,7 @@ impl Node {
                         None => row.into_any_element(),
                         Some(edit) => row.id(("edit-row", row_ix)).on_click(move |ev, window, cx| {
                             if let gpui::ClickEvent::Mouse(m) = ev
-                                && (m.up.position - m.down.position).magnitude() < px(3.)
+                                && (m.up.position - m.down.position).magnitude() < 3.0
                             {
                                 edit(row_ix, window, cx);
                             }

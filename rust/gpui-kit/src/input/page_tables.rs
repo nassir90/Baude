@@ -2,7 +2,7 @@
 //! Source bytes, undo, search and keyboard navigation stay in the one input.
 use super::{InputState, RopeExt as _};
 use crate::text::TextView;
-use gpui::{AnyElement, AppContext, Context, Focusable, InteractiveElement, IntoElement,
+use gpui::{AnyElement, Context, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Window, div, px};
 use std::ops::Range;
 

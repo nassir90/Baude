@@ -16,7 +16,7 @@ mod virtual_list;
 pub mod thumbnail;
 mod window_border;
 
-pub(crate) mod actions;
+pub mod actions;
 
 pub mod animation;
 pub mod assets;

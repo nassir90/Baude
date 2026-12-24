@@ -23,7 +23,7 @@ fn shoot(suffix: &str, window: &mut Window, cx: &mut gpui::App) {
 
 /// Said, the window as it is then drawn, and the app ended.
 fn fail(why: &str, cx: &mut AsyncWindowContext) -> ! {
-    eprintln!("voice:click-media FAILED: {why}");
+    eprintln!("voice scene FAILED: {why}");
     let _ = cx.update(|window, cx| shoot("", window, cx));
     std::process::exit(1)
 }
@@ -65,6 +65,50 @@ impl Hands<'_> {
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
+    async fn dictate(&mut self) {
+        self.until("the dictation starts", |shell, window, cx| {
+            shell.voice.dictation = baude_voice::Dictation::scene("listening");
+            shell.voice.dictation_owner = shell.box_key();
+            // (its card's taken as up already: a hidden window is never the active one, and it'd come up on the screen)
+            shell.voice.floating = true;
+            shell.watch_dictation(shell.composer.clone(), window, cx);
+            true
+        })
+        .await;
+    }
+
+    /// Where a picture of one colour is drawn: the middle of it, once it's there.
+    async fn seen(&mut self, colour: [u8; 3]) -> Point<gpui::Pixels> {
+        let start = Instant::now();
+        loop {
+            let found = self.cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let image = crate::shell::snapshot_image(window).ok()?;
+                let near = |p: &image::Rgba<u8>| (0..3).all(|i| p[i].abs_diff(colour[i]) <= 3);
+                let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
+                for (px, py, p) in image.enumerate_pixels() {
+                    if near(p) {
+                        (n, x, y) = (n + 1, x + u64::from(px), y + u64::from(py));
+                    }
+                }
+                let scale = window.scale_factor();
+                (n > 5000).then(|| gpui::point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)))
+            });
+            if let Ok(Some(at)) = found {
+                return at;
+            }
+            if start.elapsed() > MOST {
+                fail("the picture in the document", self.cx);
+            }
+            self.cx.background_executor().timer(Duration::from_millis(200)).await;
+        }
+    }
+
+    fn up(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+    }
+
     fn key(&mut self, key: &'static str, is_held: bool) {
         let keystroke = Keystroke::parse(key).expect("a key");
         self.event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held, prefer_character_input: false }));
@@ -99,7 +143,7 @@ impl Hands<'_> {
                 let _ = self.cx.update(|window, _| window.remove_window());
                 self.cx.background_executor().timer(Duration::from_millis(300)).await;
                 if !owner.update(&mut **self.cx, |shell, _| shell.lightbox.is_none()).unwrap_or(false) {
-                    eprintln!("voice:click-media FAILED: the frame closed, its picture still open");
+                    eprintln!("voice scene FAILED: the frame closed, its picture still open");
                     std::process::exit(1);
                 }
                 return;
@@ -196,6 +240,54 @@ impl Shell {
         .detach();
     }
 
+    /// `voice:web-picture` (scenes/media.sh's plans/notes.md): a web picture in a Markdown file's dialog opened by a click,
+    /// over the document; Escape, held too, leaves only it; then one asked for as the document's closed never comes up.
+    pub(in crate::shell) fn scene_web_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (composer, main) = (self.composer.clone(), self.window);
+        let up = |window: &mut Window, cx: &mut Context<Shell>| gpui_kit::WindowExt::has_active_dialog(window, cx);
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's box", |shell, _, _| shell.box_key().is_some()).await;
+            hands.cx.background_executor().timer(Duration::from_secs(2)).await;
+            hands.dictate().await;
+            hands.write().await;
+            hands.hear("before".into()).await;
+            hands
+                .until("the document opens", |_, window, cx| frontend_gpui::markdown_file::open("plans/notes.md", None, window, cx))
+                .await;
+            // (its picture in it, found by the colour of the fixture's: the text view keeps no places)
+            let at = hands.seen([0xe8, 0xe2, 0xd0]).await;
+            hands.click(at).await;
+            hands.until("the picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.apart(main).await;
+            hands
+                .until("the picture over the document", |shell, _, _| shell.lightbox.as_ref().is_some_and(lightbox::Lightbox::over_dialog))
+                .await;
+            hands.hear("before during".into()).await;
+            hands.key("escape", false);
+            for _ in 0..6 {
+                hands.key("escape", true);
+                hands.cx.background_executor().timer(Duration::from_millis(80)).await;
+            }
+            hands.until("only the picture gone", |shell, window, cx| shell.lightbox.is_none() && up(window, cx)).await;
+            hands.up("escape");
+            hands.hear("before during document".into()).await;
+            // (asked for again, the document closed before it's come)
+            hands.click(at).await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("the document closed", |shell, window, cx| shell.lightbox.is_none() && !up(window, cx)).await;
+            hands.cx.background_executor().timer(Duration::from_millis(1200)).await;
+            hands.back("the document").await;
+            hands.hear("before during document after".into()).await;
+            hands.key("escape", false);
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            eprintln!("voice:web-picture passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn scene_click_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         assert!(frontend_gpui::media::silent(), "voice:click-media plays what it opens: BAUDE_SNAPSHOT_RENDER=1 mutes it");
         let composer = self.composer.clone();
@@ -218,16 +310,7 @@ impl Shell {
                     shell.box_key().is_some() && drawn > 0 && since.elapsed() > Duration::from_secs(2)
                 })
                 .await;
-            hands
-                .until("the dictation starts", |shell, window, cx| {
-                    shell.voice.dictation = baude_voice::Dictation::scene("listening");
-                    shell.voice.dictation_owner = shell.box_key();
-                    // (its card's taken as up already: a hidden window is never the active one, and it'd come up on the screen)
-                    shell.voice.floating = true;
-                    shell.watch_dictation(shell.composer.clone(), window, cx);
-                    true
-                })
-                .await;
+            hands.dictate().await;
             let mut targets = Vec::new();
             hands
                 .until("the pictures in sight", |shell, _, _| {

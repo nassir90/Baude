@@ -107,6 +107,8 @@ impl MetaPage {
             // (several lines, as GTK's message box: Enter sends, Shift+Enter a new line (meta_composer's keys))
             InputState::new(window, cx)
                 .auto_grow(1, 8)
+                // (Markdown as it's typed, as the chat's box has it)
+                .styled(frontend_gpui::markdown_style::styler())
                 // (its first line: the rest is the tooltip's, and a box's placeholder is one line)
                 .placeholder(
                     say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])

@@ -126,6 +126,8 @@ pub(super) fn places() -> Vec<(String, Bounds<Pixels>)> {
 pub struct Lightbox {
     /// The window it's over (the Baude window, or a frame's with a chat in it): drawn in it alone, its keys that one's.
     window: gpui::AnyWindowHandle,
+    /// Opened from a dialog (a Markdown file's): drawn over it. Else under any that opens later.
+    over_dialog: bool,
     items: Vec<Shown>,
     /// Each picture's size, read once.
     sizes: Vec<(f32, f32)>,
@@ -150,6 +152,14 @@ pub struct Lightbox {
     focus: FocusHandle,
     /// The linked file shown, as far as it's opened; None: a picture that isn't one.
     stage: Option<Stage>,
+}
+
+#[cfg(feature = "snapshot")]
+impl Lightbox {
+    /// Whether it's drawn over the window's dialogs (the voice:web-picture scene).
+    pub(super) fn over_dialog(&self) -> bool {
+        self.over_dialog
+    }
 }
 
 /// A folder's pictures, videos, sounds and PDFs (paths) as the large view goes through them, each read as it's shown.
@@ -382,13 +392,18 @@ impl Shell {
     /// A picture a reply names on the web viewed large: fetched off the main thread (client_core::links'
     /// fetch_web_image, as both heads fetch them), then shown, its address kept for Open in Browser; one that won't
     /// come said.
-    pub(super) fn open_web_picture(&mut self, url: String, cx: &mut Context<Self>) {
+    pub(super) fn open_web_picture(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (clicked in a document: wanted while it's open, never brought up over what's done after it's closed)
+        let of_dialog = gpui_kit::WindowExt::has_active_dialog(window, cx);
         let fetch = url.clone();
         let task = self.runtime.spawn_blocking(move || client_core::links::fetch_web_image(&fetch));
-        let handle = self.window;
+        let handle = window.window_handle();
         cx.spawn(async move |weak, cx| {
             let got = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = handle.update(cx, |_, window, cx| {
+                if of_dialog && !gpui_kit::WindowExt::has_active_dialog(window, cx) {
+                    return;
+                }
                 // (what came isn't a picture (a page, nothing): said, not shown blank)
                 let got = got.and_then(|data| {
                     (!data.is_empty() && (is_svg(&data) || image::guess_format(&data).is_ok()))
@@ -457,6 +472,7 @@ impl Shell {
         };
         let lightbox = Lightbox {
             window: here,
+            over_dialog: gpui_kit::WindowExt::has_active_dialog(window, cx),
             from,
             sizes: items.iter().map(Shown::size).collect(),
             before,
@@ -613,6 +629,7 @@ impl Shell {
     /// A press begins in window: what has its focus, before what's pressed takes it (focus_before).
     pub(super) fn press_began(&mut self, window: &Window, cx: &gpui::App) {
         self.pressed_from = window.focused(cx).map(|f| f.downgrade());
+        self.escape_spent = false;
     }
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
@@ -706,10 +723,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The large view, while it's open (or flying back into its picture).
-    pub(super) fn lightbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The large view, while it's open (or flying back into its picture): over the dialogs or under them, asked for each.
+    pub(super) fn lightbox_view(&mut self, over_dialog: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (a picture clicked in Files: opened among its folder's, out of the middle)
-        let main = window.window_handle() == self.window;
+        let main = !over_dialog && window.window_handle() == self.window;
         if main && let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
             let items = files(&paths);
             if let Some(me) = items.get(at).cloned() {
@@ -725,7 +742,7 @@ impl Shell {
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
             self.open_there(from, path.into(), beside, cx);
         }
-        let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle())?;
+        let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle() && l.over_dialog == over_dialog)?;
         let shown = l.items.get(l.at)?.clone();
         let n = l.items.len();
         // (how far it's flown: 0 in the picture clicked, 1 open)
@@ -934,7 +951,10 @@ impl Shell {
                         _ => {}
                     }
                     match key {
-                        "escape" => this.lightbox_close(window, cx),
+                        "escape" => {
+                            this.escape_spent = true;
+                            this.lightbox_close(window, cx);
+                        }
                         "left" if zoom <= 1. => this.lightbox_step(-1, cx),
                         "right" if zoom <= 1. => this.lightbox_step(1, cx),
                         "+" | "=" => this.lightbox_zoom(zoom * ZOOM_KEY, None, window, cx),

@@ -157,6 +157,11 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
                 LineKind::Rule => out.mark = LineMark::Rule(theme.border, px(RULE)),
                 LineKind::Plain => {}
             }
+            let mut code: Vec<_> = look.spans.iter().filter(|(_, l)| *l == Look::Code).map(|(r, _)| r.clone()).collect();
+            code.sort_by_key(|r| r.start);
+            if !code.is_empty() {
+                out.code = Some((theme.mono_font_family.clone(), code));
+            }
             // (an item's own mark is drawn, hanging: not hidden)
             let own = out.hang;
             if hides {

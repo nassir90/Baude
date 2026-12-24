@@ -6,6 +6,9 @@
 #[path = "notify_picture.rs"]
 mod attachment;
 pub use attachment::picture;
+#[path = "notify_text.rs"]
+mod text;
+pub use text::{from_markdown, one_line};
 
 use std::collections::HashMap;
 
@@ -19,7 +22,7 @@ pub struct Tell {
     pub item: HostItem,
     /// The chat's name.
     pub title: String,
-    /// What happened: it's finished, or it's waiting for you.
+    /// What happened: what it said last, its Markdown read out of it, or that it's finished or waiting for you.
     pub body: String,
     pub waiting: bool,
 }
@@ -75,7 +78,7 @@ impl Watch {
                     if ask.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion") {
                         say("asks.has_question_for_you", &[("name", "Claude".into())])
                     } else {
-                        say("asks.waiting_for_tool", &[("tool", crate::inbox::permission_title(ask).into())])
+                        say("asks.waiting_for_tool", &[("tool", from_markdown(&crate::inbox::permission_title(ask)).into())])
                     }
                 } else if now != Dot::Waiting
                     && let Some(end) = chat.ended.as_ref().and_then(Option::as_ref)
@@ -105,7 +108,7 @@ fn event_preview(event: &baude_wire::types::TurnEnded, uuid: &str) -> Option<Str
         return None;
     }
     let text = event.result.as_ref()?.as_deref()?;
-    (!text.trim().is_empty()).then(|| body_line(text))
+    Some(from_markdown(text)).filter(|said| !said.is_empty())
 }
 
 /// Freedesktop notification bodies accept a subset of markup.
@@ -126,16 +129,9 @@ fn reply_preview(transcript: &crate::state::Transcript, end: Option<u64>) -> Opt
     tail.seed_bytes(chunk.next - bytes.len() as u64, chunk.next, bytes.to_vec());
     let history = ChatHistory::read(&tail);
     match history.blocks.last()? {
-        ChatBlock::Reply(text) if !text.trim().is_empty() => Some(body_line(text)),
+        ChatBlock::Reply(text) => Some(from_markdown(text)).filter(|said| !said.is_empty()),
         _ => None,
     }
-}
-
-/// What a notification's text is, as the desktop shows it: one line, at most 160 characters.
-pub fn body_line(body: &str) -> String {
-    let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = one.chars().collect();
-    if chars.len() > 160 { chars[..157].iter().collect::<String>() + "…" } else { one }
 }
 
 /// The osascript that posts a notification on macOS (widgets.macos_notification): the chat's name its title, what
@@ -215,8 +211,8 @@ mod tests {
 
     #[test]
     fn its_words_fit_and_are_quoted() {
-        assert_eq!(body_line("a\n  b"), "a b");
-        assert_eq!(body_line(&"x".repeat(200)).chars().count(), 158);
+        assert_eq!(one_line("a\n  b"), "a b");
+        assert_eq!(one_line(&"x".repeat(200)).chars().count(), 158);
         assert_eq!(macos_script("A \"chat\"", "done\\"), r#"display notification "done\\" with title "A \"chat\"""#);
     }
 }

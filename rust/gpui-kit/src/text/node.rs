@@ -831,7 +831,7 @@ impl Paragraph {
                         });
                     }
                     if style.code {
-                        highlight.background_color = Some(cx.theme().accent);
+                        highlight.background_color = Some(super::style::code_shade(cx));
                         monos.push(inner_range.clone());
                     }
 

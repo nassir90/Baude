@@ -97,6 +97,15 @@ impl Shell {
                 }
             });
             let sent = Instant::now();
+            if case == "quit" {
+                // (before the connection's known to be lost: with its host away nothing's sent)
+                wait(cx, 50).await;
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    s.composer.update(cx, |i, cx| i.set_value(BEHIND, window, cx));
+                    s.send(window, cx);
+                    assert_eq!(s.outbox.iter().count(), 2);
+                });
+            }
             if case == "deleted" {
                 wait(cx, 100).await;
                 let _ = owner.update(cx, |s, cx| {
@@ -166,10 +175,6 @@ impl Shell {
                         return eprintln!("lost-answer {case} passed");
                     }
                     if case == "quit" {
-                        let _ = owner.update_in(cx, |s, window, cx| {
-                            s.composer.update(cx, |i, cx| i.set_value(BEHIND, window, cx));
-                            s.send(window, cx);
-                        });
                         wait(cx, 300).await;
                         eprintln!("lost-answer quit passed: quit {} ms after it was sent", sent.elapsed().as_millis());
                         let _ = cx.update(|_, cx| cx.quit());

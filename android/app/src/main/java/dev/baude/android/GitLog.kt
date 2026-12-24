@@ -67,7 +67,7 @@ const val GIT_MERGE_LIMIT = 200
 class LaneRow(val col: Int, val id: Int, val into: List<Pair<Int, Int>>, val through: List<Pair<Int, Int>>,
               val out: List<Pair<Int, Int>>)
 
-/** gitview.git_lanes: each commit's column, newest first, and the lines that pass it. */
+/** Each commit's column, newest first, and the lines that pass it. */
 fun gitLanes(commits: List<Msg.Commit>): List<LaneRow> {
     val lanes = ArrayList<String?>()
     val ids = ArrayList<Int?>()

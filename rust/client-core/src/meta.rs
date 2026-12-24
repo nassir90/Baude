@@ -1,6 +1,6 @@
 //! Meta, the helper in the app's right bar: a Claude chat its host
 //! runs (start's system and as_meta), whose tools are the app's own (start's app_tools: one MCP server, "app", relayed
-//! to the app by its host, answered here with baude_mcp's server). Here: what it's started with, the index it reads the
+//! to the app by its host, answered here). Here: what it's started with, the index it reads the
 //! app through (its parts, opened in full with app_index), the settings it may change, its tools' calls, and the
 //! actions they make, each undone and done again by its id. What a head draws (the conversation, the actions under a
 //! reply, a setting's row, a highlighted chat) is the head's: it's told through Env.

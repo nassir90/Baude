@@ -1,4 +1,4 @@
-//! Claude Code's chats as Record reads them (recordstore's): only their prose, a background task's ending as one
+//! Claude Code's chats as Record reads them: only their prose, a background task's ending as one
 //! quiet line, where a conversation was compacted; their titles and folders; the last ones used (Open a Chat…); a
 //! link to a passage of one (a citation, found again by its words as a browser's link to a highlight is).
 
@@ -699,8 +699,7 @@ fn replaced_transcripts() -> HashSet<String> {
     out
 }
 
-/// A chat's transcript on this computer, by its session's id (a citation's): None if it isn't here
-/// (recordwindow's session_path).
+/// A chat's transcript on this computer, by its session's id (a citation's): None if it isn't here.
 pub fn session_path(session: &str) -> Option<PathBuf> {
     chat_transcripts()
         .into_iter()

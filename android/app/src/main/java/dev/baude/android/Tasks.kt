@@ -158,7 +158,7 @@ fun openSender(host: String, session: String, task: String?, run: String?) {
     Meta.opener(host, session)
 }
 
-/** taskspage.all_reported: has every chat the run started said how its first turn finished, or is the run over long
+/** Has every chat the run started said how its first turn finished, or is the run over long
  * enough ago (an hour) that its page stops looking? */
 fun allReported(r: Msg.TaskRun, log: List<Msg.TaskLogLine>): Boolean {
     val finished = log.filter { it.kind == "agent" && (it.over ?: "finished") == "finished" }.mapNotNull { it.session }.toSet()

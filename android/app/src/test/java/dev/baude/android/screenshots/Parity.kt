@@ -242,7 +242,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
         }
         if (op in listOf("kube", "docker", "databases", "fixes")) return hostAnswer(msg)
         when (op) {
-            "accounts" -> { // (the host's Claude subscriptions: Work the current one, its usage, as hostaccounts says them)
+            "accounts" -> { // (the host's Claude subscriptions: Work the current one, its usage)
                 val now = System.currentTimeMillis() / 1000
                 fun limits(five: Int, week: Int) = JSONArray(listOf(
                     JSONObject().put("name", "Five hour").put("key", "five_hour").put("percent", five).put("resets", now + 2 * 3600),

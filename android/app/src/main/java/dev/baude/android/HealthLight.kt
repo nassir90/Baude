@@ -34,7 +34,7 @@ import java.util.Locale
 data class HealthNotice(val atMs: Long, val text: String)
 
 /** Thread-safe log of the notices (toasts) shown lately by the app, capped at RECENT_MOST (mirroring desktop
- * widgets.TOAST_LOG / healthlight.RECENT_MOST). */
+ * the desktop's). */
 object HealthNotices {
     const val RECENT_MOST = 30
     private val lock = Any()

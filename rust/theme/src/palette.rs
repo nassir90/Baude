@@ -346,7 +346,7 @@ pub fn css_template(template: &str) -> Result<String, Error> {
 }
 
 /// The builtin tokens in the resolver's default context, merged and flattened once: they're compiled in, and read
-/// for each dimension a widget's drawn with (widgets' px), they were parsed again from their JSON each time.
+/// for each dimension a widget's drawn with, they were parsed again from their JSON each time.
 fn default_tokens() -> Result<&'static BTreeMap<String, Token<'static>>, Error> {
     static TREE: OnceLock<Value> = OnceLock::new();
     static FLAT: OnceLock<BTreeMap<String, Token<'static>>> = OnceLock::new();

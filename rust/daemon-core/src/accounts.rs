@@ -328,7 +328,7 @@ pub(crate) fn heard(server: &mut Server, sid: &str, said: &AgentSaid) {
 
 // ---- running a sign-in's program
 
-/// cmd started with its stdout and stderr on one pipe , and that pipe's reading end.
+/// cmd started with its stdout and stderr on one pipe, and that pipe's reading end.
 fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::io::PipeReader)> {
     let (read, write) = std::io::pipe()?;
     let write2 = write.try_clone()?;
@@ -426,7 +426,7 @@ fn no_browser(env: &mut BTreeMap<String, String>) {
     env.insert("BROWSER".into(), "true".into());
 }
 
-// ---- the login and login_code ops (hostlogin)
+// ---- the login and login_code ops
 
 pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::Login) -> Option<Outgoing> {
     let key = ("login", conn);
@@ -895,7 +895,7 @@ pub(crate) fn seen_limits(dir: &Path, key: &str) -> Option<(Vec<Limit>, f64)> {
     Some((limits, latest))
 }
 
-// ---- the accounts op (hostaccounts)
+// ---- the accounts op
 
 /// An accounts answer: what it says (an error, a sign-in's line or end, usage…), and with most the accounts as they
 /// are (with_state).

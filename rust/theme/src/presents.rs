@@ -10,7 +10,7 @@ use resvg::tiny_skia::{
     SpreadMode, Stroke, Transform,
 };
 
-/// The plate's own square, as themeshelf's and the phone's: 0 to S.
+/// The plate's own square, as the phone's: 0 to S.
 const S: f32 = 100.0;
 /// Pixels per plate unit for the flat layers (then sampled down onto the face).
 const DENSITY: f32 = 4.0;

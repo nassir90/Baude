@@ -350,7 +350,7 @@ pub struct Record {
     want_first: bool,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
-    /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
+    /// The hosts whose last write failed, said once (a toast while nothing failed before it), not again
     /// with each retry, until one goes through.
     /// (each host's notebooks whose write it refused: said as the first goes in, not while any's still refused)
     save_failed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -359,7 +359,7 @@ pub struct Record {
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
     /// to it only along the focused element's path.
     focus: gpui::FocusHandle,
-    /// The right panel (recordwindow's right_stack, as Baude's side panel): its place in the window (340 wide at the
+    /// The right panel (as Baude's side panel): its place in the window (340 wide at the
     /// start, slid open and shut, its rule dragged), whether it's open, the page shown, its pages (Baude's own views,
     /// on the folder of the chat read beside the notes), the theme's skin and Baude's sizes it's drawn with.
     right: Frame,
@@ -392,7 +392,7 @@ impl Tab {
     }
 }
 
-/// The right panel's width as the window opens (recordwindow: its size request).
+/// The right panel's width as the window opens.
 const RIGHT_WIDTH: f32 = 340.;
 
 impl PanelHost for Record {
@@ -562,7 +562,7 @@ impl Record {
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
             right: Frame::opening_at(RIGHT_WIDTH),
-            // (open as the window opens, as recordwindow's toggle starts pressed; right-shut: a scene's shut)
+            // (open as the window opens; right-shut: a scene's shut)
             right_open: !launch.scene.iter().any(|s| s == "right-shut"),
             // (right:git: the panel on Git)
             right_page: launch
@@ -3331,7 +3331,7 @@ impl Record {
             rows.push(wrap(inner.into_any_element(), segments));
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
-        // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
+        // of its own); the Shared notebook among the notebooks)
         let listed = hosted::drawer_bots(&self.hosted.books, &self.drawer.rows);
         let has_bots = !listed.is_empty();
         let on_bots = self.store.showing_bots(has_bots);
@@ -3497,7 +3497,7 @@ impl Record {
             .into_any_element()
     }
 
-    /// The tabs' bar: Baude's own (frontend_gpui::tab_strip), each tab's tip by kind as recordwindow's (a page's whole
+    /// The tabs' bar: Baude's own (frontend_gpui::tab_strip), each tab's tip by kind (a page's whole
     /// name, a chat's title and folder, the feedback's, a file's path), its right-click menu Copy Link (Rename… on a
     /// chat's).
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -4101,7 +4101,7 @@ impl Render for Record {
         {
             client_core::side_panel::files::launch(&path, false);
         }
-        // (toasts over the bottom of the window, centred, as recordwindow's Adw.ToastOverlay: B-58; the Root that
+        // (toasts over the bottom of the window, centred: B-58; the Root that
         // draws them is there once the window's drawn)
         if !self.toasts_placed
             && let Some(Some(root)) = window.root::<Root>()
@@ -4273,7 +4273,7 @@ impl Render for Record {
             .lay_out(self.right_open, (w - left).max(1.), window);
         let right_w = right_now.map_or(0., |(drawn, _)| drawn);
         if let Some(b) = self.backdrop.as_mut() {
-            // (as recordwindow's scene hook: the inside's the stage, home while nothing's open; on glass the left bar,
+            // (the inside's the stage, home while nothing's open; on glass the left bar,
             // and the inside once something's open in it)
             let stage = baude_scene::Rect {
                 x: left,
@@ -4340,7 +4340,7 @@ impl Render for Record {
                 })
             });
         // (the host whose notebooks are shown, by its name (this machine's local), as Baude's New session has its hosts,
-        // right of the notebooks' toggle (recordwindow): picked, its notebooks and its Bots' docs; one out of reach
+        // right of the notebooks' toggle: picked, its notebooks and its Bots' docs; one out of reach
         // greyed, and saying so once it's picked)
         let hosts = self.note_hosts();
         let picked = self.store.host.clone();
@@ -4477,7 +4477,7 @@ impl Render for Record {
                     return;
                 }
                 let m = ev.keystroke.modifiers;
-                // (F2 alone: the notebook shown renamed, as its list's F2 did (recordwindow), as Baude's list renames a
+                // (F2 alone: the notebook shown renamed, as its list's F2 did, as Baude's list renames a
                 // chat)
                 // (not while a dialog's open: the rename itself, Settings; a second one not stacked on it)
                 if ev.keystroke.key == "f2"
@@ -4617,7 +4617,7 @@ impl Record {
     /// pull requests of the folder's checkout's branches, not a chat's.
     fn right_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (skin, metrics) = (self.skin.clone(), self.metrics);
-        // (Meta first, then Files and Git: recordwindow's right_stack)
+        // (Meta first, then Files and Git)
         let tabs: Vec<PanelTab> =
             std::iter::once(meta_panel::tab()).chain(RIGHT_PAGES.iter().copied().map(right_panel::tab)).collect();
         let shown = self.right_page.min(RIGHT_PAGES.len());
@@ -4808,7 +4808,7 @@ fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityI
     )
 }
 
-/// What a toast of Record's says, shown for 4 s, as recordwindow's (Adw.Toast(timeout=4)) (B-58).
+/// What a toast of Record's says, shown for 4 s (B-58).
 fn toast_of(said: impl Into<SharedString>) -> Notification {
     Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
 }

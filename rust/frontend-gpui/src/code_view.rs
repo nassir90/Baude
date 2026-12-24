@@ -50,7 +50,7 @@ pub fn page<H: 'static>(path: String, view: Entity<CodeView>, home: Option<&str>
     let wrapped = view.read(cx).wrap;
     let PageActions { wrap, reveal, editor } = actions;
     let (find_v, edit_v, edit_path) = (view.clone(), view.clone(), path.clone());
-    // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
+    // (on the window bars' grey, a rule under it, P137-1)
     let bar = div()
         .flex()
         .items_center()
@@ -475,7 +475,7 @@ impl Render for CodeView {
             self.wrapped.remeasure();
         }
         let line_h = (size * 1.45).round();
-        // (the marked line and the shaded range: codeview's paragraph backgrounds)
+        // (the marked line and the shaded range)
         let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {
             (gpui::rgba(0xffd66633).into(), gpui::rgba(0x78a0ff14).into())
         } else {

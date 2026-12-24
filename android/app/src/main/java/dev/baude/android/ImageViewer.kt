@@ -209,7 +209,7 @@ fun ImageTouch(key: String, modifier: Modifier = Modifier, visible: Boolean = tr
     }
 }
 
-/** An image's menu (widgets image menu), or a video's, a sound's, a PDF's: View (Play, one that's played), Open in
+/** An image's menu, or a video's, a sound's, a PDF's: View (Play, one that's played), Open in
  * browser (a web one), Copy image, Open with default app, Share, Open in Files (one that's a file on its host). view:
  * null where it's played already. */
 @Composable

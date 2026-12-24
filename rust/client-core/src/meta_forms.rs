@@ -1,4 +1,4 @@
-//! Meta's forms (open_form, fill_form: metachat's): the app's own forms brought up in Meta's pane,
+//! Meta's forms (open_form, fill_form): the app's own forms brought up in Meta's pane,
 //! under its reply, for the user to finish and submit (Meta never submits one): Add a host, New group, Start a chat.
 //! Their fields, what's still wrong with them, what they're said to Meta as, and what submitting one does, here; a
 //! head draws them and does what submit says.

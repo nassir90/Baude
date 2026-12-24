@@ -1,5 +1,5 @@
 //! Every host Baude knows, kept connected: one desktop subscription per host, the list saved to servers.json,
-//! and this machine's host process told of what is linked, deactivated and removed. The equivalent of
+//! and this machine's host process told of what is linked, deactivated and removed.
 //! In the browser there is no servers.json or host process here: the hosts are the ones the
 //! Baude server lists (`Network::listed`).
 

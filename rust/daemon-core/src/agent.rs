@@ -84,7 +84,7 @@ impl Wire for Claude {
     }
 
     /// (Claude Code's own stderr: marked as Claude's, which heads say as its stderr; another program's lines, and the
-    /// host's own notes, are said as they are: windowdrafts' h_stderr)
+    /// host's own notes, are said as they are)
     fn err(&mut self, line: &str, io: &mut Io) {
         if !line.trim().is_empty() {
             io.emit.push(json!({"type":"_stderr","text":line.trim(),"claude":true}));

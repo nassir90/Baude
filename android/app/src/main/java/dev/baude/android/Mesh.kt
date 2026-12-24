@@ -1082,7 +1082,7 @@ object Mesh {
     /** Another head's write of chat's draft (draft_changed), or its host's as it's attached again (HostDraft.came). */
     fun draftIn(chat: Chat, d: Msg.ChatDraft?) = chat.sync.came(d)
 
-    // ---- a chat's queue: kept by its host (hostqueue), the same on every head that opens it, on any machine. What's
+    // ---- a chat's queue: kept by its host, the same on every head that opens it, on any machine. What's
     // queued here is added there, and what's sent, edited or deleted here dropped there; its host leads it, sending it
     // as the turn ends, so every head shows it and it's sent once. One its host won't take stays this phone's
 

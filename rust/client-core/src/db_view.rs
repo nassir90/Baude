@@ -1,4 +1,4 @@
-//! ☰ → Databases with no toolkit (schemaview's): the host's asks (the databases op: servers, schema, rows), how a server
+//! ☰ → Databases with no toolkit: the host's asks (the databases op: servers, schema, rows), how a server
 //! is named, which database opens first, the schemas in order, the tables laid out (schema_layout), the diagram's
 //! view (zoom and pan as d3-zoom's, kept over the diagram, fitted, a card centred, the minimap), Find's matches, and
 //! the status line's summary.

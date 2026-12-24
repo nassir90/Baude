@@ -1,6 +1,6 @@
 //! A package's skin.json as typed values for renderers: the surfaces it dresses (glass, papers, foil, liquid-glass
 //! blobs, orbs, the shelf), the cards chats are drawn on, scrollbars, avatars, the greeting and working pictures, and
-//! the colours a scene stands on. The defaults are the packages' format's own.
+//! the colours a scene stands on.
 //! See android/README-themes.md for the keys.
 
 use std::collections::BTreeMap;
@@ -187,7 +187,7 @@ impl Look {
         }
     }
 
-    /// The paper a card kind is printed on (themeskin.css's table).
+    /// The paper a card kind is printed on.
     pub fn paper_of(&self, kind: &str) -> Option<&Paper> {
         let paper = match kind {
             "postcard" | "note" | "ticket" | "airmail" | "letter" => "postcard",

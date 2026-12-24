@@ -27,7 +27,7 @@ pub struct ChatFiles {
     pub gallery: Option<String>,
 }
 
-/// Whether the gallery was last on, kept for the next folder too (codeview's "files_gallery").
+/// Whether the gallery was last on, kept for the next folder too ("files_gallery").
 pub fn gallery_on() -> bool {
     settings().files_gallery == Some(true)
 }

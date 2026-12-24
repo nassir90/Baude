@@ -141,7 +141,7 @@ object PhoneAccess {
 
     fun refused(req: Any?, name: String): JSONObject = WireCheck.refused(WireCheck.DENIED, req, named(name)).put("denied", name)
 
-    /** A rule as every app names it (accessview's): its capability's name, and Read or Write for a split one's. */
+    /** A rule as every app names it: its capability's name, and Read or Write for a split one's. */
     fun named(name: String): String {
         val cap = capability(name)
         val said = Wording.byKey[COPY[cap] ?: "access.$cap"] ?: cap

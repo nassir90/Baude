@@ -3163,7 +3163,7 @@ fn write_queue(
 }
 
 /// peek's browser frame at most this big, waited for this long; given every head that asks this soon after; its
-/// terminal's last lines, cut to this wide (serverrun's PEEK_*).
+/// terminal's last lines, cut to this wide.
 const PEEK_W: u32 = 240;
 const PEEK_H: u32 = 150;
 const PEEK_WAIT: Duration = Duration::from_secs(3);
@@ -3683,7 +3683,7 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
 }
 
 /// How long one who answers a chat's asks, their connection dropped, is waited for still (a head reconnecting as its
-/// host restarts): no ask of the chat is answered for them meanwhile (P612; serversessions' ANSWERER_BACK_S).
+/// host restarts): no ask of the chat is answered for them meanwhile (P612).
 const ANSWERER_BACK: Duration = Duration::from_secs(120);
 
 /// Whether someone's there to answer a chat's asks: attached to answer them, or gone less than ANSWERER_BACK ago.

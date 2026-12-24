@@ -63,7 +63,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-/** The accounts a host keeps, as its accounts answer last said them (hostaccounts):
+/** The accounts a host keeps, as its accounts answer last said them:
  * Compose state. */
 class HostAccounts(val hostId: String) {
     val accounts = mutableStateOf<List<Msg.Account>>(emptyList())
@@ -810,7 +810,7 @@ private fun RemoveAccount(host: HostAccounts, a: Msg.Account, done: () -> Unit) 
     )
 }
 
-/** Codex's sign-in run on a host (codex login, by hostaccounts' sign_in), on a connection of its own: a new account's
+/** Codex's sign-in run on a host (codex login), on a connection of its own: a new account's
  * (id null: named name, added once it's signed in) or an account's (id); the browser's (method browser, the default)
  * or the device code's (device). Its state as the host says it (login, a ChatLogin: signing in, with the page to open,
  * and the device code's code to enter there, once codex has said them; signed in, as who; failed, with why); null till
@@ -1029,7 +1029,7 @@ private fun CodexCard(login: CodexLogin, name: String, again: () -> Unit) {
     }
 }
 
-/** claude auth login run on a host with a Claude account's own folder (hostaccounts' sign_in), on a connection of its
+/** claude auth login run on a host with a Claude account's own folder, on a connection of its
  * own: a new account's (id null: named name, added once it's signed in) or an account's (id); agy's Google sign-in the
  * same way for an Antigravity account (provider antigravity: _antigravity_sign_in). Signing in (active): the
  * page to open (url) as the host passes it on, a code that page shows sent to it on the same connection (paste), and

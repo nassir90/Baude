@@ -1,4 +1,4 @@
-//! Desktop notifications (windowproc's left_remote and tell_desktop): a chat this window has
+//! Desktop notifications: a chat this window has
 //! had open, whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the desktop. Only
 //! chats opened here (not every chat on the mesh: other heads' are theirs to tell).
 //! The head posts them and takes one back once its chat's seen.

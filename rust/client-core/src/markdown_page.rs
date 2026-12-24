@@ -1,6 +1,6 @@
 //! A page of Markdown as Record's page editor shows it, for every page editor of the Rust
 //! apps (a Bot's Memory and docs now, Record's pages later): what's accepted of the page and the changes an agent
-//! made since, each a tracked change to accept or reject (merge; recordmeta), and how each line
+//! made since, each a tracked change to accept or reject (merge), and how each line
 //! reads as it's drawn (_highlight: headings, lists, quotes, code, **bold**, links, the markup shown only on the
 //! caret's line).
 
@@ -357,7 +357,7 @@ pub struct LineLook {
     pub spans: Vec<(Range<usize>, Look)>,
     /// How much of the line is its own mark (a heading's #s, a bullet item's indent and -, a numbered one's indent,
     /// an item's text going on's indent, a quote's >): drawn as it reads while the line's written in (its size, its
-    /// bullet, its hang), never shown as typed (diaryeditor kept a bullet's - unseen on the caret's line too).
+    /// bullet, its hang), never shown as typed (a bullet's - unseen on the caret's line too).
     pub marker: usize,
 }
 

@@ -1,7 +1,7 @@
 //! Kept up to date from git: a look at the checkout
 //! fetches and fast-forwards it if it's behind its upstream with nothing of its own (or, following: only its HEAD as
 //! something else moves it), then the commit checked out is restarted onto if it isn't the one that started, nothing's
-//! changed but what's committed, and it builds. What counts is what baude-daemon builds
+//! changed but what's committed, and it builds. What counts as changed is what baude-daemon builds
 //! from (the binary restarted onto: restart_exe). A version that won't build is never restarted onto. Never on by
 //! default: an update runs whatever the upstream has.
 

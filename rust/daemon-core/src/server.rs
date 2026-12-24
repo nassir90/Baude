@@ -974,7 +974,7 @@ enum Dispatch {
     Restore(Value, Restoring),
 }
 
-/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// The removed worktree a message to a chat makes again first: one that runs its
 /// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
 /// A chat's folder to make again before its message is taken: the chat, the folder, its transcript.
 pub(crate) struct Restoring {

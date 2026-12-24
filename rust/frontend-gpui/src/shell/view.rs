@@ -895,8 +895,8 @@ fn tail() -> impl IntoElement {
 }
 
 impl Shell {
-    /// What the window shows, told to the theme's scene (
-    /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
+    /// What the window shows, told to the theme's
+    /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
@@ -1126,7 +1126,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
-        // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
+        // (over a scene the skin's header ink, else the package's)
         let header_ink = skin.header_ink().filter(|_| skin.scened()).or(header_css.color.map(hsla));
         let ink = header_ink.unwrap_or(theme.foreground);
         let title = if self.aside == Some(super::Aside::Meta) {
@@ -2015,7 +2015,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             if folded && !group.bots {
                 continue;
             }
-            // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
+            // (a skin's cards: each top-level chat and the sub-chats under it one card (card-top … card-bottom),
             // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
             let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
@@ -2555,7 +2555,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             )),
                         );
                     }
-                    // (and New Group…, no chat moved to it: sessionsidebar's ask_new_group(None))
+                    // (and New Group…, no chat moved to it)
                     entries = entries.child(
                         menu_button("groups-new", format!("{}…", say("sidebar.new_group_ellipsis", &[])), false)
                             .cursor_pointer()
@@ -3015,7 +3015,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;
         let glass = skin.look.glass.filter(|_| skin.scened());
-        // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
+        // (while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
         // (a skin without gutters: the chat no inset card, no edge or corners)
@@ -3462,7 +3462,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .px(px(10.))
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
-                    // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
+                    // resumes: a read-only chat's too)
                     // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
                     // off, the window's width with it on; this column's own 10 taken off the rows' inset)
                     .when(!end_lines.is_empty() || login_card.is_some(), |c| {
@@ -3492,8 +3492,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        // (the conversation more than its model's window holds: said over the box, in plain grey:
-                        // chatparts.Exhausted)
+                        // (the conversation more than its model's window holds: said over the box, in plain grey)
                         c.when(exhausted, |c| {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
@@ -3635,7 +3634,7 @@ fn menu_button(
         .when(selected, |button| button.selected(true))
 }
 
-/// The picture by a message from or to another chat , only when that
+/// The picture by a message from or to another chat, only when that
 /// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
 /// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
 pub(super) fn sender_face(
@@ -3887,8 +3886,7 @@ pub(super) fn transcript_item_beside(
                 bubble, &format!("sender:{key}"), said.trim(), &cards, window, cx,
             ))
         }
-        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
-        // composerview.start_prompt_view)
+        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours)
         ChatBlock::StartPrompt(text) => div()
             .flex()
             .flex_col()
@@ -4020,8 +4018,7 @@ pub(super) fn transcript_item_beside(
         }
         ChatBlock::Note(note) => {
             let git = note.git.clone();
-            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
-            // windowdrafts' untrusted_note)
+            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead)
             let trust = note.trust.clone();
             let host = cards.asks.chat.as_ref().map(|c| c.host.clone()).unwrap_or_default();
             let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&super::tool_cards::trust_key(&host, &t.folder)).copied());
@@ -4085,7 +4082,7 @@ pub(super) fn transcript_item_beside(
         )),
         // (a run of calls folded into a line)
         ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
-        // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
+        // (an Inbox answer as its asker's told it: a card at the right as your messages are)
         ChatBlock::InboxReply(reply) => {
             let dim = theme.muted_foreground;
             // (in the bubble yours are in, dressed as the skin dresses it: .user-bubble.inbox-reply)

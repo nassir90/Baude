@@ -1,5 +1,5 @@
-//! What a Bot's browser on this machine has been to, offered as an address is typed (
-//! BaudeInternal#533): its profile's SQLite file beside its pages to open again, read only. An address whose site
+//! What a Bot's browser on this machine has been to, offered as an address is typed
+//! (BaudeInternal#533): its profile's SQLite file beside its pages to open again, read only. An address whose site
 //! begins with what's typed first, then by frecency (Firefox's: visits weighted by how recent the last was).
 
 use std::path::PathBuf;

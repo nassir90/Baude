@@ -110,7 +110,7 @@ class GrowingBlocks {
     }
 }
 
-/** markdownview.markdown_parse: line by line, the same checks in the same order. An unclosed fence runs to the end.
+/** Line by line, the same checks in the same order. An unclosed fence runs to the end.
  * ended: told of each blank line that what's after it is read the same without what's before it: where the next line
  * starts, and how many blocks there are so far. */
 fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null): List<Block> {
@@ -235,7 +235,7 @@ private fun unesc(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").repla
 
 private class Found(val path: String, val line: Int?, val dir: Boolean)
 
-/** markdownview.resolve_path: the existing file or folder text names (it's all of it a path, at least 3 characters). */
+/** The existing file or folder text names (it's all of it a path, at least 3 characters). */
 private fun resolvePath(place: ChatPlace, text: String): Found? {
     val m = PATH.matchEntire(text.trim()) ?: return null
     val raw = m.groupValues[1]
@@ -250,13 +250,13 @@ private fun fileLink(f: Found, inner: String) =
 private fun linkPaths(escaped: String, place: ChatPlace?): String = if (place == null) escaped else
     PATH.replace(escaped) { m -> resolvePath(place, unesc(m.value))?.let { fileLink(it, m.value) } ?: m.value }
 
-/** markdownview.link_markup: a link to a file or folder (a target with no scheme), an artifact (read as its title) or a
+/** A link to a file or folder (a target with no scheme), an artifact (read as its title) or a
  * URL. markup: the link's text as markup already. */
 private val PR_URL = Regex("https://github\\.com/([\\w.-]+/[\\w.-]+)/pull/(\\d+)(?:[/?#]\\S*)?")
 private val PR_NUMBERED = Regex("(?<![\\w&;#/.-])(?:(?:PR|pull request) ?)?(?:[\\w.-]+/[\\w.-]+)?#(\\d+)(?![\\w-])", RegexOption.IGNORE_CASE)
 private val BARE_PR = Regex("(?<![$W&#/.-])#(\\d{1,7})(?![$W-])")
 
-/** markdownview.pr_link_markup: a pull request's link as a pill (its state, its number), when its repository's are
+/** A pull request's link as a pill (its state, its number), when its repository's are
  * known. */
 private fun prPill(place: ChatPlace?, url: String, text: String?): String? {
     place ?: return null
@@ -298,7 +298,7 @@ private fun literalStars(marks: Int, text: String, found: MatchResult): Boolean 
         inner.endsWith("/") && (dot || after == '/' || extension)
 }
 
-/** markdownview._emphasis: bold, italic and strike-through in escaped text, CommonMark's way (2 * 3 * 4 isn't
+/** Bold, italic and strike-through in escaped text, CommonMark's way (2 * 3 * 4 isn't
  * italic). */
 private fun emphasis(text: String): String {
     var s = text
@@ -318,7 +318,7 @@ private fun emphasis(text: String): String {
     return if ("~~" in s) STRIKE.replace(s, "<s>$1</s>") else s
 }
 
-/** markdownview._inline_markup: a line's inline markdown as markup (<b> <i> <s> <code> <a kind href line>). Code spans
+/** A line's inline markdown as markup (<b> <i> <s> <code> <a kind href line>). Code spans
  * and links are set aside first, as placeholders, so emphasis goes round them: **`name`** is bold code. dashes: a --
  * between words drawn as a dash. */
 internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = false, dashes: Boolean = true): String {

@@ -129,7 +129,7 @@ pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::p
 }
 
 /// The Markdown with each listed picture pointing at where it's kept, once it is (file://, drawn where it stands,
-/// as inboxview drew it); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
+/// as the ask is drawn); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
 pub fn with_kept_pictures(
     text: &str,
     version: &InboxVersion,

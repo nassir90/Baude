@@ -637,7 +637,7 @@ class KubeState(val hostId: String) {
 
     /** kubectl exec -it in the container picked: bash if it has it, else sh. The one before is ended first. Only once
      * the host says its cluster's still there as it was shown (its server too: kube's check), and only on that server
-     * (kubectl's --server); failed at once on a kubeconfig caught half written, run once more (kubedock's again). */
+     * (kubectl's --server); failed at once on a kubeconfig caught half written, run once more. */
     fun startShell(s: ShellShown) {
         s.term?.close()
         s.term = null
@@ -706,7 +706,7 @@ class KubeState(val hostId: String) {
         if (nsShown != null && p.namespaced == true) count = Wording.Kube.inNamespaces(count, nsSummary())
         val fresh = note?.takeIf { it.second > SystemClock.elapsedRealtime() }?.first
         val m = if (p.resource == "pods" || p.resource == "nodes") {
-            if (metrics == true) null else Wording.Kube.noMetrics // (only when it's missing: kubeview)
+            if (metrics == true) null else Wording.Kube.noMetrics // (only when it's missing)
         } else null
         return listOfNotNull(fresh, count, m)
             .filter { it.isNotEmpty() }.joinToString(" · ")

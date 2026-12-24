@@ -1287,7 +1287,7 @@ impl Node {
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
             // (the header row bold on a raised fill with a rule under it, faint rules between the rest, as the chat's
-            // tables are in Baude: markdownview's table)
+            // tables are in Baude)
             let header = row_ix == 0;
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {

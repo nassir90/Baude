@@ -1,7 +1,7 @@
 //! The Processes page (schema/ui/Processes.panel.json): the open chat's background processes, newest first, as tall
 //! and wide as Subagents' rows; each its status, what it is (Claude's words, else its command's first line as code,
 //! coloured), stop while it runs, and its command and output's tail opening under its line (⌄) or filling the page
-//! (⤢) (sidepanel's process parts). A finished one greys, then folds into Finished.
+//! (⤢). A finished one greys, then folds into Finished.
 
 use std::rc::Rc;
 

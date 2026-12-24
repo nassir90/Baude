@@ -31,12 +31,12 @@ pub enum ChatBlock {
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
-    /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup (inboxreply).
+    /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup.
     InboxReply(InboxReply),
     /// What Claude Code says in place of a reply that didn't come ("API Error: …"): red, "API Error" bold
     ApiError(String),
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
-    /// stopped says so itself (windowview's stopped note).
+    /// stopped says so itself.
     Interrupted,
     /// One of Claude Code's own events said as a quiet line (claude_events: a commit, a push, background agents stopped,
     /// a warning…), a commit's or a push's with where to see it on the Git page.
@@ -1165,7 +1165,7 @@ impl ChatHistory {
             return true;
         }
         // (Claude Code retrying the model's API: one quiet line, its attempt counted in place as it tries again, not a
-        // line per try: windowremote's show_retry, quiet; a subagent's its own to wait out)
+        // line per try, quiet; a subagent's its own to wait out)
         if event == "api_retry" {
             let what = match row.error_status {
                 Some(status) => say("chat_banner.api_status", &[("status", (status as i64).into())]),
@@ -1473,12 +1473,12 @@ impl ChatHistory {
 
     fn take_row(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
-        // (what the agent's program wrote to stderr, its host passing it on: a quiet line, windowdrafts' h_stderr)
+        // (what the agent's program wrote to stderr, its host passing it on: a quiet line)
         // (Claude Code's own said as its stderr; another program's, and the host's own notes, as they are)
         if row.kind == "_stderr" {
             if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 // (Claude ignoring the folder's rules as it isn't trusted: said plainly, Trust This Folder beside it,
-                // not a line telling you to edit JSON: windowdrafts' untrusted_note)
+                // not a line telling you to edit JSON)
                 if row.claude == Some(true)
                     && let Some((folder, config, n)) = untrusted(text)
                 {
@@ -1669,7 +1669,7 @@ impl ChatHistory {
             self.end_open(stop);
         }
         // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on:
-        // windowremote's turn_error)
+        // by then)
         if role == "result"
             && row.is_error == Some(true)
             && !stopped

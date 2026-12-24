@@ -1038,8 +1038,8 @@ pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
 /// The context bar as it's shown: its count, its fill and its tooltip. From get_context_usage's
 /// answer: "24k / 200k", the share used, "Context window usage: 12%" and what the tokens are; the window it says is
 /// remembered for its model. Before a session's said: the window its model last had, "— / 200k" (P286-1); else "—".
-/// A line said at a chat's end, after its conversation, till something's sent to
-/// it.
+/// A line said at a chat's end, after its conversation, till something's
+/// sent to it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndLine {
     /// A restart cut its last turn short: "Cut short by a restart", and Continue.
@@ -1531,7 +1531,7 @@ mod mode_tests {
 }
 
 /// The soonest a subscription's exhaustion among chats resets, ahead of now (seconds since 1970): when what
-/// subscription_out says of them changes by itself (windowremote's exhausted_timer).
+/// subscription_out says of them changes by itself.
 pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Session>) -> Option<f64> {
     let now = crate::when::now();
     chats
@@ -1581,7 +1581,7 @@ mod subscription_out_tests {
             Some("Subscription Work is disabled")
         );
         assert!(subscription_out(&chat(serde_json::json!({"id": "a"}))).is_none());
-        // (disabled, its exhaustion's reset passed: disabled said, as windowremote's banner)
+        // (disabled, its exhaustion's reset passed: disabled said)
         assert_eq!(
             subscription_out(&chat(serde_json::json!({"id": "a", "account_disabled": true, "account_exhausted": true,
                 "account_resets": past}))).as_deref(),

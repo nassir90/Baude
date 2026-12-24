@@ -1,11 +1,11 @@
 //! A theme package's skin as GTK CSS, for the gtk-rs desktop (bot_css, scene_css, plain_css and
-//! chrome_css, ported as they are, so the same selectors dress the same widgets): the sidebar's chats on cards, folder
+//! chrome_css, so the same selectors dress the same widgets): the sidebar's chats on cards, folder
 //! names as titles, the top box on glass, the Inbox row in foil, the Inbox's asks on cards, the side panel's pages as
 //! presents on a shelf or as orbs, the window see-through over a scene, a plain skin's fonts, buttons, avatars and
 //! corners, and the 3-slice art of Emission's address bar and the tabs.
 //!
 //! The CSS names files: the package's own pictures (written once into a cache folder the caller gives) and the small
-//! pictures themeskin draws (stamps, the tag's hole, perforations, a Bot card's bow and ornaments: [`crate::pictures`],
+//! pictures it draws itself (stamps, the tag's hole, perforations, a Bot card's bow and ornaments: [`crate::pictures`],
 //! with the `pictures` feature). Which card a chat or an ask is drawn on, and a Bot's look, are picked here too, by
 //! the same crc32 as every app's.
 
@@ -34,7 +34,7 @@ const BOT_ORNAMENTS: [&str; 4] = ["bauble", "holly", "star", "none"];
 /// A Bot card's (paper, trim, ornament).
 pub type BotLook = (&'static str, &'static str, &'static str);
 
-/// Every Bot look (in the phone's order, so a Bot's pick is the same in every app).
+/// Every Bot look (in an order kept as it is, so a Bot's pick is the same in every app).
 pub fn bot_looks() -> Vec<BotLook> {
     let mut out = Vec::new();
     for orn in BOT_ORNAMENTS {

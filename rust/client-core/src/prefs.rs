@@ -1,4 +1,4 @@
-//! Settings' General page as both desktop frontends draw it (theming's settings rows,
+//! Settings' General page as both desktop frontends draw it (the settings rows,
 //! the version's row): what each row shows, read from settings.json (shared with
 //! Record, followed live through `SettingsFile`), and what a change writes. Also the running version and its
 //! changelog, which ☰ → Changelog shows.

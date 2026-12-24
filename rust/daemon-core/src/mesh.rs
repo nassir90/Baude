@@ -1258,8 +1258,7 @@ impl Mesh {
     }
 
     /// The mesh has changed: what runs here told of other members' providers, if that's news:
-    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents
-    /// (agentproxy).
+    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents.
     pub fn changed(server: &mut Server) {
         server.mesh.moved.notify_waiters();
         let mut view = server.mesh.view(server);

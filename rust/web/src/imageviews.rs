@@ -1,4 +1,4 @@
-//! Pictures (inboxview's picture parts): an ask's pictures fetched from its host once and kept as
+//! Pictures: an ask's pictures fetched from its host once and kept as
 //! the browser's object URLs, drawn at their shape before they come, rounded, and opened large on a click.
 
 use std::{cell::RefCell, collections::HashMap};

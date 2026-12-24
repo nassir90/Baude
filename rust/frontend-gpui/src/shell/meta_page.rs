@@ -307,7 +307,7 @@ impl Shell {
         }
     }
 
-    /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
+    /// Rotate: a new conversation begun with the next message; this one kept (listed in
     /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
     pub(super) fn meta_rotate(&mut self, cx: &mut Context<Self>) {
         if self.meta.starting {
@@ -806,7 +806,7 @@ impl Shell {
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
-            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
+            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left)
             .child(
                 div()
                     .id("meta-rotate")

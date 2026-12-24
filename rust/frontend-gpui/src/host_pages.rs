@@ -131,7 +131,7 @@ pub struct HostPages {
     /// The access field being typed in: (host key, rule), and its text.
     pub access_typing: Option<(String, String)>,
     /// Each Access field's fold as last measured (by its host and rule): the width it was measured at, and how many
-    /// of its pills go on its one line before "<n> more" (accessview's place), of how many it had.
+    /// of its pills go on its one line before "<n> more", of how many it had.
     pub access_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, (f32, usize, usize)>>>,
     pub access_text: Option<Entity<InputState>>,
     /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
@@ -2715,7 +2715,7 @@ pub trait HostPagesOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typing = self.hp_mut().access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
-        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest (accessview's place);
+        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest;
         // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
         // drawn whole once, then folded)
         // (each place it's drawn its own: Settings', a chat's Access dialog over it, another window's, each its width)

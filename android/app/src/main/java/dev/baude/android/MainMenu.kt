@@ -165,7 +165,7 @@ private fun family(label: String, op: String, host: String?, on: (String) -> Uni
 private fun usage(chat: Pair<String, String>?, go: () -> Unit) =
     MenuItem(Wording.Subscriptions.title, content = { MenuUsage(chat, it) }, go = go)
 
-/** Whether a chat is archived on its host: read-only till it's unarchived (baudewindow's chat_archived). */
+/** Whether a chat is archived on its host: read-only till it's unarchived. */
 fun isArchived(hostId: String, sid: String) = sid.isNotEmpty() && Mesh.session(hostId, sid)?.archived == true
 
 /** ☰'s panes: Open in Other Pane… (any screen: PanePicker), and while there are two, Swap Panes and Close Other Pane. */

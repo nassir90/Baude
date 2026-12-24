@@ -1,6 +1,6 @@
 //! The host's own ops of BaudeInternal#603's modules (accounts, providers, models, telemetry, themes, deps,
-//! updates, trust_folder), routed from server.rs's dispatch. Each op is checked against its access rule first, as
-//! access has it, then answered at once or on a blocking task of its own
+//! updates, trust_folder), routed from server.rs's dispatch. Each op is checked against its access rule first,
+//! then answered at once or on a blocking task of its own
 //! (a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
 use baude_wire::types as wire;

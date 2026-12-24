@@ -44,7 +44,7 @@ fun loginError(m: JSONObject): String? {
 fun loginReason(text: String): String =
     AUTH_ESCAPES.replace(text, "").trim().split(Regex("(?<=[.!?])\\s+"), limit = 2)[0].take(200)
 
-/** A terminal's link and colour codes, in what claude auth login writes (chatinput's _AUTH_ESCAPES). */
+/** A terminal's link and colour codes, in what claude auth login writes. */
 val AUTH_ESCAPES = Regex("\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)|\u001b\\[[0-9;?]*[A-Za-z]")
 
 /** A command of Baude's own in the box (a host's chat only), handled here: true if it was one (nothing is sent or

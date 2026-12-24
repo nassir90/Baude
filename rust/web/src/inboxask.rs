@@ -531,7 +531,7 @@ pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
     .into_any()
 }
 
-/// The box at an ask's foot (composerview's Composer): what's written goes to whoever asked (inbox_say), with
+/// The box at an ask's foot: what's written goes to whoever asked (inbox_say), with
 /// what's attached; its send button's tooltip says to whom.
 #[component]
 fn AskBox(

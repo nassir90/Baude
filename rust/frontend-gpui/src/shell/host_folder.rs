@@ -28,8 +28,8 @@ impl Shell {
         self.ask_host_folder_for(host, false, window, cx)
     }
 
-    /// The dialog; new_chat: its Open starts a new chat there (the left bar's Open folder…: windowremote's
-    /// new_session_on), else the open chat (or New session) is moved there.
+    /// The dialog; new_chat: its Open starts a new chat there (the left bar's Open folder…),
+    /// else the open chat (or New session) is moved there.
     pub(super) fn ask_host_folder_for(&mut self, host: String, new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
         // (one at a time)
         if self.area.overlays.iter().any(|o| matches!(o, Overlay::HostFolder { .. })) {

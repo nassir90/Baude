@@ -134,7 +134,7 @@ pub fn seen_to_tell(app: &crate::state::AppState, item: &crate::state::HostItem)
     let remote = app.hosts.remotes.get(&item.host)?;
     let transcript = remote.transcripts.get(&item.id)?;
     let need = end.size.as_i64().unwrap_or(i64::MAX);
-    // (as far as it's fetched; attached, every frame since come as it was said: up to the end, as windowsignal's
+    // (as far as it's fetched; attached, every frame since come as it was said: up to the end, as Signal's
     // shown_upto takes all that's mirrored)
     let fetched = transcript.chunks.values().map(|c| c.next).max().unwrap_or(0).max(transcript.size) as i64;
     let upto = if remote.attached.contains_key(&item.id) { fetched.max(need) } else { fetched };
@@ -564,7 +564,7 @@ pub fn sidebar_groups_at(
             .iter()
             .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
         // (a new chat not written in yet: left out, but the open one once it's begun, typed into or sent, as
-        // "New session" first in its folder before its host has it as a chat: sessionsidebar's unsaved row)
+        // "New session" first in its folder before its host has it as a chat)
         let begun = |chat: &Session| {
             view.selected_chat.as_ref().is_some_and(|s| s.host == *key && s.id == chat.id)
                 && (remote

@@ -1,5 +1,5 @@
 //! A side panel as Baude's window has one at its right (schema/ui/SidePanel.region.json) and
-//! Record's has (recordwindow's right_stack): a switcher over one page at a time, dressed by the theme's skin (a shelf
+//! Record's has: a switcher over one page at a time, dressed by the theme's skin (a shelf
 //! of presents, orbs), its pages on glass over a theme's scene; its place in the window (Frame: its width, its slide
 //! open and shut, its rule dragged). The pages both windows show are here too, each a view of its own: Files and Git.
 //! Baude's own pages are in its shell (shell/side_panel), drawn in this frame.
@@ -34,14 +34,14 @@ pub const CHAT_LEAST: f32 = 276.;
 /// The rule's grab: this far either side of it (GTK's paned handle).
 const GRIP: f32 = 6.;
 
-/// The panel's place in the window :
+/// The panel's place in the window:
 /// its width, the width a drag left it (saved), its slide open or shut, a drag of its rule.
 #[derive(Default)]
 pub struct Frame {
     /// Its width while open (None: not placed yet, place_split's to say).
     pub width: Option<f32>,
     /// The width a drag of the rule gave it (settings panel_width): it opens at that. Record's is its first width,
-    /// 340, unsaved (recordwindow's right bar, at its size request each start).
+    /// 340, unsaved.
     pub remembered: Option<f32>,
     /// Sliding open or shut: the width drawn meanwhile.
     pub slide: Option<Slide>,

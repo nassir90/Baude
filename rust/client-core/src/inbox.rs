@@ -338,7 +338,7 @@ pub struct Warning {
 }
 
 /// A Warning's line: the window's use of the subscription, when it resets, how many chats run on it
-/// (usage_alerts.*, as inboxview's warning row says it).
+/// (usage_alerts.*, as the warning's row says it).
 /// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host
 /// The Inbox's Warnings, and the toast each one has once.
 pub fn warnings(app: &AppState) -> Vec<Warning> {
@@ -355,7 +355,7 @@ pub fn warnings(app: &AppState) -> Vec<Warning> {
     out
 }
 
-/// A warning's line without how many chats are on it: what its toast says (inboxview's usage_alert_line(chats=False)).
+/// A warning's line without how many chats are on it: what its toast says.
 pub fn warning_toast(alert: &UsageAlert, now: f64) -> String {
     let full = warning_line(alert, now);
     let chats = say("usage_alerts.chats", &[("n", crate::copy::Arg::Number(alert.chats.as_i64().unwrap_or(0) as f64))]);
@@ -794,7 +794,7 @@ impl crate::connection::Client {
         self.answer_permission_as(session, request_id, answer).await
     }
 
-    /// A tool's ask answered as the person did (windowremote's decide): allowed, denied, AskUserQuestion's questions
+    /// A tool's ask answered as the person did: allowed, denied, AskUserQuestion's questions
     /// skipped, or answered (the call's input with its answers, sent back as what it runs with).
     pub async fn answer_permission_as(
         &self,

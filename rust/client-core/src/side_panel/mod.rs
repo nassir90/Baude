@@ -175,7 +175,7 @@ pub fn default_page(subagents_running: bool) -> Page {
 
 /// The panel's width rules (its least, where it's placed, as it's dragged).
 pub mod width {
-    /// The least a shown panel is (baudewindow's set_size_request: narrower than its pages' switcher, which scrolls;
+    /// The least a shown panel is (narrower than its pages' switcher, which scrolls;
     /// PR #748). A page that needs more holds it wider.
     pub const LEAST: i32 = 260;
     /// The least it opens at, and the most a first opening takes (place_split).
@@ -378,7 +378,7 @@ pub fn running_tasks(chat: &Session) -> Vec<RunningTask> {
     tasks
 }
 
-/// What the side panel keeps for one chat while another is shown (sidepanel "state kept per page"): its page, and each
+/// What the side panel keeps for one chat while another is shown : its page, and each
 /// page's own state.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

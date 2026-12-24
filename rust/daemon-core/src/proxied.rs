@@ -1,5 +1,5 @@
 //! (the chat's host) What runs a model of another host's for a chat here (agent/<member>/<its value>)
-//! the host it runs on: the model's program run there (agentproxy.rs's Run, on its host), reached through the mesh
+//! is run there (agentproxy.rs's Run, on its host), reached through the mesh
 //! by this host's own socket, its tools (this host's tool servers, and the host tools: Read, Write, … in the chat's
 //! folder) run here and carried to it; what it says sent on as claude's stream-json is. pi's session of the chat
 //! lives here (PiSession): a copy carried there for pi to take it up, what pi adds sent back and kept.

@@ -188,7 +188,7 @@ pub struct SceneRenderer {
     frames: u64,
     /// The present pressed and held on its string.
     held: Option<Held>,
-    /// A still frame (themescene's: animations off, or frames too slow to move): its animations at stillTime, its
+    /// A still frame (animations off, or frames too slow to move): its animations at stillTime, its
     /// presents settled at once.
     still: bool,
     /// Frames drawn since something changed (a still scene settles its presents over its first three).
@@ -645,7 +645,7 @@ impl SceneRenderer {
         self.animate(t);
         self.slots_frame();
         let lights = self.lights_now(t);
-        // (the shadows again every fourth frame while nothing's moving: scenerender's)
+        // (the shadows again every fourth frame while nothing's moving)
         if self.still || self.frames % 4 == 0 || busy {
             self.shadow_pass(t, lights)?;
         }

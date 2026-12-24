@@ -1,7 +1,7 @@
 //! A chat's row's right-click menu, whole, for any
 //! head: what's in it for the row right-clicked (its sections, each item's action and whether it's offered or greyed),
 //! the groups Move to Group lists, and the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot
-//! (sessionsidebar's chosen and cut, #525). The heads draw it and do what's picked.
+//! (#525). The heads draw it and do what's picked.
 //!
 //! A chat on a host that's there, in sections: New session, Rename…, Promote | Move to Group ▸, Access…, Stop (at a
 //! turn) | Persist (a Bot's finished child on its archive clock), Archive or Unarchive (greyed at a turn), Move to

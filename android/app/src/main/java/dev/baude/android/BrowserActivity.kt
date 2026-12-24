@@ -478,7 +478,7 @@ class BrowserActivity : ComponentActivity() {
         private var here: String? = null // (the profile this process's WebView is started for)
         val KEYBOARD_QUIET = setOf("click", "drag", "type", "key", "form_input", "javascript") // (what can focus a field)
         val ACCENT = Tokens.Accent.blue.toArgb() // (Baude's accent: the pointer's and the glow's colour)
-        private val PROFILE_SPACE = UUID.fromString("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11") // (emissionlink's)
+        private val PROFILE_SPACE = UUID.fromString("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11")
 
         /** A Bot's own profile's id (uuid5 of "bot:" and its id). */
         fun botProfileId(bot: String): String {

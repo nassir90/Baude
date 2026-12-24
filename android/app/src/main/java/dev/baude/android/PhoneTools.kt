@@ -316,7 +316,7 @@ object PhoneTools {
         return null
     }
 
-    /** A chat messaged without waiting (sid, on p) followed for s, as a host's chat's is (meshtools' notify): its
+    /** A chat messaged without waiting (sid, on p) followed for s, as a host's chat's is: its
      * answer, and first the wait on its user it stops at (once), sent s as messages from it between its turns. */
     private fun notify(s: PhoneSession, p: Reached, sid: String, before: Long) {
         val until = System.currentTimeMillis() + 1000L * NOTIFY_S

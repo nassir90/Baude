@@ -341,7 +341,7 @@ pub async fn close(client: &Client, session: &str) -> Result<(), Error> {
     client.detach_chat(session).await
 }
 
-/// What a message typed in the chat's own box asks on the side: "/btw <question>" (windowproc's send: even mid-turn,
+/// What a message typed in the chat's own box asks on the side: "/btw <question>" (even mid-turn,
 /// saving nothing). Some(None): "/btw" alone, taken and nothing asked; None: not one.
 pub fn btw(typed: &str) -> Option<Option<String>> {
     let typed = typed.trim();

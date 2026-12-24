@@ -1,8 +1,8 @@
 //! Edits proposed to the pages of Record's notebooks, on the notebooks' host: proposed,
 //! revised, taken back, listed, and accepted or rejected (Edits), as the host does them for edit_propose,
 //! edit_revise, edit_withdraw, edit_decide, edit_adopt and edits. Nothing here writes a page: an
-//! edit's accepted by whoever puts its text in the page (Record). Places in a page are counted in characters, as
-//! Python's are.
+//! edit's accepted by whoever puts its text in the page (Record). Places in a page are counted in
+//! characters.
 
 use baude_notesync::Book;
 use baude_wire::types::{self as wire, Edit, EditStatus};

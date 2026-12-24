@@ -789,7 +789,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     }
 }
 
-/** The Inbox's Asks · Pictures, two halves of one rounded bar, the one shown pressed (inboxview's toggles). */
+/** The Inbox's Asks · Pictures, two halves of one rounded bar, the one shown pressed. */
 @Composable
 private fun ViewSwitch(modifier: Modifier) {
     val c = LocalBaude.current
@@ -958,7 +958,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
 }
 
 private val PEEK_W = 72.dp
-private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
+private const val PEEK_S = 3 // (Running's pictures: fetched again this often)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable

@@ -114,7 +114,7 @@ pub struct Line {
     pub failure: Option<String>,
 }
 
-/// Its title in a list, as meshtools gives it one: given, or its prompt's start.
+/// Its title in a list, as the mesh's tools give it one: given, or its prompt's start.
 fn task_title(given: &Given) -> String {
     given
         .title

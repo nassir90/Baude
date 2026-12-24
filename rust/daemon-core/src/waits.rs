@@ -1,4 +1,4 @@
-//! The waits of the host's chats on other chats (waits_on), followed by the host itself (serverrun's follow_wait and
+//! The waits of the host's chats on other chats (waits_on), followed by the host itself (
 //! answer_wait): one a chat didn't wait on (start_session's or message_chat's notify) till that chat's turn is over,
 //! its answer then sent the chat as a message from that one (reports); and, as the host starts, every wait its last
 //! stop cut short, its answer sent the same way. A permission or question the chat waits on its user for is said once
@@ -53,7 +53,7 @@ pub(crate) fn cancel(sid: &str, w: &WaitOn) {
     }
 }
 
-/// How long a notify wait is kept for (meshtools' NOTIFY_S): when it was made is its until less this.
+/// How long a notify wait is kept for: when it was made is its until less this.
 const NOTIFY_S: f64 = 86400.0;
 /// A notify wait made longer ago than this isn't taken up as the host starts: what it waited on is long answered, or
 /// its waiter's long moved on (a day of them, replayed at once, woke a Bot fifteen times: 2026-12-17).
@@ -325,7 +325,7 @@ fn is_followed(sid: &str, w: &WaitOn) -> bool {
 }
 
 /// A turn of sid's over (or its agent gone otherwise than by the host's stop): its agent's own waits let go of (its
-/// calls are over), but those the host follows and those it's to be sent (notify): serverrun's drop_waits.
+/// calls are over), but those the host follows and those it's to be sent (notify).
 pub(crate) fn drop_waits(sid: &str, waits: &mut Vec<WaitOn>) -> bool {
     let before = waits.len();
     waits.retain(|w| w.notify || is_followed(sid, w));

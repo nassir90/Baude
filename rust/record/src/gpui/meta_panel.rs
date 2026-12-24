@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::{HERE_HOST, Record, bots_runtime};
 
-/// The right panel's page for Meta (recordwindow's right_stack's first: "meta", Baude's icon).
+/// The right panel's page for Meta (the first: "meta", Baude's icon).
 pub(super) fn tab() -> frontend_gpui::side_pages::Tab {
     frontend_gpui::side_pages::Tab {
         key: "meta",

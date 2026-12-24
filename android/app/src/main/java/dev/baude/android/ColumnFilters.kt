@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
-// (kubeview's KUBE_FILTER_MOST and KUBE_FILTER_LONGEST: more values than this and a column is a list to search, not one
+// (more values than this and a column is a list to search, not one
 // to tick through; a value longer than this is a sentence, not a word)
 private const val FILTER_MOST = 30
 private const val FILTER_LONGEST = 40

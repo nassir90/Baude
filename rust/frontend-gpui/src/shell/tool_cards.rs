@@ -70,7 +70,7 @@ pub(super) fn trust_key(host: &str, folder: &str) -> String {
     format!("{host}\n{folder}")
 }
 
-/// How a card's ask is answered (windowremote's decide).
+/// How a card's ask is answered.
 #[derive(Clone)]
 pub(super) enum AskHow {
     Allow,
@@ -487,8 +487,8 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .into_any_element()
 }
 
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny and Allow; answered once, both
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny, Always allow Bash and Allow; a
+/// A permission asked in the call's own card: "Allow: Bash?", Deny and Allow; answered once, both
+/// A permission asked in the call's own card: "Allow: Bash?", Deny, Always allow Bash and Allow; a
 /// question claude asks (AskUserQuestion), its form. Answered once, each let go of as one's pressed, till the ask's
 /// gone from the chat.
 fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {

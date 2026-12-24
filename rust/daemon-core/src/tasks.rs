@@ -7,8 +7,8 @@
 //! (JSON lines), the latest RUNS_KEPT of them.
 //!
 //! Concurrency: a run is a tokio task; its script's output read by two more. What waits
-//! (an ask of a Bot, its turn, a chat's reports) are tasks looking at the state under the one lock every 0.25 s, as
-//! Python's waits did.
+//! (an ask of a Bot, its turn, a chat's reports) are tasks looking at the state under the one lock every 0.25
+//! s.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

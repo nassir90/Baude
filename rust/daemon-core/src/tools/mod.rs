@@ -53,7 +53,7 @@ pub(crate) use crate::given as args;
 /// The tools servers' own subcommands, run in place of the daemon: Some(exit code) if args name one.
 pub fn run(args: &[String]) -> Option<i32> {
     if args.first().is_some_and(|a| a == "tools") {
-        // (an agent's on another host: its tools here, in the chat's folder, hosttools')
+        // (an agent's on another host: its tools here, in the chat's folder)
         let (mut cwd, mut only) = (None, None);
         let mut rest = args[1..].iter();
         while let Some(arg) = rest.next() {

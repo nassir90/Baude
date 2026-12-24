@@ -1,4 +1,4 @@
-//! A notebook's pages (recordstore's): their names (a sub-page is its parent's name, a colon, and its own), the
+//! A notebook's pages: their names (a sub-page is its parent's name, a colon, and its own), the
 //! [[links]] between them, their headings (Org mode's moves), and where each one's file goes.
 
 use std::{

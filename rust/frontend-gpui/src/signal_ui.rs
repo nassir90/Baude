@@ -1,4 +1,4 @@
-//! Signal in the GPUI window (refpopovers): the side panel's Signal
+//! Signal in the GPUI window: the side panel's Signal
 //! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
 //! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
 //! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.

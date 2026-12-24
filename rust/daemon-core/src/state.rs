@@ -393,7 +393,7 @@ pub(crate) struct Session {
     /// The running adapter was launched with an older MCP server set.
     pub tools_changed: bool,
     pub busy: bool,
-    /// When its turn going on began (autofix's).
+    /// When its turn going on began.
     pub turn_began: Option<f64>,
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
@@ -413,14 +413,14 @@ pub(crate) struct Session {
     pub queue_held: bool,
     /// Reconsider these messages on the idle watch when their writers regain access.
     pub queue_access_held: BTreeSet<String>,
-    /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
+    /// Its queue kept past a turn a revert stopped: sent at the next turn's end or a send-now.
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
     pub sent_at_turn: bool,
     /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
     pub remote_bot_memory: Option<String>,
     /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
-    /// else a subagent's Agent call id): serverstate's acting, acting_by.
+    /// else a subagent's Agent call id).
     pub acting: bool,
     pub acting_by: BTreeMap<Option<String>, bool>,
     /// Its agent streams what it writes (text come whole after is what was streamed already).
@@ -583,7 +583,7 @@ impl Session {
     }
 
     /// The per-session state needed to build a wire::Session, captured under the host lock so the listing assembly and
-    /// cross-module reads (accounts, tasks, hostresume, phones) can happen off the lock.
+    /// cross-module reads (accounts, tasks, resumed chats, phones) can happen off the lock.
     pub(crate) fn listing_snapshot(
         &self,
         bot_of: Option<wire::BotOf>,

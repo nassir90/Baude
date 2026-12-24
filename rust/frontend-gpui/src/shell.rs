@@ -112,7 +112,7 @@ enum Menu {
 }
 
 /// What the main area shows in the chat's place, beside the Inbox: Meta's page or the Shared docs', their sidebar row
-/// lit while it's theirs (sessionsidebar's meta_row, shared_row).
+/// lit while it's theirs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Aside {
     Meta,
@@ -543,7 +543,7 @@ struct Frame {
     models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
-    /// This machine's host's health, by its name (healthlight's list: its items, the memory it and its agents take).
+    /// This machine's host's health, by its name (its list: its items, the memory it and its agents take).
     local_health: Option<(String, client_core::wire::types::Health)>,
 }
 
@@ -686,7 +686,7 @@ struct Shell {
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
     /// The usage alerts toasted already, (host, subscription, window, when it resets): each said once in a toast too
-    /// (inboxview's ALERTS_SAID, BaudeInternal#543).
+    /// (BaudeInternal#543).
     alerts_said: std::collections::BTreeSet<(String, String, String, String)>,
     /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
     /// last asked (fetched again every PEEK_S while the Inbox is shown).
@@ -699,7 +699,7 @@ struct Shell {
     /// The main area's tabs: the chat, files' code, Ongoing Feedback (main_tabs.rs).
     main_tabs: main_tabs::MainTabs,
     /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
-    /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
+    /// (client_core::chat::subscription_out).
     reset_watch: Option<(f64, gpui::Task<()>)>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
@@ -2958,7 +2958,7 @@ impl Shell {
                     changed |= self.disclosed.insert((key.clone(), false));
                 }
                 // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
-                // folded again once it's answered unless you'd opened it: toolcards' opened_to_ask)
+                // folded again once it's answered unless you'd opened it)
                 if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
                     asking.insert(t.id.clone());
                     if !self.opened_to_ask.contains_key(&t.id) {
@@ -3038,7 +3038,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Trust This Folder (windowdrafts' untrusted_note): Claude told to trust ask's folder on the open chat's host; its
+    /// Trust This Folder: Claude told to trust ask's folder on the open chat's host; its
     /// note then says it takes its rules from its next start there, or why not.
     pub(super) fn trust_folder(&mut self, ask: client_core::history::TrustAsk, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
@@ -3454,8 +3454,7 @@ impl Shell {
         if let Some(cwd) = cwd.as_ref().filter(|_| !remote) {
             self.cwd = Some(cwd.clone());
         }
-        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed:
-        // sessionsidebar.new_chat's new_group and put_in)
+        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed)
         let mut options = if child.is_none() { self.new_chat_options() } else { self.draft_options.clone() };
         if child.is_none() && let Some(group) = &options.group {
             desktop::put_in(&mut self.view, group);
@@ -3884,8 +3883,7 @@ impl Shell {
         };
         let network = self.network.clone();
         // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
-        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
-        // windowdrafts.move_foreground)
+        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background))
         // (the history this chat's, not the last one's still, a moment after a switch)
         let moving = if matches!(change, QueueChange::SendNow(_))
             && self.offers_background()

@@ -1,6 +1,6 @@
 //! Feedback and its fixes, as the host does them for a head with no gh of its own (a phone's): a note filed as an
-//! issue, and Ongoing Feedback read and acted on (with the parts of
-//! the app uses): the issues and where each stands (list), a fix's image (shot), and what's done
+//! issue, and Ongoing Feedback read and acted on:
+//! the issues and where each stands (list), a fix's image (shot), and what's done
 //! (merge, discard, reopen, reply, fix, stop). A fix's round is a process of its own, `baude-daemon fix N` (round, below). Everything that runs gh or git runs off the host's lock.
 
 use std::{

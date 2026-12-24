@@ -1,5 +1,5 @@
 //! What the Subagents, Processes, Side questions and Artifacts pages share: each chat's background work read from what
-//! its host relays (client_core::side_panel::work), kept per chat while another's shown (sidepanel's "state kept per
+//! its host relays (client_core::side_panel::work), kept per chat while another's shown ("state kept per
 //! page"), its subagents' files fetched as they change, its processes' output read each second while they run, and
 //! the rows' pieces (status mark, tree lines, Finished, a row opening into its page).
 

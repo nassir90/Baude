@@ -1,4 +1,4 @@
-//! What Signal's names are made of (refkinds): the names in a reply
+//! What Signal's names are made of: the names in a reply
 //! worth looking up, a name's kind by its shape, and what's never a link (a cloud provider's name).
 
 use std::{

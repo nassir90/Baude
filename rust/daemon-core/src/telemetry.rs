@@ -5,9 +5,9 @@
 //! machine's: a row of the wire's type a line), telemetry/errors.json and telemetry/state.json.
 //!
 //! There's nothing in this process to line-profile by name, trace or snapshot,
-//! so the host's row of profiling says what's named;
+//! so the host's row of profiling says what's named, and
 //! while line profiling's on, its own code is sampled instead (crate::ownwatch, with its panics, ops and lock times);
-//! the apps (Baude's, Record's) send theirs, kept too.
+//! the apps (Baude's, Record's) send theirs, kept as they come.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},

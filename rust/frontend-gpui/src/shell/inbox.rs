@@ -34,7 +34,7 @@ use super::sidebar_tree as tree;
 const FACE_PAD: f32 = (tree::ROW - FACE) / 2.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
-/// Running's pictures of what a working chat's tools look at (BaudeInternal#492, inboxview's PEEK_*): fetched again
+/// Running's pictures of what a working chat's tools look at (BaudeInternal#492): fetched again
 /// this often while shown; its browser's page this wide, its terminal this tall, its lines this many characters.
 const PEEK_S: u64 = 3;
 const PEEK_W: f32 = 96.;
@@ -51,7 +51,7 @@ pub(super) struct Peeked {
 /// A listed ask's body shown this tall at most before Show more, fading over its last FADE.
 const CUT: f32 = 160.;
 /// A picture button at least this wide, as many to a row as fit, PICTURE_ROW at most, this far apart; its picture at
-/// most PICTURE_TALL times as tall as it's wide (inboxview's).
+/// most PICTURE_TALL times as tall as it's wide.
 const PICTURE_BUTTON: f32 = 240.;
 const PICTURE_ROW: usize = 3;
 const PICTURE_GAP: f32 = 12.;
@@ -500,7 +500,7 @@ impl Shell {
         }
         if !inbox.warnings.is_empty() && !self.folded("warnings") {
             for (i, w) in inbox.warnings.iter().enumerate() {
-                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss: inboxview's
+                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss:
                 // alert_row)
                 let line = inbox::warning_line(&w.alert, now);
                 let (host, alert) = (w.host.clone(), w.alert.clone());
@@ -862,12 +862,12 @@ impl Shell {
                         ("when", inbox::clock_when(version.at.as_f64().unwrap_or_default(), client_core::rt::now()).into())])))
                     .child(self.history_menu(ask, number, cx)))
             });
-        // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
+        // (its pictures drawn where they stand, fetched from its host by name and kept;
         // their alt text till they're here)
 
         let host = ask.host.clone();
         // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
-        // by its Show more ; its picture buttons plain, numbered)
+        // by its Show more; its picture buttons plain, numbered)
         // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
         // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
         let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
@@ -1197,7 +1197,7 @@ impl Shell {
                 let id = id3.clone();
                 this.inbox_act(&host, move |c| async move { c.inbox_dismiss(&id, false).await }, cx);
             })));
-        // (Dismiss's other half: without its asker told (inboxview's split button, Dismiss quietly))
+        // (Dismiss's other half: without its asker told (Dismiss quietly))
         {
             use gpui_kit::{button::{Button, ButtonVariants as _}, menu::{DropdownMenu as _, PopupMenuItem}};
             let (host, id4, me) = (ask.host.clone(), id.clone(), cx.entity().downgrade());
@@ -1216,7 +1216,7 @@ impl Shell {
         }
         buttons = buttons.child(self.forward_button(ask, window, cx));
         }
-        // (stopped (its task or chat gone): Remove takes it off, as inboxview's ⋯ Remove when it's gone)
+        // (stopped (its task or chat gone): Remove takes it off)
         if ask.stopped() {
             let (host, id5) = (ask.host.clone(), id.clone());
             buttons = buttons.child(div().id(gpui::SharedString::from(format!("remove-{id}"))).cursor_pointer()
@@ -1615,7 +1615,7 @@ impl Shell {
                 .child(dot(row.dot)),
         );
         // (Running: what it's doing, its turn's latest tool calls in plain words, the newest last and the older
-        // dimmed, a line each (inboxview's doing_row))
+        // dimmed, a line each)
         let doing: Vec<String> = if pending { Vec::new() } else { row.chat.doing.iter().flatten().map(|d| d.text.clone()).collect() };
         let peeked = (!pending).then(|| self.inbox_peeks.get(&item)).flatten();
         if !doing.is_empty() || peeked.is_some_and(|p| p.browser.is_some() || !p.terminal.is_empty()) {
@@ -1699,7 +1699,7 @@ impl Shell {
     }
 
     /// Running's working chats that have pictures (their listing's peeks) asked again what their tools look at, each
-    /// every PEEK_S at most, and the Inbox drawn again that often while it's shown (inboxview's peek_all); those no
+    /// every PEEK_S at most, and the Inbox drawn again that often while it's shown; those no
     /// longer running let go of.
     fn peek_running(&mut self, rows: &[ChatRef], cx: &mut Context<Self>) {
         let wanted: Vec<HostItem> = rows
@@ -1808,7 +1808,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Each usage alert a host has said once in a toast too, as it's first seen (inboxview's ALERTS_SAID, #543): its
+    /// Each usage alert a host has said once in a toast too, as it's first seen (#543): its
     /// words without how many chats are on it; the Inbox's Warnings keep it till it's dismissed.
     pub(super) fn tell_usage_alerts(&mut self, cx: &mut Context<Self>) {
         let now = client_core::rt::now();
@@ -2245,7 +2245,7 @@ pub(super) fn install_picture_opener() {
     };
     gpui_kit::text::set_picture_opener(
         // (a picture a reply names on the web, one the app fetches: viewed large too, Open in Browser among its
-        // buttons (imageviews.make_image_interactive's url))
+        // buttons)
         move |url| client_core::links::web_image_ok(url) || picture_path(url).is_some_and(|path| among(None, &path).is_some()),
         move |url, window, cx| {
             if client_core::links::web_image_ok(url) {
@@ -2268,7 +2268,7 @@ pub(super) fn install_picture_opener() {
 }
 
 /// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
-/// clicked opens large among that item's, ← → through them (inboxview's lightbox).
+/// clicked opens large among that item's, ← → through them.
 fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pictures: Vec<String>) {
     install_picture_opener();
     ASK_PICTURES.with_borrow_mut(|all| {

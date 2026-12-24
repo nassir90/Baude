@@ -1149,7 +1149,7 @@ fn rgb_key(rgb: (f64, f64, f64)) -> u32 {
     ((rgb.0 * 255.) as u32) << 16 | ((rgb.1 * 255.) as u32) << 8 | (rgb.2 * 255.) as u32
 }
 
-/// The rings, chevrons and the Bot's pointer (emissionpointer's shapes) over the page.
+/// The rings, chevrons and the Bot's pointer over the page.
 #[allow(clippy::too_many_arguments)]
 fn paint_pointer(
     window: &mut Window,

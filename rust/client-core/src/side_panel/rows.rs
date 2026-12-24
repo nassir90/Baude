@@ -1,4 +1,4 @@
-//! The list row the Subagents, Processes and Artifacts pages share (sidepanel's rows: as wide and tall as each other,
+//! The list row the Subagents, Processes and Artifacts pages share (as wide and tall as each other,
 //! edge to edge), its status mark, and how a list's finished rows fold into Finished.
 
 use std::{

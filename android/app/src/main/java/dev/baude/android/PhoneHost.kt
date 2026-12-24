@@ -536,7 +536,7 @@ object PhoneHost {
                 reply(Op.DRAFT_SAVED, "session" to s.id, "draft" to draft)
             }
             Op.QUEUE -> { // (what's written while its turn runs: kept here for every head, and sent by this phone as the
-                // turn ends, as a host's is: hostqueue)
+                // turn ends, as a host's is)
                 var refused = false
                 val kept = synchronized(lock) {
                     if (s.deleted) null else {
@@ -809,7 +809,7 @@ object PhoneHost {
         for (h in s.live) if (h !== by) h.send(said)
     }
 
-    // ---- a chat's queue (ChatQueue), as a host keeps it (hostqueue): the messages written while its turn runs, the same
+    // ---- a chat's queue (ChatQueue), as a host keeps it: the messages written while its turn runs, the same
     // on every head; this phone leads it, sending it as the turn ends (ended), or at once if none's going
 
     private fun queueOf(s: PhoneSession): JSONObject =
@@ -1407,7 +1407,7 @@ object PhoneHost {
         return arrayOf("path" to path, "entries" to entries, "more" to (all.size > DIR_LIMIT))
     }
 
-    /** What @ lists for one of its agents' folders, as a host's catalogue : its files. */
+    /** What @ lists for one of its agents' folders, as a host's catalogue: its files. */
     private fun catalogue(cwd: String): Array<Pair<String, Any?>> {
         val dir = File(cwd).takeIf { cwd.startsWith("/") }?.canonicalFile
         val ok = dir != null && synchronized(lock) { sessions.values.any { it.folder.canonicalFile == dir } }
@@ -1530,7 +1530,7 @@ object PhoneHost {
     fun memory(s: PhoneSession): File = File(s.folder, MEMORY).also { foldMemory(s.folder) }
 
     /** A Bot's memory where it was (memory.md, in its folder) folded into its Home (Home.md) and taken away, as
-     * docsreview.fold_memory does a host's: Home becomes it if Home's blank, or is it, a blank line, then what Home
+     * a host does its own: Home becomes it if Home's blank, or is it, a blank line, then what Home
      * had. Whether it did. */
     fun foldMemory(folder: File): Boolean {
         val old = File(folder, OLD_MEMORY)

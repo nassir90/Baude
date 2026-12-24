@@ -197,7 +197,7 @@ private fun PodButtons(st: KubeState, row: Msg.KubeRow) {
     }
 }
 
-/** The table of a kind's objects (the ColumnView of kubeview): a header to sort by and resize, a row to select (twice:
+/** The table of a kind's objects: a header to sort by and resize, a row to select (twice:
  * a namespace's pods, a definition's objects); the columns scroll sideways together. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

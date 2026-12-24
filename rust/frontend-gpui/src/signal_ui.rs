@@ -48,11 +48,6 @@ pub trait SignalHost: Sized + 'static {
     fn signal_chat(&self) -> Option<HostItem>;
     fn signal_cwd(&self) -> Option<String>;
     fn signal_selection(&self) -> u64 { 0 }
-    fn signal_focus_git(&mut self, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Self>) {
-        if let Some(git) = self.signal_git() {
-            git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
-        }
-    }
     fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = detail.filter(|r| r.data.db.is_some() || r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column"))) {
             show_definition(self, r, window, cx);
@@ -203,6 +198,7 @@ fn chat_id() -> String {
 /// What the page keeps while another is shown: its filter, the card shown, the scenes' asks done.
 #[derive(Default)]
 pub struct State {
+    git_pick: Option<GitPick>,
     pub picked_place: Option<core::glossary::Place>,
     opened_definition: Option<(String, core::Ref)>,
     picks: client_core::ref_search::Picks,
@@ -1287,7 +1283,25 @@ pub fn show_git<H: SignalHost>(
     cx: &mut Context<H>,
 ) {
     shell.signal_show_page(Page::Git, cx);
-    shell.signal_focus_git(rev, sha, folder, cx);
+    let pick = GitPick {
+        chat: shell.signal_chat(),
+        selection: shell.signal_selection(),
+        revision: client_core::side_panel::git::Revision { rev, sha, folder },
+    };
+    shell.signal_state().git_pick = Some(pick);
+    cx.notify();
+}
+
+struct GitPick {
+    chat: Option<HostItem>,
+    selection: u64,
+    revision: client_core::side_panel::git::Revision,
+}
+
+/// Both viewers consume the pick only when supplying the selected project to Git.
+pub fn take_git_pick<H: SignalHost>(shell: &mut H) -> Option<client_core::side_panel::git::Revision> {
+    let pick = shell.signal_state().git_pick.take()?;
+    (pick.selection == shell.signal_selection() && pick.chat == shell.signal_chat()).then_some(pick.revision)
 }
 
 /// A note or chat choice supersedes a pending viewer just as a name does.
@@ -1295,6 +1309,7 @@ pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     enter(cx.entity_id());
     let state = shell.signal_state();
     state.picks.invalidate();
+    state.git_pick = None;
     state.tables = None;
     state.looking = None;
     with(|w| w.pop = None);

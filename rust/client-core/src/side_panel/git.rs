@@ -449,6 +449,14 @@ const DIFFS_KEPT: usize = 8;
 
 // ---------------------------------------------------------------------------------------------- the page --
 
+/// A one-shot navigation request from a palette or a text link.
+#[derive(Clone, Debug)]
+pub struct Revision {
+    pub rev: Option<String>,
+    pub sha: Option<String>,
+    pub folder: Option<String>,
+}
+
 /// What the page is for: the open chat (its host, its id), and the folder it works in.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Target {
@@ -834,6 +842,19 @@ impl GitView {
         self.log = None;
         self.lists = None;
         self.pictured = false;
+    }
+
+    /// Changing projects restores that chat's branches. Apply an explicit pick last
+    /// and send only its request, since it supersedes the initial history load.
+    pub fn show_requested(&mut self, target: Option<&Target>, stamp: Option<u64>, pick: Option<Revision>) -> Vec<Ask> {
+        let mut asks = if self.target() != target { self.show(target.cloned()) } else { Vec::new() };
+        if let Some(on) = stamp {
+            asks.extend(self.went_on(on));
+        }
+        if let Some(pick) = pick.filter(|_| target.is_some()) {
+            return self.focus(pick.rev, pick.sha, pick.folder);
+        }
+        asks
     }
 
     /// The open chat (None: none): another chat's page as it was left there, or a new one's (the branches it touched,
@@ -1851,6 +1872,24 @@ mod tests {
             folder: Some("/r".into()),
         }));
         v
+    }
+
+    #[test]
+    fn palette_revision_follows_project_selection_once() {
+        let mut v = GitView::default();
+        let mut target = Target { host: "studio".into(), session: Some("first".into()), folder: Some("/repo".into()) };
+        let pick = Revision { rev: Some("rainfall".into()), sha: None, folder: None };
+        let asks = v.show_requested(Some(&target), Some(1), Some(pick));
+        assert_eq!(asks.len(), 1);
+        let GitRequest::Git(req) = &asks[0].request else { panic!() };
+        assert_eq!(req.revs.as_deref(), Some(&["rainfall".to_owned()][..]));
+        assert_eq!(req.session.as_deref(), Some("first"));
+        assert!(v.show_requested(Some(&target), Some(1), None).is_empty());
+        target.session = Some("second".into());
+        let asks = v.show_requested(Some(&target), Some(2), None);
+        let GitRequest::Git(req) = &asks[0].request else { panic!() };
+        assert_eq!(req.revs, None);
+        assert_eq!(req.follow, Some(true));
     }
 
     fn wire_reply(s: &str) -> GitReply {

@@ -280,6 +280,7 @@ impl Shell {
                 .read(|app| app.hosts.remotes.get(&t.host)?.info.as_ref()?.home.clone())
         });
         let shown = git::GitChat {
+            revision: frontend_gpui::signal_ui::take_git_pick(self),
             target,
             went_on: chat.as_ref().map(|chat| {
                 git::went_on((

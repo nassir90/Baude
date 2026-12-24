@@ -1,7 +1,7 @@
 //! The branches to choose from and the pull requests the chat touches: a picker's list and the pull requests' names
 //! over the log, or a column beside it.
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use client_core::{
     copy::say,
@@ -16,7 +16,7 @@ use gpui_kit::input::{Input, InputState};
 
 use super::{GitPage, Look, Menu, State, popover, send, split::{self, Split}, tip_of};
 use crate::{
-    host_list::{self, Item},
+    host_list,
     ui::{column, icon, row},
 };
 
@@ -85,7 +85,10 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
 /// A branch clicked: it alone, its list closed; or (add) with those shown already, or no longer.
 fn pick(page: &mut GitPage, rev: &str, add: bool, cx: &mut Context<GitPage>) {
     if !add {
-        page.state.menu = None;
+        // (the list closed, what was searched for in it is done with)
+        if page.state.menu.take().is_some() {
+            page.state.search = None;
+        }
     }
     let asks = page.state.view.pick_branch(rev, add);
     send(page, asks, cx);

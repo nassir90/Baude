@@ -712,6 +712,8 @@ fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, window: &mut gp
     match made {
         Some(p) => match &p.picture {
             Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), &file.name(), gpui::ObjectFit::Cover, px(token("radius")), window, cx),
+            None if file.kind != Kind::Image => div().size_full().flex().items_center().justify_center()
+                .child(icon(media::icon(file.kind)).size(px(32.)).text_color(cx.theme().muted_foreground)).into_any_element(),
             None => gpui_kit::thumbnail::unavailable(&file.name(), cx),
         },
         None => frontend_gpui::picture::loading(cx)(),
@@ -912,7 +914,7 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
                     .size_full()
                     .into_any_element()
                 }
-                None => frontend_gpui::picture::fitted_thumbnail(&item.data, side * 1.5, gpui::ObjectFit::Cover)
+                None => frontend_gpui::picture::rounded_thumbnail(&item.data, side * 1.5, gpui::ObjectFit::Cover, radius)
                     .size_full()
                     .into_any_element(),
             })

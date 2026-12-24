@@ -2471,7 +2471,7 @@ impl Shell {
         let weak = cx.entity().downgrade();
         gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, window, cx| {
             if let Some(path) = path {
-                return gpui_kit::thumbnail::image(path.into(), &name, gpui::ObjectFit::Cover, px(8.), window, cx);
+                return gpui_kit::thumbnail::image(path.into(), &name, gpui::ObjectFit::Cover, px(0.), window, cx);
             }
             if failed { return gpui_kit::thumbnail::unavailable(&name, cx); }
             cx.defer(move |cx| {

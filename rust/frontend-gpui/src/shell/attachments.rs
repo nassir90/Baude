@@ -297,7 +297,7 @@ impl Shell {
                     .h(px(h_ * scale))
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .child(frontend_gpui::picture::thumbnail(&me.data, px(THUMB)).size_full().rounded(px(6.)));
+                    .child(frontend_gpui::picture::rounded_thumbnail(&me.data, px(THUMB), gpui::ObjectFit::Contain, px(6.)).size_full());
                 let key = format!("attach:{ids}:{at}");
                 chip.child(super::lightbox::interactive_among(thumb, key, me, Some(pictures.clone()), shell.clone()))
                     .child(remove)

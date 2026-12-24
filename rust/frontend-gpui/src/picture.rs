@@ -630,9 +630,13 @@ pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpu
 }
 
 pub fn fitted_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit) -> impl gpui::IntoElement + gpui::Styled + use<> {
+    rounded_thumbnail(data, tall, fit, gpui::px(0.))
+}
+
+pub fn rounded_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit, radius: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
     let data = data.clone();
     gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, window, cx| {
-        gpui_kit::thumbnail::image(source_in(&data, tall), "", fit, gpui::px(0.), window, cx)
+        gpui_kit::thumbnail::image(source_in(&data, tall), "", fit, radius, window, cx)
     })
 }
 

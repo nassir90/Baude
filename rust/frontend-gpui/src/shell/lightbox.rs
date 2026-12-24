@@ -481,11 +481,14 @@ impl Shell {
             let at = l.at;
             let focus = l.focus.clone();
             cx.spawn(async move |weak, cx| {
-                let Ok(bytes) = cx.background_spawn(async move { std::fs::read(path) }).await else {
-                    return;
-                };
+                let result = cx.background_spawn(async move { std::fs::read(path) }).await;
                 let _ = weak.update(cx, |this, cx| {
                     let Some(l) = this.lightbox.as_mut().filter(|l| l.at == at && l.focus == focus) else {
+                        return;
+                    };
+                    let Some(bytes) = result.ok().filter(|b| !b.is_empty()) else {
+                        l.stage = Some(Stage::Failed(format!("⊠ {}", l.items[at].name)));
+                        cx.notify();
                         return;
                     };
                     l.items[at].data = Arc::from(bytes);

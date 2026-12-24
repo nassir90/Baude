@@ -707,7 +707,9 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
         .when_some(size, |d,(_,h)| d.h(px(h.min(360) as f32 + 2.)))
         .when(size.is_none(), |d| d.h(px(120.)))
         .w_full()
-        .child(image.size_full());
+        .child(image.h_full().when_some(size, |d,(w,h)| {
+            d.w(px(w as f32 * (360. / h.max(1) as f32).min(1.))).max_w(gpui::relative(1.))
+        }).when(size.is_none(), |d| d.w_full()));
     thumb
         .when_some(open, |d, data| {
             d.cursor(gpui_kit::text::PICTURE_CURSOR).on_click(

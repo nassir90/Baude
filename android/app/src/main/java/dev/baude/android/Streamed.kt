@@ -10,6 +10,8 @@ import org.json.JSONObject
  * (claude's assistant message for it), uuid that message's (its record's in the transcript, claude's; none, codex's). */
 class StreamPart(val kind: String) {
     var text by mutableStateOf("")
+    val shown by androidx.compose.runtime.derivedStateOf { text.isNotBlank() } // (the chat's list reads this, not its
+    // text, which would make the whole page again at each word)
     var done = false
     var uuid: String? = null
 }

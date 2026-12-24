@@ -11,6 +11,7 @@
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
+//! - "SHELLS" leaves three commands running in the background, then two end, one of them failed;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
 //!
 //! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
@@ -541,6 +542,45 @@ impl Fake {
         self.result(&done);
     }
 
+    /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
+    /// file; then one completes and one fails, as claude tells it, live and in the transcript.
+    fn shells(&mut self, n: u64) {
+        let s = self.session.clone();
+        let folder = env::temp_dir().join(format!("fake-claude-{}", std::process::id()));
+        let _ = fs::create_dir_all(&folder);
+        let commands = [
+            ("Run the tests", "cargo test --workspace", "running 214 tests\ntest result: ok. 214 passed; 0 failed\n", Some("completed")),
+            ("Build the site", "npm run build", "vite v7.1.0 building for production...\nerror: Could not resolve \"./tokens.css\" from \"src/main.ts\"\n", Some("failed")),
+            ("Watch the log", "tail -f server.log", "GET /health 200 2ms\n", None),
+        ];
+        self.say("I'll run these in the background.", &format!("shells{n}"));
+        for (i, (about, command, output, _)) in commands.iter().enumerate() {
+            let (call, task, file) = (format!("shell{n}_{i}"), format!("b{n}{i}"), folder.join(format!("b{n}{i}.output")));
+            let _ = fs::write(&file, output);
+            self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("{call}m"),
+                "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": call, "name": "Bash",
+                "input": {"command": command, "description": about, "run_in_background": true}}]}}));
+            self.out(json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": call,
+                "task_type": "local_bash", "description": about, "session_id": s}));
+            self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": call, "is_error": false, "content": format!(
+                    "Command running in background with ID: {task}. Output is being written to: {}. You will be notified when it completes.", file.display())}]}}));
+        }
+        self.say("They're running. I'll say how they went.", &format!("shells{n}e"));
+        self.result("running");
+        std::thread::sleep(Duration::from_secs(1));
+        for (i, (about, _, _, end)) in commands.iter().enumerate() {
+            let Some(status) = end else { continue };
+            let (call, task, file) = (format!("shell{n}_{i}"), format!("b{n}{i}"), folder.join(format!("b{n}{i}.output")));
+            let code = if *status == "failed" { "failed with exit code 1" } else { "completed (exit code 0)" };
+            let summary = format!("Background command \"{about}\" {code}");
+            self.out(json!({"type": "system", "subtype": "task_notification", "task_id": task, "tool_use_id": call, "status": status,
+                "summary": summary, "output_file": file.display().to_string(), "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s}));
+            let told = format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>{}</output-file>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>", file.display());
+            self.keep("user", &json!({"role": "user", "content": told}), &[]);
+        }
+    }
+
     /// A message sent while a turn runs, kept as claude keeps one it takes into the turn (a queued_command).
     fn keep_queued(&self, msg: &Value) {
         let Some(folder) = Self::kept_in() else {
@@ -714,6 +754,8 @@ fn main() {
             fake.ask_question(turns);
         } else if text.to_lowercase().contains("search the web") {
             fake.web_search(turns);
+        } else if text.contains("SHELLS") {
+            fake.shells(turns);
         } else if text.contains("BACKGROUND") {
             // (a task left running in the background, as run_in_background or Monitor leaves one, the turn over)
             let s = fake.session.clone();

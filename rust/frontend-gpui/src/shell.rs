@@ -76,6 +76,8 @@ mod frames;
 mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
+#[cfg(feature = "snapshot")]
+mod notes_scene;
 mod permission_mode;
 mod markdown_input;
 mod md_links;
@@ -1527,6 +1529,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(steps) = launch.scene.iter().find_map(|s| s.strip_prefix("notes:")) {
+            shell.scene_notes(steps.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {

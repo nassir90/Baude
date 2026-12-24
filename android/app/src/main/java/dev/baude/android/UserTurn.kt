@@ -3,6 +3,7 @@ package dev.baude.android
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -151,27 +152,37 @@ private fun RevertButton(revert: RevertOffer?, modifier: Modifier) {
 
 /** A message's pictures and files in a row (.attach-thumb, .attach-chip): a picture a 96 square, cropped; a file a chip. */
 @Composable
-private fun Attachments(files: List<Sent>, uuid: String?) {
+internal fun Attachments(files: List<Sent>, uuid: String?,
+                         state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                         read: suspend (HeldPicture) -> ByteArray? = HeldPicture::bytes) {
     val c = LocalBaude.current
     val density = LocalDensity.current
-    PictureStrip(files.size, 6.dp) { index, visible ->
+    val height = if (files.any { it.kind == "image" }) Tokens.Markdown.thumb else null
+    PictureStrip(files.size, 6.dp, state, height) { index, visible ->
         val f = files[index]
         if (f.kind == "image") {
-            val result = if (visible) f.picture?.let {
-                drawnPicture(thumbnails, it.key, with(density) { Tokens.Markdown.thumb.roundToPx() }, ::minOf, it::bytes)
-            } else null
-            ImageTouch("you:$uuid:$index") {
-                Box(Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)).background(c.raised),
-                    contentAlignment = Alignment.Center) {
-                    val bitmap = result?.picture
-                    when {
-                        bitmap != null -> Image(bitmap, f.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                        result == null && f.picture != null -> Text("…", color = c.dim)
-                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Adwaita.ImageXGeneric, Wording.Inbox.noPicture, tint = c.dim, modifier = Modifier.size(24.dp))
-                            Text(f.name, style = Type.caption, color = c.dim, maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
-                        }
+            val result = f.picture?.let {
+                drawnTile(thumbnails, it.key, with(density) { Tokens.Markdown.thumb.roundToPx() }, ::minOf, visible) { read(it) }
+            }
+            val tile = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp))
+            val bitmap = result?.picture
+            if (bitmap != null) ImageTouch("you:$uuid:$index", visible = visible) {
+                Image(bitmap, f.name, tile, contentScale = ContentScale.Crop)
+            } else Box(tile.background(c.raised), contentAlignment = Alignment.Center) {
+                // Draw captions without a text baseline. Revert aligns to the picture's foot.
+                val pending = result == null && f.picture != null
+                val caption = if (pending) "…" else f.name.takeUnless { it == "image" }
+                if (!pending) Icon(Adwaita.ImageXGeneric, Wording.Inbox.noPicture, tint = c.dim,
+                    modifier = Modifier.padding(bottom = if (caption == null) 0.dp else 16.dp).size(24.dp))
+                if (caption != null) {
+                    val measure = rememberTextMeasurer()
+                    val style = Type.caption
+                    androidx.compose.foundation.Canvas(Modifier.size(Tokens.Markdown.thumb)) {
+                        val label = measure.measure(caption, style, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis,
+                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = size.width.toInt()))
+                        drawText(label, c.dim, topLeft = androidx.compose.ui.geometry.Offset(
+                            center.x - label.size.width / 2f, center.y - label.size.height / 2f + if (pending) 0f else 16.dp.toPx()))
                     }
                 }
             }

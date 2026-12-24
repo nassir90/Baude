@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.layout.*
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -110,20 +112,72 @@ class PictureCacheTest {
         activity.finish()
     }
 
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Test fun stripRequestsOnlyVisiblePictures() {
         freshCompose()
         val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
-        val requested = mutableSetOf<Int>()
+        class Neighbour : LazyListPrefetchStrategy {
+            val requests = mutableListOf<PrefetchRequest>()
+            override val prefetchScheduler = object : PrefetchScheduler {
+                override fun schedulePrefetch(prefetchRequest: PrefetchRequest) { requests.add(prefetchRequest) }
+            }
+            override fun LazyListPrefetchScope.onScroll(delta: Float, layoutInfo: LazyListLayoutInfo) {
+                schedulePrefetch(layoutInfo.visibleItemsInfo.last().index + 1)
+            }
+            override fun LazyListPrefetchScope.onVisibleItemsUpdated(layoutInfo: LazyListLayoutInfo) {}
+            override fun NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) {}
+            fun precompose() {
+                assertTrue(requests.isNotEmpty())
+                val budget = object : PrefetchRequestScope { override fun availableTimeNanos() = Long.MAX_VALUE }
+                requests.toList().forEach { request -> with(request) { while (budget.execute()) Unit } }
+                requests.clear()
+            }
+        }
+        val a = Neighbour()
+        val b = Neighbour()
+        val sent = LazyListState(prefetchStrategy = a)
+        val linked = LazyListState(prefetchStrategy = b)
+        val images = List(300) { HeldPicture(java.util.Base64.getEncoder().encodeToString("fixture-$it".toByteArray())) }
+        val files = images.map { Sent("image", "image", "image/png", it) }
+        val links = List(300) { LinkedFile(MediaKind.IMAGE, "fixture", null, "/$it.png", 100, "1") }
+        val reads = mutableSetOf<Int>()
+        val fetched = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        val mixed = androidx.compose.runtime.mutableStateOf(false)
+        var dp = 1f
         activity.setContent {
-            Box(Modifier.size(210.dp, 96.dp)) {
-                PictureStrip(300, 6.dp) { index, visible ->
-                    if (visible) LaunchedEffect(index) { requested.add(index) }
-                    Box(Modifier.size(96.dp))
-                }
+            dp = LocalDensity.current.density
+            androidx.compose.foundation.layout.Column(Modifier.width(210.dp)) {
+                Attachments(if (!mixed.value) files else files.take(2) + List(6) {
+                    Sent("file", "Document-$it.pdf", "application/pdf", null)
+                }, "sample", sent) { reads.add(images.indexOf(it)); null }
+                LinkedStrip(links, linked) { file, _, _, _ -> fetched.add(links.indexOf(file)); null }
             }
         }
         settle()
-        assertEquals(setOf(0, 1, 2), requested)
+        assertEquals(setOf(0, 1, 2), reads)
+        assertNotNull(ImageSpots.rects[links.first().key])
+        assertNull(ImageSpots.rects["you:sample:0"])
+        val linkedHeight = linked.layoutInfo.viewportSize.height
+        sent.dispatchRawDelta(120f * dp)
+        linked.dispatchRawDelta(120f * dp)
+        settle()
+        a.precompose()
+        b.precompose()
+        settle()
+        fun throughLast(row: LazyListState) = (0..row.layoutInfo.visibleItemsInfo.last().index).toSet()
+        assertEquals(throughLast(sent), reads)
+        assertEquals(throughLast(linked), fetched.toSet())
+        linked.dispatchRawDelta(600f * dp)
+        settle()
+        assertTrue(linked.firstVisibleItemIndex > 0)
+        assertNull(ImageSpots.rects[links.first().key])
+        assertEquals(linkedHeight, linked.layoutInfo.viewportSize.height)
+        mixed.value = true
+        settle()
+        sent.dispatchRawDelta(400f * dp)
+        settle()
+        assertTrue(sent.firstVisibleItemIndex >= 2)
+        assertEquals(96, (sent.layoutInfo.viewportSize.height / dp).toInt())
     }
 
     @Test fun drawnOnceForEachPictureAndSize() {

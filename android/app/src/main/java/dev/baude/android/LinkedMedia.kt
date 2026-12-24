@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -155,17 +156,18 @@ private val loading = Semaphore(3)
 /** f's preview, its picture tall pixels high; null till it's come (nothing in it if it can't be had, or it's too big to
  * fetch unasked: asked, it's fetched all the same). Read off the main thread, no more than three at once. */
 @Composable
-fun previewOf(f: LinkedFile, tall: Int, asked: Boolean = false): Preview? {
+fun previewOf(f: LinkedFile, tall: Int, asked: Boolean = false, visible: Boolean = true,
+              read: suspend (LinkedFile, Int, Boolean, Boolean) -> Preview? = ::readPreview): Preview? {
     val key = "${f.key}@$tall"
     var got by remember(key) {
         val known = facts[f.key]
         val picture = pictures.get(key)
         mutableStateOf(if (known != null && (picture != null || f.kind == MediaKind.AUDIO)) Preview(picture, known) else null)
     }
-    LaunchedEffect(key) {
+    if (visible) LaunchedEffect(key) {
         if (got != null) return@LaunchedEffect
         val made = try {
-            loading.withPermit { withContext(Dispatchers.IO) { readPreview(f, tall, asked || f.light, asked) } }
+            loading.withPermit { withContext(Dispatchers.IO) { read(f, tall, asked || f.light, asked) } }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: Preview(null, Preview.Facts())
         made.picture?.let { pictures.put(key, it) }
         if (made.picture != null || made.facts.length > 0) facts[f.key] = made.facts
@@ -277,9 +279,8 @@ fun WithLinked(files: List<LinkedFile>, block: @Composable () -> Unit) {
 /** LazyRow may precompose a neighbour. Measure its slot, but don't request its bytes
  * until the row actually places it in the viewport. */
 @Composable
-internal fun PictureStrip(count: Int, gap: Dp, tile: @Composable (Int, Boolean) -> Unit) {
-    val state = rememberLazyListState()
-    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(gap)) {
+internal fun PictureStrip(count: Int, gap: Dp, state: LazyListState, height: Dp?, tile: @Composable (Int, Boolean) -> Unit) {
+    LazyRow(if (height == null) Modifier else Modifier.height(height), state = state, horizontalArrangement = Arrangement.spacedBy(gap)) {
         items(count) { index ->
             val visible by remember(state, index) {
                 derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.index == index } }
@@ -292,17 +293,19 @@ internal fun PictureStrip(count: Int, gap: Dp, tile: @Composable (Int, Boolean) 
 /** A reply's files: its pictures, videos and PDFs in a row (scrolled along if they're more than its width; a lone one
  * larger), its sounds each a card under them. */
 @Composable
-fun LinkedStrip(files: List<LinkedFile>) {
+fun LinkedStrip(files: List<LinkedFile>, state: LazyListState = rememberLazyListState(),
+                read: suspend (LinkedFile, Int, Boolean, Boolean) -> Preview? = ::readPreview) {
     val seen = files.filter { it.kind != MediaKind.AUDIO }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Media.gap)) {
         if (seen.isNotEmpty()) BoxWithConstraints {
             val most = maxWidth
             val tall = if (seen.size == 1) Tokens.Media.one else Tokens.Media.many
             val pixels = with(LocalDensity.current) { tall.roundToPx() }
-            PictureStrip(seen.size, Tokens.Media.gap) { index, visible ->
+            val height = if (seen.size == 1) null else minOf(tall, most / Tokens.Media.narrowest.toFloat())
+            PictureStrip(seen.size, Tokens.Media.gap, state, height) { index, visible ->
                 val f = seen[index]
-                val preview = if (visible) previewOf(f, pixels) else null
-                LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF, got = preview)
+                val preview = previewOf(f, pixels, visible = visible, read = read)
+                LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF, got = preview, visible = visible)
             }
         }
         for (f in files) if (f.kind == MediaKind.AUDIO) SoundCard(f)
@@ -312,7 +315,7 @@ fun LinkedStrip(files: List<LinkedFile>) {
 /** A picture, a video's first frame (▶ and how long it is on it) or a PDF's first page; a tap opens it large, a long
  * press its menu. named: its name on it (where which is which isn't plain). */
 @Composable
-internal fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, got: Preview?) {
+internal fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, got: Preview?, visible: Boolean = true) {
     val c = LocalBaude.current
     val picture = got?.picture
     val shape = when {
@@ -322,12 +325,12 @@ internal fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, got: 
         else -> 4f / 3
     }
     val high = minOf(tall, most / shape)
-    ImageTouch(f.key, Modifier.semantics { contentDescription = said(f) }) {
+    ImageTouch(f.key, Modifier.semantics { contentDescription = said(f) }, visible = visible) {
         Box(Modifier.size(high * shape, high).clip(RoundedCornerShape(Tokens.Media.radius)).background(c.fg.copy(alpha = 0.06f))
             .border(1.dp, c.fg.copy(alpha = 0.10f), RoundedCornerShape(Tokens.Media.radius)), contentAlignment = Alignment.Center) {
             if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else if (got == null) Text("…", color = c.dim)
-            else Icon(iconOf(f.kind), Wording.Inbox.noPicture, tint = c.dim, modifier = Modifier.size(32.dp.icon))
+            else Icon(iconOf(f.kind), null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
             if (f.kind == MediaKind.VIDEO) PlayBadge(if (tall >= Tokens.Media.one) 48 else 36)
             val facts = got?.facts
             val more = when {

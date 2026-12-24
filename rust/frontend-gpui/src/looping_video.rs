@@ -202,12 +202,10 @@ pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
 /// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
 #[cfg(target_os = "macos")]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
-    use objc2::AllocAnyThread as _;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
     use objc2_core_media::{CMTime, kCMTimeZero};
     use objc2_core_foundation::CGSize;
-    use objc2_foundation::{NSDictionary, NSURL, NSString};
+    use objc2_foundation::{NSURL, NSString};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&video.to_string_lossy()));
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
     let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
@@ -230,9 +228,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
             #[allow(deprecated)]
             let cg = unsafe { generator.copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut()) }
                 .map_err(|e| e.localizedDescription().to_string())?;
-            let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
-            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
-            Ok(png.and_then(|png| image::load_from_memory(&png.to_vec()).ok()).map(|img| img.to_rgba8()))
+            Ok(crate::mac_picture::rgba(&cg))
         });
         at += 1.0 / FPS;
         match got {

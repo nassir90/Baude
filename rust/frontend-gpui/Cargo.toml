@@ -49,11 +49,11 @@ fontdb = { version = "0.23", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
 objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
-objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSPasteboard", "NSView", "NSWindow", "NSResponder", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSPasteboard", "NSView", "NSWindow", "NSResponder", "objc2-core-graphics"] }
 # (an ask's video read frame by frame by the system's own decoder: looping_video)
 objc2-av-foundation = { version = "0.3", optional = true, features = ["AVAsset", "AVAssetImageGenerator", "objc2-core-media", "objc2-core-graphics"] }
 objc2-core-media = { version = "0.3", optional = true, features = ["CMTime"] }
-objc2-core-graphics = { version = "0.3", optional = true, features = ["CGImage"] }
+objc2-core-graphics = { version = "0.3", optional = true, features = ["CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
 objc2-core-foundation = { version = "0.3", optional = true, features = ["CFCGTypes"] }
 block2 = { version = "0.6", optional = true }
 core-foundation = { version = "0.10", optional = true }

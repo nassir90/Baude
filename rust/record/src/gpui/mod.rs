@@ -3257,6 +3257,31 @@ impl Record {
                 .into_any_element(),
             (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
         );
+        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
+        // (recordhosts.show_host_state: P211-3))
+        let note = self.host_note().map(|said| {
+            div()
+                .mx(px(tree::MARGIN))
+                .mt(px(tree::SPACE))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(theme.warning.opacity(0.15))
+                .text_size(px(body * 0.85))
+                .child(said)
+        });
+        let sidebar = div()
+            .w(px(SIDE_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(note)
+            .child(pages_head)
+            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head));
+        if folded {
+            return sidebar.into_any_element();
+        }
         // Match the taller list so the header stays put when switching tabs.
         let bots_height: f32 = listed.iter().map(|r| {
             tree::SPACE + if r.depth == 0 { tree::BOT_ROW } else { tree::ROW }
@@ -3347,30 +3372,8 @@ impl Record {
                 list.push(wrap(inner, segments));
             }
         }
-        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
-        // (recordhosts.show_host_state: P211-3))
-        let note = self.host_note().map(|said| {
-            div()
-                .mx(px(tree::MARGIN))
-                .mt(px(tree::SPACE))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme.warning.opacity(0.15))
-                .text_size(px(body * 0.85))
-                .child(said)
-        });
-        div()
-            .w(px(SIDE_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(note)
-            .child(pages_head)
-            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
-            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
-            .when(!folded, |el| el.child(div().id(if on_bots { "bot-list" } else { "books" })
-                .pb(px(6.)).h(px(drawer_height)).overflow_y_scroll().children(list)))
+        sidebar.child(div().id(if on_bots { "bot-list" } else { "books" })
+                .pb(px(6.)).h(px(drawer_height)).overflow_y_scroll().children(list))
             .into_any_element()
     }
 

@@ -473,7 +473,6 @@ impl Store {
         self.books_folded = !self.books_folded;
     }
 
-
     /// records.json in Record's folder (data_dir).
     pub fn open() -> Self {
         Self::at(data_dir().join("records.json"))
@@ -757,6 +756,7 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn drawer_remembers_the_tab_and_fold_across_hosts_and_relaunch() {
         let dir = tempfile::tempdir().unwrap();

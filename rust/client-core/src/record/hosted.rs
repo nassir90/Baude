@@ -81,7 +81,9 @@ pub struct BotSession {
 
 /// Only show rows the selected host can open, including its new empty Bot books.
 pub fn drawer_bots<'a>(books: &[Notebook], rows: &'a [BotRow]) -> Vec<&'a BotRow> {
-    rows.iter().filter(|row| books.iter().any(|book| book.id == row.book)).collect()
+    if rows.is_empty() { return Vec::new(); }
+    let ids: BTreeSet<_> = books.iter().map(|b| b.id.as_str()).collect();
+    rows.iter().filter(|row| ids.contains(row.book.as_str())).collect()
 }
 
 #[test]

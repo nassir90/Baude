@@ -1715,6 +1715,7 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.meta_connect(cx);
+        shell.show_picked_chats(cx);
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);

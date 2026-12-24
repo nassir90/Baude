@@ -499,10 +499,7 @@
         "telemetry.hits_seconds",
         "telemetry.not_found",
         "telemetry.no_profiling",
-        "telemetry.host_process",
-        "telemetry.picked_by",
-        "telemetry.picked_window",
-        "telemetry.picked_within"
+        "telemetry.host_process"
       ],
       "actions": [
         {

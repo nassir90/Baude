@@ -423,6 +423,11 @@ impl Shell {
         })
     }
 
+    /// unanswered, of the message with this id, if it's one of this window's.
+    pub(super) fn unanswered_as(&self, id: &str) -> Option<String> {
+        self.outbox.get(id).and_then(|m| self.unanswered(m))
+    }
+
     /// What's written to an ask from its own box that its host hasn't confirmed it has: its words, and what's said
     /// under them.
     pub(super) fn unanswered_replies(&self, ask: &HostItem) -> Vec<(String, String)> {

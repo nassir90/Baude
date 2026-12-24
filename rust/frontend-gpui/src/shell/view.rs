@@ -2824,7 +2824,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
             .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
-            .chain(queued.iter().map(|t| (t.id.clone(), t.text.clone())))
+            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, self.unanswered_as(&t.id).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
@@ -2838,6 +2838,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
             }
         }
+        // (what's said under those queued that their host hasn't confirmed it has)
+        let unanswered: std::collections::BTreeMap<String, String> =
+            queued.iter().filter_map(|t| Some((t.id.clone(), self.unanswered_as(&t.id)?))).collect();
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
         // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz; the
@@ -2860,11 +2863,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         i += 1;
                     }
                     if let Some(why) = &m.unanswered {
-                        tail = tail.child(super::outgoing::unanswered_line(why, cx).px(px(chat_v)));
+                        tail = tail.child(unanswered_row(why, item_metrics.chat_h, chat_max, cx));
                     }
                 }
                 if let Some(chat) = waiting {
-                    tail = tail.child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));
+                    tail = tail.child(queued_turns(chat, &held, &queued, &unanswered, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));
                 }
                 Some(tail.into_any_element())
             })
@@ -4235,6 +4238,12 @@ fn fold(
 
 
 
+/// What's said under a message its host hasn't confirmed it has, in the chat's column.
+fn unanswered_row(why: &str, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
+    div().w_full().flex().justify_center().px(px(chat_h))
+        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, cx)))
+}
+
 /// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,
 /// grey, at the right as yours are, their Markdown kept; ✕, ↑ and ⟳ beside one with the pointer on it, round buttons
 /// of one size, level with its last line.
@@ -4243,6 +4252,7 @@ fn queued_turns(
     chat: &client_core::state::HostItem,
     held: &[client_core::held::Held],
     turns: &[client_core::wire::types::QueuedMessage],
+    unanswered: &std::collections::BTreeMap<String, String>,
     entity: &gpui::WeakEntity<Shell>,
     m: Metrics,
     chat_max: f32,
@@ -4366,7 +4376,8 @@ fn queued_turns(
             .justify_end()
             .items_end()
             .gap(px(6.))
-            .child(buttons)
+            // (none on one its host hasn't confirmed: they're its host's to do, and it's still being sent)
+            .when(!unanswered.contains_key(&turn.id), |r| r.child(buttons))
             // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
             .when(asleep, |el| {
                 el.child(
@@ -4392,6 +4403,9 @@ fn queued_turns(
         col = col.child(
             div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
         );
+        if let Some(why) = unanswered.get(&turn.id) {
+            col = col.child(unanswered_row(why, m.chat_h, chat_max, cx));
+        }
     }
     col.into_any_element()
 }

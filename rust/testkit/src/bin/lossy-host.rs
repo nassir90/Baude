@@ -1,5 +1,5 @@
 //! A host whose answer to one message is lost (BaudeInternal#743): stands between an app and a real daemon, passing
-//! lines both ways, till a line that sends a message (input, queue, inbox_say) holds the words given. Then every
+//! lines both ways, till a line that sends a message (input, queue, inbox_say, start) holds the words given. Then every
 //! connection's dropped with no answer to it passed on, and none's taken for a while.
 //!
 //!   lossy-host LISTEN DAEMON WORDS AWAY_MS taken|lost
@@ -24,7 +24,7 @@ struct Now {
 }
 
 fn sends(line: &str) -> bool {
-    ["input", "queue", "inbox_say"].iter().any(|op| line.contains(&format!("\"op\":\"{op}\"")))
+    ["input", "queue", "inbox_say", "start"].iter().any(|op| line.contains(&format!("\"op\":\"{op}\"")))
 }
 
 fn main() {

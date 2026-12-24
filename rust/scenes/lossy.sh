@@ -10,8 +10,11 @@ if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
     echo "lossy.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2
     exit 1
 fi
-mv "$BAUDE_RUNTIME_DIR/host.sock" "$BAUDE_RUNTIME_DIR/daemon.sock"
-"$target/lossy-host" "$BAUDE_RUNTIME_DIR/host.sock" "$BAUDE_RUNTIME_DIR/daemon.sock" \
+# (the app's own folder for sockets: the relay's; the daemon keeps its own)
+daemon_sock=$BAUDE_RUNTIME_DIR/host.sock
+export BAUDE_RUNTIME_DIR=$sandbox/lossy
+mkdir -m 700 "$BAUDE_RUNTIME_DIR"
+"$target/lossy-host" "$BAUDE_RUNTIME_DIR/host.sock" "$daemon_sock" \
     "${LOSE:-Buy oat milk}" "${AWAY:-4000}" "${LOSS:-taken}" 2>"$out/lossy.log" &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.1; done

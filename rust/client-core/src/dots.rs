@@ -2,7 +2,9 @@
 //! while a turn's agent is really at it, one amber dot while it waits on you, three grey ones while the turn's open
 //! and nothing's coming, none between turns.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 /// Since the agent last said anything, past which a turn with nothing running isn't "working" (ACTIVE_S).
 pub const ACTIVE: Duration = Duration::from_secs(15);

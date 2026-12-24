@@ -1262,6 +1262,7 @@ dependencies = [
 name = "baude-web"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-theme",
  "client-core",
  "console_error_panic_hook",

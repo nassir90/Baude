@@ -464,8 +464,10 @@ fn encode_traced<Q: Message>(id: i64, message: &Q, from: Option<&serde_json::Val
 /// Who this app's requests are from, as a trace says (TraceFrom), for a host that takes traces; None for one that
 /// doesn't (it'd refuse a request with one).
 fn trace_from(server: &Info, identity: &Identity) -> Option<serde_json::Value> {
+    // (a web page has no process id to give: asking for one panics there)
+    let pid = (!cfg!(target_arch = "wasm32")).then(std::process::id);
     (server.traces == Some(true)).then(|| {
-        serde_json::json!({"app": identity.client, "pid": std::process::id(), "commit": identity.commit})
+        serde_json::json!({"app": identity.client, "pid": pid, "commit": identity.commit})
     })
 }
 

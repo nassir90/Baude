@@ -1,0 +1,80 @@
+use super::*;
+use frontend_gpui::palette::PaletteHost;
+
+impl Record {
+    pub(super) fn reading_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("projects");
+        assert!(dir.join(".reading-fixture").is_file());
+        let id = self.store.add("Planning");
+        self.show(Some(&id), window, cx);
+        for folder in ["Studio", "Garden"] {
+            self.open_chat(
+                dir.join(folder).join("sample.jsonl").to_str().unwrap(),
+                true,
+                cx,
+            );
+        }
+        let garden = self.selected;
+        let old = self.project.generation;
+        self.open_note("Plan", true, window, cx);
+        let note = self.selected;
+        assert!(note > garden);
+        cx.spawn_in(window, async move |me, cx| {
+            for (step, word, other) in [
+                (0, "Sunflower", "Lighthouse"),
+                (1, "Lighthouse", "Sunflower"),
+                (2, "Sunflower", "Lighthouse"),
+            ] {
+                for _ in 0..100 {
+                    if me.update(cx, |this, _| !this.project.loading).unwrap() {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                }
+                me.update_in(cx, |this, window, cx| {
+                    assert!(!this.project.loading);
+                    assert!(matches!(this.tabs[this.selected], Tab::Note(_)));
+                    if step == 1 {
+                        this.names_loaded(old, vec![], Some("stale".into()), cx);
+                        assert_ne!(this.project.github.as_deref(), Some("stale"));
+                    }
+                    let folder = if step == 1 { "Studio" } else { "Garden" };
+                    assert_eq!(
+                        this.initial_palette().2.unwrap(),
+                        dir.join(folder).canonicalize().unwrap().to_string_lossy()
+                    );
+                    let items = this.palette_space().0;
+                    assert!(items.iter().any(|i| i.surface == word));
+                    assert!(!items.iter().any(|i| i.surface == other));
+                    frontend_gpui::ref_list::follow(this, "@", 1, Some(""), None);
+                    let typed = format!("@{word}");
+                    frontend_gpui::ref_list::follow(this, &typed, typed.len(), Some("@"), None);
+                    assert!(
+                        this.at_list
+                            .as_ref()
+                            .unwrap()
+                            .shown
+                            .iter()
+                            .any(|r| r.item.surface == word)
+                    );
+                    match step {
+                        0 => {
+                            this.pick_tab(garden - 1, cx);
+                            this.pick_tab(note, cx);
+                        }
+                        1 => {
+                            this.close_tab(note, cx);
+                            assert_eq!(this.selected, garden);
+                            this.open_note("Plan", true, window, cx);
+                        }
+                        _ => eprintln!("Reading check passed"),
+                    }
+                })
+                .unwrap();
+            }
+        })
+        .detach();
+    }
+}

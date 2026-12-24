@@ -61,6 +61,8 @@ mod meta_panel;
 mod pending;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
+#[cfg(feature = "snapshot")]
+mod reading_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -854,6 +856,8 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
@@ -2633,6 +2637,7 @@ impl Record {
             return;
         }
         let Some(host) = self.res_local() else { return };
+        let generation = self.project.generation;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
         let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
@@ -2642,7 +2647,7 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
-                if this.issues_asked.as_ref() != Some(&folder) { return; }
+                if this.project.generation != generation || this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {

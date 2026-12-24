@@ -995,7 +995,7 @@ impl<'de> Deserialize<'de> for SignalChats {
 }
 
 impl Settings {
-    /// The models claude lists (claude_models, which the Python app writes): read, and left as it wrote them.
+    /// Claude models saved by General settings or the legacy Python app.
     pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
         Vec::deserialize(self.rest.get("claude_models")?).ok()
     }

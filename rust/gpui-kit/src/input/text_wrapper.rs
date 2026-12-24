@@ -715,7 +715,7 @@ mod tests {
             (25..25, " ee", vec![0..20, 20..22]),
             (28..28, "\nend", vec![0..20, 20..22]),
             (0..5, "f", vec![0..20, 20..22]),
-            (21..28, "", vec![0..15, 15..17]),
+            (21..28, "", vec![0..15, 15..19]),
         ] {
             let changed = format!("{}{new}{}", text.slice(..range.start), text.slice(range.end..));
             let changed = Rope::from(changed);

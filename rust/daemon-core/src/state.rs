@@ -1318,11 +1318,12 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
     })
 }
 
-/// only: the one file asked for, by name (None: all of them). have: where the head's copy of each is, {name: [size,
-/// mtime]} (the schema's items are any JSON).
+/// only: the one file asked for, by name (None: all of them). metas: only the meta.json files, those that have changed.
+/// have: where the head's copy of each is, {name: [size, mtime]} (the schema's items are any JSON).
 pub(crate) fn read_subagents(
     path: Option<&Path>,
     only: Option<&str>,
+    metas: bool,
     have: &BTreeMap<String, Vec<Value>>,
     limit: Option<i64>,
 ) -> wire::SubagentsReply {
@@ -1337,7 +1338,8 @@ pub(crate) fn read_subagents(
     let mut files = Vec::new();
     let mut more = false;
     // (picked from the folder's own list, so a name can't lead out of it)
-    for (name, stat) in subagents(Some(path)).into_iter().filter(|(name, _)| only.is_none_or(|o| o == name)) {
+    let wanted = |name: &str| only.is_none_or(|o| o == name) && (!metas || name.ends_with(".meta.json"));
+    for (name, stat) in subagents(Some(path)).into_iter().filter(|(name, _)| wanted(name)) {
         let file = subagent_dir(path).join(&name);
         let had = have.get(&name);
         let offset = had.and_then(|h| h.first()).and_then(Value::as_u64).unwrap_or_default();
@@ -1349,6 +1351,9 @@ pub(crate) fn read_subagents(
         if changed && room <= 0 {
             more = true;
             break;
+        }
+        if metas && !changed {
+            continue;
         }
         let mut part = wire::SubagentFile {
             name: Some(name.clone()),
@@ -1537,7 +1542,7 @@ mod subagent_files {
         fs::write(subs.join("agent-1.meta.json"), "{\"name\":\"x\"}").unwrap();
         fs::write(subs.join(".hidden.jsonl"), "{}\n").unwrap();
         fs::write(subs.join("notes.txt"), "no").unwrap();
-        let got = read_subagents(Some(&transcript), None, &BTreeMap::new(), Some(1 << 20));
+        let got = read_subagents(Some(&transcript), None, false, &BTreeMap::new(), Some(1 << 20));
         let files = got.files.unwrap();
         let names: Vec<_> = files.iter().map(|f| f.name.clone().unwrap()).collect();
         assert_eq!(names, ["agent-1.jsonl", "agent-1.meta.json"]);
@@ -1550,11 +1555,11 @@ mod subagent_files {
             ("agent-1.jsonl".to_owned(), vec![json!(16)]),
             ("agent-1.meta.json".to_owned(), vec![json!(12), json!(mtime)]),
         ]);
-        let again = read_subagents(Some(&transcript), None, &have, Some(1 << 20)).files.unwrap();
+        let again = read_subagents(Some(&transcript), None, false, &have, Some(1 << 20)).files.unwrap();
         assert!(again.iter().all(|f| f.data.as_deref() == Some("")), "{:?}", again.iter().map(|f| &f.data).collect::<Vec<_>>());
         // (one asked for by name: it alone, however much the others hold, read on from where the head has it)
         fs::write(subs.join("agent-0.jsonl"), "{\"b\":1}\n".repeat(1000)).unwrap();
-        let one = |name: &str, have: &BTreeMap<String, Vec<Value>>| read_subagents(Some(&transcript), Some(name), have, Some(20));
+        let one = |name: &str, have: &BTreeMap<String, Vec<Value>>| read_subagents(Some(&transcript), Some(name), false, have, Some(20));
         let got = one("agent-1.jsonl", &BTreeMap::new());
         let files = got.files.unwrap();
         assert_eq!(files.iter().map(|f| f.name.as_deref().unwrap()).collect::<Vec<_>>(), ["agent-1.jsonl"]);
@@ -1564,8 +1569,15 @@ mod subagent_files {
         for none in ["agent-2.jsonl", "../../chat.jsonl", ".hidden.jsonl", ""] {
             assert!(one(none, &BTreeMap::new()).files.unwrap().is_empty(), "{none}");
         }
+        // (what each is, for a list: the meta.json files alone, and only those that have changed)
+        let metas = |have: &BTreeMap<String, Vec<Value>>| {
+            let got = read_subagents(Some(&transcript), None, true, have, Some(1 << 20)).files.unwrap();
+            got.into_iter().map(|f| (f.name.unwrap(), f.data.unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(metas(&BTreeMap::new()), [("agent-1.meta.json".to_owned(), STANDARD.encode("{\"name\":\"x\"}"))]);
+        assert!(metas(&have).is_empty());
         // (a chat with none: none)
-        assert!(read_subagents(None, None, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
+        assert!(read_subagents(None, None, false, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
     }
 }
 

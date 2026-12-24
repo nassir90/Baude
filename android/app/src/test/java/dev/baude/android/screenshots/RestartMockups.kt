@@ -24,9 +24,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
-import java.time.Duration
 
 /** A host keeping a restart of its daemon (info's restart: a chat running a command and a task's run hold it up), as
  * the home screen shows it: its snackbar, and Details tapped, what it waits for (the restart paused meanwhile); and
@@ -45,8 +43,6 @@ abstract class RestartMockups(private val theme: String) {
     @Before fun up() {
         dev.baude.android.HomeScroll.reset()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         Mesh.app = activity.applicationContext
         Settings.load(activity)

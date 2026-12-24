@@ -8,6 +8,7 @@ import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import dev.baude.android.screenshots.freshCompose
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -21,7 +22,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 
 /** Send Feedback's add-capture control: a flat + icon button with its accessibility label (BaudeInternal#398). */
@@ -32,8 +32,7 @@ class FeedbackScreenTest {
     private lateinit var activity: ComponentActivity
 
     @Before fun up() {
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        freshCompose()
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         Mesh.app = activity.applicationContext
         FeedbackDraft.clear()

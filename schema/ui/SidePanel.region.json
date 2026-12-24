@@ -12,14 +12,6 @@
     "/btw <question> in the composer: Side questions page, the new question open",
     "A Signal link or a name's Open: Signal page at that name; a branch or commit link: Git page; a folder link: Files page"
   ],
-  "code": [
-    "sidepanel.py:SidePanel",
-    "windowdrafts.py:WindowDrafts.show_panel",
-    "windowdrafts.py:WindowDrafts.place_split",
-    "windowdrafts.py:WindowDrafts.split_dragged",
-    "panels.py:PaneSlide",
-    "panels.py:ExpandStack"
-  ],
   "copy": [
     "side_panel",
     "side_questions",
@@ -268,13 +260,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "72-panel-processes",
-    "73-panel-subagents",
-    "75-side-questions",
-    "82-panel-artifacts",
-    "38f-git",
-    "37-signal"
   ]
 }

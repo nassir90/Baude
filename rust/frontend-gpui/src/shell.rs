@@ -253,7 +253,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:click-media:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -843,9 +843,9 @@ struct Shell {
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
-    link_menu: Option<(md_links::Menu, gpui::Point<gpui::Pixels>)>,
+    link_menu: Option<(md_links::Menu, gpui::Point<gpui::Pixels>, gpui::AnyWindowHandle)>,
     /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
-    sel_menu: Option<gpui::Point<gpui::Pixels>>,
+    sel_menu: Option<(gpui::Point<gpui::Pixels>, gpui::AnyWindowHandle)>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -1451,6 +1451,10 @@ impl Shell {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
                 shell.scene_attached(window, cx);
+            } else if scene == "voice:frame-links" {
+                shell.scene_in_frame(Self::scene_frame_links, window, cx);
+            } else if scene == "voice:frame-keys" {
+                shell.scene_in_frame(Self::scene_frame_keys, window, cx);
             } else if scene == "voice:web-picture" {
                 shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {
@@ -1704,6 +1708,12 @@ impl Shell {
                 Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
             }
         })
+    }
+
+    /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
+    fn pull_place(&self) -> Option<(String, String)> {
+        let chat = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty())?;
+        Some((chat.host.clone(), self.current()?.cwd.clone().flatten()?))
     }
 
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.

@@ -1232,10 +1232,10 @@ fn session_request(
             ) else {
                 return Ok(None);
             };
-            let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+            let checkout = server.checkout.clone();
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
-                let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
+                let got = peek_cached(&host, &sid, &shown, &browser, &checkout);
                 crate::server::send_on(&tx, Outgoing::from(wire::PeekReply {
                     req: crate::server::req_of(&request),
                     session: sid,
@@ -3193,7 +3193,6 @@ fn peek_cached(
     peeks: &BTreeMap<String, crate::state::Peek>,
     browser: &baude_wire::types::BotRef,
     checkout: &Path,
-    python: &str,
 ) -> PeekData {
     let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
     {
@@ -3219,7 +3218,7 @@ fn peek_cached(
     }
     // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
     let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        peek(peeks, browser, checkout, python)
+        peek(peeks, browser, checkout)
     }));
     let out = peeked.as_ref().map_or_else(|_| PeekData::default(), Clone::clone);
     let mut server = host.lock().unwrap();
@@ -3244,7 +3243,7 @@ fn peek_cached(
 
 /// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
 /// never started for this) and the last lines of the terminal it's at.
-fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
+fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path) -> PeekData {
     let mut out = PeekData::default();
     if peeks.contains_key("browser")
         && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(&browser.id))
@@ -3256,7 +3255,6 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
             &crate::phones::Free::from([("op".to_owned(), "read".into()), ("terminal".to_owned(), terminal.into())]),
             None,
             checkout,
-            python,
         )
     {
         let text = screen.get("screen").and_then(Value::as_str).unwrap_or_default();

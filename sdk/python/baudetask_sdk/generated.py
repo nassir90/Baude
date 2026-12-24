@@ -1,6 +1,6 @@
-"""The task-script SDK's generated half: made by baudelib/tasksdk.py from schema/types and the Bot's own tools'
-definitions (baudelib/emissiontools.py, baudelib/multiplextools.py). Don't change it here: change those, and run
-`python3 -m baudelib.tasksdk` again."""
+"""The task-script SDK's generated half: what schema/types and the Bot's own tools' definitions
+(rust/daemon-core/tools/emission.json, multiplex.json) have, as classes and calls. Its generator is gone: changing
+those, change this file and site/docs/tasks.md too."""
 from .client import Area, Obj, waited
 
 
@@ -398,7 +398,7 @@ class DecideQuestion(Obj):
 
 
 class Decider(Obj):
-    """A decider a host knows (baudelib/deciders.py): a server that answers Strands Decider's System One API (POST
+    """A decider a host knows: a server that answers Strands Decider's System One API (POST
     /v1/systemone, GET /health), as the deciders op lists it, and as a member's record says it (no url). What a
     task's decider variable binds, and what decide's decider names, is its value.
 
@@ -618,7 +618,7 @@ class Head(Obj):
 
 
 class Health(Obj):
-    """A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take.
+    """A host's health: what's wrong on its machine now, and the memory it and its agents take.
     Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its
     items.
 
@@ -1494,7 +1494,7 @@ class Tab(Obj):
 
 
 class Task(Obj):
-    """One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a trigger fires, its form filled,
+    """One of a Bot's tasks: a script its host runs, by hand or as a trigger fires, its form filled,
     its Bot asked when it can't decide or fails.
 
         id (string): Its id.
@@ -1682,7 +1682,7 @@ class TelemetryCount(Obj):
             (schema/ui's: "Composer.region/send button"; Entity.kind/(what tells it apart) where it isn't one of
             its entity's parts), a screen as its entity ("Telemetry.dialog"), an op by its name, a callback by
             its function's (module.Class.method), a function as module:function
-            ("baudelib.telemetry:Telemetry.flush_counts"), a program by its file's name.
+            ("daemon_core::telemetry:flush_counts"), a program by its file's name.
         count (integer): Times.
         seconds (number): Their time added up: a part's or menu item's from its click till the app was free
             again (its handlers, and what they drew at once); a screen's in front, with someone at the machine;
@@ -1839,13 +1839,11 @@ class TelemetryFront(Obj):
 
 
 class TelemetryHeld(Obj):
-    """What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's),
-    or one of the phone's app's caches and lists.
+    """What a process holds of one kind, in a memory snapshot: one of an app's or the host's caches and lists.
 
         name (string): The type's (module.Class; builtins' bare) or the cache's name.
         count (integer): How many it holds.
-        bytes (integer or None): About how many bytes they take (a Python type's measured from one object in 64,
-            scaled up; null: not known).
+        bytes (integer or None): About how many bytes they take (null: not known).
         count_change (integer or None): Its count's change since the snapshot before (null: the first; a rolled-
             up row's, added up over its span).
         bytes_change (integer or None): Its bytes' change since the snapshot before, as count_change.
@@ -1853,7 +1851,7 @@ class TelemetryHeld(Obj):
 
 
 class TelemetryLine(Obj):
-    """A line of code line_profiler timed.
+    """A line of code the line profiler timed.
 
         file (string): Its file: under the checkout, relative to it.
         line (integer): Its line number.
@@ -1956,15 +1954,12 @@ class TelemetryMemory(Obj):
         app ('host' | 'baude' | 'record' | 'phone'): Whose: the host's process, Baude's, Record's, or the
             phone's app (its host too).
         pid (integer or None): Its process id.
-        took (number or None): How long the snapshot took, in seconds (a Python process's off its main loop,
-            letting it run between).
-        objects (integer or None): A Python process's objects that the garbage collector follows (null: a
-            phone).
+        took (number or None): How long the snapshot took, in seconds.
+        objects (integer or None): How many objects it holds, where that's known (else null).
         trim (integer or None): The phone's: the last level Android asked its app to trim its memory to
             (ComponentCallbacks2's onTrimMemory), since it started (null: none yet).
         totals (array of TelemetryTotal): Its memory totals.
-        held (array of TelemetryHeld): What it holds: a Python process's 25 most numerous types and 25 largest,
-            and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each.
+        held (array of TelemetryHeld): What it holds: its caches and lists, each.
         sites (array of TelemetrySite): While memory's traced (trace_memory): the 25 lines that allocated most
             of what it holds (left out while it isn't).
         commit (string or None): The commit its code is (its first 12 characters).
@@ -2020,7 +2015,7 @@ class TelemetryProc(Obj):
 
 
 class TelemetryProfile(Obj):
-    """What line_profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's
+    """What the line profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's
     switched off).
 
         at (number): When the stretch ended, in seconds since the epoch.
@@ -2030,7 +2025,7 @@ class TelemetryProfile(Obj):
         commit (string or None): The commit the process profiled runs (its first 12 characters), as it started.
         wire (integer or None): The wire's version the process profiled speaks.
         picked (array of TelemetryPick): What its counts picked it to profile over the stretch, each with the
-            count that picked it (none: named by telemetry_set, or the developers' pick).
+            count that picked it (none: named by telemetry_set).
     """
     _refs = {"lines": "TelemetryLine", "picked": "TelemetryPick"}
 
@@ -2041,11 +2036,9 @@ class TelemetryProfiling(Obj):
         app ('host' | 'baude' | 'record'): The process: the host's, Baude's or Record's.
         functions (array of string): What's profiled: functions (module.function, module.Class.method) and
             modules (every function in it): what telemetry_set named for it, else what its counts picked
-            (picked), else Baude's developers' pick (lineprofile.DEFAULTS) till there are counts.
-        default (boolean): Nothing's named for it by telemetry_set: what it profiles is picked by its counts (or
-            the developers' pick, before there are any).
-        error (string or None): Why it isn't profiling what it's told to (a name not found; line_profiler not
-            installed).
+            (picked), none till there are counts.
+        default (boolean): Nothing's named for it by telemetry_set: what it profiles is picked by its counts (nothing, before there are any).
+        error (string or None): Why it isn't profiling what it's told to (a name not found).
         picked (array of TelemetryPick): What its counts picked for it now, each with the count that picked it
             (none while something's named, or nothing's counted yet).
     """
@@ -2121,7 +2114,8 @@ class TelemetryState(Obj):
     """A host's telemetry: on or off, line profiling on or off, and what each process on its machine profiles.
 
         on (boolean): Events kept and the machine sampled.
-        line_profiler (boolean): line_profiler is installed for the host's Python.
+        line_profiler (boolean): Kept for apps that read it: always true (the host samples its own code; nothing
+            to install).
         line_profiling (boolean): Line profiling on: each process profiles its functions while telemetry's on
             too (off unless switched on).
         trace_memory (boolean): Memory traced: each process's memory snapshots keep the lines that allocated
@@ -2283,7 +2277,7 @@ class Update(Obj):
 
 
 class UsageAlert(Obj):
-    """A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head
+    """A subscription in use on a host at 95% or more of one of its whole windows: every head
     lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
 
         key (string): The subscription's usage key (accounts.usage_key: an account's id, "" for Claude's CLI
@@ -3919,7 +3913,7 @@ class Databases(Area):
 
 
 class Emission(Area):
-    """A chat's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the chat's host.
+    """A chat's browser tools: an MCP server on stdin and stdout (as the mesh's are), run on the chat's host.
     Every chat has them (BaudeInternal#338): a Bot drives its own profile, a chat of a Bot's that Bot's, one started
     with a named profile that, any other chat the chats' shared one (Session.browser_as; BAUDE_BROWSER_AS). Each
     call drives the Bot's own Emission profile on a host of the mesh (this one if none's named): through that host's
@@ -4213,9 +4207,9 @@ class Emission(Area):
 
 
 class Terminal(Area):
-    """A Bot's terminal tools: an MCP server on stdin and stdout (as baudelib.emissiontools is), run on the Bot's host.
+    """A Bot's terminal tools: an MCP server on stdin and stdout (as the browser tools are), run on the Bot's host.
     Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process
-    (wire's multiplex op): Multiplex's own (multiplex.py, started there for open if it isn't running) and the shells
+    (wire's multiplex op): Multiplex's own (started there for open if it isn't running) and the shells
     Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it.
     Each is called by the agent as mcp__multiplex__<tool>.
 
@@ -4744,7 +4738,7 @@ class Ops(Area):
         return self._call("edits", {"notebook": notebook, "page": page, "all": all}, host, EditsReply)
 
     def emission(self, *, bot=None, default=None, call=None, host=None):
-        """emission (Emission): A Bot's browser tool's request (baudelib.emissiontools) to the Emission that has the
+        """emission (Emission): A Bot's browser tool's request to the Emission that has the
         Bot's own profile here, started for it if none has (or to the phone showing it).
 
             bot (BotRef): The Bot.
@@ -5225,7 +5219,7 @@ class Ops(Area):
         return self._call("mcp_line", {"line": line}, host, Obj)
 
     def mcp_relay(self, *, run=None, name=None, token=None, host=None):
-        """mcp_relay (McpRelay): One of an agent's MCP servers (a relay, baude_headless.py mcp-relay): carried to its
+        """mcp_relay (McpRelay): One of an agent's MCP servers (a relay, baude-daemon mcp-relay): carried to its
         caller.
 
             run (string): The run's id.
@@ -5247,8 +5241,8 @@ class Ops(Area):
                                      "base_mtime": base_mtime}, host, MemoryReply)
 
     def multiplex(self, *, bot=None, call=None, host=None):
-        """multiplex (Multiplex): A Bot's terminal tool's request (baudelib.multiplextools) to the terminals here
-        (baudelib.multiplexlink): Multiplex's window's and the Kubernetes view's pod shells.
+        """multiplex (Multiplex): A Bot's terminal tool's request to the terminals here:
+        Multiplex's window's and the Kubernetes view's pod shells.
 
             bot (BotRef): The Bot.
             call (object): The tool's request.
@@ -5710,8 +5704,8 @@ class Ops(Area):
                 Baude's or Record's (null: none).
             functions (array or None of string): What app's process profiles in place of its defaults: functions
                 and modules by their dotted names; empty: nothing (null: as it is).
-            default (boolean or None): True: what app's process profiles is its defaults again (Baude's own
-                pick, lineprofile.DEFAULTS), what was named in their place dropped.
+            default (boolean or None): True: what app's process profiles is picked by its counts again, what was
+                named for it dropped.
             machine (boolean): Sample the Machine switched on or off.
         """
         return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling,
@@ -5719,7 +5713,7 @@ class Ops(Area):
                                             "default": default, "machine": machine}, host, TelemetrySetReply)
 
     def terminal(self, *, argv=None, cwd=None, title=None, columns=None, rows=None, attach=None, host=None):
-        """terminal (Terminal): A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a pty
+        """terminal (Terminal): A terminal on this host (Multiplex's): a program run in a pty
         here, or attach: one already running here seen again. One a connection: its answers are terminal_opened,
         then terminal_out as the program writes (first, on attach, what it wrote lately) and terminal_end once it
         ends. The connection going leaves the program running a while (TERMINAL_KEEP_S) to be attached to again.

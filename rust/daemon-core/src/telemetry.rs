@@ -101,31 +101,7 @@ const ROTATE_S: f64 = 600.0;
 const SINCE_S: f64 = 86400.0;
 const WEIGHT_S: f64 = 0.1;
 const WEIGHT_MAX: f64 = 10.0;
-const OWN: &[&str] = &[
-    "telemetryview",
-    "uitrack",
-    "baudelib.telemetry",
-    "baudelib.counters",
-    "baudelib.funccount",
-    "baudelib.errorbook",
-    "baudelib.lineprofile",
-    "baudelib.uiindex",
-    "baudelib.aim",
-];
 const ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
-
-/// lineprofile.DEFAULTS: what each process profiles before it's counted anything to pick from.
-fn lp_defaults(app: &str) -> &'static [&'static str] {
-    match app {
-        "host" => &["baudelib.serverrun.ServerRunning.handle"],
-        "baude" => &[
-            "windowview.WindowView.load_history",
-            "markdownview.markdown_parse",
-        ],
-        "record" => &["recordstore.Store.take", "markdownview.markdown_parse"],
-        _ => &[],
-    }
-}
 
 fn kept_days(kind: &str) -> i32 {
     KEEP_DAYS
@@ -797,13 +773,8 @@ fn pick_kind(k: wire::TelemetryCountWithinItemKind) -> wire::TelemetryPickWithin
 /// aim.picks: what app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
 fn aim_picks(app: &str, counted: &[wire::TelemetryCount], now: f64) -> Vec<wire::TelemetryPick> {
     let ours = |name: &str| {
-        let (module, qual) = name.split_once(':').unwrap_or((name, ""));
-        OWN.contains(&module)
-            || qual
-                .rsplit('.')
-                .next()
-                .unwrap_or("")
-                .starts_with("telemetry")
+        let (_, qual) = name.split_once(':').unwrap_or((name, ""));
+        qual.rsplit('.').next().unwrap_or("").starts_with("telemetry")
     };
     let of_app = |c: &wire::TelemetryCount| c.app.as_ref().is_some_and(|a| name_of(a) == app);
     let mut each: HashMap<(String, String), f64> = HashMap::new();
@@ -1741,7 +1712,6 @@ struct Inner {
     profiling: bool,
     tracing: bool,
     machine: bool,
-    has_lp: bool,
     /// The functions named to profile, by app (PROFILED's).
     named: BTreeMap<String, Vec<String>>,
     errors: HashMap<String, Option<String>>,
@@ -1803,7 +1773,6 @@ impl Telemetry {
                 profiling: kept.line_profiling == Some(true),
                 tracing: kept.trace_memory == Some(true),
                 machine: kept.machine.map_or(on, |m| m),
-                has_lp: false,
                 named,
                 errors: HashMap::new(),
                 picked: Vec::new(),
@@ -1838,18 +1807,14 @@ impl Telemetry {
             std::thread::Builder::new()
                 .name("telemetry".into())
                 .spawn(move || {
-                    let has_lp = true;
                     let was = machine::disk_bytes();
                     {
                         let mut inner = me.inner.lock().unwrap();
-                        inner.has_lp = has_lp;
                         if let Some((r, w)) = was {
                             inner.disk_was = Some((crate::state::now(), r, w));
                         }
                     }
-                    if has_lp {
-                        me.changed();
-                    }
+                    me.changed();
                     me.run();
                 })
                 .ok();
@@ -1867,20 +1832,12 @@ impl Telemetry {
         if let Some(fs) = inner.named.get(app) {
             return fs.clone();
         }
-        let picked: Vec<String> = inner
+        inner
             .picked
             .iter()
             .find(|(a, _)| a == app)
             .map(|(_, ps)| ps.iter().map(|p| p.function.clone()).collect())
-            .unwrap_or_default();
-        if !picked.is_empty() {
-            return picked;
-        }
-        lp_defaults(app)
-            .iter()
-            .filter(|f| !OWN.iter().any(|o| f.starts_with(o)))
-            .map(|f| (*f).to_owned())
-            .collect()
+            .unwrap_or_default()
     }
 
     /// As the wire's TelemetryState has it.
@@ -1920,7 +1877,7 @@ impl Telemetry {
             .collect();
         wire::TelemetryState {
             on: inner.on,
-            line_profiler: inner.has_lp,
+            line_profiler: true,
             line_profiling: inner.profiling,
             trace_memory: Some(inner.tracing),
             profiling,
@@ -2027,10 +1984,8 @@ impl Telemetry {
 
     /// telemetry_set's: switched and kept, the state returned.
     pub(crate) fn set(&self, msg: &wire::TelemetrySet) -> std::io::Result<wire::TelemetryState> {
-        let has_lp = true;
         let (rerun, aim) = {
             let mut inner = self.inner.lock().unwrap();
-            inner.has_lp = has_lp;
             let sampling = (inner.on, inner.machine);
             if let Some(on) = msg.on.flatten()
                 && on != inner.on
@@ -2894,8 +2849,6 @@ impl Telemetry {
             .and_then(|l| l.as_i64())
             .map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
         let what = msg.what.clone().unwrap_or_default();
-        let has_lp = true;
-        self.inner.lock().unwrap().has_lp = has_lp;
         let mut cut_short = Vec::new();
         let asked = |w: What| what.contains(&w);
         let mut reply = wire::TelemetryReadReply {

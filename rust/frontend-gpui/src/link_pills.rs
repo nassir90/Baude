@@ -44,14 +44,15 @@ pub fn install(reach: impl Fn(&str, &App) -> Option<(Client, tokio::runtime::Han
             let reach = Rc::clone(&reach);
             cx.spawn(async move |cx| {
                 let ((host, folder), wanted) = ask.clone();
-                // (its host not reached yet: once it is, if its chat's still the open one)
-                let reached = loop {
-                    let reached = cx.update(|cx| reach(&host, cx));
-                    if reached.is_some() || PLACE.with_borrow(|p| p.as_ref() != Some(&ask.0)) {
-                        break reached;
+                // (its host not reached yet: tried for a minute, then as it's next drawn)
+                let mut reached = None;
+                for _ in 0..60 {
+                    reached = cx.update(|cx| reach(&host, cx));
+                    if reached.is_some() {
+                        break;
                     }
                     cx.background_executor().timer(Duration::from_secs(1)).await;
-                };
+                }
                 if let Some((client, runtime)) = reached {
                     let asked = runtime.spawn(async move { pull_links::ask(wanted, &host, &client, &folder).await });
                     if asked.await.unwrap_or(false) {

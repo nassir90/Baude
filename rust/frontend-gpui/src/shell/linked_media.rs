@@ -374,8 +374,8 @@ impl Shell {
     }
 
     /// A path on a host opened: a folder in Files; what the large view shows there (among beside, Files' folder of it);
-    /// any other file brought here, then read as this machine's is.
-    pub(super) fn open_there(&mut self, from: (String, String), path: PathBuf, beside: Vec<File>, cx: &mut Context<Self>) {
+    /// any other file brought here, then read as this machine's is. All over the window it was asked for in.
+    pub(super) fn open_there(&mut self, from: (String, String), path: PathBuf, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let Some(client) = self.network.client(&from.0) else {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
@@ -383,15 +383,17 @@ impl Shell {
         };
         let (host, asked) = (from.0.clone(), path.clone());
         let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&asked)).await.remove(&asked) });
-        let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let item = task.await.ok().flatten();
             if item.as_ref().is_some_and(|i| i.dir) {
-                let _ = weak.update(cx, |this, cx| this.open_in_files(&path, true, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    this.open_in_files(&path, true, cx);
+                    this.main_in_front(Some(over), cx);
+                });
                 return;
             }
             if let Some(file) = item.as_ref().and_then(|i| there(&from, &path, i)) {
-                let _ = handle.update(cx, |_, window, cx| {
+                let _ = over.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         let among = (!beside.is_empty()).then(|| beside.iter().map(File::shown).collect());
                         this.open_picture_among(&file.shown(), among, None, window, cx);
@@ -403,7 +405,7 @@ impl Shell {
             let stamp = item.map(|i| i.stamp).unwrap_or_default();
             let Ok(brought) = weak.update(cx, |this, cx| this.bring_from(&from, &path, &stamp, Arc::default(), cx)) else { return };
             let brought = brought.await;
-            let _ = handle.update(cx, |_, window, cx| {
+            let _ = over.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     let here = match brought {
                         Ok(here) => here.to_string_lossy().into_owned(),
@@ -413,7 +415,10 @@ impl Shell {
                         }
                     };
                     let editor = this.area.settings.editor.clone();
-                    if !frontend_gpui::markdown_file::open(&here, editor.clone(), window, cx) && !this.want_code(&here, None, cx) {
+                    if frontend_gpui::markdown_file::open(&here, editor.clone(), window, cx) {
+                    } else if this.want_code(&here, None, cx) {
+                        this.main_in_front(Some(over), cx);
+                    } else {
                         frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, None, cx);
                     }
                 });
@@ -423,21 +428,20 @@ impl Shell {
     }
 
     /// A link to a picture, a video, a sound or a PDF opened from its menu: large, or in its own app.
-    pub(super) fn open_media(&mut self, linked: md_links::Linked, outside: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_media(&mut self, linked: md_links::Linked, outside: bool, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let file = match linked {
             md_links::Linked::Here { path, .. } => File::here(&path),
             md_links::Linked::Remote { host, session, path } => match host_files::known(&host, &path) {
                 Some(item) => there(&(host, session), &path, &item),
-                None => return self.open_there((host, session), path, Vec::new(), cx),
+                None => return self.open_there((host, session), path, Vec::new(), over, cx),
             },
         };
         let Some(file) = file else { return };
         if outside {
             return self.open_file_outside(&file, cx);
         }
-        let handle = self.window;
         cx.spawn(async move |weak, cx| {
-            let _ = handle.update(cx, |_, window, cx| {
+            let _ = over.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| this.open_picture(&file.shown(), None, window, cx));
             });
         })
@@ -1047,6 +1051,13 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             call("e0", "Read", "plans/bed-plan.png"),
         ]);
     }
+    if scene.iter().any(|s| s == "linked-web") {
+        return Some(vec![
+            user("Where did we get to with the beds?"),
+            reply("As they're drawn now:\n\n![The beds](https://garden.invalid/bed-plan.png)"),
+            reply("[Everything we settled on, bed by bed, with what goes in when](plans/notes.md)"),
+        ]);
+    }
     scene.iter().any(|s| s == "linked").then(|| {
         vec![
             user("How's the north bed coming along?"),
@@ -1083,7 +1094,7 @@ impl Shell {
                 // (a file's once the chat's folder is known)
                 let ready = matches!(menu, md_links::Menu::File(_)) || path.contains("://");
                 if ready {
-                    self.link_menu = Some((menu, gpui::point(px(620.), px(420.))));
+                    self.link_menu = Some((menu, gpui::point(px(620.), px(420.)), window.window_handle()));
                 }
                 ready
             } else {

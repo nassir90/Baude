@@ -1,9 +1,8 @@
 # Parity ledger
 
-The checklist for the Rust rewrite. `ledger.jsonl` holds what every merged PR on this repo added or changed, one row per
+The checklist of what the Rust suite does. `ledger.jsonl` holds what every merged PR on this repo added or changed, one row per
 user-visible feature or behaviour. A row that a later PR replaced, removed or reversed names that PR in `overridden_by`.
-Every row with `overridden_by: null` (a **live** row) must be in the final Rust build. The last Python goes only once
-every live row outside `process` is ticked.
+Every row with `overridden_by: null` (a **live** row) must be in the final Rust build.
 
 ## Rows
 
@@ -48,9 +47,6 @@ but only at the start of a line or a bullet, never mid-sentence. You can use mor
 counts as ticked once a **merged** PR names it. Tick a row only when the Rust code does everything the row says: for a
 `desktop` row, in both Rust frontends. Don't tick overridden rows. Follow the later PR's row instead.
 
-When a new Python PR lands while the rewrite is going on, add its rows to the end of `ledger.jsonl` with the next
-free ids, and set `overridden_by` on any row it replaces.
-
 ## Checking coverage
 
 ```
@@ -61,8 +57,7 @@ python3 rust/parity/coverage.py --area daemon --json
 
 It reads the merged PRs' bodies with `gh` (or `--prs-json FILE`, gh's JSON with `number` and `body`). It warns about
 ids that aren't in the ledger, about ticks on overridden rows, and when it read no PR bodies at all. An unknown
-`--area` is an error (exit 2). It exits 0 once every counted row is ticked, so CI can gate the last Python removal
-on it.
+`--area` is an error (exit 2). It exits 0 once every counted row is ticked.
 
 ## The Web column
 

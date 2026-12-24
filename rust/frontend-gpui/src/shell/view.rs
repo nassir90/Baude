@@ -191,21 +191,28 @@ impl Shell {
         {
             return true;
         }
+        if self.escape_chat(modifiers, window, cx) {
+            return true;
+        }
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Escape in the active chat, whichever window it's in: its selection let go of, its find closed, else what's being
+    /// dictated into its box.
+    pub(super) fn escape_chat(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
-        } else if modifiers != gpui::Modifiers::default() {
-            return false;
-        } else if self.escape_dictation(window, cx) {
-            return true;
-        } else if self.chat_busy() && !self.read_only().0
-            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
-        {
-            self.stop_turn(cx);
         } else {
-            return false;
+            return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
         true
     }
@@ -220,9 +227,7 @@ impl Render for Shell {
         }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
-        frontend_gpui::link_pills::set_place(self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty()).and_then(|c| {
-            Some((c.host.clone(), self.current()?.cwd.clone().flatten()?))
-        }));
+        frontend_gpui::link_pills::set_place(self.pull_place());
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
@@ -654,8 +659,8 @@ impl Render for Shell {
             .children(databases)
             .children(self.lightbox_view(false, window, cx))
             .children(self.row_menu_view(cx))
-            .children(self.link_menu_view(cx))
-            .children(self.sel_menu_view(cx))
+            .children(self.link_menu_view(window, cx))
+            .children(self.sel_menu_view(window, cx))
             .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
@@ -2920,7 +2925,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
             });
         }
-        let link_base = self.link_base();
+        let (link_base, pull_place) = (self.link_base(), self.pull_place());
         // (the reply still being written: the last block, while its agent works)
         let writing = self.current().is_some_and(|c| c.state == Some(SessionState::Working)).then(|| shown.len().saturating_sub(1));
         let place = client_core::linked_media::Place::picked(self.area.settings.rest.get("linked_media").and_then(serde_json::Value::as_str));
@@ -2930,6 +2935,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
+            frontend_gpui::link_pills::set_place(pull_place.clone());
             super::linked_media::enter(writing, place);
             let last = index + 1 == shown.len();
             let with_tail = |item: AnyElement, window: &mut Window, cx: &mut App| {
@@ -3414,8 +3420,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .flex_col()
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             // (a passage selected and right-clicked: its menu, Copy and Bookmark… (BaudeInternal#621))
-                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                if this.chat_sel_menu_at(ev.position, cx) {
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                if this.chat_sel_menu_at(ev.position, window, cx) {
                                     cx.stop_propagation();
                                 }
                             }))

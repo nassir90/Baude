@@ -1,5 +1,8 @@
 # Signing Baude's notifier on macOS
 
+> Nothing builds the notifiers now: the Rust apps post through Script Editor (`osascript`). This page is how they are
+> signed once something does.
+
 Baude and Record post macOS notifications through a small notifier app each, `Baude Notifier.app` and
 `Record Notifier.app`, kept in `~/.local/state/baude/notifier/`. Baude builds them from `tools/notifier/main.swift` with
 `swiftc` (from the Xcode Command Line Tools: `xcode-select --install`) when it starts or is installed, and again when the

@@ -389,7 +389,10 @@ impl Shell {
         // (each piece drawn put with the block it's in)
         let drawn: Vec<(usize, gpui::Bounds<Pixels>)> =
             (from..=to).filter_map(|ix| Some((ix, self.pane_list().bounds_for_item(ix)?))).collect();
-        let mut parts: Vec<(usize, String, bool)> = gpui_kit::text::shared_pieces(self.window.window_id())
+        // (drawn in the window the chat's in: a detached one's own; Meta's page is the Baude window's)
+        let frame = self.active_frame.filter(|_| self.pane() == SelPane::Chat);
+        let window = frame.map_or(self.window.window_id(), gpui::WindowId::from);
+        let mut parts: Vec<(usize, String, bool)> = gpui_kit::text::shared_pieces(window)
             .into_iter()
             .filter_map(|(top, text, line)| {
                 let ix = drawn.iter().find(|(_, b)| top >= b.top() && top < b.bottom())?.0;

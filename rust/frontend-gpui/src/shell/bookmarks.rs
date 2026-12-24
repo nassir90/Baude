@@ -46,23 +46,23 @@ pub(super) struct Bookmarking {
 impl Shell {
     /// A right-click in the chat: with a passage selected, its menu (Copy, and Bookmark… in a Bot's chats) where the
     /// pointer is. Nothing selected: left to what's under it.
-    pub(super) fn chat_sel_menu_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn chat_sel_menu_at(&mut self, at: Point<Pixels>, window: &gpui::Window, cx: &mut Context<Self>) -> bool {
         if self.chat_sel_text().is_none() {
             return false;
         }
-        self.sel_menu = Some(at);
+        self.sel_menu = Some((at, window.window_handle()));
         cx.notify();
         true
     }
 
     /// The selection's menu: Copy; Bookmark… where the chat's a Bot's (taken on the press, gone on one elsewhere).
-    pub(super) fn sel_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.sel_menu?;
-        Some(press_menu(at, 180., |this| this.sel_menu = None, self.selection_items(cx), cx))
+    pub(super) fn sel_menu_view(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, from) = self.sel_menu.filter(|(_, over)| *over == window.window_handle())?;
+        Some(press_menu(at, 180., |this| this.sel_menu = None, self.selection_items(from, cx), cx))
     }
 
-    /// What a selected passage's right-click offers: Copy, and Bookmark… in a Bot's chats.
-    pub(super) fn selection_items(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+    /// What a selected passage's right-click offers in a window (from): Copy, and Bookmark… in a Bot's chats.
+    pub(super) fn selection_items(&self, from: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let mut items = vec![press_item("sel-copy", say("common.copy", &[]), cx, |this: &mut Self, _, cx| {
             this.sel_menu = None;
             this.link_menu = None;
@@ -70,10 +70,15 @@ impl Shell {
             cx.notify();
         })];
         if target(self).is_some() {
-            items.push(press_item("sel-bookmark", say("bookmarks.bookmark", &[]), cx, |this, window, cx| {
+            items.push(press_item("sel-bookmark", say("bookmarks.bookmark", &[]), cx, move |this, _, cx| {
                 this.sel_menu = None;
                 this.link_menu = None;
-                this.ask_bookmark(window, cx);
+                // (its box is the Baude window's, wherever the passage was)
+                this.main_in_front(Some(from), cx);
+                let (weak, main) = (cx.entity().downgrade(), this.window);
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.ask_bookmark(window, cx)));
+                });
             }));
         }
         items

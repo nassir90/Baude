@@ -10,21 +10,7 @@
     "The phone: ☰ → Docker on a chat, or on the home screen's host"
   ],
   "code": [
-    "dockerview.py:DockerView",
-    "dockerview.py:DockerLogs",
-    "dockerview.py:DockerShell",
-    "dockerview.py:Follow",
-    "baudelib/hostdocker.py:answer",
-    "baudelib/hostdocker.py:follow",
-    "baudelib/hostdocker.py:contexts",
-    "baudelib/hostdocker.py:SECTIONS",
-    "baudewindow.py:BaudeWindow.__init__",
-    "viewers.py:Viewers.viewer_overlays",
-    "kubedock.py:KubeDock",
-    "viewwindow.py:Out",
     "android/.../DockerScreen.kt:DockerScreen",
-    "kubeview.py:ColumnFilters",
-    "baudelib/hostdocker.py:_containers",
     "android/.../ColumnFilters.kt:ColumnFilters"
   ],
   "copy": [
@@ -265,10 +251,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "38f-docker",
-    "38f-docker-dock",
-    "38f-docker-remove"
   ]
 }

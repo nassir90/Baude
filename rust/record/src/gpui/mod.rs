@@ -544,6 +544,17 @@ impl Record {
             .detach();
         }
         me.watch_edits(cx);
+        if let Some(previous) = launch.previous_build.clone() {
+            let notice = cx.background_executor().spawn(async move {
+                client_core::app_update::build_info(client_core::app_update::this_app()).restarted_notice("Record", &previous)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Some(text) = notice.await {
+                    let _ = this.update_in(cx, |this, window, cx| this.toast(text, window, cx));
+                }
+            })
+            .detach();
+        }
         // (meta:TEXT: said to Meta once this machine's host is reached)
         // (feedback: Send Feedback… opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "feedback") {
@@ -2129,7 +2140,13 @@ impl Record {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         self.save_now();
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a.starts_with("--restarted-from=")) {
+            args.remove(0);
+        }
+        if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
+            args.insert(0, format!("--restarted-from={version}"));
+        }
         let error = client_core::restart::exec_self(&args);
         self.toast(error.to_string(), window, cx);
     }

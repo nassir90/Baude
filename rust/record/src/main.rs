@@ -17,6 +17,7 @@ pub use client_core::record::APP_ID;
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     launcher: Option<LauncherCommand>,
+    previous_build: Option<String>,
     /// The notebook to open, by name (else the one open last).
     pub notebook: Option<String>,
     pub host: Option<String>,
@@ -36,7 +37,13 @@ impl Launch {
     fn parse() -> Result<Self, String> {
         let mut launch = Self::default();
         let mut no_theme = false;
-        let mut args = std::env::args().skip(1);
+        let args = std::env::args().skip(1);
+        // The private restart marker is always first. Other arguments may contain arbitrary notebook names.
+        let mut args = args.peekable();
+        if let Some(version) = args.peek().and_then(|a| a.strip_prefix("--restarted-from=")) {
+            launch.previous_build = Some(version.to_owned());
+            args.next();
+        }
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {

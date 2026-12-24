@@ -338,6 +338,7 @@ impl Shell {
 
     /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice.composer_submitted(true);
         let text = self.meta.input.read(cx).value().trim().to_owned();
         if text.is_empty() || self.meta.starting {
             return;

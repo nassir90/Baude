@@ -64,7 +64,7 @@ pub struct TabActions<H: 'static> {
     pub pick: fn(&mut H, usize, &mut Context<H>),
     pub close: fn(&mut H, usize, &mut Context<H>),
     pub moved: fn(&mut H, usize, usize, &mut Context<H>),
-    pub menu: Option<std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu>>,
+    pub menu: Option<std::rc::Rc<dyn Fn(PopupMenu, usize, &gpui::App) -> PopupMenu>>,
 }
 
 /// The bar: tabs in order, selected the one in front; me the window's entity its actions go to.
@@ -110,7 +110,7 @@ pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, act
                 });
         // (its right-click menu, where its window has one)
         strip = match menu.clone() {
-            Some(menu) => strip.child(tab.context_menu(move |m, _, _| menu(m, i))),
+            Some(menu) => strip.child(tab.context_menu(move |m, _, cx| menu(m, i, cx))),
             None => strip.child(tab),
         };
     }

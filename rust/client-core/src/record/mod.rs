@@ -16,6 +16,50 @@ use std::path::PathBuf;
 
 use crate::folders;
 
+/// Record keeps Meta first, followed by the shared folder views.
+pub const RIGHT_PAGES: [crate::side_panel::Page; 2] =
+    [crate::side_panel::Page::Files, crate::side_panel::Page::Git];
+
+pub fn right_index(key: &str) -> usize {
+    RIGHT_PAGES.iter().position(|page| page.key() == key).map_or(0, |i| i + 1)
+}
+
+/// Resolve a menu against the same editor or transcript, even if its tab moved.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TabTarget<T> {
+    Note(T),
+    Chat(String),
+    Code(T),
+    Feedback,
+}
+
+impl<T: Eq> TabTarget<T> {
+    pub fn can_rename(&self) -> bool {
+        matches!(self, Self::Chat(_))
+    }
+
+    pub fn find(&self, mut tabs: impl Iterator<Item = Self>) -> Option<usize> {
+        tabs.position(|tab| &tab == self)
+    }
+}
+
+#[test]
+fn tab_menu_stays_with_its_target_and_meta_opens_first() {
+    use TabTarget::*;
+    let target = Chat("selected".into());
+    let mut tabs = vec![Note(1), target.clone(), Code(1), Chat("other".into()), Feedback];
+    assert!(target.can_rename());
+    assert!(!tabs[0].can_rename());
+    tabs.swap(1, 3);
+    assert_eq!(target.find(tabs.iter().cloned()), Some(3));
+    tabs.remove(3);
+    assert_eq!(target.find(tabs.into_iter()), None);
+    assert_eq!(right_index("meta"), 0);
+    assert_eq!(right_index(""), 0);
+    assert_eq!(right_index("files"), 1);
+    assert_eq!(right_index("git"), 2);
+}
+
 pub const APP_ID: &str = "dev.baude.Record";
 /// A notebook's first page, never renamed or deleted.
 pub const HOME: &str = "Home";

@@ -171,12 +171,11 @@
     },
     {
       "name": "list to detail navigation",
-      "shows": "Subagents, Processes and Side questions are lists of rows; each row can open as a detail page that fills the panel. The row animates into the page's header: its title, status and subtitle move to the header, and a back button (‹, go-previous) sits at the right end where the row's chevron or square was. Closing animates back into the row. Git (a commit's card) and Signal (a name's card, the reader) also have list to detail pages: Git and Signal's name cards slide in from the right with a back button at the left of the header. Back-button tooltips: \"All subagents\", \"All processes\", \"All side questions\", \"The log\" (Git), \"All names\" (Signal).",
+      "shows": "Subagents, Processes and Side questions are lists of rows; each row can open as a detail page that fills the panel. The row animates into the page's header: its title, status and subtitle move to the header, and a back button (‹, go-previous) sits at the right end where the row's chevron or square was. Closing animates back into the row. Signal (a name's card, the reader) also has a list to detail page: its name cards slide in from the right with a back button at the left of the header. Git shows a commit in a dock under its log instead. Back-button tooltips: \"All subagents\", \"All processes\", \"All side questions\", \"All names\" (Signal).",
       "copy": [
         "side_panel.all_subagents",
         "side_panel.all_processes",
-        "side_questions.all",
-        "git.the_log"
+        "side_questions.all"
       ],
       "text": [
         "All names"

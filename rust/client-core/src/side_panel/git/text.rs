@@ -1,149 +1,115 @@
-//! What the Git page says, as pieces both frontends draw: plain text (bold, monospace, a link, faint, coloured), a
-//! ref's chip (refkinds.chip_markup) and a pull request's pill (pr_pill_markup), in one wrapping line.
+//! What the Git page says: a commit's marks (its pull requests' pills, its branches and tags), tooltips and short times,
+//! and the dock's lines, whose words can be links, bold or faint.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Commit, Made, Pull, PullLink};
+use super::{Branch, Commit, Made, Parent, Pull, PullLink};
 use crate::copy::{Arg, say};
 
-/// A chip's kind, as .git-ref's are: a local branch, the checkout's (bold), a remote's, a tag, this chat's.
+/// What a commit's mark names: the checkout's branch, another here, a remote's, a tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChipKind {
-    Local,
+pub enum RefKind {
     Head,
+    Local,
     Remote,
     Tag,
-    Chat,
 }
 
-/// One piece of a line.
+/// A mark before a commit's title.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Piece {
-    Text(Text),
-    Chip {
-        text: String,
-        kind: ChipKind,
-    },
-    /// A pull request's pill: git's merge logo and its number, in the colour of where it stands; a link to it.
-    Pill(PillPiece),
+pub enum Mark {
+    /// A pull request from a branch here: its number in the colour of where it stands, a link to it.
+    Pull { pull: Pull, tip: String },
+    Ref { text: String, kind: RefKind },
 }
 
+/// Words of one of the dock's lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Text {
     pub text: String,
     pub bold: bool,
-    pub mono: bool,
     pub link: Option<String>,
-    /// Said at 70% (a card's notes).
     pub faint: bool,
-    /// #rrggbb (a diff's added and removed counts).
-    pub color: Option<&'static str>,
+    pub tone: Option<Tone>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PillPiece {
-    pub number: u64,
-    pub url: String,
-    pub state: Option<String>,
-    /// Its tooltip (pr_title).
-    pub tip: String,
+/// A colour with a meaning, each head's own for light and dark (the tokens diff.added, diff.removed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tone {
+    Added,
+    Removed,
 }
 
-pub type Line = Vec<Piece>;
+pub type Line = Vec<Text>;
 
-pub fn plain(text: impl Into<String>) -> Piece {
-    Piece::Text(Text {
-        text: text.into(),
-        ..Text::default()
-    })
+pub fn plain(text: impl Into<String>) -> Text {
+    Text { text: text.into(), ..Text::default() }
 }
 
-pub fn styled(text: impl Into<String>, style: impl FnOnce(&mut Text)) -> Piece {
-    let mut t = Text {
-        text: text.into(),
-        ..Text::default()
-    };
-    style(&mut t);
-    Piece::Text(t)
-}
+/// A name's longest before it's cut in the middle (git.chip-chars).
+pub const CHIP_CHARS: usize = 24;
 
-/// The plain text of a line (tooltips, tests).
-pub fn line_text(line: &[Piece]) -> String {
-    line.iter()
-        .map(|p| match p {
-            Piece::Text(t) => t.text.clone(),
-            Piece::Chip { text, .. } => text.clone(),
-            Piece::Pill(p) => p.number.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("")
-}
-
-/// A message said with some of its arguments as pieces of their own (bold names, monospace shas, links), the rest
-/// as text: the message's words around them plain.
-pub fn say_rich(key: &str, args: &[(&str, Arg)], rich: Vec<(&str, Piece)>) -> Line {
-    let mut all: Vec<(&str, Arg)> = args.to_vec();
-    for (i, (name, _)) in rich.iter().enumerate() {
-        all.push((name, Arg::Text(format!("\u{E000}{i}\u{E001}"))));
+/// A long name cut in the middle: its start and end are what tell branches apart.
+pub fn middle_cut(name: &str, most: usize) -> String {
+    let count = name.chars().count();
+    if count <= most {
+        return name.to_owned();
     }
-    let said = say(key, &all);
-    let mut out = Vec::new();
-    let mut rest = said.as_str();
-    let mut rich: Vec<Option<Piece>> = rich.into_iter().map(|(_, p)| Some(p)).collect();
-    while let Some(at) = rest.find('\u{E000}') {
-        if at > 0 {
-            out.push(plain(&rest[..at]));
-        }
-        let after = &rest[at + '\u{E000}'.len_utf8()..];
-        let Some(end) = after.find('\u{E001}') else {
-            break;
+    let (head, tail) = (most / 2 - 1, most - most / 2);
+    name.chars().take(head).chain(['…']).chain(name.chars().skip(count - tail)).collect()
+}
+
+/// The remote a ref's on and its branch there (origin/main), if it's a remote's.
+fn remote(name: &str) -> Option<(&str, &str)> {
+    name.split_once('/').filter(|(r, _)| matches!(*r, "origin" | "upstream"))
+}
+
+/// A ref as git's log names it (HEAD -> main, origin/main, tag: v1): its name and what it is.
+fn ref_named(r: &str) -> (&str, RefKind) {
+    if let Some(tag) = r.strip_prefix("tag: ") {
+        (tag, RefKind::Tag)
+    } else if r.starts_with("HEAD") {
+        (r.strip_prefix("HEAD -> ").unwrap_or(r), RefKind::Head)
+    } else if remote(r).is_some() {
+        (r, RefKind::Remote)
+    } else {
+        (r, RefKind::Local)
+    }
+}
+
+/// A commit's marks: its branches' pull requests (once each), then the checkout's branch, others here, the remotes' and
+/// tags. A remote's copy of a branch marked here is only its remote (origin); its HEAD goes unsaid beside a branch of it.
+pub fn marks(c: &Commit, heads: &BTreeMap<String, Pull>, repo: Option<&str>) -> Vec<Mark> {
+    let mut seen = BTreeSet::new();
+    let pulls = c.refs.iter().filter_map(|r| pull_at(heads, r)).filter(|p| seen.insert(p.number));
+    let mut out: Vec<Mark> = pulls.map(|p| Mark::Pull { pull: p.clone(), tip: pr_title(p, repo) }).collect();
+    let mut named: Vec<_> = c.refs.iter().map(|r| ref_named(r)).collect();
+    named.sort_by_key(|(_, kind)| *kind as u8);
+    let here: BTreeSet<&str> =
+        named.iter().filter(|(_, k)| matches!(k, RefKind::Head | RefKind::Local)).map(|(n, _)| *n).collect();
+    let branched = named.iter().any(|(n, _)| remote(n).is_some_and(|(_, b)| b != "HEAD"));
+    for &(name, kind) in &named {
+        let text = match remote(name).filter(|_| kind == RefKind::Remote) {
+            Some((_, "HEAD")) if branched => continue,
+            Some((remote, branch)) if here.contains(branch) => remote.to_owned(),
+            _ => middle_cut(name, CHIP_CHARS),
         };
-        if let Some(piece) = after[..end]
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| rich.get_mut(i)?.take())
-        {
-            out.push(piece);
-        }
-        rest = &after[end + '\u{E001}'.len_utf8()..];
-    }
-    if !rest.is_empty() {
-        out.push(plain(rest));
+        out.push(Mark::Ref { text, kind });
     }
     out
 }
 
-/// A chip's name's longest before it's cut in the middle (git.chip-chars).
-pub const CHIP_CHARS: usize = 24;
-
-/// A ref as git's log names it (HEAD -> main, origin/main, tag: v1) as a chip: its name (a long one cut in the middle,
-/// its start and end what tell branches apart) and kind (git_ref_chip).
-pub fn ref_chip(r: &str) -> (String, ChipKind) {
-    let name = r.strip_prefix("tag: ").unwrap_or(r).replace("HEAD -> ", "");
-    let kind = if r.starts_with("tag: ") {
-        ChipKind::Tag
-    } else if r.starts_with("HEAD") {
-        ChipKind::Head
-    } else if r.contains('/') && matches!(r.split('/').next(), Some("origin" | "upstream")) {
-        ChipKind::Remote
-    } else {
-        ChipKind::Local
-    };
-    let chars: Vec<char> = name.chars().collect();
-    let name = if chars.len() > CHIP_CHARS {
-        let head = CHIP_CHARS / 2 - 1;
-        let tail = CHIP_CHARS - CHIP_CHARS / 2;
-        format!(
-            "{}…{}",
-            chars[..head].iter().collect::<String>(),
-            chars[chars.len() - tail..].iter().collect::<String>()
-        )
-    } else {
-        name
-    };
-    (name, kind)
+/// A title's pull request apart from its words: "#12 A feature" is (#12, A feature).
+pub fn numbered(title: &str) -> (Option<String>, String) {
+    let number = title.split_once(' ').filter(|(n, rest)| {
+        !rest.is_empty() && n.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    match number {
+        Some((number, rest)) => (Some(number.to_owned()), rest.to_owned()),
+        None => (None, title.to_owned()),
+    }
 }
 
 /// {branch: the pull request from it}, the latest where there are several (git_pull_heads).
@@ -158,17 +124,12 @@ pub fn pull_heads(prs: &[Pull]) -> BTreeMap<String, Pull> {
 
 /// The pull request from the branch a log row's ref names (its local name, or a remote's copy's) (GitPage.pull_at).
 pub fn pull_at<'a>(heads: &'a BTreeMap<String, Pull>, r: &str) -> Option<&'a Pull> {
-    let mut name = r.replace("HEAD -> ", "");
-    if heads.is_empty() || r.starts_with("tag: ") || name == "HEAD" {
+    let (name, kind) = ref_named(r);
+    if heads.is_empty() || kind == RefKind::Tag || name == "HEAD" {
         return None;
     }
-    if name.contains('/') && matches!(name.split('/').next(), Some("origin" | "upstream")) {
-        name = name
-            .split_once('/')
-            .map(|(_, n)| n.to_owned())
-            .unwrap_or(name);
-    }
-    heads.get(&name)
+    let name = remote(name).map_or(name, |(_, branch)| branch);
+    heads.get(name)
 }
 
 /// The pull requests a chat touches (git_touched_pulls): those from the branches it worked on and those it opened,
@@ -242,51 +203,6 @@ pub fn pr_color(state: Option<&str>) -> Option<&'static str> {
     crate::prefs::token_hex(path)
 }
 
-pub fn pill(p: &Pull, repo: Option<&str>) -> Piece {
-    Piece::Pill(PillPiece {
-        number: p.number,
-        url: p.url.clone(),
-        state: p.state.clone(),
-        tip: pr_title(p, repo),
-    })
-}
-
-/// A log row's line (GitPage.line_markup): its refs' chips, a pull request's pill before its branch's (once each),
-/// this chat's chip if it made it, then the subject.
-pub fn commit_line(
-    c: &Commit,
-    made: bool,
-    heads: &BTreeMap<String, Pull>,
-    repo: Option<&str>,
-) -> Line {
-    let mut out = Vec::new();
-    let mut done = BTreeSet::new();
-    for r in &c.refs {
-        if let Some(p) = pull_at(heads, r)
-            && done.insert(p.number)
-        {
-            out.push(pill(p, repo));
-            out.push(plain(" "));
-        }
-        let (text, kind) = ref_chip(r);
-        out.push(Piece::Chip { text, kind });
-        out.push(plain(" "));
-    }
-    if made {
-        out.push(Piece::Chip {
-            text: say("git.this_chat", &[]),
-            kind: ChipKind::Chat,
-        });
-        out.push(plain(" "));
-    }
-    out.push(plain(c.title.clone()));
-    out
-}
-
-/// A diff's added and removed lines' colours (diff.added, diff.removed: the light theme's, light and dark).
-pub const ADDED: &str = "#26a269";
-pub const REMOVED: &str = "#c01c28";
-
 /// 2 commits ahead, 1 commit behind (either left out at 0; nothing at all if both are).
 pub fn ahead_behind(ahead: u64, behind: u64) -> String {
     let mut parts = Vec::new();
@@ -299,45 +215,62 @@ pub fn ahead_behind(ahead: u64, behind: u64) -> String {
     parts.join(", ")
 }
 
-/// +12 −3, each in its colour.
+/// What a branch tracks and where it stands beside it, if it tracks one.
+pub fn tracks(b: &Branch) -> Option<String> {
+    let said = if b.gone { say("git.gone_from_remote", &[]) } else { stands(b.ahead, b.behind) };
+    let up = b.upstream.as_deref()?;
+    Some(say("git.tracks", &[("upstream", up.into()), ("track", said.into())]))
+}
+
+/// The branch one came from, at which commit, and where it stands beside it.
+pub fn came_from(p: &Parent) -> String {
+    let sha: String = p.base.chars().take(7).collect();
+    let args: [(&str, Arg); 3] =
+        [("branch", p.name.as_str().into()), ("sha", sha.into()), ("track", stands(p.ahead, p.behind).into())];
+    say("git.from_branch", &args)
+}
+
+fn stands(ahead: u64, behind: u64) -> String {
+    Some(ahead_behind(ahead, behind)).filter(|t| !t.is_empty()).unwrap_or_else(|| say("git.up_to_date", &[]))
+}
+
+/// A branch's tooltip: its name in full, and what it tracks.
+pub fn branch_tip(b: &Branch) -> String {
+    std::iter::once(b.label.clone()).chain(tracks(b)).collect::<Vec<_>>().join("\n")
+}
+
+/// +12 −3, each in its colour; a side with none left out.
 pub fn delta(added: u64, removed: u64) -> Line {
-    vec![
-        styled(say("git.added", &[("n", added.into())]), |t| {
-            t.color = Some(ADDED)
-        }),
-        plain(" "),
-        styled(say("git.removed", &[("n", removed.into())]), |t| {
-            t.color = Some(REMOVED)
-        }),
-    ]
-}
-
-/// A log row's caption: how long ago, then " · +12 −3" (nothing for a commit that changed nothing).
-pub fn commit_meta(c: &Commit, now: i64) -> Line {
-    let mut out = vec![plain(time_ago(c.at, now))];
-    if c.files > 0 {
-        out.push(plain(" · "));
-        out.extend(delta(c.added, c.removed));
+    let part = |key, n: u64, tone| Text { tone: Some(tone), ..plain(say(key, &[("n", n.into())])) };
+    let mut line = Line::new();
+    if added > 0 {
+        line.push(part("git.added", added, Tone::Added));
     }
-    out
+    if removed > 0 {
+        line.extend((added > 0).then(|| plain(" ")));
+        line.push(part("git.removed", removed, Tone::Removed));
+    }
+    line
 }
 
-/// How long ago a time was, in short: just now, 5m ago, … 2y ago (widgets.time_ago).
+/// How long ago a time was: just now, 5m ago, … 2y ago (widgets.time_ago).
 pub fn time_ago(at: i64, now: i64) -> String {
+    let keys = ["years_ago", "months_ago", "weeks_ago", "days_ago", "hours_ago", "minutes_ago", "just_now"];
+    since(at, now, keys)
+}
+
+/// How long ago, shorter still, for a column of them: now, 5m, … 2y.
+pub fn time_short(at: i64, now: i64) -> String {
+    since(at, now, ["years", "months", "weeks", "days", "hours", "minutes", "now"])
+}
+
+fn since(at: i64, now: i64, keys: [&str; 7]) -> String {
     let secs = (now - at).max(0);
-    for (n, key) in [
-        (365 * 86400, "time.years_ago"),
-        (30 * 86400, "time.months_ago"),
-        (7 * 86400, "time.weeks_ago"),
-        (86400, "time.days_ago"),
-        (3600, "time.hours_ago"),
-        (60, "time.minutes_ago"),
-    ] {
-        if secs >= n {
-            return say(key, &[("n", (secs / n).into())]);
-        }
+    let units = [365 * 86400, 30 * 86400, 7 * 86400, 86400, 3600, 60];
+    match units.iter().position(|n| secs >= *n) {
+        Some(i) => say(&format!("time.{}", keys[i]), &[("n", (secs / units[i]).into())]),
+        None => say(&format!("time.{}", keys[6]), &[]),
     }
-    say("time.just_now", &[])
 }
 
 /// A time in full, local: 00:00 Mon 4th May 2020 (lookup.full_time).
@@ -359,31 +292,24 @@ pub fn now() -> i64 {
     Timestamp::now().as_second()
 }
 
-/// A log row's tooltip: <sha9> · <title>, its own subject under a pull request's name, and what made it.
+/// A log row's tooltip: <sha9> · <title>, its own subject under a pull request's name, what in the chat made it, who
+/// and how much, when in full, and what names it.
 pub fn commit_tip(c: &Commit, made: Option<&Made>) -> String {
-    let mut tip = format!("{} · {}", &c.sha[..c.sha.len().min(9)], c.title);
+    let mut lines = vec![format!("{} · {}", &c.sha[..c.sha.len().min(9)], c.title)];
     if c.title != c.subject {
-        tip.push('\n');
-        tip.push_str(&c.subject);
+        lines.push(c.subject.clone());
     }
-    if let Some(m) = made {
-        tip.push('\n');
-        tip.push_str(&say(
-            "git.made_by_chat",
-            &[("subject", m.subject.as_str().into())],
-        ));
-    }
-    tip
-}
-
-/// Who made it, and how many files (the row's tooltip but its time's).
-pub fn commit_who(c: &Commit) -> String {
-    let mut parts = vec![c.author.clone()];
+    lines.extend(made.map(|m| say("git.made_by_chat", &[("subject", m.subject.as_str().into())])));
+    let mut who = vec![c.author.clone()];
     if c.files > 0 {
-        parts.push(say("git.in_files", &[("n", c.files.into())]));
+        let changed: String = delta(c.added, c.removed).into_iter().map(|t| t.text).collect();
+        who.push(format!("{changed} {}", say("git.in_files", &[("n", c.files.into())])));
     }
-    parts.retain(|p| !p.is_empty());
-    parts.join(" · ")
+    lines.push(who.join(" · "));
+    lines.push(full_time(c.at));
+    lines.push(c.refs.join(", "));
+    lines.retain(|l| !l.is_empty());
+    lines.join("\n")
 }
 
 /// Someone's initials, as Adw.Avatar draws them: the first letters of their first and last words.
@@ -446,18 +372,41 @@ mod tests {
         }
     }
 
+    fn said(refs: &[&str], heads: &[Pull]) -> Vec<(String, Option<RefKind>)> {
+        let c = Commit { refs: refs.iter().map(|r| (*r).into()).collect(), ..Commit::default() };
+        let mark = |m| match m {
+            Mark::Pull { pull, .. } => (pull.number.to_string(), None),
+            Mark::Ref { text, kind } => (text, Some(kind)),
+        };
+        marks(&c, &pull_heads(heads), None).into_iter().map(mark).collect()
+    }
+
     #[test]
-    fn chips() {
-        assert_eq!(ref_chip("HEAD -> main"), ("main".into(), ChipKind::Head));
+    fn a_commits_marks() {
+        let refs = ["tag: v1", "origin/HEAD", "origin/feat", "HEAD -> feat", "me/x"];
+        let mark = |t: &str, k| (t.to_owned(), Some(k));
         assert_eq!(
-            ref_chip("origin/main"),
-            ("origin/main".into(), ChipKind::Remote)
+            said(&refs, &[pull(5, Some("feat"))]),
+            [
+                ("5".into(), None),
+                mark("feat", RefKind::Head),
+                mark("me/x", RefKind::Local),
+                // (the one here's copy: only where it is)
+                mark("origin", RefKind::Remote),
+                mark("v1", RefKind::Tag),
+            ]
         );
-        assert_eq!(ref_chip("tag: v1"), ("v1".into(), ChipKind::Tag));
-        assert_eq!(ref_chip("me/x").1, ChipKind::Local);
-        let (cut, _) = ref_chip("a-very-long-branch-name-that-goes-on");
+        assert_eq!(said(&["origin/main"], &[]), [mark("origin/main", RefKind::Remote)]);
+        let cut = middle_cut("a-very-long-branch-name-that-goes-on", CHIP_CHARS);
         assert_eq!(cut.chars().count(), CHIP_CHARS);
         assert!(cut.starts_with("a-very-long") && cut.ends_with("that-goes-on"));
+    }
+
+    #[test]
+    fn a_titles_number() {
+        assert_eq!(numbered("#12 A feature"), (Some("#12".into()), "A feature".into()));
+        assert_eq!(numbered("#nothing to it").0, None);
+        assert_eq!(numbered("Fix #12"), (None, "Fix #12".into()));
     }
 
     #[test]
@@ -499,23 +448,11 @@ mod tests {
     }
 
     #[test]
-    fn rich_splits() {
-        let line = say_rich(
-            "git.tracks",
-            &[("track", "x".into())],
-            vec![("upstream", styled("origin/main", |t| t.bold = true))],
-        );
-        assert!(
-            line.iter()
-                .any(|p| matches!(p, Piece::Text(t) if t.bold && t.text == "origin/main"))
-        );
-        assert!(!line_text(&line).contains('\u{E000}'));
-    }
-
-    #[test]
     fn ages() {
         assert_eq!(time_ago(100, 100), time_ago(100, 50));
         assert_ne!(time_ago(0, 7200), time_ago(0, 30));
+        assert_eq!((time_ago(0, 7200), time_short(0, 7200)), ("2h ago".into(), "2h".into()));
+        assert_eq!(time_short(0, 45 * 86400), "1mo");
     }
 
     #[test]

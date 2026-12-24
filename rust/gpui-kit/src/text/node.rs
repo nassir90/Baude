@@ -509,6 +509,8 @@ pub(crate) enum Node {
         /// Only contains ListItem, others will be ignored
         children: Vec<Node>,
         ordered: bool,
+        /// Its first item's number.
+        start: usize,
     },
     ListItem {
         children: Vec<Node>,
@@ -1000,12 +1002,12 @@ impl Node {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-            Node::List { children, ordered } => children
+            Node::List { children, ordered, start } => children
                 .iter()
                 .enumerate()
                 .map(|(i, child)| {
                     let prefix = if *ordered {
-                        format!("{}. ", i + 1)
+                        format!("{}. ", start + i)
                     } else {
                         "- ".to_string()
                     };
@@ -1159,11 +1161,11 @@ impl Node {
                                         .items_start()
                                         .content_start()
                                         .when(!options.todo && checked.is_none(), |this| {
-                                            this.child(list_item_prefix(
-                                                ix,
-                                                options.ordered,
-                                                options.depth,
-                                            ))
+                                            let prefix = list_item_prefix(ix, options.ordered, options.depth);
+                                            let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
+                                            this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
+                                                mark.font_weight(FontWeight::BOLD).text_color(ink)
+                                            }))
                                         })
                                         .when_some(*checked, |this, checked| {
                                             // Todo list checkbox
@@ -1506,11 +1508,14 @@ impl Node {
                     div()
                         .id("blockquote")
                         .w_full()
-                        .text_color(cx.theme().muted_foreground)
-                        .map(|block| match node_cx.style.quote_rule {
-                            Some(rule) => block.border_l(px(cx.theme().quote_width)).border_color(rule)
-                                .pl(px(cx.theme().quote_padding)).pr_4(),
-                            None => block.border_l_3().border_color(cx.theme().secondary_active).px_4(),
+                        // (its bar and words of the text's own colour: a message waiting is grey, and so is its quote)
+                        .map(|block| {
+                            let (ink, theme) = (window.text_style().color, cx.theme());
+                            block
+                                .text_color(ink.opacity(theme.quote_opacity))
+                                .border_l(px(theme.quote_width))
+                                .border_color(ink.opacity(theme.quote_rule_opacity))
+                                .pl(px(theme.quote_padding))
                         })
                         .children({
                             let children_len = children.len();
@@ -1521,12 +1526,12 @@ impl Node {
                         }),
                 )
                 .into_any_element(),
-            Node::List { children, ordered } => v_flex()
+            Node::List { children, ordered, start } => v_flex()
                 .id(if *ordered { "ol" } else { "ul" })
                 .pb(mb)
                 .children({
                     let mut items = Vec::with_capacity(children.len());
-                    let mut ix = 0;
+                    let mut ix = *start;
                     for item in children.into_iter() {
                         let is_item = item.is_list_item();
 

@@ -3210,7 +3210,7 @@ struct Resources {
 #[serde(untagged)]
 pub(crate) enum Quantity {
     Text(String),
-    Number(f64),
+    Number(serde_json::Number), // (not an f64: untagged, that loses a number with a fraction)
     // (anything else: no quantity)
     Other(serde::de::IgnoredAny),
 }
@@ -3219,7 +3219,7 @@ impl Quantity {
     pub(crate) fn value(&self) -> Option<f64> {
         match self {
             Quantity::Text(t) => quantity(t),
-            Quantity::Number(n) if *n != 0.0 => quantity(&n.to_string()),
+            Quantity::Number(n) if n.as_f64() != Some(0.0) => quantity(&n.to_string()),
             _ => None,
         }
     }

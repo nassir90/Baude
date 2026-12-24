@@ -200,6 +200,6 @@ private fun ReplyGoing(r: Replies.Reply) {
         if (r.lost && !r.asking) Text(Wording.Common.cancel, style = Type.caption.copy(textDecoration = TextDecoration.Underline),
             color = c.dim, modifier = Modifier.clip(RoundedCornerShape(6.dp))
                 .clickable(onClickLabel = Wording.Unanswered.cancelTip, role = Role.Button) { Replies.cancel(r) }
-                .padding(horizontal = 6.dp, vertical = 8.dp))
+                .padding(start = 6.dp, top = 8.dp, bottom = 8.dp))
     }
 }

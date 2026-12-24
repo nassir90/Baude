@@ -628,6 +628,7 @@ pub(crate) fn spawn_adapter(
                 model,
                 resume: cli_id.clone().filter(|_| !ephemeral),
                 ephemeral,
+                reads: !session.meta.app_tools.is_empty(),
                 catalog,
                 mode: crate::codex::mode(session.meta.mode.as_deref()).to_owned(),
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),

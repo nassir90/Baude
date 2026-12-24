@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
             opened(intent)
         }
-        Shares.restore(this, savedInstanceState, screen.value) // (made again after the app went: what was shared)
+        Shares.restore(savedInstanceState, screen.value) // (made again after the app went: what was shared)
         Inbox.openAsk = { h, id -> go(listOf("ask", h, id)) } // (an ask shown in a chat: AskInChat)
         Inbox.openChat = { h, s -> go(listOf("chat", h, s)) } // (an ask's From line: its chat)
         ThemeScene.open = { h, s -> go(listOf("chat", h, s)) } // (a present under the theme's tree, tapped: its chat)
@@ -284,7 +284,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList("screen", ArrayList(screen.value))
-        Shares.save(this, outState)
+        Shares.save(outState)
     }
 
     override fun onStart() {

@@ -48,9 +48,6 @@ object Shares {
     var returns = false
 
     private var started = false // (this process has had the activity made: one made again after it isn't)
-    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private var written: Pair<String, List<Picked>>? = null // (the open chat and its files as last kept for the app
-    private var wrote = false                                  // going: none, this process, till it's first kept)
     private val published = HashMap<String, String>() // (a shortcut's id: what it was published as, this run)
     private var looking = false
 
@@ -99,9 +96,9 @@ object Shares {
         ?: Mesh.app.getSharedPreferences("shares", Context.MODE_PRIVATE).getString(sid, null)
 
     /** (the activity put away: the app may go while it is) What's shared and not sent yet, kept for if it's made
-     * again: a share waiting for its chat, whether the chat open goes back to the app it came from, and the files
-     * attached in it (kept in the app's cache, as they're not the box's). */
-    fun save(ctx: Context, out: android.os.Bundle) {
+     * again: a share waiting for its chat, and whether the chat open goes back to the app it came from (the files
+     * attached in it are its draft's: Queue). */
+    fun save(out: android.os.Bundle) {
         out.putBoolean("share:returns", returns)
         pending.value?.let {
             out.putString("share:text", it.text)
@@ -111,26 +108,13 @@ object Shares {
         if (chat != null) {
             out.putString("share:chat", key(chat.hostId, chat.sid))
             chat.draft.value?.let { out.putString("share:draft", it) }
-        }
-        val now = chat?.let { key(it.hostId, it.sid) to it.files.toList() }
-        if (wrote && now == written) return
-        wrote = true
-        written = now
-        val dir = java.io.File(ctx.cacheDir, "attached")
-        io.execute {
-            dir.deleteRecursively() // (none open: none kept)
-            val (chatKey, files) = now ?: return@execute
-            dir.mkdirs()
-            files.forEachIndexed { i, f -> java.io.File(dir, "$i").writeBytes(f.bytes) }
-            java.io.File(dir, "files.json").writeText(org.json.JSONArray(files.map {
-                org.json.JSONObject().put("name", it.name).put("mime", it.mime) }).toString())
-            java.io.File(dir, "chat").writeText(chatKey)
+            Queue.save(chat) // (the files attached in it, as its draft has them)
         }
     }
 
     /** (the activity made) If it's made again in a new process, what save kept put back: the chat open (screen: its
-     * host and session) its files and box's text again. */
-    fun restore(ctx: Context, saved: android.os.Bundle?, screen: List<String>) {
+     * host and session) its box's text again. */
+    fun restore(saved: android.os.Bundle?, screen: List<String>) {
         val again = saved != null && !started
         started = true
         if (!again) return
@@ -141,25 +125,6 @@ object Shares {
         if (screen[0] != "chat" || saved.getString("share:chat") != key(screen[1], screen[2])) return
         val chat = Mesh.openChat(screen[1], screen[2], hold = false)
         saved.getString("share:draft")?.let { chat.draft.value = it }
-        val dir = java.io.File(ctx.cacheDir, "attached")
-        val main = Handler(Looper.getMainLooper())
-        io.execute {
-            val files = try {
-                if (java.io.File(dir, "chat").readText() != key(screen[1], screen[2])) return@execute
-                val a = org.json.JSONArray(java.io.File(dir, "files.json").readText())
-                (0 until a.length()).map { i -> a.getJSONObject(i).let {
-                    Picked(it.optString("name"), it.optString("mime"), java.io.File(dir, "$i").readBytes()) } }
-            } catch (_: Exception) {
-                return@execute
-            }
-            main.post {
-                if (Mesh.isOpen(chat) && chat.files.isEmpty()) {
-                    chat.files.addAll(files)
-                    written = key(chat.hostId, chat.sid) to chat.files.toList()
-                    wrote = true
-                }
-            }
-        }
     }
 
     /** (a host listed its sessions, a picture came, a host went) The shortcuts published again, shortly, if they've

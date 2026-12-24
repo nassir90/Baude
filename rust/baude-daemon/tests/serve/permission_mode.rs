@@ -418,7 +418,23 @@ fn restricted_inbox_answers_and_permission_text_leave_the_ask_open() {
 
 #[test]
 fn queue_rechecks_the_original_member_after_restart() {
+    queue_across_restart(false);
+}
+
+#[test]
+fn queued_writer_loses_shell_before_restart() {
+    queue_across_restart(true);
+}
+
+fn queue_across_restart(revoked: bool) {
     let (home, caller) = restricted_writer();
+    if revoked {
+        fs::write(
+            home.path().join("state/access.json"),
+            r#"{"rules":{"shell":{"who":"everybody"}}}"#,
+        )
+        .unwrap();
+    }
     let socket = home.path().join("run/host.sock");
     let cli = home.path().join("claude");
     // Keep a Manual turn open so the restricted writer can enqueue.
@@ -434,16 +450,23 @@ done
     let state = home.path().join("state/sessions");
     let _daemon = serve(home, &socket);
     let mut owner = Head::new(&socket, None);
-    let start = owner.ask(json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}));
+    let mode = if revoked {
+        "bypassPermissions"
+    } else {
+        "default"
+    };
+    let start = owner.ask(json!({"op":"start","mode":mode,"attach":true,"prompt":"hello"}));
     let sid = start["session"]["id"].as_str().unwrap();
     let mut writer = Head::new(&socket, Some(caller));
     let queued = writer.ask(queued_request(sid));
     assert_eq!(queued["queue"]["turns"][0]["id"], TURN, "{queued}");
     assert!(queued["queue"].get("queue_writers").is_none());
-    // A restart attempts delivery immediately. Change mode while the
-    // original agent is still busy, before taking its saved state.
-    owner.choose(sid, "bypassPermissions");
-    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    // In one case the destination changes, in the other the member
+    // loses shell access while the same mode remains in force.
+    if !revoked {
+        owner.choose(sid, "bypassPermissions");
+        assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    }
     let saved = fs::read(state.join(format!("{sid}.json"))).unwrap();
     let (next, _) = restricted_writer();
     let sock = next.path().join("run/host.sock");
@@ -504,4 +527,59 @@ fn paused_held_and_ordinary_messages_keep_their_member() {
             "22222222-2222-4222-8222-222222222222"
         );
     }
+}
+
+#[test]
+fn restricted_question_answers_and_send_now_keep_the_pending_items() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("claude");
+    // A live question in a busy turn keeps a second ask's comment pending.
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *user*) echo '{"type":"control_request","request_id":"color","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Color?","options":[{"label":"Blue"}]}]}}}' ;;
+    esac
+done
+"#).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let start =
+        owner.ask(json!({"op":"start","mode":"bypassPermissions","attach":true,"prompt":"hello"}));
+    let sid = start["session"]["id"].as_str().unwrap();
+    owner.until(|e| e["msg"]["request_id"] == "color");
+    let list = owner.ask(json!({"op":"inbox"}));
+    let question = list["asks"][0]["id"].as_str().expect("question");
+    let mut writer = Head::new(&socket, Some(caller));
+    let mut source = Head::new(&socket, Some(sid));
+    let raised = source.ask(json!({"op":"inbox_raise","session":sid,"body":"Another choice","buttons":[{"label":"Blue"}]}));
+    let ask = raised["ask"].as_str().unwrap();
+    let comment = owner.ask(json!({"op":"inbox_say","ask":ask,"text":"not yet"}));
+    assert_ne!(comment["op"], "error", "{comment}");
+    for action in [
+        json!({"op":"inbox_say","ask":question,"text":"example"}),
+        json!({"op":"inbox_press","ask":question,"button":0}),
+        json!({"op":"inbox_send_now","ask":ask,"comment":""}),
+    ] {
+        let reply = writer.ask(action);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Shell access"),
+            "{reply}"
+        );
+    }
+    let pending = owner.ask(json!({"op":"inbox"}));
+    assert!(
+        pending["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == ask && a["comments"][0]["pending"] == true),
+        "{pending}"
+    );
+    let answer = owner.ask(json!({"op":"inbox_press","ask":question,"button":0}));
+    assert_ne!(answer["op"], "error", "{answer}");
 }

@@ -73,7 +73,7 @@ fn ask_box(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> E
     if let Some(input) = &shell.side.lists.ask {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| frontend_gpui::page_looks::message(InputState::new(window, cx).auto_grow(1, 10)));
     cx.subscribe_in(
         &input,
         window,
@@ -109,7 +109,7 @@ fn own_box(
     {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| frontend_gpui::page_looks::message(InputState::new(window, cx).auto_grow(1, 10)));
     let it = item.clone();
     cx.subscribe_in(
         &input,

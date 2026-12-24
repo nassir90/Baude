@@ -1549,10 +1549,8 @@ impl Shell {
                 let w = cx.new(|cx| {
                     // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
                     // ran on out of sight (BaudeInternal#679, #681))
-                    InputState::new(window, cx)
-                        .auto_grow(1, 10)
-                        .placeholder(say("inbox.reply_tip", &[]))
-                        .styled(frontend_gpui::markdown_style::styler())
+                    let input = InputState::new(window, cx).auto_grow(1, 10).placeholder(say("inbox.reply_tip", &[]));
+                    frontend_gpui::page_looks::message(input)
                 });
                 // (Enter's sending is the box's: reply_box)
                 cx.subscribe_in(&w, window, move |_, _, event, _, cx| {

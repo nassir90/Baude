@@ -548,3 +548,74 @@ fn a_box_in_a_scrolled_page_never_scrolls_itself(cx: &mut TestAppContext) {
     assert_eq!(at(&input, cx, 0), top);
     assert_eq!(input.read_with(cx, |i, _| i.scroll_handle.offset()), Default::default());
 }
+
+struct Message {
+    input: Entity<InputState>,
+}
+
+impl Render for Message {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let input = Input::new(&self.input).appearance(false).px_0().py_0().text_size(px(12.)).line_height(px(20.));
+        div().w(px(310.)).child(input.bottom_right(px(110.), px(20.)))
+    }
+}
+
+/// A message box formatted as a page is, with buttons in its corner: its last row, and only that, is wrapped round them
+/// by what it draws; it stops growing at its rows and scrolls.
+#[gpui::test]
+fn a_message_boxs_last_row_goes_round_its_buttons(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).auto_grow(1, 5).plain_tables().page_layout(|text, _, _| {
+                text.split('\n')
+                    .map(|line| {
+                        let mut out = PageLine { above: 0.01, ..Default::default() };
+                        line.match_indices("**").for_each(|(i, m)| out.spans.hide(i..i + m.len()));
+                        out
+                    })
+                    .collect()
+            })
+        });
+        made = Some(input.clone());
+        let page = cx.new(|_| Message { input });
+        crate::Root::new(page, window, cx)
+    });
+    let input = made.expect("made");
+    let widths = |cx: &mut VisualTestContext| -> Vec<f32> {
+        input.read_with(cx, |i, _| {
+            let layout = i.last_layout.as_ref().unwrap();
+            layout.lines.iter().flat_map(|l| l.wrapped_lines.iter().map(|r| f32::from(r.width))).collect()
+        })
+    };
+    let mut set = |text: &str, cx: &mut VisualTestContext| {
+        let text = text.to_owned();
+        input.update_in(cx, |i, w, cx| i.set_value(text, w, cx));
+        cx.run_until_parked();
+    };
+    // (its hidden **s take no room: the words fit beside the buttons with them, or not at all)
+    set("**aaa** **bbb** **ccc**", cx);
+    assert_eq!(widths(cx).len(), 1);
+    set("**aaa** bbb ccc ddd eee fff ggg hhh iii jjj kkk lll", cx);
+    let rows = widths(cx);
+    assert!(rows.len() > 1 && *rows.last().unwrap() <= 200. && rows[0] > 200., "{rows:?}");
+    // The rows are the text, end to end, in the source and as drawn, split or joined again.
+    let ends = |cx: &mut VisualTestContext| {
+        input.read_with(cx, |i, _| {
+            let line = &i.text_wrapper.lines[0];
+            assert!(line.wrapped_lines.windows(2).all(|w| w[0].end == w[1].start));
+            assert_eq!(line.wrapped_lines.last().unwrap().end, line.len());
+            assert_eq!(line.wrapped_lines.len(), line.lines_len());
+        })
+    };
+    ends(cx);
+    input.update_in(cx, |i, w, cx| i.replace_range(3..3, "x".to_owned(), w, cx));
+    cx.run_until_parked();
+    ends(cx);
+    set("1\n2\n3\n4\n5\n6\n7", cx);
+    let height = input.read_with(cx, |i, _| i.last_bounds.unwrap().size.height);
+    assert_eq!(height, px(100.), "five rows of it");
+    set("a | b\n--|--\n1 | 2", cx);
+    assert!(input.read_with(cx, |i, _| i.text_wrapper.tables.is_empty()));
+}

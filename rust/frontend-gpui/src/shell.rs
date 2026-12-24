@@ -968,9 +968,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx)
-            .auto_grow(1, 10)
-            .styled(frontend_gpui::markdown_style::styler())
+        let composer = cx.new(|cx| frontend_gpui::page_looks::message(InputState::new(window, cx).auto_grow(1, 10))
             .format_paste(client_core::markdown_box::pasted_list));
         // (the Git page's requests, to the open chat's host over the network; a commit the chat made shown in it)
         let git_link: side_panel::git::Link = {
@@ -1660,6 +1658,14 @@ impl Shell {
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             shell.meta.scene_ask = Some(text.to_owned());
             shell.aside = Some(Aside::Meta);
+        }
+        // (draft:TEXT: TEXT in the chat's box, not sent, the caret at its end)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("draft:")) {
+            let text = text.replace("\\n", "\n");
+            shell.composer.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                input.set_cursor(text.len(), window, cx);
+            });
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {

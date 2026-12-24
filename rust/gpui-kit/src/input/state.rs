@@ -647,6 +647,12 @@ impl InputState {
     }
 
     /// Set this input is searchable, default is false (Default true for Code Editor).
+    /// A page_layout's tables are left as they're written, not drawn as tables off the caret (a message being written).
+    pub fn plain_tables(mut self) -> Self {
+        self.text_wrapper.plain_tables = true;
+        self
+    }
+
     /// (Baude) The page it's scrolled in (an auto-grow box in a scrolled container): what's brought into sight
     /// scrolled there.
     pub fn outer_scroll(mut self, handle: &ScrollHandle) -> Self {

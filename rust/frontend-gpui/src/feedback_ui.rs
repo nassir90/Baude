@@ -84,7 +84,7 @@ pub fn open<H: FeedbackHost>(this: &mut H, window: &mut Window, cx: &mut Context
     let note = cx.new(|cx| {
         // (growing with what's written, wrapped at the card's width, as the chat's box: a fixed two-row box scrolled
         // the earlier lines out of sight, BaudeInternal#671, #672)
-        let mut state = InputState::new(window, cx).auto_grow(5, 18).styled(crate::markdown_style::styler());
+        let mut state = crate::page_looks::message(InputState::new(window, cx).auto_grow(5, 18));
         state.set_value(text, window, cx);
         state
     });

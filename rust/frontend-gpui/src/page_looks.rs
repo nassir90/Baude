@@ -9,7 +9,7 @@ use std::ops::Range;
 use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
-use gpui_kit::input::{LineMark, PageLine, Styler};
+use gpui_kit::input::{InputState, LineMark, PageLine, Styler};
 pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
 /// The pages a page links to that have nothing on them yet, by name: their links are grey.
@@ -24,6 +24,9 @@ const MARKER_GAP: f32 = 6.;
 pub fn item_inset(level: u8) -> f32 {
     LIST_PAD + INDENT * level as f32 + MARKER_COL + MARKER_GAP
 }
+/// In a message box: a list's bullet's column, at its edge, and the space round a heading against the text's size.
+const CLOSE_COL: f32 = 14.;
+const CLOSE: f32 = 0.3;
 /// A code block's words in from its shade's sides.
 pub const CODE_PAD: f32 = 12.;
 pub const RULE: f32 = 2.;
@@ -107,6 +110,20 @@ fn item_head(line: &str) -> usize {
 
 /// A page's box's lines (InputState::page_layout). Markup's hidden but on the lines in shown.
 pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
+    lines(text, shown, false, cx)
+}
+
+/// A message box's: a page's, its lines close together and its lists at its edge, as the message will be sent.
+fn message_layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
+    lines(text, shown, true, cx)
+}
+
+/// A box a message is written in: its Markdown as the chat will show it, its markup on the caret's line only.
+pub fn message(input: InputState) -> InputState {
+    input.page_layout(message_layout).plain_tables().styled(styler(EmptyLinks::default()))
+}
+
+fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<PageLine> {
     let theme = cx.theme();
     let looks = page::line_looks(text, &|_| true);
     let kinds: Vec<LineKind> = looks.iter().map(|l| l.kind).collect();
@@ -115,18 +132,23 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
         .zip(looks)
         .enumerate()
         .map(|(n, (line, look))| {
-            let mut out = PageLine { above: LINE_SPACE, ..Default::default() };
+            let mut out = PageLine { above: if close { 0. } else { LINE_SPACE }, ..Default::default() };
             let hides = !shown.contains(&n);
             match look.kind {
                 LineKind::Heading(level) => {
-                    let (above, below) = heading_space(level);
+                    // (none over a message's first line)
+                    let (above, below) = match (close, n) {
+                        (false, _) => heading_space(level),
+                        (true, 0) => (0., CLOSE),
+                        (true, _) => (CLOSE, CLOSE),
+                    };
                     (out.scale, out.weight, out.above) = (heading_scale(level, cx), Some(heading(level).1), above);
                     if !matches!(kinds.get(n + 1), Some(LineKind::Heading(_))) {
                         out.below = below;
                     }
                 }
                 LineKind::Item { level, bullet } => {
-                    item = item_inset(level);
+                    item = if close { CLOSE_COL + INDENT * level as f32 } else { item_inset(level) };
                     (out.inset, out.hang) = (px(item), item_head(line));
                     // (a * or + is kept as it's written, and drawn as the bullet it is)
                     let at = line.len() - line.trim_start().len();

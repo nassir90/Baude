@@ -1036,7 +1036,8 @@ impl Element for TextElement {
                 style.min_size.height = if state.text_wrapper.page_layout.is_none() {
                     (rows * line_height).into()
                 } else {
-                    state.text_wrapper.page_height(line_height).max(line_height).into()
+                    let most = state.mode.max_rows() as f32 * line_height;
+                    state.text_wrapper.page_height(line_height).max(line_height).min(most).into()
                 };
             } else {
                 style.min_size.height = line_height.into();

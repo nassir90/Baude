@@ -2349,7 +2349,7 @@ mod tests {
     #[test]
     fn a_commit_says_who_made_it_together() {
         let r = r#"{"op": "git", "sha": "b2", "author": "Ada", "at": 1, "ct": 1, "committer": "Ada", "files": [],
-            "message": "Round it\\n\\nEach line.\\n\\nCo-Authored-By: Claude <c@example.com>",
+            "message": "Round it\n\nEach line.\n\nCo-Authored-By: Claude <c@example.com>",
             "co": [{"name": "Claude", "email": "c@example.com"}, {"name": "Bo", "email": "b@example.com"}]}"#;
         let GitReply::Git(r) = wire_reply(r) else { panic!() };
         let mut card = Card::from_wire(&r);

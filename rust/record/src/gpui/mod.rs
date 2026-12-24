@@ -141,6 +141,7 @@ struct ReadSelection {
     path: String,
     drag: Option<(Pos, Pos, bool)>,
     spans: Vec<(Pos, Pos)>,
+    focus: Option<gpui::FocusHandle>,
 }
 
 impl ReadSelection {
@@ -148,6 +149,9 @@ impl ReadSelection {
 }
 
 fn overlaps(a: (Pos, Pos), b: (Pos, Pos)) -> bool {
+    if a.0.y.max(a.1.y).max(b.0.y.max(b.1.y)) - a.0.y.min(a.1.y).min(b.0.y.min(b.1.y)) < px(14.) {
+        return a.0.x.min(a.1.x) <= b.0.x.max(b.1.x) && b.0.x.min(b.1.x) <= a.0.x.max(a.1.x);
+    }
     let order = |(a, b): (Pos, Pos)| {
         let key = |p: Pos| (p.y, p.x);
         (key(a).min(key(b)), key(a).max(key(b)))
@@ -2441,12 +2445,25 @@ impl Record {
         }
     }
 
+    fn read_pick(&self, path: &str, count: usize, window: &Window, cx: &App) -> Option<(String, String)> {
+        let selection = &self.meta.selection;
+        if selection.path == path && let Some(&(a, b)) = selection.spans.first() {
+            let top = a.y.min(b.y) + self.chat_scroll.offset().y;
+            if let Some(ix) = (0..count).find(|&i| self.chat_scroll.bounds_for_item(i)
+                .is_some_and(|bounds| top >= bounds.top() && top < bounds.bottom()))
+            {
+                return Some((said_id(path, ix).to_string(), self.meta.passages.picks.join("\n\n")));
+            }
+        }
+        gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
+    }
+
     /// The passage selected in the chat's message, as a citation link on the clipboard (GTK's reader.copy_citation):
     /// the message it's in, the words before it, the passage.
     fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::record::transcripts::plain_words;
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
-        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let picked = self.read_pick(&c.chat.path, c.records.items.len(), window, cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
             let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
@@ -2472,7 +2489,7 @@ impl Record {
     fn bookmark_passage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::record::bookmarks::{Bookmark, Source, add_to_notebook};
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
-        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let picked = self.read_pick(&c.chat.path, c.records.items.len(), window, cx);
         let passage = picked.and_then(|(view, passage)| {
             (0..c.records.items.len()).any(|i| view == said_id(&c.chat.path, i).to_string()).then_some(passage)
         });
@@ -3119,7 +3136,7 @@ impl Record {
         self.keep_open(cx);
     }
 
-    fn quote_down(&mut self, ev: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn quote_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let selection = &mut self.meta.selection;
@@ -3127,6 +3144,7 @@ impl Record {
             selection.clear();
             selection.path = c.chat.path.clone();
         }
+        window.focus(selection.focus.get_or_insert_with(|| cx.focus_handle()), cx);
         let at = ev.position - self.chat_scroll.offset();
         selection.drag = Some((at, at, ev.modifiers.control || ev.modifiers.platform));
         cx.notify();
@@ -3138,20 +3156,21 @@ impl Record {
         let (start, end, add) = (*start, *end, *add);
         cx.notify();
         // The text views publish their pieces during paint, after this event.
-        cx.on_next_frame(window, move |this, window, cx| {
+        cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |this, window, cx| {
                 if this.meta.selection.drag != Some((start, end, add)) { return; }
                 this.meta.selection.drag = None;
                 let mut pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
                 pieces.sort_by_key(|p| p.0);
                 let text = pieces.into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n\n");
+                if !matches!(this.tabs.get(this.selected), Some(Tab::Chat(c)) if c.chat.path == this.meta.selection.path) { return; }
                 let picks = &mut this.meta.passages;
                 let spans = &mut this.meta.selection.spans;
-                if !add && text.trim().chars().count() > 2 || picks.page.is_some() && !text.trim().is_empty() {
+                if (!add || picks.page.is_some() || picks.picks.len() != spans.len()) && text.trim().chars().count() > 2 {
                     spans.clear();
                     *picks = Default::default();
                 }
-                if add {
+                if add && picks.picks.len() == spans.len() {
                     for i in (0..spans.len()).rev() {
                         if overlaps(spans[i], (start, end)) {
                             spans.remove(i);
@@ -3172,6 +3191,10 @@ impl Record {
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !matches!(self.tabs.get(self.selected), Some(Tab::Chat(_))) {
+            gpui_kit::text::set_saved_selections(window.window_handle().window_id(), &[]);
+            self.meta.selection.drag = None;
+        }
         // (Signal for the chat shown, as Baude's chat's: its names linked in its replies once known (B-48); signal-on, a
         // scene's: its switches on, for a shot of them)
         frontend_gpui::signal_ui::enter(cx.entity_id());
@@ -3389,7 +3412,7 @@ impl Record {
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
                 let selection = &self.meta.selection;
-                let active = selection.path == c.chat.path;
+                let active = self.right_open && self.right_page == 0 && selection.path == c.chat.path;
                 let offset = self.chat_scroll.offset();
                 let saved: Vec<_> = selection.spans.iter().filter(|_| active).map(|&(a, b)| (a + offset, b + offset)).collect();
                 let drag = selection.drag.filter(|_| active).map(|(a, b, _)| (a + offset, b + offset));
@@ -3481,6 +3504,7 @@ impl Record {
                 }
                 div()
                     .id("chat")
+                    .when_some(selection.focus.as_ref(), |el, focus| el.track_focus(focus))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::quote_down))
                     .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                         if let Some((_, end, _)) = &mut this.meta.selection.drag {
@@ -3962,6 +3986,17 @@ impl Render for Record {
                     ("l", true) => {
                         let at = this.selected;
                         this.copy_link(at, window, cx);
+                    }
+                    ("a" | "c", false) if this.meta.selection.focus.as_ref().is_some_and(|f| f.is_focused(window))
+                        && matches!(this.tabs.get(this.selected), Some(Tab::Chat(c)) if c.chat.path == this.meta.selection.path) => {
+                        if ev.keystroke.key == "c" {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.meta.passages.picks.join("\n\n")));
+                        } else if let Some(Tab::Chat(c)) = this.tabs.get(this.selected) {
+                            let text = c.records.items.iter().map(|it| it.text().to_owned()).collect::<Vec<_>>().join("\n\n");
+                            this.meta.passages.pick(&text, false);
+                            this.meta.selection.spans = vec![(gpui::point(px(-1e6), px(-1e6)), gpui::point(px(1e6), px(1e6)))];
+                            cx.notify();
+                        }
                     }
                     // (a passage selected in a chat: a link to it, found again by its words (GTK's reader))
                     ("c", true) if matches!(this.tabs.get(this.selected), Some(Tab::Chat(_))) => this.copy_citation(window, cx),

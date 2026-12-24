@@ -431,6 +431,7 @@ impl Record {
             }
             input.update(cx, |i, cx| i.set_value("", window, cx));
             self.meta.passages = Default::default();
+            self.meta.selection.clear();
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -463,7 +464,7 @@ impl Record {
         let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
             .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
         let names = if page.is_none() && !self.meta.passages.picks.is_empty() {
-            self.panel_probe.as_ref().and_then(|p| p.2.as_deref())
+            self.chat_read().map(|chat| chat.cwd.as_str()).filter(|folder| !folder.is_empty())
                 .map(|folder| client_core::ref_search::name_items(folder, &self.store.host)).unwrap_or_default()
         } else { Vec::new() };
         let text = self.meta.passages.message(&question, &file, current, &names);

@@ -50,7 +50,7 @@ const ROOMY: f32 = 560.;
 enum Menu {
     Branches,
     /// Who's pictured, and where they were clicked.
-    People(Point<Pixels>, Vec<core::Who>),
+    People(Point<Pixels>, Vec<core::Who>, gpui::FocusHandle),
 }
 
 /// What the page keeps while another is shown.
@@ -68,8 +68,8 @@ struct State {
     diff: dock::DiffView,
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
-    /// Authors' pictures' files.
-    pictures: std::collections::HashMap<String, Arc<[u8]>>,
+    /// Authors' pictures' files (None: not kept, till more's read).
+    pictures: std::collections::HashMap<String, Option<Arc<[u8]>>>,
 }
 
 impl Default for State {
@@ -119,6 +119,8 @@ pub struct GitPage {
     metrics: Option<Metrics>,
     /// How its parts share the room (split), as they're remembered.
     shares: std::collections::BTreeMap<String, f64>,
+    /// Those dragged since they were last saved.
+    dragged: std::collections::BTreeMap<String, f64>,
     settings: Option<client_core::state::SettingsFile>,
     saving: Option<gpui::Task<()>>,
 }
@@ -134,6 +136,7 @@ impl GitPage {
             skin: None,
             metrics: None,
             shares: Default::default(),
+            dragged: Default::default(),
             settings: None,
             saving: None,
         }
@@ -152,6 +155,10 @@ impl GitPage {
     ) {
         if self.state.scene.is_none() {
             self.state.scene = Some(scene.iter().filter(|a| a.starts_with("git-")).cloned().collect());
+        }
+        if self.chat.target != chat.target {
+            // (a list open, or a branch searched for, was another chat's)
+            (self.state.menu, self.state.search) = (None, None);
         }
         let asks = self.state.view.show_requested(chat.target.as_ref(), chat.went_on, chat.revision.take());
         self.read_shares();
@@ -195,6 +202,7 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
             let reply = reply.await;
             let _ = this.update(cx, |page, cx| {
                 let asks = page.state.view.took(token, reply);
+                page.state.pictures.retain(|_, p| p.is_some());
                 send(page, asks, cx);
                 scene_step(page, cx);
                 cx.notify();
@@ -240,7 +248,7 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
                 };
                 let (x, y) = arg.split_once(':').unwrap_or_default();
                 let at = |v: &str| px(v.parse().unwrap_or(0.));
-                state.menu = Some(Menu::People(point(at(x), at(y)), who));
+                state.menu = Some(Menu::People(point(at(x), at(y)), who, cx.focus_handle()));
                 Vec::new()
             }
             "git-share" => {
@@ -502,7 +510,10 @@ fn render(page: &mut GitPage, skin: &Rc<Skin>, metrics: Metrics, window: &mut Wi
         state.toasts.extend(toasts.into_iter().map(|t| (t, now)));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(shown_for).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |page, cx| {
+                page.state.pictures.retain(|_, p| p.is_some());
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -662,10 +673,13 @@ fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Wh
         .collect();
     faces.reverse();
     let at = div().id(id).relative().flex_none().h(px(size_px)).w(px(faces_wide(shown.saturating_sub(1), size_px)));
-    at.cursor_pointer().children(faces).on_click(cx.listener(move |page, e: &gpui::ClickEvent, _, cx| {
+    at.cursor_pointer().children(faces).on_click(cx.listener(move |page, e: &gpui::ClickEvent, window, cx| {
         // (the row under it isn't opened)
         cx.stop_propagation();
-        page.state.menu = Some(Menu::People(e.position(), who.clone()));
+        // (Escape closes it)
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        page.state.menu = Some(Menu::People(e.position(), who.clone(), focus));
         cx.notify();
     }))
 }
@@ -673,7 +687,7 @@ fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Wh
 /// Who the pictures clicked are, by them: each one's picture and name, their page on GitHub a click away where their
 /// account's known.
 fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<[AnyElement; 2]> {
-    let Some(Menu::People(at, who)) = page.state.menu.clone() else { return None };
+    let Some(Menu::People(at, who, focus)) = page.state.menu.clone() else { return None };
     let rows = who.into_iter().enumerate().map(|(n, w)| {
         let face = avatar(&w.name, picture(&mut page.state, &w.email), 22.);
         let row = row().id(("git-person", n)).px(px(8.)).py(px(5.)).gap(px(8.)).rounded(px(6.)).child(face).child(w.name.clone());
@@ -682,7 +696,7 @@ fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Co
             el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).on_click(move |_, _, cx| cx.open_url(&url))
         })
     });
-    let list = column().p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
+    let list = column().track_focus(&focus).p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
     Some(popover(Some(at), point(px(-12.), px(12.)), gpui::Anchor::TopLeft, list, window, cx))
 }
 
@@ -694,11 +708,11 @@ fn faces_wide(co: usize, size_px: f32) -> f32 {
 fn picture(state: &mut State, email: &str) -> Option<Arc<[u8]>> {
     let email = email.to_lowercase();
     if let Some(p) = state.pictures.get(&email) {
-        return Some(Arc::clone(p));
+        return p.clone();
     }
-    let data: Arc<[u8]> = Arc::from(core::avatars::picture_of(&email)?.as_slice());
-    state.pictures.insert(email, Arc::clone(&data));
-    Some(data)
+    let data = core::avatars::picture_of(&email).map(|p| Arc::from(p.as_slice()));
+    state.pictures.insert(email, data.clone());
+    data
 }
 
 /// The authors' pictures not known yet read, off the window's thread; drawn as they come.

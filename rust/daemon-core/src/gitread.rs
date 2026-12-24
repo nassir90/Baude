@@ -305,7 +305,9 @@ fn co_authors(message: &str, author: &str) -> Vec<GitWho> {
     for line in regex!(r"(?im)^[ \t]*co-authored-by:[ \t]*([^<\r\n]*?)[ \t]*<([^<>\s]+)>[ \t]*\r?$").captures_iter(message) {
         let same = |email: &str| email.eq_ignore_ascii_case(&line[2]);
         if !same(author) && !found.iter().any(|w| w.email.as_deref().is_some_and(same)) {
-            found.push(GitWho { name: Some(line[1].to_owned()), email: Some(line[2].to_owned()) });
+            // (one without a name goes by their email)
+            let name = if line[1].is_empty() { &line[2] } else { &line[1] };
+            found.push(GitWho { name: Some(name.to_owned()), email: Some(line[2].to_owned()) });
         }
     }
     found
@@ -1355,10 +1357,12 @@ struct GhLogin {
 
 /// Who made a pull request's commits but whoever opened it, each once.
 fn others(opened: &str, commits: Vec<GhPullCommit>) -> Vec<GitWho> {
+    // (gh has a bot as app/NAME where it opens one, NAME[bot] where it commits)
+    let plain = |login: &str| login.trim_start_matches("app/").trim_end_matches("[bot]").to_owned();
     let mut found: Vec<GitWho> = Vec::new();
     for who in commits.into_iter().flat_map(|c| c.authors) {
         let login = who.login.filter(|l| !l.is_empty());
-        if login.as_deref() == Some(opened) {
+        if login.as_deref().is_some_and(|l| plain(l) == plain(opened)) {
             continue;
         }
         let name = who.name.filter(|n| !n.is_empty()).or_else(|| login.clone()).unwrap_or_default();

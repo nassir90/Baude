@@ -101,7 +101,9 @@ pub fn shared(room: Div, split: Split, cx: &mut Context<GitPage>) -> Div {
             Split::Side => ((at.x - room.left()) / room.size.width, room.size.width),
             Split::Pulls | Split::Dock => ((room.bottom() - at.y) / room.size.height, room.size.height),
         };
-        page.shares.insert(split.key().to_owned(), f64::from(split.fit(share, f32::from(across))));
+        let share = f64::from(split.fit(share, f32::from(across)));
+        page.shares.insert(split.key().to_owned(), share);
+        page.dragged.insert(split.key().to_owned(), share);
         save_soon(page, cx);
         cx.notify();
     }))
@@ -134,8 +136,9 @@ fn save_soon(page: &mut GitPage, cx: &mut Context<GitPage>) {
     let task = cx.spawn(async move |this, cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
         let _ = this.update(cx, |page, _| {
-            let shares = page.shares.clone();
-            if let Some(Err(error)) = page.settings.as_ref().map(|file| file.update(|s| s.git_shares = Some(shares))) {
+            // (only what was dragged here: another window may have moved the others)
+            let dragged = std::mem::take(&mut page.dragged);
+            if let Some(Err(error)) = page.settings.as_ref().map(|file| file.update(|s| s.git_shares.get_or_insert_default().extend(dragged))) {
                 eprintln!("baude: the Git page's dividers not saved: {error}");
             }
         });

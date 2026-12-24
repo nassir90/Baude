@@ -22,6 +22,8 @@ use crate::{
 
 /// The column's width in a wide panel, till it's dragged.
 pub const SIDE: f32 = 232.;
+/// A branch's row, and the gap under it.
+const ROW: f32 = 36.;
 
 /// The picker's width: all the line's but its two buttons', or in a roomier panel enough for a name.
 fn picker_width(width: f32, look: &Look) -> f32 {
@@ -71,18 +73,10 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
         }));
     let list = (page.state.menu == Some(Menu::Branches)).then(|| {
         let lists = page.state.view.lists();
-        let items = lists.branches.iter().map(|b| Item { key: b.rev.clone(), name: b.label.clone(), icon: None, faint: None });
-        let picked: Vec<String> = lists.branches.iter().filter(|b| b.picked).map(|b| b.rev.clone()).collect();
-        let by_rev: HashMap<&str, &BranchRow> = lists.branches.iter().map(|b| (b.rev.as_str(), b)).collect();
-        let pick = Rc::new(|page: &mut GitPage, rev: String, add: bool, _: &mut Window, cx: &mut Context<GitPage>| pick(page, &rev, add, cx));
-        let list = host_list::dressed_list(&search, "git-branch", items.collect(), &picked, pick, |rev, row| {
-            match by_rev.get(rev) {
-                Some(b) => dressed(row, b, look),
-                None => row,
-            }
-        }, cx);
-        // (room for a long name, in the panel)
-        let list = host_list::dropdown("git-branches", list, crate::prefs_kit::Look::of(cx), across.max((page.width - 24.).min(340.)));
+        // (its search, its rows and the rule, as much as there's room for)
+        let tall = 52. + lists.branches.len() as f32 * ROW;
+        let list = div().w_full().h(px(tall.min(400.))).child(list(page, &lists, look, window, cx));
+        let list = host_list::dropdown("git-branches", list, crate::prefs_kit::Look::of(cx), across);
         popover(None, point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, window, cx)
     });
     div().relative().flex_none().w(px(across)).child(button).children(list.into_iter().flatten()).into_any_element()
@@ -108,8 +102,8 @@ fn dressed(row: Stateful<Div>, b: &BranchRow, look: &Look) -> Stateful<Div> {
         .children(count('↓', b.behind).map(|n| small().text_color(look.theme.muted_foreground).child(n)))
 }
 
-/// The branches in the column, as the dropdown has them: a search, those shown, a rule, the rest (only those in sight
-/// drawn: there can be hundreds, and they're here whenever the log is).
+/// The branches, in the column and in the picker's list: a search, those shown, a rule, the rest (only those in sight
+/// drawn: there can be hundreds).
 fn list(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Div {
     let search = search(page, window, cx);
     let wanted = search.read(cx).value().to_lowercase();
@@ -135,12 +129,12 @@ fn list(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window
 fn branch(n: usize, b: &BranchRow, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let rev = b.rev.clone();
     let row = host_list::option(("git-branch", n), b.picked, &look.theme).w_full().child(div().flex_1().min_w_0().truncate().child(b.label.clone()));
-    dressed(row, b, look)
+    let row = dressed(row, b, look)
         .on_click(cx.listener(move |page, e: &gpui::ClickEvent, _, cx| {
             let m = e.modifiers();
             pick(page, &rev, m.shift || m.control || m.platform, cx);
-        }))
-        .into_any_element()
+        }));
+    div().w_full().pb(px(2.)).child(row).into_any_element()
 }
 
 /// Another chat's or checkout's pull requests start from the top.

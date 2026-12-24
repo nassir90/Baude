@@ -70,16 +70,18 @@ pub struct Commit {
 pub struct Who {
     pub name: String,
     pub email: String,
+    /// Their GitHub account, where it's been said.
+    pub login: Option<String>,
 }
 
 impl Who {
     /// Their page on GitHub, where their account's known.
     pub fn profile(&self) -> Option<String> {
-        avatars::github_login(&self.email).map(|login| format!("https://github.com/{login}"))
+        self.login.as_deref().or_else(|| avatars::github_login(&self.email)).map(|login| format!("https://github.com/{login}"))
     }
 
     fn all(from: Option<&[GitWho]>) -> Vec<Self> {
-        let one = |w: &GitWho| Self { name: w.name.clone().unwrap_or_default(), email: w.email.clone().unwrap_or_default() };
+        let one = |w: &GitWho| Self { name: w.name.clone().unwrap_or_default(), email: w.email.clone().unwrap_or_default(), login: None };
         from.unwrap_or_default().iter().map(one).collect()
     }
 }
@@ -144,7 +146,7 @@ pub struct PullPage {
 impl PullPage {
     /// Whoever opened it, by their account (its picture's found by it).
     pub fn opener(&self) -> Who {
-        Who { name: self.author.clone(), email: format!("{}@users.noreply.github.com", self.author) }
+        Who { name: self.author.clone(), email: format!("{}@users.noreply.github.com", self.author), login: None }
     }
 }
 
@@ -826,8 +828,6 @@ pub struct BranchRow {
 #[derive(Debug, Default)]
 pub struct Lists {
     pub branches: Vec<BranchRow>,
-    /// How many of them the chat touched.
-    pub touched: usize,
     pub pulls: Vec<(Pull, String)>,
 }
 
@@ -1361,6 +1361,10 @@ impl GitView {
     /// A tab of the dock's picked.
     pub fn open_tab(&mut self, tab: Tab) -> Vec<Ask> {
         if let Some(view) = &mut self.card {
+            // (what's being read isn't taken away by a newer commit)
+            if matches!(tab, Tab::File(_) | Tab::All) {
+                self.picked = Some(view.sha.clone());
+            }
             view.tab = Some(tab);
         }
         self.generation += 1;
@@ -1877,7 +1881,6 @@ impl GitView {
                 behind: b.behind,
                 tip: text::branch_tip(b),
             };
-            lists.touched = page.branches.iter().take_while(|b| b.touched).count();
             lists.branches = page.branches.iter().map(row).collect();
         }
         let lists = Arc::new(lists);
@@ -1942,7 +1945,7 @@ impl GitView {
         chat && page.top.is_some() && (on || open)
     }
 
-    /// Who made a commit (their GitHub profile, once known) · when in full, and who committed it if that's someone else
+    /// When a commit was made in full, and who committed it if that's someone else
     /// or later (GitPage.when_markup).
     pub fn card_when(card: &Card) -> Vec<Line> {
         let mut lines = vec![vec![plain(text::full_time(card.at))]];
@@ -1956,7 +1959,7 @@ impl GitView {
     /// A card's title (a merged pull request's name, its message below in full) and the rest of its message, without the
     /// lines naming those it's pictured with.
     pub fn card_title(card: &Card) -> (String, String) {
-        let message = if card.co.is_empty() { card.message.clone() } else { text::without_co(&card.message) };
+        let message = if card.co.is_empty() { card.message.clone() } else { text::without_co(&card.message, &Self::card_people(card)) };
         let (subject, rest) = message.split_once('\n').unwrap_or((&message, ""));
         let named = title_of(subject, rest);
         if named != subject {
@@ -1968,7 +1971,7 @@ impl GitView {
 
     /// Who made a commit: its author, and those they made it with.
     pub fn card_people(card: &Card) -> Vec<Who> {
-        std::iter::once(Who { name: card.author.clone(), email: card.email.clone() }).chain(card.co.iter().cloned()).collect()
+        std::iter::once(Who { name: card.author.clone(), email: card.email.clone(), login: card.login.clone() }).chain(card.co.iter().cloned()).collect()
     }
 
     /// The card's total: "N files" (bold) +a −r, and against which parent for a merge.
@@ -2019,7 +2022,9 @@ impl GitView {
             return Vec::new();
         }
         let said = self.pull.as_ref().and_then(|p| p.page.as_ref()?.as_ref().ok());
-        let docked: Vec<Who> = said.into_iter().flat_map(|p| std::iter::once(p.opener()).chain(p.co.iter().cloned())).collect();
+        let mut docked: Vec<Who> = said.into_iter().flat_map(|p| std::iter::once(p.opener()).chain(p.co.iter().cloned())).collect();
+        // (a commit opened from a link may not be one the log has)
+        docked.extend(self.card.iter().filter_map(|c| c.card.as_ref()).flat_map(Self::card_people));
         let mut seen = std::collections::HashSet::new();
         avatars::wanted(
             self.shown_commits()
@@ -2150,7 +2155,7 @@ mod tests {
         assert!(rows[0].opened);
         assert_eq!(cols, 2);
         let lists = v.lists();
-        assert!(lists.touched == 1 && lists.branches[0].picked && !lists.branches[1].picked);
+        assert!(lists.branches[0].picked && !lists.branches[1].picked);
         // (one added before the first's been read, then both but it)
         assert_eq!(v.pick_branch("x", true).len(), 1);
         assert_eq!(v.revs.as_deref().unwrap(), ["main", "x"]);

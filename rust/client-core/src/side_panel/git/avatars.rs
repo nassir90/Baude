@@ -41,8 +41,14 @@ pub fn enabled() -> bool {
     std::env::var("BAUDE_GH").map_or(true, |v| !v.is_empty())
 }
 
+/// What Claude's commits are signed with, and its account on GitHub.
+const CLAUDE: (&str, &str) = ("noreply@anthropic.com", "claude");
+
 /// The GitHub user a noreply email names (12345+naza@users.noreply.github.com), else None.
 pub fn github_login(email: &str) -> Option<&str> {
+    if email.eq_ignore_ascii_case(CLAUDE.0) {
+        return Some(CLAUDE.1);
+    }
     let local = email.strip_suffix("@users.noreply.github.com")?;
     let login = local.split_once('+').map_or(local, |(n, l)| {
         if n.chars().all(|c| c.is_ascii_digit()) {
@@ -55,15 +61,9 @@ pub fn github_login(email: &str) -> Option<&str> {
         .then_some(login)
 }
 
-/// What Claude's commits are signed with: GitHub's own account for it has the picture.
-const CLAUDE: &str = "noreply@anthropic.com";
-
 /// Where a noreply email's picture is, without asking anyone: by the account's number where it says it, else by
 /// its name.
 pub fn url_of(email: &str) -> Option<String> {
-    if email.eq_ignore_ascii_case(CLAUDE) {
-        return Some(format!("https://github.com/claude.png?size={ASK}"));
-    }
     let login = github_login(email)?;
     let number = email.split('+').next().unwrap_or("");
     Some(

@@ -64,7 +64,7 @@ pub fn list_with_menu<T: 'static>(
     on_menu: Option<Menu<T>>,
     cx: &mut Context<T>,
 ) -> Div {
-    render_list(search, id, items, picked, several, on_pick, on_menu, false, |_| None, |_, row| row, cx)
+    render_list(search, id, items, picked, several, on_pick, on_menu, false, |_| None, cx)
 }
 
 /// A multi-select filter with the picked rows grouped before the rest.
@@ -77,20 +77,7 @@ pub fn filter_list<T: 'static>(
     face: impl Fn(&str) -> Option<gpui::AnyElement>,
     cx: &mut Context<T>,
 ) -> Div {
-    render_list(search, id, items, picked, true, on_pick, None, true, face, |_, row| row, cx)
-}
-
-/// filter_list, with what an item's row has after its name and under the pointer put on it (dress).
-pub fn dressed_list<T: 'static>(
-    search: &Entity<InputState>,
-    id: &str,
-    items: Vec<Item>,
-    picked: &[String],
-    on_pick: Pick<T>,
-    dress: impl Fn(&str, Stateful<Div>) -> Stateful<Div>,
-    cx: &mut Context<T>,
-) -> Div {
-    render_list(search, id, items, picked, true, on_pick, None, true, |_| None, dress, cx)
+    render_list(search, id, items, picked, true, on_pick, None, true, face, cx)
 }
 
 /// An option's row, wherever one of these lists is drawn.
@@ -127,7 +114,6 @@ fn render_list<T: 'static>(
     on_menu: Option<Menu<T>>,
     picked_first: bool,
     face: impl Fn(&str) -> Option<gpui::AnyElement>,
-    dress: impl Fn(&str, Stateful<Div>) -> Stateful<Div>,
     cx: &mut Context<T>,
 ) -> Div {
     if picked_first {
@@ -165,7 +151,6 @@ fn render_list<T: 'static>(
                         .text_color(theme.foreground)
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(item.name))
-                .map(|row| dress(&item.key, row))
                 // (out of reach: greyed, still picked as any, why under the pointer: P314-1)
                 .when_some(item.faint, |el, why| {
                     el.opacity(0.5).tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(window, cx))

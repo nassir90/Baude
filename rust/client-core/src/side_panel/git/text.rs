@@ -333,9 +333,13 @@ pub fn together(author: &str, co: &[Who]) -> String {
     [author.to_owned(), with(co)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// A commit's message without its Co-Authored-By lines, nor the rule GitHub puts over them.
-pub fn without_co(message: &str) -> String {
-    let is_co = |l: &&str| l.trim_start().get(..15).is_some_and(|start| start.eq_ignore_ascii_case("co-authored-by:"));
+/// A commit's message without the Co-Authored-By lines of those pictured with it, nor the rule GitHub puts over them.
+pub fn without_co(message: &str, pictured: &[Who]) -> String {
+    let is_co = |l: &&str| {
+        let trailer = l.trim_start().get(..15).is_some_and(|start| start.eq_ignore_ascii_case("co-authored-by:"));
+        let email = || l.trim_end().strip_suffix('>').and_then(|l| l.rsplit_once('<')).map(|(_, email)| email);
+        trailer && email().is_some_and(|email| pictured.iter().any(|w| w.email.eq_ignore_ascii_case(email)))
+    };
     let mut lines: Vec<&str> = message.lines().collect();
     let rule = lines.iter().position(|l| is_co(l)).and_then(|at| lines[..at].iter().rposition(|l| !l.trim().is_empty()));
     if let Some(rule) = rule.filter(|n| *n > 0 && lines[*n].len() > 2 && lines[*n].bytes().all(|b| b == b'-')) {

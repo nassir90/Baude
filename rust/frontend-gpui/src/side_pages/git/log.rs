@@ -130,7 +130,7 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
             })
     });
     let face = (look.line * 0.72).round();
-    let author = core::Who { name: r.commit.author.clone(), email: r.commit.email.clone() };
+    let author = core::Who { name: r.commit.author.clone(), email: r.commit.email.clone(), login: None };
     let people = std::iter::once(author).chain(r.commit.co.iter().cloned()).collect();
     let who = faces_of(("git-row-faces", n), &mut page.state, people, face, theme.background, cx);
     let when = div().flex_none().w(px(small * 2.6)).flex().justify_end().text_size(px(small)).text_color(muted).child(r.when.clone());

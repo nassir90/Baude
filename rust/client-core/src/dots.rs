@@ -108,6 +108,17 @@ impl DotsClock {
         )
     }
 
+    /// The first frame of another turn after a long pause, before
+    /// any new transcript frames have arrived.
+    #[cfg(feature = "meta-scenes")]
+    pub fn next_turn_scene() -> Dots {
+        let mut clock = Self::default();
+        let start = Instant::now();
+        clock.at(start, Some("chat"), true, false, 1, false);
+        clock.at(start + STEP, Some("chat"), false, false, 1, false);
+        clock.at(start + ACTIVE + STEP, Some("chat"), true, false, 1, false)
+    }
+
     fn at(
         &mut self,
         now: Instant,

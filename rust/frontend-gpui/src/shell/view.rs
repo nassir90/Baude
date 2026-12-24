@@ -3183,6 +3183,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let shown = self
             .network
             .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
+        #[cfg(feature = "snapshot")]
+        let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
         let status = row()

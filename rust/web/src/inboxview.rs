@@ -1,4 +1,4 @@
-//! The Inbox (inboxview.py, schema/ui/Inbox.page.json), drawn from client-core's `inbox`: its search and its
+//! The Inbox (schema/ui/Inbox.page.json), drawn from client-core's `inbox`: its search and its
 //! Bots and hosts filters at the top left, then each ask a card (its title, who asked, when, its body cut a few
 //! lines down with More, its form and buttons always shown), those Queued, Dismissed folded under its days,
 //! then Warnings, Pending requests and Running, each a heading that folds.
@@ -297,7 +297,7 @@ fn ask_key(a: &AskRef) -> (String, String, usize, usize, bool, bool, bool) {
     )
 }
 
-/// A group's heading, its arrow folding what's under it (markdownview.group_header).
+/// A group's heading, its arrow folding what's under it.
 #[component]
 fn Heading(
     title: String,
@@ -530,7 +530,7 @@ fn AskCard(ask: AskRef) -> impl IntoView {
     }
 }
 
-/// The Inbox's Pictures (inboxview.Gallery): every picture of the asks the search and filters leave, newest
+/// The Inbox's Pictures: every picture of the asks the search and filters leave, newest
 /// first, under each day's heading; each cropped to 16:10, its ask's title under it, then who asked and when.
 /// The picture opens large; the words open the ask.
 #[component]

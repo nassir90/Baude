@@ -21,8 +21,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 
-/** Baude's colours (libadwaita's, as GTK resolves them, light and dark: theming.CSS's baude_frame, _inside, _rule and
- * _raised made of them; schema/tokens', Tokens.light and Tokens.dark), so the app looks as Baude does. */
+/** Baude's colours (libadwaita's, as GTK resolves them, light and dark; the frame, inside, rule and
+ * raised colours made of them; schema/tokens', Tokens.light and Tokens.dark), so the app looks as Baude does. */
 data class BaudeColors(
     val frame: Color,      // (sidebar_bg_color: the frame, where the chats are listed)
     val inside: Color,     // (view_bg_color: where a chat's read and written)
@@ -95,7 +95,7 @@ fun hexColor(hex: String): Color? {
     return Color((a shl 24 or rgb).toInt())
 }
 
-/** Baude's measures (theming.CSS and baude.py's margins: schema/tokens'), in dp. */
+/** Baude's measures (schema/tokens'), in dp. */
 object Gap {
     // (a compact list's row, the desktop's (schema/tokens' rows: .session-sidebar's rows, the Files page's): its whole
     // height in its padding, a Bot's; Home's chats, the Files tree, a Bot's docs)
@@ -127,7 +127,7 @@ object Gap {
     val cardV = Tokens.Gap.cardV
     val cardH = Tokens.Gap.cardH
     val codeRadius = Tokens.Radius.code             // (.codeblock)
-    val inside = Tokens.Gap.inside                  // (widgets.INSIDE_GAP: the inside set this far into the frame)
+    val inside = Tokens.Gap.inside                  // (the inside set this far into the frame)
     val bar = Tokens.Gap.bar                        // (an Adw.HeaderBar's height)
     val dot = Tokens.Gap.dot                        // (StatusDot's)
 }

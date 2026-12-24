@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-/** This app's errors (baudelib/errorbook.py, the same): each kept once by its fingerprint with how many times it
+/** This app's errors: each kept once by its fingerprint with how many times it
  * happened, till Telemetry tells them to this phone's host: a message not sent or a draft not saved (a request's,
  * Connection.request's: with the code that made it as its stack), the app crashing (an exception nothing caught, on
  * any thread: written at once to crash.json, as the app goes, and kept by the host as it starts again), and its main

@@ -1,4 +1,4 @@
-//! The Inbox (inboxview.py's model, schema/ui/Inbox.page.json): what's waiting on the person from every host,
+//! The Inbox (schema/ui/Inbox.page.json): what's waiting on the person from every host,
 //! for every head to draw. First the asks tasks and chats' models raised, newest first; those answered and
 //! awaiting the asker's reply to what was written; Dismissed, folded, under a heading for each day; then the
 //! chats waiting on a permission (Pending requests) and those at a turn (Running), and over them Warnings (the
@@ -19,7 +19,7 @@ use crate::{
     state::{AppState, HostItem},
 };
 
-/// An ask's title is cut to this many characters where it comes from its body (baudelib.inbox.TITLE_MAX).
+/// An ask's title is cut to this many characters where it comes from its body.
 const TITLE_MAX: usize = 120;
 
 /// One ask, with the host it's on.
@@ -180,13 +180,13 @@ pub fn needs_you(ask: &InboxAsk) -> bool {
                 .and_then(|n| n.as_i64())
 }
 
-/// A chat whose last turn's end no head has seen (client.unseen): the ended turn is past what was last seen.
+/// A chat whose last turn's end no head has seen: the ended turn is past what was last seen.
 fn turn_unseen(chat: &Session) -> bool {
     Dot::of(chat, false) == Dot::Done
 }
 
 /// A chat waiting only on its model's questions, which its host has as an ask: listed as that ask, not again
-/// under Pending (inboxview.asked_here).
+/// under Pending.
 fn asked_here(app: &AppState, host: &str, chat: &Session) -> bool {
     let Some(asks) = chat.asks.as_ref().filter(|asks| !asks.is_empty()) else {
         return false;
@@ -266,7 +266,7 @@ pub struct ChatRef {
 }
 
 /// Each chat under the one that started it when that one's listed too, as the sidebar's forks are under theirs;
-/// the rest at the top, in the order given (inboxview.nested).
+/// the rest at the top, in the order given.
 fn nested(rows: Vec<ChatRef>) -> Vec<ChatRef> {
     let ids: BTreeSet<(String, String)> = rows
         .iter()
@@ -301,7 +301,6 @@ fn nested(rows: Vec<ChatRef>) -> Vec<ChatRef> {
 }
 
 /// A permission's title as its card names it: the call's own description or title, else its tool's name
-/// (toolnames.permission_title).
 pub(crate) fn permission_title(ask: &baude_wire::types::Ask) -> String {
     let tool = ask
         .tool
@@ -339,9 +338,9 @@ pub struct Warning {
 }
 
 /// A Warning's line: the window's use of the subscription, when it resets, how many chats run on it
-/// (usage_alerts.*, as inboxview's warning row says it).
-/// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host
-/// (inboxview.usage_alerts): the Inbox's Warnings, and the toast each one has once.
+/// (usage_alerts.*, as the warning's row says it).
+/// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host:
+/// the Inbox's Warnings, and the toast each one has once.
 pub fn warnings(app: &AppState) -> Vec<Warning> {
     let mut out = Vec::new();
     for (key, remote) in &app.hosts.remotes {
@@ -356,7 +355,7 @@ pub fn warnings(app: &AppState) -> Vec<Warning> {
     out
 }
 
-/// A warning's line without how many chats are on it: what its toast says (inboxview's usage_alert_line(chats=False)).
+/// A warning's line without how many chats are on it: what its toast says.
 pub fn warning_toast(alert: &UsageAlert, now: f64) -> String {
     let full = warning_line(alert, now);
     let chats = say("usage_alerts.chats", &[("n", crate::copy::Arg::Number(alert.chats.as_i64().unwrap_or(0) as f64))]);
@@ -416,7 +415,7 @@ pub struct GalleryDay {
     pub pictures: Vec<(AskRef, crate::inboxask::Preview)>,
 }
 
-/// The Inbox's Pictures (inboxview.Gallery, BaudeInternal#491): every picture in the latest version of each ask the
+/// The Inbox's Pictures (BaudeInternal#491): every picture in the latest version of each ask the
 /// Inbox shows (waiting, answered and not yet taken, dismissed; its search and filters already applied), newest ask
 /// first, under a heading for each day as the sidebar's.
 pub fn gallery(inbox: &Inbox, now: f64) -> Vec<GalleryDay> {
@@ -438,8 +437,8 @@ pub fn gallery(inbox: &Inbox, now: f64) -> Vec<GalleryDay> {
 }
 
 /// After the ask at `was_at` in the list (`answered`) is answered: the next ask still waiting, as the Inbox is read
-/// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped meanwhile (Python's AskPage
-/// moved on to a stale one). The first waiting from its place on, else the nearest before it; None: none's left.
+/// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped
+/// meanwhile. The first waiting from its place on, else the nearest before it; None: none's left.
 pub fn next_open(asks: &[AskRef], answered: &HostItem, was_at: usize) -> Option<HostItem> {
     let open = |a: &&AskRef| a.ask.status == InboxAskStatus::Waiting && a.item() != *answered;
     asks.iter()
@@ -640,7 +639,7 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
     out
 }
 
-/// The Bots the Inbox's Bots filter lists: those asking, and those listed (inboxview.inbox_bots).
+/// The Bots the Inbox's Bots filter lists: those asking, and those listed.
 pub fn inbox_bots(app: &AppState) -> Vec<String> {
     let mut names = BTreeSet::new();
     for remote in app.hosts.remotes.values() {
@@ -795,7 +794,7 @@ impl crate::connection::Client {
         self.answer_permission_as(session, request_id, answer).await
     }
 
-    /// A tool's ask answered as the person did (windowremote's decide): allowed, denied, AskUserQuestion's questions
+    /// A tool's ask answered as the person did: allowed, denied, AskUserQuestion's questions
     /// skipped, or answered (the call's input with its answers, sent back as what it runs with).
     pub async fn answer_permission_as(
         &self,

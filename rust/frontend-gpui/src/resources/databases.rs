@@ -1,4 +1,4 @@
-//! ☰ → Databases (schemaview.SchemaView; as GTK's resources/databases.rs): the running databases of the host picked,
+//! ☰ → Databases (as GTK's resources/databases.rs): the running databases of the host picked,
 //! read-only, a schema's tables drawn as a diagram (a card per table, a curve per foreign key, a minimap), a table's
 //! first rows in a pane under it. The bar: the title, the host, the server, database and schema pickers, Find (tables
 //! and columns by name: Enter the next, Shift+Enter the one before), Rows, zoom out, in and fit, close. Drag a card to

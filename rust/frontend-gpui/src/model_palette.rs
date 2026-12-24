@@ -1,4 +1,4 @@
-//! The model palette (pickers.ModelPicker, GTK's model_palette), one for every model picker: Baude's header's for a
+//! The model palette (GTK's model_palette), one for every model picker: Baude's header's for a
 //! chat, Baude's and Record's Settings → Meta's. A search over the models (typed into at once), grouped under their family, each with its
 //! mark and a tick on the one picked; one that can't be picked here (another kind of model than a chat's own) greyed,
 //! why said as its tooltip.

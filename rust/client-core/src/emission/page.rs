@@ -1,6 +1,6 @@
-//! The script Emission's pages are read and driven with, and its runs in frames and a REPL's (emissioncontrol.py's
-//! PAGE_JS, FRAME_RUN, FRAME_PAGE, RIGHT_CLICK_JS and REPL_RUN, read out of that file as the client-core builds, as
-//! the Android app's build reads them): one script for every browser, Python's, the phone's and Rust's.
+//! The script Emission's pages are read and driven with, and its runs in frames and a REPL's
+//! (PAGE_JS, FRAME_RUN, FRAME_PAGE, RIGHT_CLICK_JS and REPL_RUN, read out of schema/emission/*.js as the client-core
+//! builds, as the Android app's build reads them): one script for every browser, the desktop's and the phone's.
 
 include!(concat!(env!("OUT_DIR"), "/page_scripts.rs"));
 
@@ -65,7 +65,7 @@ pub fn another_site(origin: &str) -> String {
     }
 }
 
-/// text as a REPL reads it, as async function bodies to try in turn (emissioncontrol.repl_bodies): all of it one
+/// text as a REPL reads it, as async function bodies to try in turn: all of it one
 /// expression; then, from the last statement back, the statements before one and that one returned; then all of it.
 pub fn repl_bodies(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches(';').trim_end();

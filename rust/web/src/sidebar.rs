@@ -1,4 +1,4 @@
-//! The sessions sidebar (sessionsidebar.py, the GTK frontend's sidebar.rs): a search over every chat, then
+//! The sessions sidebar (the GTK frontend's sidebar.rs): a search over every chat, then
 //! client-core's groups (Bots, each folder, Archived), each chat a row with its status dot. A click opens the
 //! chat.
 
@@ -167,7 +167,7 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
     }
 }
 
-/// A chat's dot: working, waiting, done; none while it's inactive (sessionsidebar.StatusDot).
+/// A chat's dot: working, waiting, done; none while it's inactive.
 #[component]
 fn StatusDot(dot: Dot) -> impl IntoView {
     let tip = match dot {
@@ -194,7 +194,7 @@ pub fn open_chat(item: HostItem) {
     }
 }
 
-/// The Inbox's row over Search sessions (inboxview.InboxRow): its icon, its name, and how many things wait on you.
+/// The Inbox's row over Search sessions: its icon, its name, and how many things wait on you.
 #[component]
 fn InboxRow() -> impl IntoView {
     let shell = shell();

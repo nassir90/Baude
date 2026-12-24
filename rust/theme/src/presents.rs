@@ -1,4 +1,4 @@
-//! A theme's shelf presents as themeshelf.py draws them (for both desktop frontends): one of shelf.presents (a picture of a present, rendered in
+//! A theme's shelf presents: one of shelf.presents (a picture of a present, rendered in
 //! 3D), and on its front face a label (a square of white paper, its top right corner folded over, a shadow under it)
 //! with a page's icon standing off it in layers. Each layer is drawn flat on the plate's own square (0 to S), then
 //! mapped in perspective onto shelf.faces' plate and moved toward the eye by its out. Drawn once per present and icon.
@@ -10,7 +10,7 @@ use resvg::tiny_skia::{
     SpreadMode, Stroke, Transform,
 };
 
-/// The plate's own square, as themeshelf's and the phone's: 0 to S.
+/// The plate's own square, as the phone's: 0 to S.
 const S: f32 = 100.0;
 /// Pixels per plate unit for the flat layers (then sampled down onto the face).
 const DENSITY: f32 = 4.0;
@@ -187,7 +187,7 @@ fn stamp(pixmap: &mut Pixmap, icon: &Pixmap, [r, g, b]: [f32; 3]) {
     );
 }
 
-/// The 3×3 projective map (row-major) taking four points src to four points dst (themeshelf.homography).
+/// The 3×3 projective map (row-major) taking four points src to four points dst.
 fn homography(src: &[[f32; 2]; 4], dst: &[[f32; 2]]) -> [f64; 9] {
     let mut a = [[0f64; 9]; 8];
     for (i, ([x, y], [u, v])) in src.iter().zip(dst).enumerate() {

@@ -1,6 +1,6 @@
 //! Baude updated from the site (client_core::app_update, GTK's app_update.rs): looked at as it starts and hourly, a
-//! newer version downloaded and put in place in the background, then Update at the sidebar's foot (pre-Sayonara's
-//! UpdateBar), and with Settings → Auto update on, the app restarted onto it by itself once nobody's used it for a
+//! newer version downloaded and put in place in the background, then Update at the sidebar's
+//! foot, and with Settings → Auto update on, the app restarted onto it by itself once nobody's used it for a
 //! minute and no dialog's open: its window, chat and drafts put back, as ☰ → Restart Baude does.
 
 use std::{

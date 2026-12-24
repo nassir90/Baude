@@ -1,5 +1,5 @@
-//! An agent run here's MCP servers, relayed to its caller (serverrun's mcp_relay, mcp, mcp_close and mcp_line, with
-//! baudelib/agentproxy.py's Run): the runs themselves are agentproxy.rs's.
+//! An agent run here's MCP servers, relayed to its caller (mcp_relay, mcp, mcp_close and
+//! mcp_line): the runs themselves are agentproxy.rs's.
 
 use baude_wire::{Outgoing, types as wire};
 

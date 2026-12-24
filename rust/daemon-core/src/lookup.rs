@@ -1,5 +1,5 @@
-//! The small sayings Kubernetes', Docker's and the databases' answers share with Baude's views (lookup.py,
-//! lookupkube.py, paths.py): an age said short, a time in full, a path with its home as ~.
+//! The small sayings Kubernetes', Docker's and the databases' answers share with Baude's
+//! views: an age said short, a time in full, a path with its home as ~.
 
 
 use crate::{state::home, wording};
@@ -16,7 +16,7 @@ pub(crate) fn fmt_age(seconds: f64) -> String {
     }
 }
 
-/// A time in full, local: 00:00 Mon 4th May 2020 (lookup.full_time).
+/// A time in full, local: 00:00 Mon 4th May 2020.
 pub(crate) fn full_time(at: f64) -> String {
     let Ok(t) = jiff::Timestamp::from_microsecond((at * 1e6).floor() as i64) else {
         return String::new();
@@ -30,7 +30,7 @@ pub(crate) fn full_time(at: f64) -> String {
     )
 }
 
-/// A path as people say it: its home folder as ~, what's in it ~/… (paths.tilde).
+/// A path as people say it: its home folder as ~, what's in it ~/….
 pub(crate) fn tilde(path: &str) -> String {
     let home = home().to_string_lossy().trim_end_matches('/').to_owned();
     if !home.is_empty()

@@ -1,4 +1,4 @@
-//! Desktop notifications (widgets.desktop_notify, windowsignal.tell_desktop, GTK's Shell::tell_desktop): a chat
+//! Desktop notifications (GTK's Shell::tell_desktop): a chat
 //! opened in this window whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the
 //! desktop. client_core::notify watches and words them; this posts them: macOS's Notification Center through
 //! Baude's own notifier (notifier), Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on it

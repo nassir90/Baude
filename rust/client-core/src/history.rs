@@ -1787,7 +1787,7 @@ impl ChatHistory {
         }
     }
 
-    fn has_unanswered_call(&self) -> bool {
+    pub fn has_unanswered_call(&self) -> bool {
         self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()))
     }
 
@@ -2326,11 +2326,13 @@ mod tests {
             r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
+        assert!(history.has_unanswered_call());
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if tool.running()));
         transcript.push_live(val(
             r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#,
         ));
         history.update(&transcript);
+        assert!(!history.has_unanswered_call());
         assert!(
             matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running() && tool.output.is_none())
         );

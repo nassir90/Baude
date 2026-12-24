@@ -44,7 +44,7 @@ fn rows_of(rows: &[Row], live: bool, metrics: Metrics, cx: &mut Context<Shell>) 
                 prefix.push(lists::tree_indent(r.depth, &passing, &theme));
             }
             prefix.insert(0, lists::mark(r.mark, &theme));
-            // (the indent before the mark, as the Python's later prefix goes further left)
+            // (the indent before the mark)
             if r.depth > 0 {
                 prefix.swap(0, 1);
             }
@@ -275,7 +275,7 @@ pub fn running(shell: &Shell) -> bool {
 }
 
 impl Shell {
-    /// A subagent's card's View (sidepanel.link_card): the side panel opened on Subagents, on that subagent's page;
+    /// A subagent's card's View: the side panel opened on Subagents, on that subagent's page;
     /// one the panel doesn't list (yet), its list.
     pub(in crate::shell) fn view_agent(&mut self, tool_use_id: &str, cx: &mut Context<Shell>) {
         lists::with(self, cx, |chat, listing, _| {

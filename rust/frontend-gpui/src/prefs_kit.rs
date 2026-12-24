@@ -1,4 +1,4 @@
-//! The pieces Settings and the app's dialogs are drawn from in GPUI, as libadwaita draws them in the Python app:
+//! The pieces Settings and the app's dialogs are drawn from in GPUI, as libadwaita draws them:
 //! a dialog over the window (its header, its page switcher), a page of groups, a group's boxed rows, a row (title,
 //! subtitle, prefixes, suffixes), switch, drop-down and spin rows, dim and caption labels, a toast. Colours are the
 //! theme's (gpui-component's, as baude-theme maps a package's palette). Baude's and Record's Settings both (Record's
@@ -515,7 +515,7 @@ pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>) -> Div {
         .children(button)
 }
 
-/// A host's name in a faint rounded box (widgets.host_tag).
+/// A host's name in a faint rounded box.
 pub fn host_tag(name: impl Into<SharedString>, look: Look) -> Div {
     div()
         .px(px(6.))

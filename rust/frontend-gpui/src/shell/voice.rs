@@ -445,7 +445,10 @@ impl Shell {
         if self.voice.dictation.is_none() || !self.dictation_focused(window, cx) {
             return false;
         }
-        self.voice.clear_dictation();
+        // (a sound left playing as the box was gone back to: paused by this press, the dictation's end the next one's)
+        if !frontend_gpui::media::play::hush(cx) {
+            self.voice.clear_dictation();
+        }
         true
     }
 
@@ -899,7 +902,7 @@ impl Shell {
 
     /// Your messages as the chat draws them, those still on their way too.
     #[cfg(feature = "snapshot")]
-    fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
+    pub(super) fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
         let mut said: Vec<String> = self.shown.iter().filter_map(|b| match b.as_ref() {
             ChatBlock::User(text) => Some(text.to_string()),
             _ => None,

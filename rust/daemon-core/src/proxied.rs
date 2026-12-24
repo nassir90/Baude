@@ -1,5 +1,5 @@
-//! (the chat's host) What runs a model of another host's for a chat here (agent/<member>/<its value>), as Python's
-//! agentproxy.ProxiedProc: the model's program run there (agentproxy.rs's Run, on its host), reached through the mesh
+//! (the chat's host) What runs a model of another host's for a chat here (agent/<member>/<its value>)
+//! is run there (agentproxy.rs's Run, on its host), reached through the mesh
 //! by this host's own socket, its tools (this host's tool servers, and the host tools: Read, Write, … in the chat's
 //! folder) run here and carried to it; what it says sent on as claude's stream-json is. pi's session of the chat
 //! lives here (PiSession): a copy carried there for pi to take it up, what pi adds sent back and kept.
@@ -35,7 +35,7 @@ use crate::{
     wording::{say, say_with},
 };
 
-/// The flags of a caller's run that say what it is (agentproxy.NAMED).
+/// The flags of a caller's run that say what it is.
 const HOST_TOOL: &str = "mcp__host__";
 /// Bytes of pi's session carried with an agent, at most.
 const SESSIONS_MAX: u64 = 64 << 20;
@@ -199,7 +199,7 @@ fn head(path: &Path) -> Option<Value> {
     (head["type"] == "session").then_some(head)
 }
 
-/// A chat's pi session (Python's PiSession): one for each session, whatever runs it. Its owner is the run whose
+/// A chat's pi session: one for each session, whatever runs it. Its owner is the run whose
 /// notices it takes, with what tells a run after it that it's ended (its end handled: what it said, all taken). Its
 /// file's only read and written on a blocking thread.
 struct Pi {
@@ -372,7 +372,7 @@ impl PiSession {
 }
 
 /// A session's files under root (names with one of ids in them), {path in root: base64}; None if they're more than
-/// SESSIONS_MAX bytes (agentproxy.pack).
+/// SESSIONS_MAX bytes.
 fn pack(root: &Path, ids: &[String]) -> Option<serde_json::Map<String, Value>> {
     let mut out = serde_json::Map::new();
     let mut size = 0u64;
@@ -435,7 +435,7 @@ fn pack(root: &Path, ids: &[String]) -> Option<serde_json::Map<String, Value>> {
 pub(crate) fn spawn(start: Start, events: mpsc::UnboundedSender<Event>) -> Agent {
     let key = NUMBERS.fetch_add(1, Ordering::Relaxed);
     let (input, commands) = mpsc::unbounded_channel();
-    // (initialize, as ClaudeProc.control says it: its first)
+    // (initialize: its first)
     let _ = input.send(Input::Message(
         json!({"type": "control_request", "request_id": "baude_1",
         "request": {"subtype": "initialize", "hooks": null}}),

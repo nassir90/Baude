@@ -1,4 +1,4 @@
-//! A box's draft, as its host keeps it (Python's drafts.py, ChatDraft): what's written in a box and not sent, the same
+//! A box's draft, as its host keeps it: what's written in a box and not sent, the same
 //! on every head that shows it. A chat's box keeps its in its session's meta (composer), an Inbox ask's box in the ask
 //! (_draft); both written with draft_save and told the other heads as draft_changed. The last write wins; one written
 //! before the draft's last send (its epoch less) isn't kept (stale_draft); one a send makes (sent) empties it and

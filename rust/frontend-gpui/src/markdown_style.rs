@@ -17,7 +17,7 @@ pub fn styler() -> Styler {
         let (fg, bg) = (theme.foreground, theme.background);
         let mix = |alpha: f32| bg.blend(fg.opacity(alpha));
         let faded = |alpha: f32| HighlightStyle { color: Some(mix(alpha)), ..Default::default() };
-        // (code on the words' colour at .07, as Python's box drew its code: composerview)
+        // (code on the words' colour at .07)
         let shade = HighlightStyle { background_color: Some(mix(0.07)), ..Default::default() };
         // (a quote's words and a list's markers as faint as markdown.* says; links and @names in the accent's words)
         let accent = crate::theme::accent_text(cx);

@@ -1,4 +1,4 @@
-//! A form an ask carries (Python's tasks.clean_field, coerce, answered and _field_said): its fields checked as an ask
+//! A form an ask carries: its fields checked as an ask
 //! takes them, the values given for them coerced to their types, and how they're said to a model. The Inbox's asks
 //! and a task's asks share these.
 
@@ -68,7 +68,7 @@ fn field_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Python's `" ".join(s.split())[:n]`.
+/// s's words with one space between, cut to n characters.
 fn tidy(text: &str, n: usize) -> String {
     crate::text::words(text).join(" ").chars().take(n).collect()
 }
@@ -93,7 +93,7 @@ pub(crate) fn clean_field(f: &GivenField) -> Result<wire::TaskField, String> {
         let choices: Vec<String> = f
             .choices
             .iter()
-            // (Python's isinstance(c, (str, int, float)): a bool's an int there, said True or False)
+            // (text, a number or a bool, said True or False)
             .filter(|c| !matches!(c, Scalar::Other(_)))
             .map(|c| c.py_str().chars().take(80).collect())
             .take(50)

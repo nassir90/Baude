@@ -1,6 +1,6 @@
-//! The engine's GLSL (sceneshaders.py, generated from it): GLSL ES 3.00, as package hooks are written, made
+//! The engine's GLSL: GLSL ES 3.00, as package hooks are written, made
 //! desktop GLSL 3.30 core by [`desktop`]. `@HOOK@` is where a material's hook goes, `@SHADOW@` the shadow pass's
-//! define. See sceneshaders.py for what a hook sees.
+//! define. What a hook sees: android/README-themes.md, Materials and hooks.
 
 pub const MAX_LIGHTS: usize = 8;
 

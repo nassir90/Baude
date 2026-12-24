@@ -1,5 +1,5 @@
-//! The glow round a page's or terminal's edges while a Bot is at its tools there (emissionpointer.glow_frame and
-//! multiplexterm.Glow): in the accent, fading in, held a while after the last request, fading out. Emission's page,
+//! The glow round a page's or terminal's edges while a Bot is at its tools there:
+//! in the accent, fading in, held a while after the last request, fading out. Emission's page,
 //! the Browser panel and Multiplex's terminals draw it from here.
 
 use std::time::Duration;

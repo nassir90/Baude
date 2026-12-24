@@ -1,4 +1,4 @@
-//! Meta in Record (recordchat.py, recordtools.py, recordmeta.py): what its chat's started with (Record's prompt, the
+//! Meta in Record: what its chat's started with (Record's prompt, the
 //! app's tools relayed to Record: Meta's own SERVER), what it's told of the notebook open, and Record's own tools:
 //! the pages added, deleted, moved and edited at once (each saying what it changed, so a turn's are undone as one),
 //! and a page's text changed only by an edit proposed to the notebook's host, which the user accepts or rejects
@@ -12,11 +12,11 @@ use baude_wire::types as wire;
 use super::{HOME, pages::relinked_pages, store::Notebook};
 use crate::{copy::say, state::Settings};
 
-/// Record's tools (tools/record_meta.json: recordmeta.RECORD_TOOLS).
+/// Record's tools (tools/record_meta.json).
 const TOOLS: &str = include_str!("../../tools/record_meta.json");
-/// What Meta's proposals are by (meshtools.META).
+/// What Meta's proposals are by.
 pub const BY: &str = "Meta";
-/// The heading of words heard but not understood yet (recordstore.TO_LEARN).
+/// The heading of words heard but not understood yet.
 pub const TO_LEARN: &str = "To learn";
 /// Of the notebook's pages, as much as its first message carries (past it: their files, to Read).
 const NOTES_MOST: usize = 30_000;

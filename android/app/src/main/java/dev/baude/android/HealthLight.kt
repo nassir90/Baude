@@ -30,11 +30,11 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** A recent notice shown by the app (mirroring desktop widgets.TOAST_LOG). */
+/** A recent notice shown by the app. */
 data class HealthNotice(val atMs: Long, val text: String)
 
-/** Thread-safe log of the notices (toasts) shown lately by the app, capped at RECENT_MOST (mirroring desktop
- * widgets.TOAST_LOG / healthlight.RECENT_MOST). */
+/** Thread-safe log of the notices (toasts) shown lately by the app, capped at RECENT_MOST (as
+ * the desktop's). */
 object HealthNotices {
     const val RECENT_MOST = 30
     private val lock = Any()
@@ -94,7 +94,7 @@ internal fun reachedHealth(): List<HostHealth> {
     return out.sortedBy { it.items.isEmpty() }
 }
 
-/** The muted engine-light button at Home's top-left (matching desktop healthlight.py): warning sign when any reached
+/** The muted engine-light button at Home's top-left: warning sign when any reached
  * host has health items, recent-notices sign otherwise; tapping opens the Health / Recent dialog. */
 @Composable
 fun HealthLight() {

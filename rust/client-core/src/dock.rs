@@ -1,4 +1,4 @@
-//! The app's logo in the accent on macOS's Dock tile (theming.follow_accent's): set from Baude's logo as the accent
+//! The app's logo in the accent on macOS's Dock tile: set from Baude's logo as the accent
 //! changes, at once. Nothing elsewhere: the window icon and launchers carry it there (app_list).
 
 /// The largest a Dock tile gets, in points: AppKit keeps a bitmap of the icon at its size, twice that a side and 8 bytes

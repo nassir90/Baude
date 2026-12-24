@@ -1,6 +1,6 @@
 //! A package's skin.json as typed values for renderers: the surfaces it dresses (glass, papers, foil, liquid-glass
 //! blobs, orbs, the shelf), the cards chats are drawn on, scrollbars, avatars, the greeting and working pictures, and
-//! the colours a scene stands on. Defaults are themeskin.py's, so a renderer draws what the Python desktop does.
+//! the colours a scene stands on.
 //! See android/README-themes.md for the keys.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::{Color, Theme};
 
-/// The short cards a chat with no sub-chats is drawn on, picked by its id (themeskin.LEAF).
+/// The short cards a chat with no sub-chats is drawn on, picked by its id.
 pub const LEAF: [&str; 6] = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"];
 
 #[derive(Clone, Debug)]
@@ -152,7 +152,7 @@ pub struct Look {
     pub shapes: BTreeMap<String, f32>,
     pub backdrop: Option<Backdrop>,
     /// The skin dresses something (surfaces, cards, the address bar or the tabs): one that doesn't is of the window's
-    /// chrome only (scrollbars), its theme.css drawing the rest (themeskin.DRESSES).
+    /// chrome only (scrollbars), its theme.css drawing the rest.
     pub drawn: bool,
 }
 
@@ -166,7 +166,7 @@ impl Look {
         self.surfaces.get(part).map(String::as_str)
     }
 
-    /// The card a chat is drawn on (themeskin.card_for): by whether it's a Bot and how many sub-chats it has.
+    /// The card a chat is drawn on: by whether it's a Bot and how many sub-chats it has.
     pub fn card_for(&self, key: &str, kids: usize, bot: bool) -> String {
         let named = |name: &str, default: &str| {
             self.cards
@@ -187,7 +187,7 @@ impl Look {
         }
     }
 
-    /// The paper a card kind is printed on (themeskin.css's table).
+    /// The paper a card kind is printed on.
     pub fn paper_of(&self, kind: &str) -> Option<&Paper> {
         let paper = match kind {
             "postcard" | "note" | "ticket" | "airmail" | "letter" => "postcard",
@@ -200,7 +200,7 @@ impl Look {
     }
 }
 
-/// One of options, the same every time and in every app, by key (crc32, as themeskin.pick and the phone's Skin.pick).
+/// One of options, the same every time and in every app, by key (crc32, as the phone's Skin.pick).
 pub fn pick<'a, T>(key: &str, options: &'a [T]) -> &'a T {
     &options[crc32fast::hash(key.as_bytes()) as usize % options.len()]
 }

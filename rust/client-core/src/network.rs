@@ -1,6 +1,6 @@
 //! Every host Baude knows, kept connected: one desktop subscription per host, the list saved to servers.json,
-//! and this machine's host process told of what is linked, deactivated and removed. The equivalent of
-//! `client.Network`. In the browser there is no servers.json or host process here: the hosts are the ones the
+//! and this machine's host process told of what is linked, deactivated and removed.
+//! In the browser there is no servers.json or host process here: the hosts are the ones the
 //! Baude server lists (`Network::listed`).
 
 use std::{
@@ -32,7 +32,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct NetworkOptions {
-    /// Where servers.json is. The default is the Python desktop's.
+    /// Where servers.json is (None: default_home).
     pub home: Option<PathBuf>,
     /// ssh destinations to know too.
     pub destinations: Vec<String>,
@@ -41,7 +41,7 @@ pub struct NetworkOptions {
     pub identity: Identity,
 }
 
-/// Where the Python desktop keeps servers.json.
+/// Where the desktop keeps servers.json.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_home() -> std::io::Result<PathBuf> {
     use etcetera::BaseStrategy;
@@ -334,6 +334,15 @@ impl Network {
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             entry.push_live(said_frame(uuid, text, attachments));
+            self.shared.changed(&mut inner);
+        }
+    }
+
+    /// Whether a message sent is one its host hasn't answered for (crate::resend).
+    pub(crate) fn set_unanswered(&self, id: &str, is: bool) {
+        let mut inner = self.shared.lock();
+        let unanswered = &mut inner.state.unanswered;
+        if if is { unanswered.insert(id.to_owned()) } else { unanswered.remove(id) } {
             self.shared.changed(&mut inner);
         }
     }

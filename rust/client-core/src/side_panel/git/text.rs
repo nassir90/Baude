@@ -195,7 +195,7 @@ pub fn pr_title(p: &Pull, repo: Option<&str>) -> String {
     .join(" · ")
 }
 
-/// A pull request's colour (widgets.PR_COLORS): green open, grey draft or closed, red changes asked for, purple
+/// A pull request's colour: green open, grey draft or closed, red changes asked for, purple
 /// merged; None while not known.
 pub fn pr_color(state: Option<&str>) -> Option<&'static str> {
     let path = match state? {
@@ -259,7 +259,7 @@ pub fn delta(added: u64, removed: u64) -> Line {
     line
 }
 
-/// How long ago a time was: just now, 5m ago, … 2y ago (widgets.time_ago).
+/// How long ago a time was: just now, 5m ago, … 2y ago.
 pub fn time_ago(at: i64, now: i64) -> String {
     let keys = ["years_ago", "months_ago", "weeks_ago", "days_ago", "hours_ago", "minutes_ago", "just_now"];
     since(at, now, keys)
@@ -279,7 +279,7 @@ fn since(at: i64, now: i64, keys: [&str; 7]) -> String {
     }
 }
 
-/// A time in full, local: 00:00 Mon 4th May 2020 (lookup.full_time).
+/// A time in full, local: 00:00 Mon 4th May 2020.
 pub fn full_time(at: i64) -> String {
     let Ok(ts) = Timestamp::from_second(at) else {
         return String::new();

@@ -2,7 +2,7 @@
 //! other pages' empty lists, asks a new /btw question (Ctrl+Enter / ⌘Enter; nothing while it's empty); under it one
 //! row per question, newest first, titled with its question, a spinner while it answers, its thread opening under its
 //! line (⌄) or filling the page (⤢) on the inset's background, with its own box (Meta's) for follow-ups. Empty: only
-//! the box (sidepanel's btw parts, sidequestion.SideQuestion).
+//! the box.
 
 use std::rc::Rc;
 
@@ -333,7 +333,7 @@ fn ask_usage(
     .detach();
 }
 
-/// A box as Meta's is (composerview.Composer): its text and its send button (stop while it answers) by its last line.
+/// A box as Meta's is: its text and its send button (stop while it answers) by its last line.
 fn composer(
     id: SharedString,
     input: &Entity<InputState>,

@@ -14,7 +14,7 @@ use crate::{
     rt,
 };
 
-/// How long a page's request waits for its answer (wire.SILENT_S's role).
+/// How long a page's request waits for its answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Map a connection error to the host-status copy shown on pages.
@@ -70,7 +70,7 @@ pub async fn call_or_error<Q: Message + Sync, R: Message>(
     }
 }
 
-/// Settings → Theme's ask: the themes the host has (themes.list).
+/// Settings → Theme's ask: the themes the host has.
 pub fn themes_msg() -> Themes {
     Themes {
         op: ThemesOp::Value,
@@ -79,7 +79,7 @@ pub fn themes_msg() -> Themes {
     }
 }
 
-/// ☰ → Browser's ask on this machine: Emission's window brought to the front, else started (menufamily.open_browser).
+/// ☰ → Browser's ask on this machine: Emission's window brought to the front, else started.
 pub fn browser_open_msg() -> BrowserOpen {
     BrowserOpen {
         op: BrowserOpenOp::Value,

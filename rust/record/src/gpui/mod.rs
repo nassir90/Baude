@@ -545,6 +545,7 @@ impl Record {
         }
         me.watch_edits(cx);
         if let Some(previous) = launch.previous_build.clone() {
+            #[cfg(feature = "snapshot")]
             let snapshot = launch.snapshot.is_some();
             let notice = cx.background_executor().spawn(async move {
                 client_core::app_update::build_info(client_core::app_update::this_app()).restarted_notice("Record", &previous)
@@ -552,6 +553,7 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 if let Some(text) = notice.await {
                     // Hold the toast until it will still be visible on the snapshot's sixth second.
+                    #[cfg(feature = "snapshot")]
                     if snapshot {
                         cx.background_executor().timer(Duration::from_secs(3)).await;
                     }
@@ -2145,14 +2147,15 @@ impl Record {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         self.save_now();
-        let mut args: Vec<String> = std::env::args().skip(1).collect();
-        if args.first().is_some_and(|a| a.starts_with("--restarted-from=")) {
-            args.remove(0);
-        }
+        let Some(program) = client_core::restart::program_path() else {
+            return self.toast("no executable", window, cx);
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(std::env::args_os().skip(1));
         if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
-            args.insert(0, format!("--restarted-from={version}"));
+            command.env(crate::PREVIOUS_BUILD, version);
         }
-        let error = client_core::restart::exec_self(&args);
+        let error = client_core::restart::exec_command(&mut command);
         self.toast(error.to_string(), window, cx);
     }
 

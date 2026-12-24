@@ -37,13 +37,7 @@ impl Launch {
     fn parse() -> Result<Self, String> {
         let mut launch = Self::default();
         let mut no_theme = false;
-        let args = std::env::args().skip(1);
-        // The private restart marker is always first. Other arguments may contain arbitrary notebook names.
-        let mut args = args.peekable();
-        if let Some(version) = args.peek().and_then(|a| a.strip_prefix("--restarted-from=")) {
-            launch.previous_build = Some(version.to_owned());
-            args.next();
-        }
+        let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
@@ -83,14 +77,20 @@ impl Launch {
     }
 }
 
+const PREVIOUS_BUILD: &str = "BAUDE_RECORD_PREVIOUS_BUILD";
+
 fn main() -> ExitCode {
-    let launch = match Launch::parse() {
+    let previous_build = std::env::var(PREVIOUS_BUILD).ok();
+    // SAFETY: startup is still single threaded. Children must not inherit a restart.
+    unsafe { std::env::remove_var(PREVIOUS_BUILD) };
+    let mut launch = match Launch::parse() {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
+    launch.previous_build = previous_build;
     if let Some(command) = launch.launcher {
         return command.exit_code("record");
     }

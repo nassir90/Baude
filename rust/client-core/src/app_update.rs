@@ -219,10 +219,11 @@ impl BuildInfo {
                 if previous == now || !matches!(previous.len(), 40 | 64) || !previous.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return None;
                 }
-                if !git_in(top, &["merge-base", "--is-ancestor", previous, now])?.status.success() {
+                let ancestor = |a, b| git_in(top, &["merge-base", "--is-ancestor", a, b]).is_some_and(|o| o.status.success());
+                if ancestor(now, previous) {
                     return None;
                 }
-                if let Some(n) = commit_count(top, previous, now).filter(|n| *n > 0) {
+                if ancestor(previous, now) && let Some(n) = commit_count(top, previous, now).filter(|n| *n > 0) {
                     return Some(crate::copy::say("updates.updated_commits", &[("app", app.into()), ("n", n.into())]));
                 }
             }
@@ -899,6 +900,13 @@ mod tests {
         // (the feed's commit for it, where the checkout has it: used without the tag)
         assert_eq!(release_in(&top, &a, "0.1.9", Some(&b)), Some(false));
         assert_eq!(commits_behind(&top, &a, "0.1.2", None), Some(1));
+        git(&["commit", "-q", "--allow-empty", "-m", "C"]).unwrap();
+        let c = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&c).restarted_notice("Record", &a).as_deref(), Some("Record updated: 2 new commits"));
+        git(&["checkout", "-q", "--detach", &a]).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "D"]).unwrap();
+        let d = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&d).restarted_notice("Record", &c).as_deref(), Some("Record updated"));
         // (a release not cut yet, nowhere to fetch it from: not known)
         assert_eq!(release_in(&top, &b, "0.1.3", None), None);
         let _ = std::fs::remove_dir_all(&top);

@@ -500,14 +500,19 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
 
 /// This process replaced by program (an update's) with args, the way exec_self does it.
 pub fn exec_at(exe: &std::path::Path, args: &[String]) -> std::io::Error {
+    exec_command(std::process::Command::new(exe).args(args))
+}
+
+/// Replace this process, applying any extra environment only to the replacement.
+pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        std::process::Command::new(exe).args(args).exec()
+        command.exec()
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(exe).args(args).spawn() {
+        match command.spawn() {
             Ok(_) => std::process::exit(0),
             Err(error) => error,
         }

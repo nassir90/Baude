@@ -36,6 +36,7 @@ pub mod fixes;
 mod forms;
 mod given;
 mod gitread;
+mod gitstamp;
 mod health;
 mod hostdb;
 mod hostdocker;

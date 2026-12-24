@@ -71,9 +71,10 @@ impl MetaFormsHost for Shell {
                 Some(say("meta_chats.made_group", &[("name", group.as_str().into())]))
             }
             Submit::Spawn { host, model, folder, group, prompt } => {
-                let client = self.network.client(&host).ok_or_else(|| say("host_status.connection_dropped", &[]))?;
                 let options = client_core::chat::ChatOptions { model: Some(model), ..client_core::chat::ChatOptions::new_chat() };
-                let task = self.runtime.spawn(async move { client.start_chat_of(Some(&folder), &options, &prompt, Some(true), None).await });
+                let request = client_core::chat::start_request(Some(&folder), &options, &prompt, Some(true), None);
+                let (network, to, named) = (self.network.clone(), host.clone(), self.res_host_name(&host));
+                let task = self.runtime.spawn(async move { network.start_session(&to, &named, request).await });
                 let (fid, name, window) = (id.to_owned(), self.res_host_name(&host), self.window);
                 cx.spawn(async move |weak, cx| {
                     let started = match task.await {

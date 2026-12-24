@@ -61,6 +61,10 @@ pub struct Remote {
     pub by_mesh: bool,
     /// Which connection this is, of all this app's made: what's attached is attached to one, gone with it.
     pub connection: u64,
+    /// Its connection was lost and hasn't been tried again to an end yet: said as lost, not as out of reach.
+    pub dropped: bool,
+    /// This machine's host process, running but not answering (wedged.rs).
+    pub wedged: Option<Wedged>,
     pub tried: Option<crate::rt::Instant>,
     pub toggled: Option<crate::rt::Instant>,
     /// Other keys it was known by.
@@ -79,6 +83,16 @@ impl DerefMut for Remote {
     fn deref_mut(&mut self) -> &mut HostState {
         &mut self.state
     }
+}
+
+/// This machine's host process holding its lock but not answering, and what's being done about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wedged {
+    pub pid: u32,
+    /// Restart It pressed: it's being ended, and another started.
+    pub restarting: bool,
+    /// Why another couldn't be started.
+    pub failed: Option<String>,
 }
 
 /// How long a host's last word as it stopped is said, while it isn't back.
@@ -127,6 +141,8 @@ impl Remote {
             client: None,
             by_mesh: false,
             connection: 0,
+            dropped: false,
+            wedged: None,
             tried: None,
             toggled: None,
             was: BTreeSet::new(),
@@ -242,11 +258,33 @@ impl Remote {
         self.link == LinkState::Connected
     }
 
+    /// What's in the way of it, as every page says it; None while it's there: deactivated, stopping or restarting,
+    /// looked for, or out of reach and why. name: what it's called where it's said.
+    pub fn in_the_way(&self, name: &str) -> Option<String> {
+        use crate::copy::say;
+        let host = [("host", name.into())];
+        if self.deactivated || self.link == LinkState::Deactivated {
+            return Some(say("hosts.deactivated", &host));
+        }
+        if let Some(said) = self.said_stopping(name) {
+            return Some(said);
+        }
+        match &self.link {
+            LinkState::Connected => None,
+            LinkState::Connecting => Some(say("hosts.looking", &host)),
+            LinkState::Disconnected(why) if !why.trim().is_empty() => {
+                Some(say("hosts.down_because", &[("host", name.into()), ("why", why.trim().into())]))
+            }
+            _ => Some(say("hosts.down", &host)),
+        }
+    }
+
     /// Its connection ended: what was attached or streaming is gone, what was listed stays.
     pub fn lost(&mut self, reason: String) {
-        self.client = None;
+        self.dropped = self.client.take().is_some();
         self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
+        self.state.chats_listed = false;
         self.state.attached.clear();
         self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {

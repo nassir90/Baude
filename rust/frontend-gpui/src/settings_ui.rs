@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 
 use crate::{model_palette, prefs_kit::{self as kit, Look}};
 
@@ -131,7 +132,7 @@ pub fn drop_row_by<H: SettingsHost>(
         choice,
         look,
     )
-    .cursor_pointer().on_click(cx.listener({
+    .opens_on_press(open, cx.listener({
         let id = id.clone();
         move |this, _, _, cx| {
         let open = this.settings_drop().as_deref() == Some(id.as_ref());
@@ -257,7 +258,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
         face_icon,
         look,
     )
-    .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+    .opens_on_press(open, cx.listener(|this, _, window, cx| {
         *this.settings_drop() = if this.settings_drop().as_deref() == Some("meta-model") {
             None
         } else {

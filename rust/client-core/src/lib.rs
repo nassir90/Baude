@@ -28,6 +28,12 @@ pub mod botmemory;
 pub mod boxdraft;
 pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod chat_line;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod code_apart;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wedged;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod code_context;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;
@@ -85,6 +91,8 @@ pub mod mesh_card;
 /// What in a reply's text is a link: web addresses, and paths of files that exist.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod links;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pull_links;
 /// An HTML file linked in a chat opened as a page: this machine's in the browser, another host's served here
 /// through it and opened in Emission (BaudeInternal#695).
 #[cfg(not(target_arch = "wasm32"))]

@@ -201,17 +201,11 @@ impl Paragraph {
 
         for c in self.children.iter() {
             let state = c.state.lock().unwrap();
-            if let Some(selection) = &state.selection {
-                let part_text = state.text.clone();
-                text.push_str(&part_text[selection.start..selection.end]);
-            }
+            text.push_str(&state.selected().unwrap_or_default());
         }
 
         let state = self.state.lock().unwrap();
-        if let Some(selection) = &state.selection {
-            let all_text = state.text.clone();
-            text.push_str(&all_text[selection.start..selection.end]);
-        }
+        text.push_str(&state.selected().unwrap_or_default());
 
         text
     }
@@ -309,6 +303,34 @@ impl Paragraph {
             .iter()
             .map(|node| node.text.len())
             .sum::<usize>()
+    }
+
+    /// About how many letters wide it's drawn: text_len, its links that are pills as short as they read.
+    fn drawn_len(&self, node_cx: &NodeContext, cx: &App) -> usize {
+        // (a logo and the room round it, in letters)
+        const LOGO: usize = 4;
+        let shorter = |node: &InlineNode| {
+            let written = node.marks.iter().filter_map(|(range, style)| {
+                let link = style.link.as_ref()?;
+                let link = link.identifier.as_ref().and_then(|id| node_cx.link_refs.get(id)).unwrap_or(link);
+                Some((range.clone(), link.url.to_string(), false))
+            });
+            let mut links: Vec<_> = written.collect();
+            for (range, url) in node_cx.find_links(&node.text) {
+                let over = |taken: &Range<usize>| taken.start < range.end && range.start < taken.end;
+                if !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
+                    links.push((range, url, true));
+                }
+            }
+            links.into_iter().fold(node.text.len(), |len, (range, url, found)| {
+                let pill = node.text.get(range).and_then(|said| super::hooks::link_pill(&url, said, found, cx));
+                pill.map_or(len, |pill| {
+                    let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
+                    len.saturating_sub(cut) + LOGO
+                })
+            })
+        };
+        self.children.iter().map(shorter).sum()
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -478,9 +500,25 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     /// (Baude) TextView::red_words of the view drawing it now: not part of what was parsed.
     pub(crate) red_words: Option<super::hooks::WordFinder>,
+    /// (Baude) TextView::links_from of the view drawing it now.
+    pub(crate) links_from: Option<LinksFrom>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LinksFrom(pub super::hooks::LinkFinder);
+
+impl std::fmt::Debug for LinksFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinksFrom")
+    }
 }
 
 impl NodeContext {
+    /// The links in plain text, as the view drawing it finds them, else as the app does.
+    fn find_links(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        self.links_from.as_ref().map_or_else(|| super::hooks::find_links(text), |find| find.0(text))
+    }
+
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
         self.link_refs.insert(identifier, link);
     }
@@ -668,6 +706,8 @@ impl Paragraph {
         let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
         // (Baude) the ranges of inline code, drawn in the code font
         let mut monos: Vec<Range<usize>> = vec![];
+        // (and the links the app found in plain text)
+        let mut found: Vec<Range<usize>> = vec![];
         let mut offset = 0;
 
         let mut ix = 0;
@@ -751,6 +791,7 @@ impl Paragraph {
                             highlights.clone(),
                         )
                         .probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos.clone())
+                        .pills(pills_in(&text, &links, &found, cx))
                         .into_any_element(),
                     );
                 }
@@ -814,6 +855,7 @@ impl Paragraph {
                 links.clear();
                 highlights.clear();
                 monos.clear();
+                found.clear();
                 offset = 0;
             } else {
                 let mut node_highlights = vec![];
@@ -865,7 +907,7 @@ impl Paragraph {
                     .filter(|(_, style)| style.code || style.link.is_some())
                     .map(|(range, _)| range.clone())
                     .collect();
-                for (range, url) in super::hooks::find_links(&inline_node.text) {
+                for (range, url) in node_cx.find_links(&inline_node.text) {
                     if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
                         continue;
                     }
@@ -878,6 +920,7 @@ impl Paragraph {
                             ..Default::default()
                         },
                     ));
+                    found.push(inner.clone());
                     links.push((inner, LinkMark { url: url.into(), identifier: None, title: None }));
                 }
                 node_highlights.sort_by_key(|(r, _)| r.start);
@@ -890,15 +933,37 @@ impl Paragraph {
         // Add the last text node
         if text.len() > 0 {
             highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
+            // (not in a table edited in place: a click there is found in its source by what's shown)
+            let pills = if cell.is_none() { pills_in(&text, &links, &found, cx) } else { Vec::new() };
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
         flush_empty_probes(&mut child_nodes, &mut probes);
         div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
     }
+}
+
+/// (Baude) Which of a paragraph's links are drawn as pills (hooks::set_link_pills), in order: one written in several
+/// styles (its words part bold) is one link.
+fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], cx: &App) -> Vec<(Range<usize>, super::Pill)> {
+    let mut whole: Vec<(Range<usize>, &LinkMark)> = Vec::new();
+    for (range, link) in links {
+        match whole.last_mut() {
+            Some((last, was)) if last.end == range.start && was.url == link.url => last.end = range.end,
+            _ => whole.push((range.clone(), link)),
+        }
+    }
+    whole.sort_by_key(|(r, _)| r.start);
+    whole
+        .into_iter()
+        .filter_map(|(range, link)| {
+            let pill = super::hooks::link_pill(&link.url, text.get(range.clone())?, found.contains(&range), cx)?;
+            Some((range, pill))
+        })
+        .collect()
 }
 
 /// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
@@ -1303,7 +1368,8 @@ impl Node {
                     cols.push(LEAST);
                     longest.push(LEAST);
                 }
-                let len = cell.children.text_len();
+                // (one edited in place keeps its text)
+                let len = if click.is_some() { cell.children.text_len() } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }

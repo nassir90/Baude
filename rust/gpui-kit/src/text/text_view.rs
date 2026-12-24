@@ -41,6 +41,7 @@ pub(crate) fn init(cx: &mut App) {
 struct TextViewElement {
     table_click: Option<TableClick>,
     red_words: Option<super::hooks::WordFinder>,
+    links_from: Option<super::hooks::LinkFinder>,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
 }
@@ -53,6 +54,7 @@ impl RenderOnce for TextViewElement {
                 .map(|this| match &mut state.parsed_result {
                     Some(Ok(content)) => {
                         content.node_cx.red_words = self.red_words.clone();
+                        content.node_cx.links_from = self.links_from.clone().map(super::node::LinksFrom);
                         this.child(content.root_node.render_root(
                             self.list_state.clone(),
                             self.table_click.clone(),
@@ -107,6 +109,7 @@ pub struct TextView {
     selection_height: Option<Pixels>,
     passages: Option<super::PassageMarks>,
     red_words: Option<super::hooks::WordFinder>,
+    links_from: Option<super::hooks::LinkFinder>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     look: Box<TextViewStyle>,
@@ -459,6 +462,7 @@ impl TextView {
             selection_height: None,
             passages: None,
             red_words: None,
+            links_from: None,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -496,6 +500,7 @@ impl TextView {
             selection_height: None,
             passages: None,
             red_words: None,
+            links_from: None,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -546,6 +551,12 @@ impl TextView {
     /// Display retained passage ranges without taking over live selection.
     pub fn passage_marks(mut self, marks: Option<super::PassageMarks>) -> Self {
         self.passages = marks;
+        self
+    }
+
+    /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
+    pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
+        self.links_from = Some(std::sync::Arc::new(find));
         self
     }
 
@@ -722,6 +733,7 @@ impl Element for TextView {
             .child(TextViewElement {
                 table_click: self.table_click.clone(),
                 red_words: self.red_words.clone(),
+                links_from: self.links_from.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {
@@ -797,18 +809,17 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
-            let editing_table = self.table_click.is_some();
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
             window.on_mouse_event({
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
-                    if !bounds.contains(&event.position) || !phase.bubble() {
+                    // (another button's leaves what's selected: a menu may copy it)
+                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
-                    if editing_table && event.button != gpui::MouseButton::Left { return; }
                     state.update(cx, |state, _| {
                         state.start_selection(event.position);
                     });
@@ -853,7 +864,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseDownEvent, _, _, cx| {
-                        if bounds.contains(&event.position) {
+                        if event.button != gpui::MouseButton::Left || bounds.contains(&event.position) {
                             return;
                         }
 
@@ -1106,6 +1117,11 @@ pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, S
     }
     let text = state.selection_text()?.trim().to_owned();
     (!text.is_empty()).then_some((id, text))
+}
+
+/// The same, its links that are drawn as pills (hooks::set_link_pills) in the words they're written in.
+pub fn selected_as_written(window: gpui::WindowId, cx: &App) -> Option<(String, String)> {
+    super::pills::as_written(|| selected_text_view(window, cx))
 }
 
 #[derive(Clone)]

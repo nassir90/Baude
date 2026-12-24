@@ -317,8 +317,8 @@ impl Shell {
         .detach();
     }
 
-    /// Whether this window answers Meta's tools: the first still open.
-    fn meta_answers(&self, cx: &Context<Self>) -> bool {
+    /// Whether this window answers Meta's tools, and shows a chat picked in the menu bar: the first still open.
+    pub(super) fn meta_answers(&self, cx: &Context<Self>) -> bool {
         let me = cx.entity_id();
         WINDOWS.with_borrow(|w| w.iter().find_map(|s| s.upgrade()).is_some_and(|s| s.entity_id() == me))
     }
@@ -781,7 +781,7 @@ impl Shell {
                                 // (only a host New session can start on: as GTK's pick_new_host)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.frame.new_hosts.iter().any(|h| h.remote == key) {
-                                        this.new_host = Some(key.clone());
+                                        this.pick_new_host(key.clone(), cx);
                                         this.refresh(cx);
                                     }
                                     cx.notify();

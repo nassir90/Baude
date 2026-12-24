@@ -20,6 +20,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
@@ -553,7 +554,7 @@ impl Shell {
             col = col.child(block);
         }
         if let Some(empty) = &inbox.empty {
-            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(empty.clone()));
+            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty.clone())));
         }
         div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
             .track_focus(&focus)
@@ -1367,7 +1368,7 @@ impl Shell {
             .child(say("inbox.forward_menu", &[]))
             .child(gpui::svg().path("adwaita/pan-down-symbolic.svg").size(px(14.)).text_color(theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.forward_tip", &[])).build(window, cx))
-            .on_click({
+            .opens_on_press(open, {
                 let item = item.clone();
                 cx.listener(move |this, _, window, cx| {
                     let just_closed = this.inbox_inputs.forward_closed.take()
@@ -2408,7 +2409,7 @@ impl Shell {
             });
             row = row.child(
                 div().relative()
-                    .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
+                    .child(face(which, super::view::filter_label(&label, count)).opens_on_press(open, cx.listener(move |this, _, window, cx| {
                         let just_closed = this.inbox_inputs.filter_closed.take().is_some_and(|(w, at)| w == which && at.elapsed() < std::time::Duration::from_millis(250));
                         if this.inbox_inputs.filter_open == Some(which) {
                             this.close_inbox_filter(window, cx);
@@ -2606,7 +2607,7 @@ impl Shell {
         if days.is_empty() {
             let filtered = !self.view.inbox_query.trim().is_empty() || !self.view.inbox_bots.is_empty() || !self.view.inbox_hosts.is_empty();
             let empty = say(if filtered { "find.no_matches" } else { "inbox.no_pictures" }, &[]);
-            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(empty).into_any_element();
+            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty)).into_any_element();
         }
         // (as wide as it's laid out, measured as it's drawn)
         let wide = self.inbox_inputs.gallery_width.get();

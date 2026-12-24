@@ -524,7 +524,7 @@ impl Shell {
                     let Some(chat) = shell.view.selected_chat.clone() else { return false };
                     let dusk = std::env::current_dir().expect("the chat's folder").join("photos/dusk.jpg");
                     shell.open_there((chat.host, chat.id), dusk, Vec::new(), window.window_handle(), cx);
-                    shell.press_ended(window, cx);
+                    Shell::press_ended(cx.weak_entity(), cx);
                     true
                 })
                 .await;

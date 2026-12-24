@@ -717,7 +717,7 @@ impl Render for Shell {
                 super::side_panel::signal::enter(cx.entity_id());
                 this.press_began(window, cx);
             }))
-            .child(Self::press_ended(cx.entity().downgrade()))
+            .child(Self::hears_presses_end(cx.entity().downgrade()))
             .capture_action(cx.listener(|this, _: &gpui_kit::actions::Cancel, _, cx| {
                 if this.escape_spent {
                     cx.stop_propagation();

@@ -635,17 +635,19 @@ impl Shell {
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
     /// One clicked in Files is opened by the next draw: kept for that (lightbox_view).
-    pub(super) fn press_ended(shell: gpui::WeakEntity<Self>) -> impl gpui::IntoElement {
-        gpui_kit::press::any_release(move |_, cx| {
-            let shell = shell.clone();
-            cx.defer(move |cx| {
-                let _ = shell.update(cx, |this, cx| {
-                    if !this.side.files.read(cx).opening() {
-                        this.pressed_from = None;
-                    }
-                });
+    pub(super) fn press_ended(shell: gpui::WeakEntity<Self>, cx: &mut gpui::App) {
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |this, cx| {
+                if !this.side.files.read(cx).opening() {
+                    this.pressed_from = None;
+                }
             });
-        })
+        });
+    }
+
+    /// The window's part that hears it (an element under an open menu wouldn't).
+    pub(super) fn hears_presses_end(shell: gpui::WeakEntity<Self>) -> impl gpui::IntoElement {
+        gpui_kit::press::any_release(move |_, cx| Self::press_ended(shell.clone(), cx))
     }
 
     /// What's shown and how far it's got (the voice:click-media scene).

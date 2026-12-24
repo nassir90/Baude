@@ -277,8 +277,12 @@ pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
 
 /// Include the live catalogue even when the folder doesn't have a glossary database.
 pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
+    palette_names_at(crate::side_panel::signal::glossary::place(folder), host)
+}
+
+/// Record also retains the resolved checkout for the Signal reader.
+pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
     use crate::side_panel::signal::{Signal, glossary, live};
-    let place = glossary::place(folder);
     let signal = Signal::cached(&place);
     let saved = glossary::Glossary::new(place).load_all();
     let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()

@@ -48,6 +48,8 @@ pub(super) struct Voice {
     pub menu: bool,
     pub call: Option<Call>,
     pub(super) scene_connection: Option<baude_voice::Connection>,
+    /// A call's live caption in a screenshot scene, where there's no call.
+    pub(super) scene_caption: Option<String>,
     pub(super) dictating_meta: bool,
     /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's scrolled
     /// to, as a call's turns do (Shell::send).
@@ -364,6 +366,9 @@ impl Shell {
     }
 
     pub(super) fn caption(&self, meta: bool) -> &str {
+        if let Some(caption) = self.voice.scene_caption.as_deref().filter(|_| meta == self.voice.meta) {
+            return caption;
+        }
         if if meta { self.voice.meta } else { self.voice_here() } {
             let preview = self.voice.controls.preview.text();
             if meta && let Some(call) = &self.voice.call {
@@ -1923,6 +1928,50 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(feature = "snapshot")]
+impl Shell {
+    /// voice:wrap-[meta-][long-]STATE: a draft of several lines in the box (long-: its last line reaching the buttons)
+    /// in one of the states whose buttons differ: idle, hold (Space held), recording, released (held, then let go),
+    /// or call (its live caption, the box empty).
+    pub(super) fn wrap_scene(&mut self, state: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (meta, state) = state.strip_prefix("meta-").map_or((false, state), |s| (true, s));
+        let (long, state) = state.strip_prefix("long-").map_or((false, state), |s| (true, s));
+        let mut text = String::from("Please go through the recording from this morning and mark every point where the \
+            speaker pauses for longer than two seconds. Keep the notes in the order they were made, put the time beside \
+            each one, and leave out the parts where somebody else is talking over them.\nKeep the headings short.\n");
+        text.push_str(if long {
+            "Then send me the list with the last sentence of every section included, so that I can check each of them \
+             against the recording myself before it goes out to everybody else on Monday, and thank them all"
+        } else {
+            "Then send me the list."
+        });
+        self.scene_no_draft = true;
+        (self.voice.dictating_meta, self.voice.meta) = (meta, meta);
+        if state == "call" {
+            self.voice.scene_caption = Some(text);
+            self.voice.scene_connection = Some(baude_voice::Connection::Connected);
+            return;
+        }
+        let input = if meta { self.meta.input.clone() } else { self.composer.clone() };
+        input.update(cx, |input, cx| input.set_transcript(text, window, cx));
+        self.voice.dictation = match state {
+            "hold" | "released" => baude_voice::Dictation::scene("hold-dictate"),
+            "recording" => baude_voice::Dictation::scene("listening"),
+            _ => None,
+        };
+        if state == "released" {
+            // (drawn held first, so what's shown after is what letting go leaves)
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.voice.clear_dictation();
+                    cx.notify();
+                });
+            }).detach();
+        }
     }
 }
 

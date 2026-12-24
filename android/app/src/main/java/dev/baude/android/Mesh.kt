@@ -253,6 +253,7 @@ object Mesh {
         hosts.addAll(HostStore.load(app))
         deactivated.addAll(HostStore.deactivated(app))
         Queue.loadDrafts(app.filesDir)
+        Replies.start(app.filesDir)
         LinkCache.start(app.filesDir)
         HeldPicture.start(java.io.File(app.noBackupFilesDir, "pictures"))
         loadCache()
@@ -851,12 +852,18 @@ object Mesh {
     /** Answer a permission from the Inbox before its chat is opened. */
     /** Continue a chat a restart cut short from the Inbox, as its own Continue does (CutShort). */
     fun continueListed(hostId: String, sid: String) {
-        val msg = JSONObject().put("type", "user").put("uuid", java.util.UUID.randomUUID().toString())
+        val id = continuing.getOrPut("$hostId/$sid") { java.util.UUID.randomUUID().toString() }
+        val msg = JSONObject().put("type", "user").put("uuid", id)
             .put("message", JSONObject().put("role", "user").put("content", Wording.CutShort.message))
         this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
-            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+            val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r) else null
+            if (e?.error != Connection.WENT) continuing.remove("$hostId/$sid")
+            e?.let { toast(it.said.orEmpty()) }
         }
     }
+
+    /** ("host/session") Continues whose answer was lost: pressed again, the same message, so it's taken once. */
+    private val continuing = HashMap<String, String>()
 
     fun answerListed(hostId: String, sid: String, ask: Msg.Ask, allow: Boolean) {
         val rid = ask.requestId ?: return

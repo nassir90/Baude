@@ -26,6 +26,8 @@ pub struct Going {
     pub message: Unanswered,
     /// The box it was written in.
     from: Whose,
+    /// Its host's name, for till the page has heard from it.
+    name: String,
     /// Sent before the page was loaded.
     again: bool,
     done: Option<Done>,
@@ -62,6 +64,11 @@ fn host(to: &SentTo) -> &str {
     &item.host
 }
 
+/// A host's name, once the page has heard from it.
+fn label(app: &client_core::state::AppState, host: &str) -> Option<String> {
+    app.hosts.remotes.get(host).and_then(|r| r.label()).map(str::to_owned)
+}
+
 impl Outgoing {
     /// The page's, with what was on its way as it was last left.
     pub fn new(account: String, shell: &Shell) -> Self {
@@ -71,13 +78,13 @@ impl Outgoing {
             sending: StoredValue::new_local(Vec::new()),
             account: StoredValue::new(account),
         };
-        for message in this.kept() {
+        for (name, message) in this.kept() {
             let from = match (&message.to, &message.chat) {
                 (SentTo::Chat(chat), _) | (SentTo::Ask(_), Some(chat)) => Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() },
                 (SentTo::Ask(ask), None) => Whose { host: ask.host.clone(), field: "ask", key: ask.id.clone() },
             };
             let to = message.to.clone();
-            this.going.update(|g| g.push(Going { message, from, again: true, done: None }));
+            this.going.update(|g| g.push(Going { message, from, name, again: true, done: None }));
             this.pump(shell, &to);
         }
         this
@@ -93,8 +100,9 @@ impl Outgoing {
             chat,
             files: files.into_iter().map(Into::into).collect(),
         };
-        self.keep(&message);
-        self.going.update(|g| g.push(Going { message, from, again: false, done }));
+        let name = shell.network.read(|app| label(app, host(&to))).unwrap_or_else(|| host(&to).to_owned());
+        self.keep(&name, &message);
+        self.going.update(|g| g.push(Going { message, from, name, again: false, done }));
         self.pump(shell, &to);
     }
 
@@ -203,19 +211,19 @@ impl Outgoing {
     }
 
     /// Kept in the browser, its place in line with it (more than it has room for: sent all the same).
-    fn keep(&self, message: &Unanswered) {
-        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), message))) {
+    fn keep(&self, name: &str, message: &Unanswered) {
+        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), name, message))) {
             let _ = storage.set_item(&self.key(&message.id), &json);
         }
     }
 
-    fn kept(&self) -> Vec<Unanswered> {
+    fn kept(&self) -> Vec<(String, Unanswered)> {
         let Some(storage) = crate::app::storage() else { return Vec::new() };
         let ours = self.key("");
-        let mut kept: Vec<(f64, Unanswered)> = keys(&storage).filter(|k| k.starts_with(&ours))
+        let mut kept: Vec<(f64, String, Unanswered)> = keys(&storage).filter(|k| k.starts_with(&ours))
             .filter_map(|k| serde_json::from_str(&storage.get_item(&k).ok()??).ok()).collect();
         kept.sort_by(|a, b| a.0.total_cmp(&b.0));
-        kept.into_iter().map(|(_, m)| m).collect()
+        kept.into_iter().map(|(_, name, m)| (name, m)).collect()
     }
 }
 
@@ -241,10 +249,11 @@ pub fn Unsent(#[prop(into)] messages: Signal<Vec<Going>>) -> impl IntoView {
         <For each=move || messages.get() key=|g| g.message.id.clone() children=move |g| {
             let (id, on) = (g.message.id.clone(), host(&g.message.to).to_owned());
             let under = {
-                let (shell, id) = (shell.clone(), id.clone());
+                let (shell, id, kept) = (shell.clone(), id.clone(), g.name.clone());
                 Memo::new(move |_| shell.read(|app| {
                     if !app.unanswered.contains(&id) { return None; }
-                    let (name, there) = app.hosts.remotes.get(&on).map_or((on.clone(), false), |r| (r.label().unwrap_or(&r.key).to_owned(), r.client.is_some()));
+                    let name = label(app, &on).unwrap_or_else(|| kept.clone());
+                    let there = app.hosts.remotes.get(&on).is_some_and(|r| r.client.is_some());
                     Some((say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]), !there))
                 }))
             };

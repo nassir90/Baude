@@ -214,6 +214,10 @@ object Inbox {
     fun incoming(host: String, id: String): MutableState<String?> = incomings.getOrPut(key(host, id)) { mutableStateOf(null) }
     private val incomings = HashMap<String, MutableState<String?>>()
 
+    /** What's attached in an ask's box and not sent yet. */
+    fun files(host: String, id: String): androidx.compose.runtime.snapshots.SnapshotStateList<Picked> = attached.getOrPut(key(host, id)) { androidx.compose.runtime.mutableStateListOf() }
+    private val attached = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<Picked>>()
+
     /** An ask's box's HostDraft, bound to what's written in it (draft) and to its host. */
     fun box(host: String, id: String): HostDraft = boxes.getOrPut(key(host, id)) {
         val k = key(host, id)
@@ -261,7 +265,7 @@ object Inbox {
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
         asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); seen.clear(); holds.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
-        boxes.clear(); hostDrafts.clear(); keeping.clear(); incomings.clear(); showing = null
+        boxes.clear(); hostDrafts.clear(); keeping.clear(); incomings.clear(); attached.clear(); showing = null
     }
 
     private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
@@ -300,7 +304,7 @@ object Inbox {
         raw?.optJSONObject("ask")?.let { j -> Mesh.post { tookDraft(host, j) } }
         if (ev.removed == true || !kept(a)) Mesh.post { // (gone: its box's draft with it)
             val k = key(host, a.id)
-            boxes.remove(k); hostDrafts.remove(k); keeping.remove(k)
+            boxes.remove(k); hostDrafts.remove(k); keeping.remove(k); attached.remove(k)
         }
         val before = asks[host].orEmpty().firstOrNull { it.id == a.id }
         val rest = asks[host].orEmpty().filter { it.id != a.id }
@@ -1080,7 +1084,8 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         .padding(horizontal = Gap.chatH, vertical = 12.dp)) {
                         AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back) // (its
                         ThreadHistory(host, a)              // form and buttons under its body: only the box you write in
-                    }                                       // stays; its thread folded at its foot)
+                        RepliesGoing(Replies.of(host, id))  // stays; its thread folded at its foot)
+                    }
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
                     val draft = Inbox.draft(host, id)
@@ -1090,6 +1095,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         box.attached(Inbox.hostDraft(host, id))
                         onDispose {
                             box.flush() // (left: saved now)
+                            Replies.left(host, id)
                             if (Inbox.showing == Inbox.key(host, id)) Inbox.showing = null
                         }
                     }
@@ -1097,7 +1103,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
-                        val files = remember(id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+                        val files = Inbox.files(host, id)
                         val ctx = androidx.compose.ui.platform.LocalContext.current
                         val pick = androidx.activity.compose.rememberLauncherForActivityResult(
                             androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -1108,13 +1114,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
                             val sent = files.toList()
                             files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
-                            kotlin.concurrent.thread { // (read and encoded off the main thread, as a chat's send)
-                                val say = Msg.InboxSay(ask = id, text = text).json()
-                                fileBlocks(sent).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
-                                Mesh.post { Mesh.ask(host, say) { r -> // (sent from the main thread, as before)
-                                    refused(r)?.let { toast(it); files.addAll(0, sent) } ?: back() // (answered: closed as a button's)
-                                } }
-                            }
+                            Replies.send(host, id, text, sent, done = back) // (answered: closed as a button's)
                         }
                     }
                 }
@@ -1829,13 +1829,11 @@ object Replying {
     fun of(chat: Chat): To? = chats["${chat.hostId}/${chat.sid}"]
     fun stop(chat: Chat) { chats.remove("${chat.hostId}/${chat.sid}") }
 
-    /** What's written sent to the ask; put back (again) with what its host said if it won't take it. */
-    fun send(chat: Chat, text: String, back: (String) -> Unit) {
+    /** What's written sent to the ask; back in the chat's box with what its host said if it won't take it (Replies). */
+    fun send(chat: Chat, text: String) {
         val to = of(chat) ?: return
         stop(chat)
-        Mesh.ask(to.host, Msg.InboxSay(ask = to.ask, text = text).json()) { r ->
-            refused(r)?.let { toast(it); back(text) } // (back: only into an empty box)
-        }
+        Replies.send(to.host, to.ask, text, emptyList(), chat.sid, to.subject)
     }
 }
 

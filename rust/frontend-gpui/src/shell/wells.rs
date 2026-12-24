@@ -14,9 +14,10 @@ use std::{
 };
 
 use client_core::{
-    wells::WellId,
     history::{ChatBlock, ChatHistory},
+    panes::PaneId,
     state::HostItem,
+    wells::WellId,
 };
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListAlignment,
@@ -43,9 +44,6 @@ pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize,
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.
     pub id: WellId,
-    /// The well it was split beside, and on which side (a restart splits it in again there).
-    pub of: WellId,
-    pub side: String,
     /// The frame window it's in (None: the Baude window's).
     pub frame: Option<u64>,
     selected_chat: Option<HostItem>,
@@ -144,8 +142,6 @@ impl Shell {
         swap(&mut self.questions, &mut w.questions);
         swap(&mut self.pending, &mut w.pending);
         swap(&mut self.reverting, &mut w.reverting);
-        swap(&mut self.active_of, &mut w.of);
-        swap(&mut self.active_side, &mut w.side);
     }
 
     /// f run with well id's state in the window's place (the active one's: as it is), then traded back.
@@ -221,7 +217,7 @@ impl Shell {
 
     /// A new well showing chat (in frame, or the Baude window's panes): its id. Its box holds the chat's draft;
     /// attached and read as the window refreshes.
-    pub(super) fn new_well(&mut self, chat: Option<HostItem>, frame: Option<u64>, of: WellId, side: &str, window: &mut Window, cx: &mut Context<Self>) -> WellId {
+    pub(super) fn new_well(&mut self, chat: Option<HostItem>, frame: Option<u64>, window: &mut Window, cx: &mut Context<Self>) -> WellId {
         let id = self.well_ids.add();
         let composer = self.make_composer(window, cx);
         if let Some(draft) = chat.as_ref().and_then(|c| self.drafts.get(c)).cloned() {
@@ -238,8 +234,6 @@ impl Shell {
         }
         self.wells.push(Well {
             id,
-            of,
-            side: side.to_owned(),
             frame,
             selected_chat: chat,
             history: Rc::new(ChatHistory::default()),
@@ -300,7 +294,11 @@ impl Shell {
     /// Well id made the active one: its chat the window's open chat (the top bar, the right panel and the left bar's
     /// highlight following it). Its box given the cursor if focus is true.
     pub(super) fn activate_well(&mut self, id: WellId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // (its pane the one with the keys, whichever had them: a terminal's, a browser's; its box given them if focus)
+        let other = self.quad.as_ref().is_some_and(|q| q.active != PaneId::Chat(id));
+        self.pane_active(PaneId::Chat(id), cx);
         if id == self.active_well() {
+            self.focus_box |= focus && other;
             return;
         }
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
@@ -361,46 +359,6 @@ impl Shell {
                 this.keep_attached(cx);
                 this.follow_lost(cx);
             });
-        }
-    }
-
-    /// The well a well was split beside, and on which side.
-    pub(super) fn well_place(&self, id: WellId) -> (WellId, String) {
-        if id == self.active_well() {
-            return (self.active_of, self.active_side.clone());
-        }
-        self.wells.iter().find(|w| w.id == id).map_or((MAIN, "right".into()), |w| (w.of, w.side.clone()))
-    }
-
-    /// A restart's chat wells split in again, each beside the one it was beside (its id now), once its chat's listed
-    /// (a while after the start: given up on after a minute), the one that was active made active.
-    pub(super) fn restore_wells(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((wells, active, since)) = self.restoring.take() else { return };
-        if self.frame.local.is_none() {
-            self.restoring = Some((wells, active, since));
-            return;
-        }
-        let mut wells = wells;
-        while let Some(first) = wells.first().cloned() {
-            let chat = first.session.as_deref().and_then(|s| self.chat_named(Some(s)).ok());
-            if chat.is_none() && since.elapsed() < std::time::Duration::from_secs(60) {
-                // (its chat not listed yet: looked for again as the window draws)
-                self.restoring = Some((wells, active, since));
-                return;
-            }
-            wells.remove(0);
-            let Some(chat) = chat else { continue };
-            let of = self.restored_ids.get(&first.of).copied().unwrap_or(MAIN);
-            let pane = if of == MAIN { "chat".to_owned() } else { format!("chat-{of}") };
-            let before = self.well_ids.ids().to_vec();
-            if self.split_pane(&pane, "chat", &first.side, Some(chat), window, cx).is_ok()
-                && let Some(made) = self.well_ids.ids().iter().find(|i| !before.contains(i)).copied()
-            {
-                self.restored_ids.insert(first.id, made);
-            }
-        }
-        if let Some(now) = self.restored_ids.get(&active).copied() {
-            self.activate_well(now, false, window, cx);
         }
     }
 

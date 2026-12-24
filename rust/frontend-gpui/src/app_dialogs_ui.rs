@@ -159,6 +159,23 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                 if !rows.is_empty() {
                     g = g.child(kit::boxed(rows, look));
                 }
+                // (behind, with the newer version there already: what it waits for, and Details for what that is)
+                if let (Some(said), Some(state), Some(key)) = (m.waiting_said(), m.waiting.clone(), m.ask.clone()) {
+                    g = g.child(
+                        kit::row()
+                            .gap(px(8.))
+                            .child(kit::dim(said, look).flex_1())
+                            .child(
+                                kit::text_button(
+                                    SharedString::from(format!("waiting-{}", m.id)),
+                                    say("hosts.restart_details", &[]),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ad_waiting_for(key.clone(), state.clone(), cx)
+                                })),
+                            ),
+                    );
+                }
                 groups.push(g.into_any_element());
             }
         }

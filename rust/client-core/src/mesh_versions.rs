@@ -97,6 +97,8 @@ pub struct Machine {
     pub apps: Vec<(String, Code)>,
     /// What's said of one not reached now (greyed), else None.
     pub down: Option<String>,
+    /// The restart its daemon keeps for a newer version it has ready, while something running there holds it.
+    pub waiting: Option<WireRestartState>,
 }
 
 impl Machine {
@@ -109,6 +111,19 @@ impl Machine {
     /// Update shows on it: behind, and reachable to ask.
     pub fn can_update(&self) -> bool {
         self.behind() && self.ask.is_some()
+    }
+
+    /// Why it's still on the older version, if it has the newer one: what's ready, and how much it waits for.
+    pub fn waiting_said(&self) -> Option<String> {
+        let state = self.waiting.as_ref()?;
+        let to = state.to.as_deref()?;
+        // (a commit, short as the rows have it; one without a name says its version code)
+        let commit = to.chars().all(|c| c.is_ascii_hexdigit());
+        let version: String = to.chars().take(if commit { 7 } else { usize::MAX }).collect();
+        Some(say(
+            "mesh_versions.update_waiting",
+            &[("version", version.into()), ("n", state.blockers.len().into())],
+        ))
     }
 
     /// Its rows: (title, code).
@@ -201,6 +216,10 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
             .flatten()
             .map(|h| (h.client.clone(), code_of_head(h)))
             .collect();
+        let waiting = r
+            .filter(|r| r.alive() && down.is_none())
+            .and_then(|r| r.info.as_ref()?.restart.clone().flatten())
+            .filter(|s| s.to.is_some() && !s.blockers.is_empty());
         out.push(Machine {
             id: peer.id,
             name,
@@ -214,6 +233,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
             daemon: peer.daemon,
             apps,
             down,
+            waiting,
         });
     };
     let down_of = |r: Option<&crate::hosts::Remote>, listed: bool| -> Option<String> {
@@ -404,5 +424,39 @@ pub fn update_said(
             ),
             None,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(waiting: Option<&str>) -> Machine {
+        Machine {
+            id: "h".into(),
+            name: "studio".into(),
+            key: None,
+            ask: Some("local".into()),
+            phone: false,
+            daemon: Code::default(),
+            apps: vec![],
+            down: None,
+            waiting: waiting.map(|w| serde_json::from_str(w).unwrap()),
+        }
+    }
+
+    #[test]
+    fn a_daemon_with_a_newer_version_ready_says_what_it_waits_for() {
+        let one = r#"{"by": "update", "to": "7d71fac59", "paused": false, "blockers": [{"kind": "chat", "name": "A"}]}"#;
+        assert_eq!(
+            machine(Some(one)).waiting_said().as_deref(),
+            Some("7d71fac is ready: it starts once 1 thing running there is done")
+        );
+        let unnamed = one.replace("7d71fac59", "version code 12");
+        assert!(machine(Some(&unnamed)).waiting_said().unwrap().starts_with("version code 12 is ready"));
+        // (a restart onto the same code: nothing's behind)
+        let same = r#"{"by": "head", "paused": false, "blockers": [{"kind": "chat", "name": "A"}]}"#;
+        assert_eq!(machine(Some(same)).waiting_said(), None);
+        assert_eq!(machine(None).waiting_said(), None);
     }
 }

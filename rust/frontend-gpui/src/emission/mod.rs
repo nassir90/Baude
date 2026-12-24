@@ -2109,6 +2109,10 @@ impl EmissionView {
             )
         })
     }
+    /// The open page's title, if it has one yet.
+    pub fn page_title(&self) -> Option<String> {
+        self.model.current().map(|t| t.last.borrow().title.clone()).filter(|t| !t.is_empty())
+    }
     /// Out of sight till it's drawn again (page()): its place isn't drawn this frame (host.rs's).
     pub fn out_of_sight(&self) {
         if !self.model.unseen.replace(true)

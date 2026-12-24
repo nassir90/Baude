@@ -122,6 +122,7 @@ pub mod provider_picker;
 pub mod network;
 pub mod prefs;
 pub mod outbox;
+pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;

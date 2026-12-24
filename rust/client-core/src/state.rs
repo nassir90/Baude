@@ -18,7 +18,7 @@ use baude_wire::{
     Message,
     types::{
         AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
+        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -101,6 +101,8 @@ pub enum DesktopUpdate {
     TaskRun(Box<TaskRunReply>),
     Stopping(Box<Stopping>),
     AppsUpdate(Box<AppsUpdate>),
+    /// A chat picked in the host's menu bar item: for a window, not the state.
+    ShowChat(Box<ShowChat>),
     TurnEnded(Box<TurnEnded>),
     /// A chat's sign-in changed on its host: kept with its attach's answer, whose login it updates.
     LoginState(Box<LoginState>),
@@ -178,6 +180,7 @@ impl DesktopUpdate {
                 | TaskRunReply::OP
                 | Stopping::OP
                 | AppsUpdate::OP
+                | ShowChat::OP
                 | TurnEnded::OP
                 | LoginState::OP
         )
@@ -197,6 +200,7 @@ impl DesktopUpdate {
             Self::TaskRun(_) => TaskRunReply::OP,
             Self::Stopping(_) => Stopping::OP,
             Self::AppsUpdate(_) => AppsUpdate::OP,
+            Self::ShowChat(_) => ShowChat::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
             Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
@@ -246,6 +250,7 @@ impl DesktopUpdate {
             TaskRunReply::OP => Some(Self::TaskRun(Box::new(frame.decode()?))),
             Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
+            ShowChat::OP => Some(Self::ShowChat(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
             LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
@@ -436,7 +441,7 @@ impl HostState {
                 }
             }
             // (the app's, handed to it by the network: nothing of the host's state)
-            DesktopUpdate::AppTool(_) => {}
+            DesktopUpdate::AppTool(_) | DesktopUpdate::ShowChat(_) => {}
         }
         Ok(())
     }

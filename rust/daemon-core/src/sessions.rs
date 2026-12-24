@@ -29,7 +29,7 @@ enum Failure {
     Value(String),
     Io(io::Error),
     Reply(Outgoing),
-    /// A chat's folder that's gone and couldn't be made again.
+    /// A chat's folder that's gone and couldn't be made again (worktree.rs).
     Gone(crate::worktree::Gone),
 }
 
@@ -2171,7 +2171,7 @@ fn input(
                 }
             }
             if program(session.meta.model.as_deref()) == "codex" {
-                // (Codex's effort: its model's own where the one kept isn't one it has)
+                // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
                 let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
                 let model = session.meta.model.as_deref().filter(|s| !s.is_empty()).unwrap_or_default().to_owned();
                 if kind == "set_model" || req.settings.fast_mode.is_some() {

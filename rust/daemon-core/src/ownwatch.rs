@@ -273,7 +273,7 @@ pub(crate) fn op(name: &str, seconds: f64) {
 
 /// The server's state behind its lock, timed: how long each place that takes it waits and holds it.
 /// It's held with the host's runtime entered: what's done to the server starts agents and tasks, which need one, and
-/// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's).
+/// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's: accounts.rs).
 pub(crate) struct ServerLock(Mutex<Server>, Option<Handle>);
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).

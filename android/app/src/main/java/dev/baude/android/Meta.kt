@@ -32,7 +32,7 @@ import java.util.UUID
  * phone while it's away, and attached again, its tools with it, when it's back. It operates the app as desktop Meta operates
  * Baude: its tools (MetaTools) are the phone's own, an MCP server its claude runs relayed back over the phone's
  * connection (start's app_tools), so they act here; it knows the app by the light index sent with your first message.
- * Its conversation and its journal are kept on this phone (as desktop's meta.json keeps them): a session
+ * Its conversation and its journal are kept on this phone (meta.json, as desktop's meta.json keeps them): a session
  * that's gone meanwhile (its host restarted) is started again with what was said before, as desktop Meta's is. */
 object Meta {
     val host = mutableStateOf<String?>(null)

@@ -1,4 +1,4 @@
-//! Deciders (with ServerRunning's deciders_op and decide): the decision models a host
+//! Deciders: the decision models a host
 //! knows, servers that answer Strands Decider's System One API. Kept in deciders.json in the host's state folder,
 //! [{id, name, url}]; whether each answers is looked at again every MAX_AGE seconds as it's asked for, and said with
 //! it, to heads (deciders) and to the mesh in this host's record (no URL). decide asks one of this host's here, or

@@ -1338,7 +1338,7 @@ fn jp_descend(n: &Value, name: &str, out: &mut Vec<Value>) {
     }
 }
 
-/// The indices a slice [a:b:c] of n takes (None: a step of 0, an error).
+/// The items of n a slice [a:b:c] takes, negative places counted from the end (None: a step of 0).
 fn py_slice(n: &[Value], a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Option<Vec<Value>> {
     let len = n.len() as i64;
     let step = c.unwrap_or(1);

@@ -1,6 +1,5 @@
 //! Claude Code's chats on this machine that the host hasn't taken up: those started in a terminal, and Claude
-//! Desktop's (which listed only Desktop's: the terminal's were the old app's
-//! own scan of the folder, a head's work that belongs here). Listed to every head in the Desktop group, apart from the
+//! Desktop's. Listed to every head in the Desktop group, apart from the
 //! rest (hidden till it's shown), as chats listed only (taken_up false): read as they are (attach, transcript,
 //! subagents); anything that writes takes one up first (sessions::handle).
 //!

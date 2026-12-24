@@ -7,7 +7,7 @@
  * makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
  * app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
  * itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), the theme index
- * (and the theme packages beside it in themes/: publishThemes) the apps look at for their themes, the
+ * (themes.json, and the theme packages beside it in themes/: publishThemes) the apps look at for their themes, the
  * desktop apps' feed (baude-apps.json: publishApps), and the Rust daemon's feed (baude-daemon.json: publishDaemon) an
  * installed daemon updates itself from. Daemon tarballs and desktop app packages stay on GitHub Releases (over the
  * site's 25 MiB static asset limit), with the feeds pointing at them. `node build_shots.ts --daemon rust-v0.1.N`

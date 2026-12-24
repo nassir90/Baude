@@ -1,5 +1,5 @@
 //! pi-claude: stands in for `claude -p --input-format stream-json --output-format stream-json ...` for Baude, running
-//! pi (the coding agent, in its RPC mode) on a model on this machine: one MLX serves, or one Ollama or
+//! pi (the coding agent, in its RPC mode) on a model on this machine: one MLX serves (models.json), or one Ollama or
 //! an OpenAI-compatible server serves (ollama/<name>, openai/<endpoint>/<id>: providers::resolve says where, and what
 //! it can do), pi talking to the server's API (openai-completions).
 //!

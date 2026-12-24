@@ -53,7 +53,7 @@ impl From<std::io::Error> for Failure {
 }
 
 
-/// The rule a request's checked for (_kube, _docker and the plain ones).
+/// The rule a request's checked for.
 fn rule(request: &Request) -> Option<&'static str> {
     Some(match request {
         Request::Kube(k) => match k.what.as_ref().map(tag).as_deref() {

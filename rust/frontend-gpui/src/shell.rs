@@ -689,7 +689,7 @@ struct Shell {
     /// (BaudeInternal#543).
     alerts_said: std::collections::BTreeSet<(String, String, String, String)>,
     /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
-    /// last asked (fetched again every PEEK_S while the Inbox is shown).
+    /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
     inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
     peek_asked: BTreeMap<HostItem, std::time::Instant>,
     /// The chats whose peek is still unanswered: not asked again till it is (a slow host isn't asked over and over).
@@ -860,7 +860,7 @@ struct Shell {
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     host_held: bool,
     scene_host_hold: bool,
-    /// A chat picture opened large.
+    /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
     scene_lightbox: bool,
@@ -916,8 +916,8 @@ struct Shell {
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
-    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (themescene's
-    /// _empty_at: the scene clear there); None otherwise.
+    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (the
+    /// scene clear there); None otherwise.
     scene_open: Option<(baude_scene::Rect, baude_scene::Rect)>,
     /// The present under the pointer (its chat's opened on a click), and where the button went down.
     scene_hovered: Option<String>,
@@ -3625,7 +3625,7 @@ impl Shell {
     }
 
     /// The lines at the open chat's end, as its host lists it (client_core::chat::end_lines): cut short by a restart,
-    /// when it resumes (show_resume).
+    /// when it resumes.
     pub(super) fn end_lines(&self) -> Vec<client_core::chat::EndLine> {
         if self.scene_end_lines {
             return vec![

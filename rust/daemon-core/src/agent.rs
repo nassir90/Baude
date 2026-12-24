@@ -29,7 +29,7 @@ pub(crate) enum Input {
 }
 
 /// What an agent's program says, as Claude Code's stream-json: claude's lines as they are (Claude); Codex's App
-/// Server's and agy's translated. Each is called on its agent's task, one at a time.
+/// Server's and agy's translated (codex.rs, antigravity.rs). Each is called on its agent's task, one at a time.
 pub(crate) trait Wire: Send + 'static {
     /// As it's started: what it's sent first.
     fn start(&mut self, _io: &mut Io) {}
@@ -97,7 +97,7 @@ impl Wire for Claude {
     }
 }
 
-/// A line to the agent as JSON (", " and ": " between items, non-ASCII escaped).
+/// A line to the agent: compact JSON, then a line break.
 /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
 async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
@@ -255,7 +255,7 @@ impl Agent {
         Ok(agent)
     }
 
-    /// apple-claude's or pi-claude's run of a chat (then ClaudeProc's argv): claude's stream-json
+    /// apple-claude's or pi-claude's run of a chat (then claude's own arguments): claude's stream-json
     /// flags, Manual (neither has claude's modes), --model, the chat's id to --resume (each takes the id it reports
     /// from it), pi's effort; pi told what a chat's told (a Bot's memory, the Shared docs) and given the host's tools.
     fn spawn_program(
@@ -400,7 +400,7 @@ impl Agent {
                     }
                 }
                 if std::mem::take(&mut io.kill) && exit.is_none() {
-                    // (it can't go on: told to end, and killed if it hasn't 3 s on, as ClaudeProc.kill)
+                    // (it can't go on: told to end, and killed if it hasn't 3 s on)
                     stdin.take();
                     crate::platform::terminate_group(pid);
                     term_next = false;

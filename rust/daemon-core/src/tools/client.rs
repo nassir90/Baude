@@ -41,7 +41,7 @@ impl Where {
         }
     }
 
-    /// Its key, telling two apart: its JSON with keys sorted.
+    /// Its key, telling two apart (its Debug text).
     pub fn key(&self) -> String {
         format!("{self:?}")
     }

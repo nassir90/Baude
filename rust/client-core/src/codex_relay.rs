@@ -1,5 +1,5 @@
-//! This machine's 127.0.0.1 at a port while a Codex browser sign-in runs on another machine's host
-//! The sign-in page there sends the browser back to that host's own 127.0.0.1 at the port,
+//! This machine's 127.0.0.1 at a port while a Codex browser sign-in runs on another machine's host:
+//! the sign-in page there sends the browser back to that host's own 127.0.0.1 at the port,
 //! which is this machine's here, so each request the browser makes to it is passed on to the sign-in (an accounts
 //! callback on its connection) and the page it answers given back.
 

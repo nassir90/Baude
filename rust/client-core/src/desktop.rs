@@ -134,8 +134,7 @@ pub fn seen_to_tell(app: &crate::state::AppState, item: &crate::state::HostItem)
     let remote = app.hosts.remotes.get(&item.host)?;
     let transcript = remote.transcripts.get(&item.id)?;
     let need = end.size.as_i64().unwrap_or(i64::MAX);
-    // (as far as it's fetched; attached, every frame since come as it was said: up to the end, as Signal's
-    // shown_upto takes all that's mirrored)
+    // (as far as it's fetched; attached, every frame since come as it was said: up to the end)
     let fetched = transcript.chunks.values().map(|c| c.next).max().unwrap_or(0).max(transcript.size) as i64;
     let upto = if remote.attached.contains_key(&item.id) { fetched.max(need) } else { fetched };
     (upto >= need).then_some((end.uuid, upto))

@@ -1,4 +1,4 @@
-//! What in a reply's plain text is a link (_BARE_URL): a web address, and a path that names
+//! What in a reply's plain text is a link: a web address, and a path that names
 //! a file or folder that exists (src/app.py:42, ./x, ~/notes, /etc/hosts), relative to the chat's folder; and where a
 //! [link](target) to a file points. Any head draws the links; this says where they are and what they open.
 

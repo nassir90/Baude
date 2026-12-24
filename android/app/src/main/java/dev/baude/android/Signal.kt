@@ -362,7 +362,7 @@ val REF_PLAIN = Regex("(?<![$WORD/.@`$-])(?:" +
 
 private val BARE_NUMBER = Regex("#\\d+")
 
-/** Inner as a Signal link, drawn by how far its lookup got: its logo, then the link. */
+/** inner as a Signal link, drawn by how far its lookup got: its logo, then the link. */
 private fun refMarkup(r: Msg.SignalRef, inner: String): String {
     val surface = r.surface.orEmpty()
     val icon = if (r.status == RESOLVED || r.status == AMBIGUOUS || r.status == STALE)
@@ -371,7 +371,7 @@ private fun refMarkup(r: Msg.SignalRef, inner: String): String {
         " status=\"${r.status}\" icon=\"$icon\" n=\"${r.places.size}\">$inner</a>"
 }
 
-/** Inner linked to what the chat's Signal knows about text, or null. */
+/** inner linked to what the chat's Signal knows about text, or null. */
 fun refLink(text: String, inner: String, backticked: Boolean, place: ChatPlace?): String? {
     place ?: return null
     val refs = SignalNames.refsFor(place) ?: return null

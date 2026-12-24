@@ -218,7 +218,7 @@ pub struct Options {
     pub group: Option<String>,
     pub idle: Duration,
     pub exit: Duration,
-    /// --auto-update: kept up to date from git, as Baude's setting also asks.
+    /// --auto-update: kept up to date from git (selfupdate.rs), as Baude's setting also asks.
     pub auto_update: bool,
     /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
     pub follow_checkout: bool,
@@ -546,7 +546,7 @@ impl Server {
     }
 
     /// Every model it can run, as a chat's initialize lists them: Claude's, as claude last said
-    /// them; Codex's catalog; this machine's providers'.
+    /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
     pub fn all_models(&self) -> Vec<ModelOffer> {
         self.claude_models()
             .iter()
@@ -569,10 +569,10 @@ impl Server {
             .iter()
             .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .map(pair)
-            // (Codex's and Antigravity's catalogs whole, as their agents list them)
+            // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
             .chain(crate::codex::catalog(None).iter().map(crate::codex::Choice::listed))
             .chain(crate::antigravity::catalog(None).iter().map(crate::antigravity::Choice::listed))
-            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's)
+            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
             .chain(
                 crate::providers::runnable()
                     .into_iter()
@@ -778,7 +778,7 @@ impl Server {
     }
 
     fn restart_state(&self) -> Option<wire::RestartState> {
-        // (its owners and the commit an update's onto)
+        // (its owners and the commit an update's onto: selfupdate.rs)
         crate::selfupdate::restart_state(self)
     }
 
@@ -827,7 +827,7 @@ impl Server {
             })
             .collect();
         out.extend(crate::tasks::blocking(self));
-        // (each agent run here for a chat on another host)
+        // (each agent run here for a chat on another host: agentproxy.rs)
         out.extend(crate::agentproxy::blockers(self));
         out.extend(crate::terminal::blocking(self));
         out
@@ -1736,7 +1736,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         drop(_lock);
         return Err(crate::platform::exec_replace(&back, std::env::args_os().skip(1)));
     }
-    // (what a chat's start and can_run read under the server's lock, first looked for off it)
+    // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     tokio::task::spawn_blocking(crate::deps::look_for_programs);
     // (claude's flags read off the lock before a chat's resumed or started: agent.rs)
@@ -1834,8 +1834,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
-        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up
-        // Server does as it's made)
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up)
         crate::bot::settle(&mut local.lock().unwrap());
     }
     {
@@ -1923,7 +1922,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     listener.cleanup(&options.socket);
     crate::health::stop(&options.state);
     crate::hostsetup::stop(&local);
-    // Stopping stays: the next host to start takes it away as it takes the lock.
+    // (.stopping stays: the next host to start takes it away as it takes the lock.)
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }

@@ -85,7 +85,7 @@ fn last_line(said: &str) -> Option<String> {
         .map(|l| (*l).to_owned())
 }
 
-/// docker's output, or a RuntimeError's text: the last line it said.
+/// docker's output, or an error: the last line it said.
 fn docker(args: &[&str], timeout: u64) -> R<String> {
     if deps::hidden_has("docker") {
         return Err("docker: not found".into());
@@ -1131,7 +1131,7 @@ fn select(server: &Server, database: &str, sql: &Option<String>, limit: i64) -> 
     Ok(mask(pg_rows(&out)?))
 }
 
-/// A row as the phone's table shows it: null, JSON for an object or a list, else str().
+/// A row as the phone's table shows it: null, JSON for an object or a list, else its text.
 /// (any JSON: a database row's values, the database's own; the wire's row is any JSON in the schema)
 fn shown(row: &DbRow) -> BTreeMap<String, Value> {
     row.iter()

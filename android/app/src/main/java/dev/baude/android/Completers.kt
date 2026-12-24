@@ -217,7 +217,7 @@ object SlashList {
 private val REF_STEPS = longArrayOf(3600, 86400, 7 * 86400, 30 * 86400)
 
 /** The @ list over a chat's box: every host's chats by their
- * titles, then the names the chat's folder has; ranked. */
+ * titles, then the names the chat's folder has; the best match first. */
 object MentionList {
     val REF_RE = Regex("""(?<![\w@])@(?:\{([^}\n]+)\}|([\w][\w./:\-]*[\w/]|\w))""")
     private val BARE = Regex("""[\w][\w./:\-]*[\w/]|\w""")

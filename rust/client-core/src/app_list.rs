@@ -1,4 +1,4 @@
-//! Settings → Show in Applications (bins): Baude, Record, Emission and Multiplex in the platform's
+//! Settings → Show in Applications: Baude, Record, Emission and Multiplex in the platform's
 //! list of apps together, for this user: on macOS ~/Applications/NAME.app each, elsewhere a .desktop entry and the
 //! logo in the user's hicolor theme. Each starts its command in ~/.local/bin, written as they're installed. Baude's
 //! and Record's logos take the accent picked, redrawn as it changes.

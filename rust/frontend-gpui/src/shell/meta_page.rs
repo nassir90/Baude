@@ -588,7 +588,7 @@ impl Shell {
         .detach();
     }
 
-    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
+    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together.
     /// None for a call that changed nothing.
     fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.meta.journal.batch(key);

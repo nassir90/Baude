@@ -460,7 +460,7 @@ androidComponents {
 
 /** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as rust/client-core/src/copy.rs reads
  * them), as Kotlin made as the app's built (dev.baude.android.Wording, in build/generated: never kept): an object
- * for each group (Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
+ * for each group (hosts.json: Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
  * Wording.Hosts.looking(host = name)). A {$n :number}'s a Number, said with its thousands grouped; a .match's variants
  * are a when, the best fit first. */
 abstract class BaudeCopy : DefaultTask() {

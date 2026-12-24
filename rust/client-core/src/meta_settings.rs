@@ -13,7 +13,7 @@ use crate::{
 
 /// Meta's model unless one's picked.
 pub const DEFAULT_MODEL: &str = "haiku";
-/// What Model offers till claude has listed its own (reversed).
+/// What Model offers till claude has listed its own.
 const OFFERED: [(&str, &str); 4] = [
     ("haiku", "Haiku"),
     ("sonnet", "Sonnet"),

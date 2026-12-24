@@ -54,7 +54,7 @@ fn takes(request: &Request) -> bool {
 }
 
 /// A request answered if it's one of these modules': Some(the reply to send now, if any), None if it isn't one.
-/// (msg: the request as it came, for an agent run's program, which takes it as it is)
+/// (msg: the request as it came, for an agent run's program, which takes it as it is: agentproxy.rs)
 pub(crate) fn handle(
     host: &Host,
     server: &mut Server,
@@ -212,7 +212,7 @@ pub(crate) fn later(tx: Sender, req: Req, answer: impl FnOnce() -> Result<Outgoi
 #[derive(Default)]
 pub(crate) struct Setup {
     pub claude_lookup: std::sync::Arc<tokio::sync::Notify>,
-    /// The host's telemetry, made as it starts.
+    /// The host's telemetry (telemetry.rs), made as it starts.
     pub telemetry: Option<std::sync::Arc<crate::telemetry::Telemetry>>,
     /// Sign-ins running on a connection: (kind, its connection) -> the program.
     pub running: std::collections::BTreeMap<(&'static str, u64), crate::accounts::Running>,
@@ -224,11 +224,11 @@ pub(crate) struct Setup {
     pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
     /// Each chat's sign-in (ChatLogin), by session.
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
-    /// Agents run here for chats on other hosts.
+    /// Agents run here for chats on other hosts (agentproxy.rs).
     pub agents: crate::agentproxy::Runs,
     /// Chats' tools that are a head's own (apptools.rs: start's app_tools, Meta's).
     pub apps: crate::apptools::Apps,
-    /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto.
+    /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
@@ -600,8 +600,7 @@ fn errorbook_shape(text: &str) -> String {
         .collect()
 }
 
-/// A chat's agent on a program that isn't claude: Codex's App Server
-/// Said to the session as claude's stream-json. Why it can't start, said.
+/// A chat's agent on a program that isn't claude: Codex's App Server (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
 pub(crate) fn spawn_adapter(
     server: &mut Server,
     session: &mut crate::state::Session,

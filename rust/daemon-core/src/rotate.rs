@@ -317,7 +317,7 @@ pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String
         session.meta.fast = false;
     }
     if now_on == "codex" {
-        // (Codex's effort: its model's own where the one kept isn't one it has)
+        // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
         let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
         session.meta.fast &= crate::codex::fast_support(&catalog, name) == Some(true);
         session.meta.effort = crate::codex::effort_of(

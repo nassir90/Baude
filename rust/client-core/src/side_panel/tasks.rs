@@ -467,7 +467,7 @@ impl Task {
         )
     }
 
-    /// The task as it's sent to be set again (its script left as it is: the Bot's to change), with `change`
+    /// The task as it's sent to be set again (its script left as it is: the Bot's to change), with `change`.
     /// Returns `BTreeMap<String, Value>` because wire schema `Tasks.set` is an open map.
     pub fn kept(&self, change: TaskChange) -> BTreeMap<String, Value> {
         let mut copy = self.clone();

@@ -198,8 +198,8 @@ fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) = TabS
     progress = b.progress.value,
 )
 
-/** The tab a Bot's at its tools in: a glow inside its edge in the accent, as the page's edges glow (
- * .tab-agent-glow, BaudeInternal#483): a faint line at the edge and a few softer ones in from it. */
+/** The tab a Bot's at its tools in: a glow inside its edge in the accent, as the page's edges glow
+ * (.tab-agent-glow, BaudeInternal#483): a faint line at the edge and a few softer ones in from it. */
 private fun Modifier.agentGlow(accent: Color) = drawWithContent {
     drawContent()
     val r = 8.dp.toPx()

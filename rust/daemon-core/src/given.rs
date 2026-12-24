@@ -174,7 +174,7 @@ pub(crate) fn truthy_as<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     }
 }
 
-/// A value: spelled None, True and False.
+/// A value as text: a string as it is, null None, a bool True or False, anything else its JSON.
 /// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_str(value: &Value) -> String {
     match value {
@@ -185,7 +185,7 @@ pub(crate) fn py_str(value: &Value) -> String {
     }
 }
 
-/// A value, or what int() says to one it doesn't.
+/// A value as a whole number, or why it isn't one.
 /// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_int(value: &Value) -> Result<i64, String> {
     match value {
@@ -216,8 +216,8 @@ pub(crate) fn read_as<T: DeserializeOwned>(v: &Value) -> Result<T, String> {
     T::deserialize(v).map_err(|e| e.to_string())
 }
 
-/// One value as it's given where the host takes any of several (a flag, an integer, a number, a text) and reads it as
-/// Numbers and text are; anything else (a list, an object, null) is said not to be one.
+/// One value as it's given where the host takes any of several (a flag, an integer, a number, a text) and reads it as a
+/// number or as text; anything else (a list, an object, null) is said not to be one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Kind {
     List,

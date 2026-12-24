@@ -149,7 +149,7 @@ pub(crate) fn b64_decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
     LENIENT.decode(clean)
 }
 
-/// JSON text with ", " and ": " between items, keys sorted: what's hashed for a notebook's
+/// JSON text with ", " and ": " between items, keys sorted, non-ASCII as it is: what's hashed for a notebook's
 /// digest, so both sides agree on it.
 /// (any JSON: said as text)
 pub(crate) fn json_spaced_sorted(value: &Value) -> String {

@@ -288,8 +288,8 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
-/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it, as
-/// Groups put back as they were (a chat moved meanwhile, another group made, left as they are).
+/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it
+/// (a chat moved meanwhile, another group made, left as they are).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupsBefore {
     name: String,

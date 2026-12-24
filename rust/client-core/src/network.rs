@@ -32,7 +32,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct NetworkOptions {
-    /// Where servers.json is. 
+    /// Where servers.json is (None: default_home).
     pub home: Option<PathBuf>,
     /// ssh destinations to know too.
     pub destinations: Vec<String>,

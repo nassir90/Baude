@@ -1,6 +1,6 @@
 //! Claude, Codex and Antigravity subscription accounts kept on a host (Settings → Subscriptions):
 //! profiles.sqlite in $XDG_CONFIG_HOME/baude/accounts (0600 in a 0700 folder), the same
-//! tables and rows on every host. A Claude account is a config folder of its
+//! tables on every host. A Claude account is a config folder of its
 //! own (kind "folder") or a token (kind "token"); a Codex account a CODEX_HOME (kind "profile"); an Antigravity
 //! account an isolated Gemini folder. Errors that the apps show are copy keys (Error::Say), said by the caller.
 

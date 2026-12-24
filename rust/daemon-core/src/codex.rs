@@ -2547,7 +2547,7 @@ pub(crate) struct CodexWire {
     broken: bool,
     limit_exe: fn() -> Option<PathBuf>, // Resolve on demand. A recorded conversation supplies its own lookup.
     completing: Option<Turn>, // (a turn's end waiting on its limits being read: stopped_by_limit)
-    reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host)
+    reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host: hostresume.rs)
 }
 
 /// A chat's Codex thread: its App Server's command and the Wire that speaks to it.
@@ -2877,7 +2877,7 @@ impl CodexWire {
                         self.limits_at = now();
                     }
                     if snapshot.exhausted() {
-                        // (its subscription used up: the host disables it, and stops its chats)
+                        // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
                         let (reset, profile) = (snapshot.reset(), self.profile.clone());
                         crate::agentmsg::out::emit(io, Out::CodexExhausted { reset, profile });
                     }
@@ -2970,7 +2970,7 @@ impl CodexWire {
 
     fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Number, interrupted: bool) {
         if let Some(reset) = self.reset.take() {
-            // (when the usage limit that stopped it resets: the host's)
+            // (when the usage limit that stopped it resets: the host's, hostresume.rs)
             crate::agentmsg::out::emit(io, Out::LimitReset { reset });
         }
         self.turn = None;

@@ -1668,8 +1668,7 @@ impl ChatHistory {
         if role == "result" || prompt {
             self.end_open(stop);
         }
-        // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on:
-        // by then)
+        // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on)
         if role == "result"
             && row.is_error == Some(true)
             && !stopped

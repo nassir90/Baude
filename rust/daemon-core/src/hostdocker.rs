@@ -107,7 +107,7 @@ fn argv_of(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// docker's output for args, or a Fault with what it said (text=True, so strict UTF-8).
+/// docker's output for args, or a Fault with what it said (strict UTF-8).
 fn run(args: &[String], timeout: u64) -> Result<String, Fault> {
     let argv = argv_of(args);
     let out = procs::run(

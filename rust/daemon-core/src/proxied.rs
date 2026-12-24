@@ -435,7 +435,7 @@ fn pack(root: &Path, ids: &[String]) -> Option<serde_json::Map<String, Value>> {
 pub(crate) fn spawn(start: Start, events: mpsc::UnboundedSender<Event>) -> Agent {
     let key = NUMBERS.fetch_add(1, Ordering::Relaxed);
     let (input, commands) = mpsc::unbounded_channel();
-    // (initialize, as ClaudeProc.control says it: its first)
+    // (initialize: its first)
     let _ = input.send(Input::Message(
         json!({"type": "control_request", "request_id": "baude_1",
         "request": {"subtype": "initialize", "hooks": null}}),

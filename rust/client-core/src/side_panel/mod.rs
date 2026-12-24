@@ -378,7 +378,7 @@ pub fn running_tasks(chat: &Session) -> Vec<RunningTask> {
     tasks
 }
 
-/// What the side panel keeps for one chat while another is shown : its page, and each
+/// What the side panel keeps for one chat while another is shown: its page, and each
 /// page's own state.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

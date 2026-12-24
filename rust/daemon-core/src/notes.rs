@@ -1,5 +1,5 @@
 //! Record's notebooks on this machine, as the host gives them to another's Record (op "notes"):
-//! listed from records.json, changed through the Record running here if one is, else in the file
+//! listed from records.json, changed through the Record running here if one is (record.sock), else in the file
 //! itself; each Bot's docs (and the Shared notebook, where this host keeps it) listed and written as notebooks too;
 //! and the edits proposed to their pages, kept by the host (edits.json: edits.rs). The notes and edit ops run one at
 //! a time, in the order asked, off the host's lock.
@@ -261,7 +261,7 @@ fn hand_over(changes: &[Change]) -> Option<bool> {
 
 #[cfg(not(unix))]
 fn hand_over(_changes: &[Change]) -> Option<bool> {
-    // Record's live handover socket isn't on Windows yet: write records.json directly.
+    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
     None
 }
 

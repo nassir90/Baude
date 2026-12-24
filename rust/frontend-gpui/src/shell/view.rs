@@ -1739,8 +1739,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .map(|h| h.name.clone())
             .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
             .unwrap_or_else(|| say("senders.local", &[])) };
-        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
-        // Quietly)
+        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
+        // quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
             let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
             self.network.read(|app| desktop::host_state(app, &key, &name))
@@ -3462,7 +3462,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .px(px(10.))
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
-                    // resumes: a read-only chat's too)
+                    // resumes; a read-only chat's too)
                     // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
                     // off, the window's width with it on; this column's own 10 taken off the rows' inset)
                     .when(!end_lines.is_empty() || login_card.is_some(), |c| {

@@ -64,7 +64,7 @@ pub fn plain_without_ligatures(family: &str) -> bool {
     ONLY_LIGATURES.contains(&family)
 }
 
-/// Relative sizes measured for these families against the body font
+/// Relative sizes measured for these families against the body font.
 /// Keep unknown user fonts at the old ratio.
 pub(crate) fn code_scale(name: &str) -> f32 {
     match name {

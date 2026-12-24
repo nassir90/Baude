@@ -63,8 +63,7 @@ fn say(e: &io::Error) -> String {
     }
 }
 
-/// A line of JSON to a process listening at path, its answer read (an object, its error said as one): the same as
-/// One request on its socket, and its answer.
+/// A line of JSON to a process listening at path, its answer read (an object, its error said as one).
 #[cfg(unix)]
 pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,

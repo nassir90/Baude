@@ -339,8 +339,8 @@ pub struct Warning {
 
 /// A Warning's line: the window's use of the subscription, when it resets, how many chats run on it
 /// (usage_alerts.*, as the warning's row says it).
-/// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host
-/// The Inbox's Warnings, and the toast each one has once.
+/// Every reached host's usage alerts (its subscriptions at 95% of a whole window, not dismissed), with their host:
+/// the Inbox's Warnings, and the toast each one has once.
 pub fn warnings(app: &AppState) -> Vec<Warning> {
     let mut out = Vec::new();
     for (key, remote) in &app.hosts.remotes {

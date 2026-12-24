@@ -1,5 +1,5 @@
 //! A one-line name that, too long for its place, is cut and fades out at the cut instead of ending in "…"
-//! (snapshot_faded; right-to-left text from the right, cut and faded at its left): its last CUT_FADE px (a third of its width at most) going from as it is to
+//! (right-to-left text from the right, cut and faded at its left): its last CUT_FADE px (a third of its width at most) going from as it is to
 //! gone, whatever's behind it (a row hovered, picked, a theme's card) showing through, nothing painted over it. gpui
 //! has no alpha mask, so the fade is the line painted again in thin strips, each clipped to its strip and fainter
 //! than the last: a ramp, one strip FADE_STEP px wide. And a working chat's dot pulsing (PulseDot).

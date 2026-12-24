@@ -4,7 +4,7 @@
 //!
 //! What's installed is kept in install.json, beside the binary in the data folder (~/.local/share/baude/daemon):
 //! - follows "checkout": the binary built in a Baude checkout (rust/target/release/baude-daemon). Updates are the
-//!   checkout's: fetched and fast-forwarded (or only followed), built, restarted onto.
+//!   checkout's: fetched and fast-forwarded (or only followed), built, restarted onto (selfupdate.rs).
 //! - follows "site": a copy of a released binary in the data folder. Updates are the Baude site's, as the Android
 //!   app's are: its baude-daemon.json's daemon for this target with a higher version code than install.json's,
 //!   downloaded, checked (size, sha256), tried (`--version`, `serve`), put in place with the one it replaces kept,

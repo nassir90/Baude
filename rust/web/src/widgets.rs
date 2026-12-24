@@ -36,8 +36,8 @@ pub fn IconButton(
     }
 }
 
-/// Text with every place the search's words are found in it shaded, as the sidebar's search shades them
-/// Case aside, each word on its own.
+/// Text with every place the search's words are found in it shaded, as the sidebar's search shades them:
+/// case aside, each word on its own.
 #[component]
 pub fn Shaded(#[prop(into)] text: String, #[prop(into)] query: Signal<String>) -> impl IntoView {
     move || {

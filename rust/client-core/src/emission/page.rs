@@ -1,6 +1,6 @@
 //! The script Emission's pages are read and driven with, and its runs in frames and a REPL's
-//! (PAGE_JS, FRAME_RUN, FRAME_PAGE, RIGHT_CLICK_JS and REPL_RUN, read out of that file as the client-core builds, as
-//! the Android app's build reads them): one script for every browser, the desktop's and the phone's.
+//! (PAGE_JS, FRAME_RUN, FRAME_PAGE, RIGHT_CLICK_JS and REPL_RUN, read out of schema/emission/*.js as the client-core
+//! builds, as the Android app's build reads them): one script for every browser, the desktop's and the phone's.
 
 include!(concat!(env!("OUT_DIR"), "/page_scripts.rs"));
 

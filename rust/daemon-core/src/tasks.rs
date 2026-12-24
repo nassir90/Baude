@@ -1148,7 +1148,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// A Bot's task as it's kept: what the wire's Task says, its script kept apart by its version.
+/// A Bot's task as it's kept (tasks.json): what the wire's Task says, its script kept apart by its version.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct KeptTask {
     pub id: String,
@@ -2726,7 +2726,7 @@ pub(crate) fn keeps_host(server: &Server) -> bool {
         })
 }
 
-// ------------------------------------------------------------------------------------ the Inbox's
+// ------------------------------------------------------------------------------------ the Inbox's (inbox.rs)
 
 /// The run rid, going here with token: its Bot's chat, its task and its name.
 pub(crate) fn run_held(server: &Server, rid: &str, token: Option<&str>) -> Option<(String, String, String)> {

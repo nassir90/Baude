@@ -284,12 +284,12 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&data).ok()
 }
 
-/// value as JSON on one line, ", " and ": " between items, non-ASCII escaped (links, pins, endpoints).
+/// value as compact JSON (links, pins, endpoints).
 pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     atomic::write_json(path, value, None, atomic::Options::default()).map(drop)
 }
 
-/// value as JSON indented by one space, non-ASCII escaped (sessions, server.json, senders).
+/// value as indented JSON (sessions, server.json, senders).
 pub(crate) fn write_json_indented(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     let value = serde_json::to_value(value).map_err(io::Error::other)?;
     atomic::write_json(path, &value, Some(1), atomic::Options::default()).map(drop)
@@ -919,7 +919,7 @@ pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
 
 pub(crate) fn bot_dir(dir: &Path, meta: &crate::meta::SessionMeta) -> PathBuf {
     if meta.shared {
-        // (the host's Shared notebook, laid out as a Bot's docs are)
+        // (the host's Shared notebook, laid out as a Bot's docs are: shared.rs)
         return dir.join("shared");
     }
     if let Some(folder) = meta.bot_folder.as_deref().filter(|f| {

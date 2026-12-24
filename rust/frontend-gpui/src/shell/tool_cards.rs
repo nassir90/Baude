@@ -1010,7 +1010,7 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .w(px(w * scale))
         .h(px(h * scale))
         .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
-    // (a click opens it large, flown out of here; right-click, its menu)
+    // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
 
@@ -1029,7 +1029,7 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
             let (w, h) = frontend_gpui::picture::size(&image.data)?;
             let (w, h) = (w.max(1) as f32, h.max(1) as f32);
             let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
-            // (a click opens it large, among the chat's pictures in their order)
+            // (a click opens it large, among the chat's pictures in their order: lightbox.rs)
             let key = format!("sent:{:p}:{n}", std::sync::Arc::as_ptr(&image.data));
             let el = div()
                     .id(SharedString::from(key.clone()))

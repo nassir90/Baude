@@ -132,7 +132,7 @@ impl Recorder {
     pub fn message(&mut self, hello: bool) -> Option<Telemetry> {
         // (the app's panics since (crash.rs): told as errors)
         let errors = crate::crash::take();
-        // (what was used and run since the last row, once a minute)
+        // (what was used and run since the last row, once a minute: counters.rs)
         let app = serde_json::to_value(&self.app).ok().and_then(|v| serde_json::from_value(v).ok());
         let counted = app.is_some().then(crate::counters::take).flatten();
         if self.queue.is_empty() && !hello && errors.is_empty() && counted.is_none() {

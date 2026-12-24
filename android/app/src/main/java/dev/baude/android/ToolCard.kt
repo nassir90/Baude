@@ -425,7 +425,7 @@ private fun ValueView(v: Any, depth: Int) {
     }
 }
 
-/** A value. */
+/** A value as JSON on one line, ", " and ": " between items, non-ASCII as it is. */
 private fun pyJson(v: Any?): String = when (v) {
     null, JSONObject.NULL -> "null"
     is String -> buildString {

@@ -24,7 +24,7 @@ const MAX_BYTES: usize = 1 << 20;
 /// An error's text: its own words, or a system error's errno line.
 pub(crate) type Said = String;
 
-/// Bots' docs worked on one at a time (their files and git); never the host's own.
+/// Bots' docs worked on one at a time (their files and git), never under the host's own lock.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn one_at_a_time<T>(work: impl FnOnce() -> T) -> T {

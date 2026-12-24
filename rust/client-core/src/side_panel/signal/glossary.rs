@@ -1,6 +1,6 @@
 //! Signal's glossary: one SQLite file a repository (its main checkout's .baude/signal.db, its
-//! worktrees' names in it too), each name a checkout's and a scope's. The host's signal_names
-//! (the phone's Signal page) reads and writes the same file.
+//! worktrees' names in it too), each name a checkout's and a scope's. This reads and writes
+//! it; the host's signal_names (the phone's Signal page) reads it.
 
 use std::path::{Path, PathBuf};
 

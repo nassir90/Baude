@@ -1,5 +1,5 @@
-//! The waits of the host's chats on other chats (waits_on), followed by the host itself (
-//! answer_wait): one a chat didn't wait on (start_session's or message_chat's notify) till that chat's turn is over,
+//! The waits of the host's chats on other chats (waits_on), followed by the host itself
+//! (answer_wait): one a chat didn't wait on (start_session's or message_chat's notify) till that chat's turn is over,
 //! its answer then sent the chat as a message from that one (reports); and, as the host starts, every wait its last
 //! stop cut short, its answer sent the same way. A permission or question the chat waits on its user for is said once
 //! (asked), and followed on to its turn's end. Each followed on a thread of its own, once.

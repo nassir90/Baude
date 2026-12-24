@@ -422,7 +422,7 @@ fn only_a_failed_live_attach_blocks_sending() {
 
 impl Client {
     /// A new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
-    /// One is started when a window opens (what's typed is sent once it's there: send_chat).
+    /// one is started when a window opens (what's typed is sent once it's there: send_chat).
     /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
     /// says is missed; None, the window attaches itself later.
     pub async fn start_chat(

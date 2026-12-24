@@ -54,8 +54,8 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.util.Locale
 
-/** What this app tells its own host (this phone's: PhoneHost, the telemetry op) of chats as it happens
- * While that host's telemetry is on, each chat opened, coming in front (its
+/** What this app tells its own host (this phone's: PhoneHost, the telemetry op) of chats as it happens:
+ * while that host's telemetry is on, each chat opened, coming in front (its
  * screen shown, the app in front) or leaving it, each turn sent and each turn's end (how long it took, its model and
  * effort, its tokens), by its host's id and its session's id, each with its own time. Nothing is sent anywhere else. */
 object Telemetry {

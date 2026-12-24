@@ -33,7 +33,7 @@ import java.util.Locale
 /** A recent notice shown by the app. */
 data class HealthNotice(val atMs: Long, val text: String)
 
-/** Thread-safe log of the notices (toasts) shown lately by the app, capped at RECENT_MOST (mirroring desktop
+/** Thread-safe log of the notices (toasts) shown lately by the app, capped at RECENT_MOST (as
  * the desktop's). */
 object HealthNotices {
     const val RECENT_MOST = 30

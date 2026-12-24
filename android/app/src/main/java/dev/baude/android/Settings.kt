@@ -81,9 +81,9 @@ object Settings {
     val ACCENTS = linkedMapOf("blue" to Tokens.Accent.blue, "teal" to Tokens.Accent.teal, "green" to Tokens.Accent.green,
         "yellow" to Tokens.Accent.yellow, "orange" to Tokens.Accent.orange, "red" to Tokens.Accent.red,
         "pink" to Tokens.Accent.pink, "purple" to Tokens.Accent.purple, "slate" to Tokens.Accent.slate)
-    const val SCALE_MIN = 0.7f // (SCALE_MAX: the text's)
+    const val SCALE_MIN = 0.7f // (to SCALE_MAX: the text's)
     const val SCALE_MAX = 2.0f
-    const val ZOOM_MIN = 0.6f // (ZOOM_MAX: Global Scale's)
+    const val ZOOM_MIN = 0.6f // (to ZOOM_MAX: Global Scale's)
     const val ZOOM_MAX = 2.5f
     const val STEP = 0.1f
     const val BASE_SCALE = 1.2f // (everything's size at Global Scale 1.0: a phone's held further off than a screen)

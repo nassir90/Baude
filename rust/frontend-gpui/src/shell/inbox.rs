@@ -500,8 +500,7 @@ impl Shell {
         }
         if !inbox.warnings.is_empty() && !self.folded("warnings") {
             for (i, w) in inbox.warnings.iter().enumerate() {
-                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss:
-                // alert_row)
+                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss)
                 let line = inbox::warning_line(&w.alert, now);
                 let (host, alert) = (w.host.clone(), w.alert.clone());
                 col = col.child(

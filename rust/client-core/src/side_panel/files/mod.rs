@@ -51,7 +51,7 @@ pub struct Entry {
     pub is_dir: bool,
 }
 
-/// A folder's entries: folders first, then files, by name (case-insensitive, then as written); .git left out
+/// A folder's entries: folders first, then files, by name (case-insensitive, then as written); .git left out.
 /// An unreadable folder has none.
 pub fn children(folder: &str) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(folder) else {

@@ -707,8 +707,8 @@ fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState?
         dismissButton = { Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
 }
 
-/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups
- * As home and the Inbox's Dismissed have them. */
+/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups,
+ * as home and the Inbox's Dismissed have them. */
 internal fun daysAgo(at: Double, today: LocalDate = LocalDate.now()): Long {
     val d = Instant.ofEpochMilli((at * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
     return ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }

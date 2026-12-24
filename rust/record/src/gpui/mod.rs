@@ -2530,7 +2530,7 @@ impl Record {
         cx.notify();
     }
 
-    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), as Baude shows code
+    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), as Baude shows code.
     /// False if it isn't something to read here (a folder, a binary or very big file).
     fn show_code(&mut self, path: &str, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use frontend_gpui::code_view::{CodeEvent, CodeView};
@@ -3841,7 +3841,7 @@ impl Record {
                     .into_any_element();
                 let proposals = self.review_rows(&text, &page, window, cx);
                 let body = div().relative().w_full().child(body).children(proposals);
-                // (the page's name over it.diary-title: large and heavy, its line as tall as its
+                // (the page's name over it: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
                 let tint = self.page_marks().get(&page).map(|mark| page_tint(mark, cx));
                 let title_size = 26. * self.scale;

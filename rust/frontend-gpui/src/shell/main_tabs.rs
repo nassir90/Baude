@@ -133,7 +133,7 @@ impl Shell {
         t.hist_at = t.history.len() - 1;
     }
 
-    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), beside the chat
+    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), beside the chat.
     /// False if it isn't one to read here (a folder, a binary or very big file).
     pub(super) fn show_code(&mut self, path: &str, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let real = std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());

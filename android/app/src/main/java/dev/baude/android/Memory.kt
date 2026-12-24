@@ -91,8 +91,8 @@ private fun overlap(a: Hunk, b: Hunk) = a.from < b.to && b.from < a.to
 
 /** A Bot's memory as this phone has it, kept while the app runs (whichever page is shown: a view model's part):
  * base, the Bot's text as its host last said it (what a save is merged against); seen, what you've accepted, with
- * your edits; text, what's saved, seen with the Bot's changes not yet accepted or rejected in it (
- * written()). Saved 600 ms after a change, at once on leaving the page, and again a little later if it couldn't be. */
+ * your edits; text, what's saved, seen with the Bot's changes not yet accepted or rejected in it
+ * (written()). Saved 600 ms after a change, at once on leaving the page, and again a little later if it couldn't be. */
 class MemoryState(val hostId: String, val sid: String) {
     var base by mutableStateOf<String?>(null)
     var seen by mutableStateOf("")

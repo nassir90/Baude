@@ -1,5 +1,5 @@
-//! The themes this machine's host keeps (the themes, theme_file, theme_save and theme_remove ops)
-//! Theme packages: a folder, $XDG_DATA_HOME/baude/themes/<name>/, holding theme.css and tokens.json (a resolver
+//! The themes this machine's host keeps (the themes, theme_file, theme_save and theme_remove ops):
+//! each a folder, $XDG_DATA_HOME/baude/themes/<name>/, holding theme.css and tokens.json (a resolver
 //! document over schema/tokens' light and dark colours), and maybe a package (package.baudetheme, a zip). What each
 //! comes to is worked out here for every app alike: each colour that isn't Baude's own, light and dark, as #rrggbb or
 //! #rrggbbaa. A theme kept as a package is brought up to date from the site's index at most hourly, in the background.
@@ -82,7 +82,7 @@ struct Compat {
     wire_max: Option<i64>,
 }
 
-/// The site's index of themes.
+/// The site's index of themes (themes.json).
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Index {

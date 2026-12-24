@@ -133,7 +133,7 @@ fn name_folder(
 }
 
 /// (as the host starts) Each Bot's folder settled: one a crash left between saving its folder's name and moving it,
-/// moved (recover); one kept by its session's id till now, named after the Bot; its memory its docs' Home
+/// moved (recover); one kept by its session's id till now, named after the Bot; its memory its docs' Home.
 /// Never stops the host.
 pub(crate) fn settle(server: &mut Server) {
     let ids: Vec<String> = server

@@ -38,7 +38,7 @@ struct Kept {
     port: Option<u16>,
 }
 
-/// The process keeping the server (pi-claude --serve).
+/// The process keeping the server (pi-claude --serve), as server.json says.
 pub(crate) fn keeper() -> Option<i32> {
     serde_json::from_slice::<Kept>(&fs::read(run_dir().join("server.json")).ok()?)
         .ok()

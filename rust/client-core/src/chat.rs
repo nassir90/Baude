@@ -172,6 +172,22 @@ impl<T: AsRef<str>> DraftCache<T> {
         }
     }
 
+    /// The user may already have edited this chat again before its host replied.
+    pub fn sent(&mut self, chat: &HostItem, markdown: &str) {
+        if self.get(chat).is_some_and(|draft| crate::markdown_box::to_markdown(draft.as_ref()) == markdown) {
+            self.remove(chat);
+        }
+    }
+
+    /// Keep a refused queued message when the chat has since been closed.
+    pub fn refused(&mut self, chat: HostItem, text: T) -> bool {
+        if self.get(&chat).is_some() || text.as_ref().is_empty() {
+            return false;
+        }
+        self.insert(chat, text);
+        true
+    }
+
     pub fn insert(&mut self, chat: HostItem, text: T) {
         self.remove(&chat);
         if !text.as_ref().is_empty() {
@@ -1488,6 +1504,24 @@ mod child_draft_tests {
         assert_eq!(next.options.model.as_deref(), Some("sonnet"));
         assert_eq!(next.child.spawned_by, parent.id);
         assert_eq!(next.child.bot_of.as_ref().unwrap().host.as_deref(), Some("host-id"));
+    }
+
+    #[test]
+    fn delayed_send_and_queue_replies_keep_newer_drafts() {
+        let mut drafts = DraftCache::default();
+        let a = item("here", "same");
+        let b = item("far", "same");
+        drafts.insert(a.clone(), "• tests");
+        drafts.insert(b.clone(), "• tests");
+        drafts.sent(&a, "- tests");
+        assert!(drafts.get(&a).is_none());
+        assert_eq!(drafts.get(&b), Some(&"• tests"));
+        assert!(drafts.refused(a.clone(), "retry"));
+        assert_eq!(drafts.get(&a), Some(&"retry"));
+        drafts.insert(a.clone(), "edited");
+        drafts.sent(&a, "retry");
+        assert!(!drafts.refused(a.clone(), "retry"));
+        assert_eq!(drafts.get(&a), Some(&"edited"));
     }
 
     #[test]

@@ -3457,7 +3457,7 @@ impl Shell {
             cx.background_executor().timer(after).await;
             let _ = weak.update(cx, |this, _| {
                 // (another chat opened meanwhile: not asked)
-                if this.view.selected_chat.as_ref() != Some(&item) {
+                if this.well_for_chat(&item).is_none() {
                     return;
                 }
                 let Some(client) = this.network.client(&item.host) else { return };
@@ -3869,6 +3869,7 @@ impl Shell {
 
     /// queue_change, and once its host has taken it, `then` (a message queued, then sent now by its Send now).
     fn queue_then(&mut self, chat: HostItem, change: QueueChange, then: Option<QueueChange>, cx: &mut Context<Self>) {
+        let origin = self.well_for_chat(&chat);
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
@@ -3930,19 +3931,40 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                // (a message its host wouldn't queue: back in the box, if that's empty, not lost)
-                if !matches!(result, Ok(Ok(()))) && let Some(text) = refused_text.clone() && this.composer.read(cx).value().trim().is_empty() && this.view.selected_chat.as_ref() == Some(&next_chat) {
-                    let composer = this.composer.clone();
-                    let _ = window.update(cx, |_, window, cx| composer.update(cx, |input, cx| input.set_value(text, window, cx)));
-                }
-                match result {
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
+                let error = match result {
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
                     Ok(Ok(())) => {
                         if let Some(next) = then {
                             this.queue_change(next_chat, next, cx);
                         }
+                        cx.notify();
+                        return;
                     }
+                };
+                // A failed queue add belongs to the composer that submitted it.
+                if let Some(id) = origin.filter(|id| this.well_chat(*id).as_ref() == Some(&next_chat)) {
+                    this.with_well(id, |this| {
+                        this.failure = Some(error);
+                        if let Some(text) = refused_text
+                            && this.draft_put.is_none()
+                            && this.composer.read(cx).value().is_empty()
+                        {
+                            if this.drawing_inactive {
+                                this.drafts.insert(next_chat.clone(), SharedString::from(text.clone()));
+                                this.carried_children.insert(next_chat);
+                            }
+                            let composer = this.composer.clone();
+                            let _ = window.update(cx, |_, window, cx| {
+                                composer.update(cx, |input, cx| input.set_value(text, window, cx));
+                            });
+                        }
+                    });
+                } else if let Some(text) = refused_text
+                    && this.well_for_chat(&next_chat).is_none()
+                    && this.drafts.refused(next_chat.clone(), text.into())
+                {
+                    this.carried_children.insert(next_chat);
                 }
                 cx.notify();
             });
@@ -3956,6 +3978,7 @@ impl Shell {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
+        let origin = self.active_well();
         self.pending = true;
         self.failure = None;
         let sent = text.clone();
@@ -3984,34 +4007,44 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                this.pending = false;
-                match result {
-                    Ok(Ok(())) => {
-                        // (/clear or /compact taken: the conversation's size changes with no turn of its own to say
-                        // so: its usage asked again, so Context Exhausted goes)
-                        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
-                            this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
-                        }
-                        this.child_drafts.sent(&chat);
-                        this.carried_children.remove(&chat);
-                        if this.pending_chat.as_ref() == Some(&chat) {
-                            this.pending_parent = None;
-                            this.pending_chat = None;
-                        }
-                        this.attachments_sent(&source, &sent_with);
-                        let now = this.composer.read(cx).value();
-                        if this.view.selected_chat.as_ref() == Some(&chat) && client_core::markdown_box::to_markdown(&now) == text.as_str() {
-                            this.draft_sent = Some(now.to_string());
-                            let composer = this.composer.clone();
-                            let _ = window.update(cx, |_, window, cx| {
-                                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                            });
-                        }
-                        this.drafts.remove(&chat);
+                // Accepted attachments and saved drafts belong to the chat even
+                // if the sending pane has closed or now shows a different chat.
+                if matches!(result, Ok(Ok(()))) {
+                    this.child_drafts.sent(&chat);
+                    this.carried_children.remove(&chat);
+                    if this.pending_chat.as_ref() == Some(&chat) {
+                        this.pending_parent = None;
+                        this.pending_chat = None;
                     }
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
+                    this.attachments_sent(&source, &sent_with);
+                    this.drafts.sent(&chat, &text);
                 }
+                this.with_well(origin, |this| {
+                    this.pending = false;
+                    if this.view.selected_chat.as_ref() != Some(&chat) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(())) => {
+                            if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
+                                this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
+                            }
+                            let now = this.composer.read(cx).value();
+                            if client_core::markdown_box::to_markdown(&now) == text.as_str() {
+                                // Only the active composer forwards change events to the host draft.
+                                if !this.drawing_inactive {
+                                    this.draft_sent = Some(now.to_string());
+                                }
+                                let composer = this.composer.clone();
+                                let _ = window.update(cx, |_, window, cx| {
+                                    composer.update(cx, |input, cx| input.set_value("", window, cx));
+                                });
+                            }
+                        }
+                        Ok(Err(error)) => this.failure = Some(error.to_string()),
+                        Err(error) => this.failure = Some(error.to_string()),
+                    }
+                });
                 cx.notify();
             });
         })

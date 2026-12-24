@@ -178,10 +178,15 @@ impl Shell {
 
     /// f run with the state of the well that shows chat (the active one first), if one does.
     pub(super) fn with_chat_well<R>(&mut self, chat: &HostItem, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let mut ids = vec![self.active_well()];
-        ids.extend(self.well_ids.inactive());
-        let id = ids.into_iter().find(|id| self.well_chat(*id).as_ref() == Some(chat))?;
+        let id = self.well_for_chat(chat)?;
         self.with_well(id, f)
+    }
+
+    pub(super) fn well_for_chat(&self, chat: &HostItem) -> Option<WellId> {
+        if self.view.selected_chat.as_ref() == Some(chat) {
+            return Some(self.active_well());
+        }
+        self.wells.iter().find(|w| w.selected_chat.as_ref() == Some(chat)).map(|w| w.id)
     }
 
     /// The chat a well shows (the active one's: the window's).

@@ -1019,6 +1019,13 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
 
+/// text as a code block, whatever ```s are in it: a log's <module>, __init__ and #s are read as they are.
+fn fenced(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{text}\n{fence}")
+}
+
 /// What a message to a run's Bot starts with: the task failed, finished or asks, then a table of the run.
 fn asked_head(name: &str, tid: &str, run: &KeptRun, error: &str) -> String {
     let offset = run.offset.unwrap_or(0);
@@ -2308,7 +2315,7 @@ async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String
                 .map(|x| format!("{}: {}", crate::state::tag(&x.kind), x.text))
                 .collect::<Vec<_>>()
                 .join("\n");
-            say_with("tasks.handed", &[("error", why.clone().unwrap_or_default().into()), ("log", tail.into())])
+            say_with("tasks.handed", &[("error", why.clone().unwrap_or_default().into()), ("log", fenced(&tail).into())])
         });
         server.tasks.running.remove(&rid);
         server.tasks.polled.retain(|k, _| k.0 != sid);
@@ -4043,6 +4050,12 @@ fn output_of(transcript: Option<&Path>, o: &wire::TaskOutput) -> baude_wire::Out
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn a_log_is_fenced_past_its_own_fences() {
+        assert_eq!(super::fenced("in <module>"), "```\nin <module>\n```");
+        assert_eq!(super::fenced("a\n````\nb"), "`````\na\n````\nb\n`````");
+    }
 
     #[test]
     fn a_background_tasks_output_is_read_if_its_chat_names_it() {

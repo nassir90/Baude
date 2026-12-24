@@ -77,6 +77,8 @@ use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+#[cfg(any(test, feature = "snapshot"))]
+mod disclosure_probe;
 mod scroll_probe;
 mod showing;
 mod settings_view;
@@ -391,6 +393,8 @@ fn snapshot_once_settled(
         if let Some(asked) = frames_asked {
             let _ = cx.update_window(any, |_, window, cx| time_frames(asked, window, cx));
         }
+        #[cfg(feature = "snapshot")]
+        disclosure_probe::measure(any, &path, cx).await;
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
         match drawn {
             Ok(Ok(image)) => {
@@ -1123,7 +1127,12 @@ impl Shell {
                 })
             }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("ask-user:")).map(|id| Rc::new(vec![std::sync::Arc::new(tool_cards::ask_user_block(id))]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| linked_media::scene_blocks(&launch.scene).map(Rc::new)).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+            }).or_else(|| linked_media::scene_blocks(&launch.scene).map(Rc::new)).or_else(|| {
+                #[cfg(feature = "snapshot")]
+                return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
+                #[cfg(not(feature = "snapshot"))]
+                None
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
                 let (blocks, open) = match which.as_str() {
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
@@ -1465,6 +1474,8 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.disclosed.extend(disclosed_scene);
+        #[cfg(feature = "snapshot")]
+        disclosure_probe::of(&launch.scene, cx.entity().downgrade());
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),

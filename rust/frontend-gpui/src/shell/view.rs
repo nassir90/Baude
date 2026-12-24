@@ -4151,6 +4151,11 @@ fn fold(
     let open = disclosed.contains(&(key.clone(), false));
     let (s, k) = (shell.clone(), (key.clone(), false));
     let head = row()
+        .map(|el| {
+            #[cfg(any(test, feature = "snapshot"))]
+            let el = { let key = key.clone(); el.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts)) };
+            el
+        })
         .id(SharedString::from(format!("fold-head:{index}:{key}")))
         .gap(px(6.))
         .cursor_pointer()

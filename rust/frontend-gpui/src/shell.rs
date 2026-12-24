@@ -76,6 +76,7 @@ mod row_menu;
 mod scene;
 mod cycle_probe;
 mod scroll_probe;
+mod showing;
 mod settings_view;
 mod side_panel;
 pub(crate) use frontend_gpui::sidebar_tree;
@@ -554,6 +555,8 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The chat on screen, its transcript held for it (attached or not: its host may be out of reach).
+    showing: Option<showing::Showing>,
     /// What's attached to the message being written, each chat's own as its draft is (attachments.rs).
     attachments: BTreeMap<Option<HostItem>, Vec<attachments::Held>>,
     /// What's attached to an Inbox ask's box, by the ask (its host's, its id): sent with its reply.
@@ -1083,6 +1086,7 @@ impl Shell {
                 Rc::new(blocks)
             }))),
             attached: None,
+            showing: None,
             attachments: BTreeMap::new(),
             ask_attachments: BTreeMap::new(),
             palette: None,
@@ -2123,8 +2127,16 @@ impl Shell {
             .clone()
             .filter(|chat| !chat.host.is_empty())
         else {
+            self.showing = None;
             return;
         };
+        if self.showing.as_ref().is_none_or(|s| s.chat != chat) {
+            self.showing = Some(showing::Showing::new(chat.clone(), &self.network));
+            // (none of it held: its older pages, asked for before it was let go of, asked for again as it's scrolled up)
+            if self.network.read(|app| app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.held()).is_none() {
+                self.fetching_older.retain(|(of, _)| *of != chat);
+            }
+        }
         let alive = self
             .frame
             .hosts
@@ -2134,6 +2146,12 @@ impl Shell {
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
                 held_attach(&chat, -1);
+            }
+            // (its host out of reach: what this machine kept of it, once there's its listing to go by)
+            if self.listed(&chat)
+                && let Some(showing) = &mut self.showing
+            {
+                showing.from_copy(self.runtime.handle());
             }
             return;
         }
@@ -2150,11 +2168,7 @@ impl Shell {
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
         let (_, lifetime) = held_attach(&chat, 1);
-        self.network.chat_opened(&chat);
-        // (none of it held: its older pages, asked for before it was let go of, asked for again as it's scrolled up)
-        if self.network.read(|app| app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.held()).is_none() {
-            self.fetching_older.retain(|(of, _)| *of != chat);
-        }
+        let copied = self.showing.as_ref().map(showing::Showing::copied);
         self.attached = Some(chat.clone());
         let network = self.network.clone();
         let asked = chat.clone();
@@ -2167,7 +2181,15 @@ impl Shell {
             if pending.upgrade().is_none() {
                 return Ok(());
             }
-            let restored = client_core::mirror::restore(&network, &chat, &pending).await;
+            // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
+            let restored = {
+                let mut before = match &copied {
+                    Some(copied) => Some(copied.lock().await),
+                    None => None,
+                };
+                let before = before.as_deref_mut().is_some_and(std::mem::take);
+                client_core::mirror::restore(&network, &chat, &pending).await || before
+            };
             if pending.upgrade().is_none() {
                 return Ok(());
             }
@@ -4320,8 +4342,7 @@ fn shared_attach_expires_only_when_the_last_pane_leaves() {
     assert_eq!(held_attach(&chat, -1).0, 0);
 }
 
-/// A window's (a well's, a call's) hold on chat let go of. The last one's: the chat's host told, and its transcript
-/// held only for a while (Network::chat_left).
+/// A window's (a well's, a call's) hold on chat's attach let go of. The last one's: the chat's host told.
 /// The returned task finishes when detach enters the connection queue.
 /// Dropping the handle leaves it running, as when a window closes.
 fn leave_chat(
@@ -4332,7 +4353,6 @@ fn leave_chat(
     if held_attach(chat, -1).0 > 0 {
         return None;
     }
-    network.chat_left(chat);
     let client = network.client(&chat.host)?;
     let id = chat.id.clone();
     Some(runtime.spawn(async move {

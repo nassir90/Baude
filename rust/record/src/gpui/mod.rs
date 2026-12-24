@@ -58,6 +58,8 @@ use crate::Launch;
 
 mod edits;
 mod meta_panel;
+#[cfg(feature = "snapshot")]
+mod passage_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -770,6 +772,8 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
                     // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
                     "group-editor" => {

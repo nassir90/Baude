@@ -1,6 +1,6 @@
 //! Updates from the Baude site, for a daemon installed to follow it (install.rs: follows "site"), the way the
-//! Android app updates itself (android/.../Update.kt): the site's baude-daemon.json (site/build_shots.py's
-//! publish_daemon; BAUDE_DAEMON_FEED: another feed's address, a test's) lists a daemon tarball per target, with its
+//! Android app updates itself (android/.../Update.kt): the site's baude-daemon.json (site/build_shots.ts's
+//! publishDaemon; BAUDE_DAEMON_FEED: another feed's address, a test's) lists a daemon tarball per target, with its
 //! versionCode (counting rust-next's commits, as the APK's does), versionName (its commit), file (beside the feed),
 //! size and sha256. One for this target with a higher versionCode than install.json's is downloaded, checked to be
 //! that size and sha256, unpacked, tried (it must run `--version`, then `serve` in a sandbox till it listens), then put
@@ -473,13 +473,10 @@ mod tests {
         let folder = install::folder();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("baude-daemon"), "old").unwrap();
-        install::write_info(
-            &install::Installed {
-                follows: Some("site".into()),
-                version_code: 10,
-                version_name: Some("c10".into()),
-                ..Default::default()
-            },
+        // (as an older daemon wrote it, with a "python" nothing reads now)
+        std::fs::write(
+            folder.join("install.json"),
+            r#"{"follows": "site", "python": "/usr/bin/python3", "version_code": 10, "version_name": "c10", "later": 1}"#,
         )
         .unwrap();
 
@@ -529,6 +526,8 @@ mod tests {
         assert_eq!(check(), (Some("c14".into()), None));
         assert_ne!(old(), b"old");
         assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        let text = std::fs::read_to_string(folder.join("install.json")).unwrap();
+        assert!(!text.contains("python") && text.contains("later"));
         let info = install::installed().unwrap();
         assert_eq!((info.version_code, info.previous.as_ref().map(|p| p.version_code)), (14, Some(10)));
         let to = folder.join("baude-daemon");

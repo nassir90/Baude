@@ -172,6 +172,10 @@ pub struct DocsView {
     listed: bool,
     doc_base: Option<BotDocsReply>,
     doc_sending: bool,
+    /// What's written or decided in the page isn't on its host yet: what's read of it is merged with that.
+    doc_dirty: bool,
+    /// That's a whole page's change decided, not what's written saved.
+    deciding: bool,
     doc_save_due: Option<Instant>,
     index: usize,
     toasts: Vec<String>,
@@ -460,11 +464,17 @@ impl DocsView {
     fn save_soon(&mut self, now: Instant) {
         let due = Some(now + Duration::from_millis(SAVE_MS));
         if self.doc.is_some() {
+            self.doc_dirty = true;
             self.doc_save_due = due;
         } else {
             self.dirty = true;
             self.save_due = due;
         }
+    }
+
+    /// Its page's being saved: written in as ever, what's written meanwhile taken (typed) once it has been.
+    pub fn saving(&self) -> bool {
+        self.doc_sending && self.editable && !self.deciding
     }
 
     /// When the next save is due (the frontend's timer), if one is.
@@ -733,8 +743,14 @@ impl DocsView {
                     return Vec::new();
                 }
                 match reply {
+                    // (being saved: the save's reply has it later than this)
+                    Ok(DocsReply::BotDocs(_)) if self.doc_sending => Vec::new(),
                     Ok(DocsReply::BotDocs(r)) => {
-                        self.doc_read(&page, r, now);
+                        if self.doc_dirty && self.doc_base.is_some() && self.doc.as_deref() == Some(page.as_str()) {
+                            self.doc_merge(r, now);
+                        } else {
+                            self.doc_read(&page, r, now);
+                        }
                         Vec::new()
                     }
                     Ok(DocsReply::Error(err))
@@ -805,6 +821,7 @@ impl DocsView {
                         if mine && doc_round == self.doc_round && self.doc_sending {
                             self.doc_sending = false;
                             self.sensitive = true;
+                            self.doc_dirty = false;
                             self.doc_read(&page, r, now);
                         }
                         if mine {
@@ -925,6 +942,7 @@ impl DocsView {
             return Vec::new();
         }
         let mut asks = self.flush();
+        self.doc_dirty = false;
         self.doc = (page != HOME).then(|| page.to_owned());
         self.doc_base = None;
         self.doc_sending = false;
@@ -976,6 +994,31 @@ impl DocsView {
                 review,
             },
         )
+    }
+
+    /// The page read while what's written in it isn't saved (the save failed, or somebody else wrote it first): the
+    /// two put together and saved a moment after; where they can't be, its host's, said so, as the memory's are.
+    fn doc_merge(&mut self, r: BotDocsReply, now: Instant) {
+        let base = self.doc_base.clone().unwrap_or_else(|| r.clone());
+        let was = base.text.clone().unwrap_or_default();
+        let was_seen = base.seen.clone().unwrap_or_else(|| was.clone());
+        let text = r.text.clone().unwrap_or_default();
+        let seen = r.seen.clone().unwrap_or_else(|| text.clone());
+        let ours = page::merge(&was, &self.tracked.written(), &text).zip(page::merge(&was_seen, &self.tracked.kept, &seen));
+        let (text, seen) = ours.unwrap_or_else(|| {
+            self.toasts.push(say("bot_memory.conflict", &[]));
+            (text, seen)
+        });
+        self.doc_save_due = None;
+        self.doc_dirty = false;
+        let page = self.doc.clone().unwrap_or_default();
+        let saved = r.text.as_deref() == Some(text.as_str()) && r.seen.as_deref().unwrap_or(&text) == seen;
+        self.doc_read(&page, r, now);
+        if !saved {
+            self.tracked = Tracked::new(&seen, &text);
+            self.reload = true;
+            self.save_soon(now);
+        }
     }
 
     fn doc_read(&mut self, page: &str, r: BotDocsReply, _now: Instant) {
@@ -1046,6 +1089,7 @@ impl DocsView {
             })
         };
         self.doc_sending = true;
+        self.deciding = decision.is_some();
         self.sensitive = false;
         vec![self.ask(
             request,
@@ -1221,6 +1265,58 @@ mod tests {
         view.took(asks[0].token.clone(), Err("closed".into()), Instant::now());
         assert!(view.status.is_some());
         assert!(!view.sensitive);
+    }
+
+    fn doc(text: &str, revision: &str) -> Result<DocsReply, String> {
+        Ok(DocsReply::BotDocs(BotDocsReply {
+            op: BotDocsReplyOp::Value,
+            req: None,
+            session: "s".into(),
+            entries: None,
+            path: None,
+            text: Some(text.into()),
+            changes: None,
+            seen: Some(text.into()),
+            revision: Some(revision.into()),
+            change: None,
+            from: None,
+        }))
+    }
+
+    /// A page of docs is written in while it's saved, and what's read of it meanwhile doesn't take the place of that.
+    #[test]
+    fn a_page_is_written_in_while_its_saved() {
+        let now = Instant::now();
+        let mut view = DocsView::new();
+        view.show(target());
+        let read = view.pick("Notes").pop().unwrap().token;
+        assert!(!view.saving());
+        view.took(read, doc("a\n", "1"), now);
+        view.typed("a\nb\n", now);
+        let later = now + Duration::from_secs(5);
+        let save = view.tick(later).pop().unwrap().token;
+        assert!(view.saving() && !view.sensitive, "written in, and held");
+        view.took(save, doc("a\nb\n", "2"), later);
+        assert!(!view.saving() && view.sensitive);
+        assert_eq!(view.tracked().kept, "a\nb\n");
+
+        // (what's read once it's written in, somebody else's line put in meanwhile: both)
+        view.typed("a\nb\nc\n", later);
+        let read = view.load_doc("Notes").token;
+        view.took(read, doc("first\na\nb\n", "3"), later);
+        assert_eq!(view.tracked().kept, "first\na\nb\nc\n");
+        assert!(view.take_reload());
+
+        // (a save that fails leaves it to be merged by the next read, not lost to it)
+        let later = later + Duration::from_secs(5);
+        let save = view.tick(later).pop().unwrap().token;
+        view.took(save, Err("gone".into()), later);
+        let read = view.load_doc("Notes").token;
+        view.took(read, doc("first\na\nb\n", "3"), later);
+        assert_eq!(view.tracked().kept, "first\na\nb\nc\n");
+        // (and one refused, the page written since, is saved again on what it was made)
+        let later = later + Duration::from_secs(5);
+        assert_eq!(view.tick(later).len(), 1);
     }
 
     #[test]

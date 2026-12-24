@@ -67,6 +67,7 @@ pub enum Overlay {
         is_bot: bool,
     },
     ChatAccess {
+        request: std::sync::Arc<()>,
         host: String,
         session: String,
         title: String,

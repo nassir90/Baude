@@ -41,11 +41,13 @@ impl HostPagesHost for Shell {
     }
 
     fn hp_chat_access(&mut self, rule: &str, value: Option<client_core::wire::types::AccessRule>, cx: &mut Context<Self>) {
-        if let Some(Overlay::ChatAccess { host: h, session, .. }) = self.area.overlays.last() {
+        if let Some(Overlay::ChatAccess { host: h, session, request, .. }) = self.area.overlays.last_mut() {
+            *request = std::sync::Arc::new(());
+            let request = request.clone();
             let (h, session) = (h.clone(), session.clone());
             let msg = ar::chat_set_msg(&session, rule, value);
-            self.call_host::<_, client_core::wire::types::AccessSetReply>(&h, msg, cx, |this, reply, cx| {
-                this.chat_access_took(reply.map(|r| ar::state_from_set(&r)), cx)
+            self.call_host::<_, client_core::wire::types::AccessSetReply>(&h, msg, cx, move |this, reply, cx| {
+                this.chat_access_took(&request, reply.map(|r| ar::state_from_set(&r)), cx)
             });
         }
     }
@@ -54,15 +56,19 @@ impl HostPagesHost for Shell {
 impl Shell {
     pub(super) fn chat_access_took(
         &mut self,
+        request: &std::sync::Arc<()>,
         reply: Result<ar::State, String>,
         cx: &mut Context<Self>,
     ) {
+        // A read or edit may finish after another chat opens, or after a newer edit.
+        let Some(Overlay::ChatAccess { request: current, state, .. }) = self.area.overlays.last_mut() else {
+            return;
+        };
+        if !std::sync::Arc::ptr_eq(current, request) {
+            return;
+        }
         match reply {
-            Ok(state) => {
-                if let Some(Overlay::ChatAccess { state: s, .. }) = self.area.overlays.last_mut() {
-                    *s = Some(state);
-                }
-            }
+            Ok(next) => *state = Some(next),
             Err(why) => self.toast(ar::failed(&why), cx),
         }
     }

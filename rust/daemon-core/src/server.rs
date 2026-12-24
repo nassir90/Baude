@@ -511,6 +511,7 @@ impl Server {
             version: Some(i64::from(constants::VERSION).into()),
             traces: Some(true),
             lists_changes: Some(true),
+            takes_once: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),

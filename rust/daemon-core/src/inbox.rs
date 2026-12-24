@@ -43,6 +43,7 @@ const FRESH: Duration = Duration::from_secs(120);
 const VERSIONS_MAX: usize = 50;
 const TEXT_MAX: usize = 20_000;
 const REPLY_MAX: usize = 4000;
+const TAKEN_MOST: usize = 64;
 const WAIT_MAX_S: f64 = 600.0;
 const DONE_KEEP_S: f64 = 7.0 * 86400.0;
 const DISMISSED_S: f64 = 2.0 * 86400.0;
@@ -115,6 +116,9 @@ pub(crate) struct KeptAsk {
     /// A model's AskUserQuestion's questions, to answer the call with.
     #[serde(rename = "_question_input", default, skip_serializing_if = "Option::is_none")]
     pub question_input: Option<QuestionInput>,
+    /// The ids of what's been written to it (inbox_say's id; the last TAKEN_MOST): one sent again is taken once.
+    #[serde(rename = "_taken", default, skip_serializing_if = "Vec::is_empty")]
+    taken: Vec<String>,
 }
 
 /// A model's AskUserQuestion input (its agent's tool call), as the Inbox reads it: its questions that ask something.
@@ -1043,6 +1047,12 @@ impl KeptAsk {
         }
     }
 
+    /// What was written to it by this id is taken (say_op).
+    fn took(&mut self, id: Option<String>) {
+        self.taken.extend(id);
+        self.taken.drain(..self.taken.len().saturating_sub(TAKEN_MOST));
+    }
+
     /// Answered (answer: how; None for one closed some other way), its proposal and where it was sent let go of.
     fn close(&mut self, status: Status, answer: Option<Answer>, at: f64) {
         if answer.is_some() {
@@ -1724,6 +1734,11 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
     let aid = find(server, conn, &w.ask, None, true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let writer = writer_for(server, conn, &ask.session)?;
+    // (sent again, its head never told it was taken: it was, whatever's become of the ask since. BaudeInternal#743)
+    let given = w.id.clone().filter(|id| crate::state::is_id(id));
+    if given.as_ref().is_some_and(|id| ask.taken.contains(id)) {
+        return Ok(aid);
+    }
     let written = w.text.as_str();
     if let Some(question) = &ask.question {
         if str::trim(written).is_empty() {
@@ -1740,6 +1755,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
             Some(Answer { button: -1, text: Some(cut), at, ..Default::default() }),
             at,
         );
+        mut_ask(server, &aid).took(given);
         server.inbox.save();
         tell(server, &aid, false);
         return Ok(aid);
@@ -1772,6 +1788,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
     let cid = uuid::Uuid::new_v4().to_string();
     let n = ask.last().map(|v| v.n);
     let a = mut_ask(server, &aid);
+    a.took(given);
     a.comments.push(wire::InboxAskCommentsItem {
         id: cid.clone(),
         text: written.chars().take(TEXT_MAX).collect(),

@@ -338,6 +338,15 @@ impl Network {
         }
     }
 
+    /// Whether a message sent is one its host hasn't answered for (crate::resend).
+    pub(crate) fn set_unanswered(&self, id: &str, is: bool) {
+        let mut inner = self.shared.lock();
+        let unanswered = &mut inner.state.unanswered;
+        if if is { unanswered.insert(id.to_owned()) } else { unanswered.remove(id) } {
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// A message this window's queueing in a chat, shown queued till its host answers (queue_added).
     pub fn queue_adding(&self, host: &str, session: &str, queued: &baude_wire::types::QueuedMessage) {
         let mut inner = self.shared.lock();

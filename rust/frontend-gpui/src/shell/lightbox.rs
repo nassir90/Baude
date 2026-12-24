@@ -634,11 +634,16 @@ impl Shell {
     }
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
+    /// One clicked in Files is opened by the next draw: kept for that (lightbox_view).
     pub(super) fn press_ended(shell: gpui::WeakEntity<Self>) -> impl gpui::IntoElement {
         gpui_kit::press::any_release(move |_, cx| {
             let shell = shell.clone();
             cx.defer(move |cx| {
-                let _ = shell.update(cx, |this, _| this.pressed_from = None);
+                let _ = shell.update(cx, |this, cx| {
+                    if !this.side.files.read(cx).opening() {
+                        this.pressed_from = None;
+                    }
+                });
             });
         })
     }
@@ -733,6 +738,7 @@ impl Shell {
     pub(super) fn lightbox_view(&mut self, over_dialog: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (a picture clicked in Files: opened among its folder's, out of the middle)
         let main = !over_dialog && window.window_handle() == self.window;
+        let opening = main && self.side.files.read(cx).opening();
         if main && let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
             let items = files(&paths);
             if let Some(me) = items.get(at).cloned() {
@@ -747,6 +753,9 @@ impl Shell {
             let from = (chat.host, chat.id);
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
             self.open_there(from, path.into(), beside, window.window_handle(), cx);
+        }
+        if opening {
+            self.pressed_from = None;
         }
         let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle() && l.over_dialog == over_dialog)?;
         let shown = l.items.get(l.at)?.clone();

@@ -698,7 +698,7 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Option<&'static str> {
+    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Option<(&Writer, &'static str)> {
         self.pending.get(session.session_id())?.iter().find_map(|id| {
             self.asks.get(id)?.denied_part(server, session)
         })
@@ -978,8 +978,10 @@ fn writer_for(server: &Server, conn: u64, sid: &str) -> Action<Writer> {
 }
 
 impl KeptAsk {
-    fn denied_part(&self, server: &Server, session: &crate::state::Session) -> Option<&'static str> {
-        self.writers.values().find_map(|writer| writer.check(server, session, false).err())
+    fn denied_part(&self, server: &Server, session: &crate::state::Session) -> Option<(&Writer, &'static str)> {
+        self.writers.values().find_map(|writer| {
+            writer.check(server, session, false).err().map(|cap| (writer, cap))
+        })
     }
 
     /// Build a delivery copy without changing the saved thread. Filter text
@@ -2441,7 +2443,8 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
         // A live tool wait must not consume a held answer or see its
         // combined text. Normal delivery can still send the permitted part.
         let denied = server.inbox.get(&aid).filter(|a| a.tell)
-            .and_then(|a| a.denied_part(&server, server.sessions.get(&sid)?));
+            .and_then(|a| a.denied_part(&server, server.sessions.get(&sid)?))
+            .map(|(_, cap)| cap);
         let mut told = false;
         if live && denied.is_none() && let Some(a) = server.inbox.asks.get_mut(&aid) {
             told = std::mem::take(&mut a.tell);

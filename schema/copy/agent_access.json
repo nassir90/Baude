@@ -6,6 +6,7 @@
     "browser": "Browser write access is required for this Bot",
     "queue": "Queued message on hold. {$why}",
     "inbox": "Inbox reply on hold. {$why}",
+    "inbox_member": "Inbox reply from {$member} on hold. {$why}",
     "report": "Chat report on hold. {$why}",
     "autofix": "Auto-fix on hold. {$why}"
   }

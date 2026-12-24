@@ -719,7 +719,7 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
         other.listing(sid)["delivery_hold"]
             .as_str()
             .unwrap()
-            .contains("Inbox reply")
+            .contains("Inbox reply from 22222222 on hold. Shell access is required")
     );
     owner.choose(sid, "plan");
     assert_eq!(owner.reply("plan")["subtype"], "success");
@@ -1020,7 +1020,7 @@ fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
         owner.listing(sid)["delivery_hold"]
             .as_str()
             .unwrap()
-            .contains("Inbox reply")
+            .contains("Inbox reply from 22222222 on hold. Shell access is required")
     );
     owner.choose(sid, "plan");
     assert_eq!(owner.reply("plan")["subtype"], "success");

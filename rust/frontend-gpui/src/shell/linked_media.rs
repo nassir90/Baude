@@ -286,8 +286,12 @@ pub(super) fn playing(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> E
     let (kind, told) = (file.kind, known(&file).map_or(Duration::ZERO, |p| p.length));
     cx.new(|_| {
         Playing::new(kind, told, move |cx: &mut App| {
-            let brought = shell.update(cx, |this, cx| this.bring(&file, Arc::default(), cx));
-            brought.unwrap_or_else(|e| Task::ready(Err(e.to_string())))
+            // (asked for a moment later: it's told to play from within the window's own update, as the large view opens)
+            let (file, shell) = (file.clone(), shell.clone());
+            cx.spawn(async move |cx| match shell.update(cx, |this, cx| this.bring(&file, Arc::default(), cx)) {
+                Ok(brought) => brought.await,
+                Err(e) => Err(e.to_string()),
+            })
         })
     })
 }
@@ -604,7 +608,7 @@ fn strip(files: &[File], key: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> 
     column()
         .w_full()
         .gap(gap)
-        .when(!tiles.is_empty(), |el| el.child(div().w_full().flex().flex_wrap().gap(gap).children(tiles)))
+        .when(!tiles.is_empty(), |el| el.child(div().w_full().flex().flex_wrap().items_start().gap(gap).children(tiles)))
         .children(sounds)
         .into_any_element()
 }
@@ -653,10 +657,11 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
     let radius = px(token("radius"));
     let el = div()
         .id(SharedString::from(key.clone()))
-        .flex_none()
-        .max_w_full()
+        // (shrunk where there's less width than that, its height with it: the child that holds its shape)
+        .flex_shrink(1.)
+        .min_w_0()
         .w(px((tall * shape).round()))
-        .h(px(tall))
+        .child(div().w_full().aspect_ratio(shape))
         .rounded(radius)
         .overflow_hidden()
         .bg(theme.foreground.opacity(0.06))
@@ -664,10 +669,10 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
         .border_color(theme.foreground.opacity(0.1))
         .map(|el| match &picture {
             Some(data) => el.child(
-                img(frontend_gpui::picture::source_in(data, px(tall))).size_full().rounded(radius).object_fit(gpui::ObjectFit::Cover),
+                img(frontend_gpui::picture::source_in(data, px(tall))).absolute().inset_0().size_full().rounded(radius).object_fit(gpui::ObjectFit::Cover),
             ),
             None => el.when(made.is_some(), |el| {
-                el.flex().items_center().justify_center().child(icon(media::icon(file.kind)).size(px(32.)).text_color(theme.muted_foreground))
+                el.child(div().absolute().inset_0().flex().items_center().justify_center().child(icon(media::icon(file.kind)).size(px(32.)).text_color(theme.muted_foreground)))
             }),
         })
         .when(file.kind == Kind::Video, |el| el.child(play_badge(if tall >= token("one") { 48. } else { 36. })))

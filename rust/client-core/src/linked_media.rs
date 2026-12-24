@@ -49,35 +49,18 @@ impl Kind {
 
 /// A size of theirs: the "media" tokens (schema/tokens/base.tokens.json), a length in px or a number.
 pub fn token(name: &str) -> f32 {
-    #[derive(Deserialize)]
-    struct Doc {
-        media: Option<HashMap<String, Entry>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Entry {
-        Length {
-            #[serde(rename = "$value")]
-            value: Length,
-        },
-        Number {
-            #[serde(rename = "$value")]
-            value: f32,
-        },
-        /// (what's said of them all)
-        Other(serde::de::IgnoredAny),
-    }
-    #[derive(Deserialize)]
-    struct Length {
-        value: f32,
-    }
-    static MEDIA: LazyLock<HashMap<String, Entry>> = LazyLock::new(|| {
-        baude_tokens::DOCUMENTS.iter().find_map(|(_, text)| serde_json::from_str::<Doc>(text).ok()?.media).unwrap_or_default()
+    // (a token's $value is either. Read as JSON first, not into an untagged enum, which drops the numbers:
+    // the workspace's serde_json has arbitrary_precision)
+    static MEDIA: LazyLock<HashMap<String, f32>> = LazyLock::new(|| {
+        let document = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok()?.get("media")?.as_object().cloned();
+        let media = baude_tokens::DOCUMENTS.iter().find_map(|(_, text)| document(text)).unwrap_or_default();
+        let size = |token: &serde_json::Value| {
+            let value = token.get("$value")?;
+            value.get("value").unwrap_or(value).as_f64()
+        };
+        media.iter().filter_map(|(name, token)| Some((name.clone(), size(token)? as f32))).collect()
     });
-    match MEDIA.get(name) {
-        Some(Entry::Length { value: Length { value } } | Entry::Number { value }) => *value,
-        _ => 0.,
-    }
+    MEDIA.get(name).copied().unwrap_or_default()
 }
 
 /// Where a reply's files are drawn: under the paragraph that links them, or beside it (at its right, where there's the
@@ -334,7 +317,7 @@ mod tests {
 
     #[test]
     fn sizes_are_the_tokens() {
-        assert_eq!((token("one"), token("beside-share"), token("run-most"), token("none")), (200., 0.36, 3., 0.));
+        assert_eq!((token("one"), token("beside-share"), token("run-most"), token("widest"), token("none")), (200., 0.36, 3., 2.4, 0.));
     }
 
     #[test]

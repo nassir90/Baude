@@ -996,7 +996,7 @@ impl Shell {
                     Some(frame) => at(to).child(frame),
                     None => poster(to, 1.),
                 };
-                let wide = (f32::from(window.viewport_size().width) - 32.).min(820.);
+                let wide = (f32::from(window.viewport_size().width) - 32.).min(if peaks.is_empty() { 820. } else { 560. });
                 let accent = gpui_kit::ActiveTheme::theme(&**cx).primary;
                 let bar = div()
                     .absolute()

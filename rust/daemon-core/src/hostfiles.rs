@@ -169,7 +169,7 @@ pub(crate) fn list_dir(asked: &wire::ListDir) -> Result<wire::Dir, Failure> {
             match fs::metadata(p) {
                 Ok(m) => (
                     Some(Integer::from(m.len() as i64)),
-                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()),
+                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| serde_json::Number::from_f64(d.as_secs_f64())),
                 ),
                 Err(_) => continue,
             }

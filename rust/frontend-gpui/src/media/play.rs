@@ -341,7 +341,8 @@ pub fn bar(playing: &Entity<Playing>, name: &str, peaks: &[f32], ink: Hsla, acce
             .gap(px(2.))
             .children(peaks.iter().enumerate().map(|(i, h)| {
                 let played = (i as f32 + 0.5) / n <= share;
-                div().flex_1().min_w_0().rounded_full().h(relative(h.max(0.1))).bg(if played { accent } else { ink.opacity(0.28) })
+                let bar = div().w_full().max_w(px(4.)).rounded_full().h(relative(h.max(0.1))).bg(if played { accent } else { ink.opacity(0.28) });
+                div().flex_1().min_w_0().h_full().flex().items_center().justify_center().child(bar)
             }))
             .into_any_element()
     };

@@ -3144,11 +3144,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let cost = self.history.cost;
         let context = self
             .current()
-            .and_then(|chat| chat.context.clone().flatten());
+            .and_then(|chat| chat.context.as_ref()?.as_ref());
         // (as GTK's, from client-core: the count, the share used, and the tooltip; the model's window till the
         // session says: P239-1, P286-1)
         let model = self.requested_model();
-        let meter = context_meter(context.as_ref(), model.as_deref(), "context-meter", metrics, cx);
+        let meter = context_meter(context, model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
         let selected = self.view.selected_chat.clone();
         let shown = self

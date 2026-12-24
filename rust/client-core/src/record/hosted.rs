@@ -197,9 +197,10 @@ fn advance_base(change: &mut NotebookChange, previous: &History, current: &BTree
                 here
             } else {
                 let Some(old) = base.get(page) else { continue };
-                if old == &revisions.latest ||
-                    baude_notesync::clean_merge(old, here, &revisions.latest).as_ref() != Some(here) { continue; }
-                &revisions.latest
+                let Some(sent) = revisions.texts.iter().rev().find(|sent| {
+                    *sent != old && baude_notesync::clean_merge(old, here, sent).as_ref() == Some(here)
+                }) else { continue };
+                sent
             };
             if let Some(Some(edit)) = change.pages.as_mut().and_then(Option::as_mut).and_then(|p| p.get_mut(page)) {
                 let Some(merged) = baude_notesync::clean_merge(text, here, edit) else { continue };
@@ -241,6 +242,9 @@ async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::
         if changes.is_empty() { return true; }
         let (ack, wait) = tokio::sync::oneshot::channel();
         if back.send(Progress::Prepare(host.to_owned(), id.clone(), changes, ack)).is_err() { return false; }
+        // Cancellation while the writer is preparing the file must restore the
+        // previous history. Once ready, the reserved slot is filled without yielding.
+        local = true;
         let _ = wake.send(());
         local = !wait.await.unwrap_or(false);
         !local
@@ -283,11 +287,12 @@ fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
 /// Keep one writer per notebook, but acknowledge each accepted page separately.
 pub type Receipt = (String, String, Option<(String, BTreeMap<String, String>)>, Result<(), Failure>, Vec<String>);
 
-// Only the latest text needs a three-way merge. Older candidates need exact equality.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+// Keep enough full texts to rebase a lost reply even on very large pages.
+// Hashes outside the byte budget can still identify exact host copies.
+#[derive(Debug, Clone, Default)]
 pub struct Revisions {
-    latest: String,
-    older: Vec<[u8; 32]>,
+    texts: Vec<String>,
+    hashes: Vec<[u8; 32]>,
 }
 
 impl Revisions {
@@ -296,39 +301,79 @@ impl Revisions {
         Sha256::digest(text.as_bytes()).into()
     }
     fn contains(&self, text: &str) -> bool {
-        self.latest == text || (!self.older.is_empty() && self.older.contains(&Self::fingerprint(text)))
+        self.texts.iter().any(|t| t == text)
+            || (!self.hashes.is_empty() && self.hashes.contains(&Self::fingerprint(text)))
     }
     fn push(&mut self, text: &str) {
-        if self.latest == text { return; }
-        let key = Self::fingerprint(text);
-        self.older.retain(|d| *d != key);
-        self.older.push(Self::fingerprint(&self.latest));
-        if self.older.len() > 15 { self.older.remove(0); }
-        self.latest = text.into();
+        if self.texts.last().is_some_and(|t| t == text) { return; }
+        self.texts.retain(|t| t != text);
+        if !self.hashes.is_empty() {
+            let key = Self::fingerprint(text);
+            self.hashes.retain(|d| *d != key);
+        }
+        self.texts.push(text.into());
+        let mut bytes = self.texts.iter().map(String::len).sum::<usize>();
+        while self.texts.len() > 3 && bytes > 256 * 1024 {
+            let old = self.texts.remove(0);
+            bytes -= old.len();
+            self.hashes.push(Self::fingerprint(&old));
+            if self.hashes.len() > 16 { self.hashes.remove(0); }
+        }
     }
 }
 
 pub type History = BTreeMap<String, Revisions>;
 
-// Earlier pending files held a single revision per page.
-fn read_history<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, History>, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Saved { One(String), Many(Vec<String>), Compact(Revisions) }
-    let map: BTreeMap<String, BTreeMap<String, Saved>> = serde::Deserialize::deserialize(d)?;
-    Ok(map.into_iter().map(|(id, pages)| (id, pages.into_iter().filter_map(|(page, saved)| {
-        let revisions = match saved {
-            Saved::Compact(r) => r,
-            Saved::One(latest) => Revisions { latest, older: vec![] },
-            Saved::Many(texts) => {
-                let mut it = texts.into_iter();
-                let mut r = Revisions { latest: it.next()?, older: vec![] };
-                for text in it { r.push(&text); }
-                r
+// Main reads attempted as a list of texts, oldest first. Only the overflow
+// fingerprints need a new field, which older builds safely ignore.
+mod history_file {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    type Pages<T> = BTreeMap<String, BTreeMap<String, T>>;
+
+    pub fn serialize<S: serde::Serializer>(books: &BTreeMap<String, History>, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct File<'a> {
+            attempted: BTreeMap<&'a str, BTreeMap<&'a str, &'a Vec<String>>>,
+            attempted_hashes: BTreeMap<&'a str, BTreeMap<&'a str, &'a Vec<[u8; 32]>>>,
+        }
+        let mut file = File { attempted: BTreeMap::new(), attempted_hashes: BTreeMap::new() };
+        for (id, pages) in books {
+            for (p, r) in pages {
+                file.attempted.entry(id).or_default().insert(p, &r.texts);
+                if !r.hashes.is_empty() { file.attempted_hashes.entry(id).or_default().insert(p, &r.hashes); }
             }
-        };
-        Some((page, revisions))
-    }).collect())).collect())
+        }
+        file.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, History>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved { One(String), Many(Vec<String>), Preview { latest: String, older: Vec<[u8; 32]> } }
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            attempted: Pages<Saved>,
+            #[serde(default)]
+            attempted_hashes: Pages<Vec<[u8; 32]>>,
+        }
+        let mut file = File::deserialize(d)?;
+        let mut books = BTreeMap::<String, History>::new();
+        for (id, pages) in file.attempted {
+            for (p, saved) in pages {
+                let mut r = Revisions::default();
+                r.hashes = file.attempted_hashes.get_mut(&id).and_then(|m| m.remove(&p)).unwrap_or_default();
+                match saved {
+                    Saved::One(t) => r.push(&t),
+                    Saved::Many(texts) => for t in texts { r.push(&t); },
+                    Saved::Preview { latest, older } => { r.hashes = older; r.push(&latest); }
+                }
+                if !r.texts.is_empty() { books.entry(id.clone()).or_default().insert(p, r); }
+            }
+        }
+        Ok(books)
+    }
 }
 
 pub enum Progress {
@@ -384,7 +429,7 @@ pub struct Books {
     pub key: String,
     pub books: Vec<Notebook>,
     was: BTreeMap<String, (String, BTreeMap<String, String>)>,
-    #[serde(default, deserialize_with = "read_history")]
+    #[serde(flatten, with = "history_file")]
     attempted: BTreeMap<String, History>,
     #[serde(default)]
     refused: BTreeMap<String, BTreeMap<String, Refusal>>,
@@ -437,8 +482,7 @@ impl Books {
         for (page, value) in changes {
             let Some(text) = value else { continue };
             self.attempted.entry(id.into()).or_default().entry(page.clone())
-                .and_modify(|r| r.push(text))
-                .or_insert_with(|| Revisions { latest: text.clone(), older: vec![] });
+                .or_default().push(text);
         }
     }
 
@@ -995,7 +1039,7 @@ mod tests {
                     b.failure(id,Some(&offline.now.as_ref().unwrap().1),&Failure::Connection("offline".into()));
                     b.wrote(id,offline.now,false);
                     assert!(b.outgoing().is_empty());
-                    assert_eq!(b.attempted[id]["Home"].older.len() + 1, attempts);
+                    assert_eq!(b.attempted[id]["Home"].texts.len(), attempts);
                     b.books[0].pages.insert("Home".into(),last.into());
                     assert!(!b.outgoing().is_empty());
                     assert!(Books::keep(&path,[&b].into_iter()).unwrap());
@@ -1062,24 +1106,70 @@ mod tests {
 
     #[test]
     fn history_reads_both_old_forms_and_caps_unique_revisions() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct MainBooks {
+            key: String,
+            books: Vec<Notebook>,
+            was: BTreeMap<String, (String, BTreeMap<String, String>)>,
+            #[serde(default)]
+            attempted: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+            #[serde(default)]
+            refused: BTreeMap<String, BTreeMap<String, Refusal>>,
+            dropping: BTreeSet<String>,
+        }
         let mut b = Books::new("remote");
-        for i in 0..20 {
-            let change = BTreeMap::from([("Home".into(), Some(format!("text {i}")))]);
+        b.books.push(nb("a",&[("Home","draft")]));
+        let text = |i| format!("{i}{}", "x".repeat(100_000));
+        for i in 0..6 {
+            let change = BTreeMap::from([("Home".into(), Some(text(i)))]);
             b.dispatched("a", &change);
             b.dispatched("a", &change);
         }
-        let rev = &b.attempted["a"]["Home"];
-        assert_eq!(rev.older.len(), 15);
-        assert!(rev.contains("text 4") && rev.contains("text 19") && !rev.contains("text 3"));
-        let saved = serde_json::to_string(&b).unwrap();
-        assert!(!saved.contains("text 18"));
-        let restored: Books = serde_json::from_str(&saved).unwrap();
-        assert!(restored.attempted["a"]["Home"].contains("text 18"));
-        for old in [r#""first""#, r#"["first","last"]"#] {
-            let mut data = serde_json::to_value(&b).unwrap();
-            data["attempted"]["a"]["Home"] = serde_json::from_str(old).unwrap();
-            let recovered: Books = serde_json::from_value(data).unwrap();
-            assert!(recovered.attempted["a"]["Home"].contains("first"));
+        let file = tempfile::tempdir().unwrap();
+        let path = file.path().join("pending.json");
+        Books::keep(&path,[&b].into_iter()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut main = serde_json::from_slice::<Vec<MainBooks>>(&bytes).unwrap();
+        assert_eq!(main[0].books[0].pages["Home"], "draft");
+        assert_eq!(main[0].attempted["a"]["Home"], vec![text(3),text(4),text(5)]);
+        let restored = Books::restore(&path).unwrap().0.pop().unwrap();
+        let r = &restored.attempted["a"]["Home"];
+        assert!(r.contains(&text(0)));
+        assert_eq!(r.hashes.len(),3);
+        main[0].attempted.get_mut("a").unwrap().insert("Home".into(),vec!["first".into(),"last".into()]);
+        std::fs::write(&path,serde_json::to_vec(&main).unwrap()).unwrap();
+        let restored = Books::restore(&path).unwrap().0.pop().unwrap();
+        assert_eq!(restored.attempted["a"]["Home"].texts.last().unwrap(),"last");
+        let mut data = serde_json::to_value(&restored).unwrap();
+        data["attempted"]["a"]["Home"] = "first".into();
+        assert_eq!(serde_json::from_value::<Books>(data).unwrap().attempted["a"]["Home"].texts,vec!["first"]);
+    }
+
+    #[test]
+    fn merged_older_attempt_survives_a_later_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        for last in ["Meet 5pm", "Meet"] {
+            let mut b = Books::new("remote");
+            b.took(vec![nb("a",&[("Home","plan\nMeet")])],0,None);
+            let host = BTreeMap::from([("Home".into(),"revised\nMeet 3pm".to_owned())]);
+            for edit in ["Meet 3pm","Meet 4pm"] {
+                b.books[0].pages.insert("Home".into(),format!("plan\n{edit}"));
+                let mut out = b.outgoing().pop().unwrap();
+                if let Some(previous) = &out.previous {
+                    advance_base(&mut out.change,previous,&host);
+                    assert_eq!(out.change.pages.as_ref().unwrap().as_ref().unwrap()["Home"].as_deref(),Some("revised\nMeet 4pm"));
+                }
+                b.attempting(&out);
+                b.wrote("a",out.now,false);
+            }
+            b.books[0].pages.insert("Home".into(),format!("plan\n{last}"));
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let mut out = b.outgoing().pop().unwrap();
+            advance_base(&mut out.change,&out.previous.unwrap(),&host);
+            assert_eq!(out.change.was.flatten().unwrap(),host);
+            assert_eq!(out.change.pages.flatten().unwrap()["Home"],Some(format!("revised\n{last}")));
         }
     }
 
@@ -1099,6 +1189,7 @@ mod tests {
 
     #[test]
     fn lost_rename_replays_the_original_name() {
+        for host_name in ["changed","a"] {
         let mut b = Books::new("remote");
         b.took(vec![nb("a",&[("Home","old")])],0,None);
         b.books[0].name = "changed".into();
@@ -1106,12 +1197,13 @@ mod tests {
         b.prepare("a",&BTreeMap::from([(String::new(),o.change.name.flatten())]));
         b.wrote("a",o.now,false);
         b.books[0].name = "a".into();
-        b.took(vec![Notebook { name:"changed".into(), ..nb("a",&[("Home","old")]) }],b.stamp(),None);
+        b.took(vec![Notebook { name:host_name.into(), ..nb("a",&[("Home","old")]) }],b.stamp(),None);
         let retry = b.outgoing().pop().unwrap();
         assert_eq!(retry.change.name.flatten().as_deref(),Some("a"));
         assert!(!retry.change.pages.flatten().unwrap().contains_key(""));
         b.wrote("a",retry.now,true);
         assert!(!b.unsent());
+        }
     }
 
     #[test]

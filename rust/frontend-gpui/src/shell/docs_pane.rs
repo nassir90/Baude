@@ -109,6 +109,8 @@ pub struct DocsPane {
     given: Option<(DocsTarget, String)>,
     /// Its Markdown as the box and the core last had it alike.
     given_text: String,
+    /// It has pages the app before didn't get saved.
+    resumed: bool,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -163,7 +165,7 @@ impl DocsPane {
         runtime: Arc<tokio::runtime::Runtime>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let mut pane = Self {
             core: DocsView::new(),
             network,
             runtime,
@@ -177,6 +179,7 @@ impl DocsPane {
             editor_stale: false,
             given: None,
             given_text: String::new(),
+            resumed: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -192,7 +195,15 @@ impl DocsPane {
             scene: Vec::new(),
             scene_waits: false,
             focus: cx.focus_handle(),
+        };
+        // (what the app before quit with unsaved)
+        let pages = client_core::docs::take_unsaved();
+        if !pages.is_empty() {
+            pane.core.resume(pages, Instant::now());
+            pane.resumed = true;
+            pane.arm(cx);
         }
+        pane
     }
 
     /// The notebook shown (None: none), read from its host.
@@ -263,6 +274,8 @@ impl DocsPane {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.take_written(cx);
         let asks = self.core.stop();
+        // (a save's reply may not come before the app's gone, or say it wasn't taken: the next run looks)
+        client_core::docs::keep_unsaved(self.core.unsaved());
         self.send(asks, cx);
     }
 
@@ -303,8 +316,13 @@ impl DocsPane {
         if self.core.take_reload() {
             self.editor_stale = true;
         }
-        if let Some(toast) = self.core.take_toasts().pop() {
-            self.say(toast, cx);
+        let toasts = self.core.take_toasts();
+        if !toasts.is_empty() {
+            self.say(toasts.join("\n"), cx);
+        }
+        if self.resumed && self.core.unsaved().is_empty() {
+            self.resumed = false;
+            client_core::docs::saved_all();
         }
         self.arm(cx);
         if self.core.listed() && (self.core.sensitive || self.core.saving()) && !self.scene.is_empty() && !self.scene_waits {
@@ -573,10 +591,14 @@ impl DocsPane {
         let was = std::mem::replace(&mut self.given_text, text.clone());
         // (it's been read again since, not drawn yet: what's typed goes into that)
         if self.editor_stale {
-            text = page::merge(&was, &text, kept).unwrap_or(text);
+            text = page::merge_over(&was, &text, kept);
         }
         if text != self.core.tracked().kept {
             self.core.typed(&text, Instant::now());
+            // (not taken, the page just locked: looked at again when it isn't)
+            if self.core.tracked().kept != text {
+                self.given_text = was;
+            }
             self.arm(cx);
         }
     }

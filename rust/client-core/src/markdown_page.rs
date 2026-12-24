@@ -158,36 +158,44 @@ pub fn changes(seen: &str, now: &str) -> Vec<Proposal> {
 /// ours and theirs, each base with changes of its own, in one: both's changes made (one both made, once), by base's
 /// lines; or None if they change the same lines, or put lines in at one place, differently (botmemory.merge).
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    both(base, ours, theirs, false)
+}
+
+/// first and second, each base with changes of its own, in one; where they're about the same lines, first's.
+pub fn merge_over(base: &str, first: &str, second: &str) -> String {
+    both(base, first, second, true).unwrap_or_else(|| first.to_owned())
+}
+
+fn both(base: &str, first: &str, second: &str, over: bool) -> Option<String> {
+    type Hunk = (usize, usize, Vec<String>);
     let a = lines(base);
-    let of = |other: &str| -> Vec<(usize, usize, Vec<String>)> {
+    let of = |other: &str| -> Vec<Hunk> {
         let b = lines(other);
-        hunks(&a, &b)
-            .into_iter()
-            .map(|(old, new)| {
-                (
-                    old.start,
-                    old.end,
-                    b[new].iter().map(|l| l.to_string()).collect(),
-                )
-            })
-            .collect()
+        let put = |new: Range<usize>| b[new].iter().map(|l| l.to_string()).collect();
+        hunks(&a, &b).into_iter().map(|(old, new)| (old.start, old.end, put(new))).collect()
     };
-    let mut both = of(ours);
-    for hunk in of(theirs) {
-        if !both.contains(&hunk) {
-            both.push(hunk);
+    // (the same lines, or lines put in at one place)
+    let clash = |x: &Hunk, y: &Hunk| {
+        let (x, y) = if (x.0, x.1) <= (y.0, y.1) { (x, y) } else { (y, x) };
+        y.0 < x.1 || (x.0 == x.1 && x.1 == y.0 && y.0 == y.1)
+    };
+    let mut made = of(first);
+    for hunk in of(second) {
+        if made.contains(&hunk) {
+            continue;
         }
-    }
-    both.sort();
-    for pair in both.windows(2) {
-        let (x, y) = (&pair[0], &pair[1]);
-        if y.0 < x.1 || (x.0 == x.1 && x.1 == y.0 && y.0 == y.1) {
+        if made.iter().any(|m| clash(m, &hunk)) {
+            if over {
+                continue;
+            }
             return None;
         }
+        made.push(hunk);
     }
+    made.sort();
     let mut out = String::new();
     let mut at = 0;
-    for (i1, i2, put) in both {
+    for (i1, i2, put) in made {
         out.extend(a[at..i1].iter().copied());
         out.extend(put.iter().map(String::as_str));
         at = i2;
@@ -383,15 +391,16 @@ fn joined(parts: [&str; 3]) -> String {
     out
 }
 
-/// text with p's change made at `at`, its lines apart from those either side.
+/// text with p's change made at `at`: whole lines apart from those either side.
 fn put_in(text: &str, at: usize, p: &Proposal) -> String {
     let (head, tail) = (&text[..at], &text[at + p.old.len()..]);
     // (after a last line with no break of its own, what's put there before starts with one: it's that line's)
     let open = p.old.is_empty() && !head.is_empty() && !head.ends_with('\n') && tail.starts_with('\n');
     let new = if open { p.new.strip_suffix('\n').unwrap_or(&p.new) } else { &p.new };
     let apart = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && !a.ends_with('\n') && !b.starts_with('\n');
-    let before = if apart(head, new) { "\n" } else { "" };
-    let after = if apart(new, tail) { "\n" } else { "" };
+    // (a passage in a line, as Record's are, is written over where it is)
+    let before = if p.old.is_empty() && apart(head, new) { "\n" } else { "" };
+    let after = if (p.old.is_empty() || p.old.ends_with('\n')) && apart(new, tail) { "\n" } else { "" };
     format!("{head}{before}{new}{after}{tail}")
 }
 
@@ -1073,6 +1082,7 @@ mod tests {
             Some("A\nb\nC\n")
         );
         assert_eq!(merge(base, "A\nb\nc\n", "X\nb\nc\n"), None);
+        assert_eq!(merge_over(base, "A\nb\nc\n", "X\nb\nC\n"), "A\nb\nC\n");
         assert_eq!(
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),
             Some("A\nb\nc\n")

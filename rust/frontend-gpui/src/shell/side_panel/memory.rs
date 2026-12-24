@@ -27,6 +27,24 @@ pub struct State {
     busy: bool,
 }
 
+/// The page's pane, made as it's first shown, or as the app starts where the one before quit with pages unsaved: it
+/// saves them.
+pub(in crate::shell) fn pane(shell: &mut Shell, cx: &mut Context<Shell>) -> Entity<DocsPane> {
+    if let Some(pane) = &shell.side.memory.pane {
+        return pane.clone();
+    }
+    let (network, runtime) = (shell.network.clone(), shell.runtime.clone());
+    let pane = cx.new(|cx| DocsPane::new(network, runtime, cx));
+    // (a bookmark's chat: link followed: its chat opened here (BaudeInternal#621))
+    cx.subscribe(&pane, |shell, _, event: &super::super::docs_pane::DocsEvent, cx| {
+        let super::super::docs_pane::DocsEvent::OpenChat(session) = event;
+        shell.open_chat_by_id(session.clone(), cx);
+    })
+    .detach();
+    shell.side.memory.pane = Some(pane.clone());
+    pane
+}
+
 /// What's written in the Memory page saved now (the app quitting).
 pub fn stop(state: &State, cx: &mut gpui::App) {
     if let Some(pane) = state.pane.clone() {
@@ -41,22 +59,7 @@ pub fn render(
     _window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let (network, runtime) = (shell.network.clone(), shell.runtime.clone());
-    let first = shell.side.memory.pane.is_none();
-    let pane = shell
-        .side
-        .memory
-        .pane
-        .get_or_insert_with(|| cx.new(|cx| DocsPane::new(network, runtime, cx)))
-        .clone();
-    // (a bookmark's chat: link followed: its chat opened here (BaudeInternal#621))
-    if first {
-        cx.subscribe(&pane, |shell, _, event: &super::super::docs_pane::DocsEvent, cx| {
-            let super::super::docs_pane::DocsEvent::OpenChat(session) = event;
-            shell.open_chat_by_id(session.clone(), cx);
-        })
-        .detach();
-    }
+    let pane = pane(shell, cx);
     let item = shell.view.selected_chat.clone();
     let chat = shell.current().cloned();
     let target = match (&item, &chat) {

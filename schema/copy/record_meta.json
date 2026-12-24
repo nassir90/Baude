@@ -12,7 +12,6 @@
     "new_notebook": "New notebook",
     "under": "Under",
     "top": "(the top)",
-    "text": "Text",
     "page_needs_name": "A page needs a name",
     "page_exists": "There's a page {$name} already",
     "notebook_needs_name": "A notebook needs a name",

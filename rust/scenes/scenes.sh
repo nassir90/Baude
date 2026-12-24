@@ -199,7 +199,7 @@ if [ "${SCENES:-}" = meta ]; then
     pids+=($!)
     for _ in $(seq 100); do [ -S "$sandbox/den/host.sock" ] && break; sleep 0.2; done
     printf '{"servers": {"den": {"where": {"via": "unix", "path": "%s"}, "by_hand": true}}}' "$sandbox/den/host.sock" >"$XDG_DATA_HOME/baude/network/servers.json"
-    printf '%s' '{"notebooks": [{"id": "scene0000001", "name": "Kitchen", "pages": {"Home": "Recipes and shopping.", "Recipes": "What we cook.", "Recipes:Bread": "Flour, water, salt."}}], "open": "scene0000001"}' >"$sandbox/record/records.json"
+    records='{"records": [{"id": "scene0000001", "name": "Kitchen", "pages": {"Home": "Recipes and shopping.", "Recipes": "What we cook.", "Recipes:Bread": "Flour, water, salt."}}], "open": "scene0000001"}'
     for mode in ${MODES:-light dark}; do
         shot meta-ask default "$mode" --scene "meta:list the files"
         shot meta-form default "$mode" --open meta --scene 'meta-tool:open_form:{"form": "spawn_agent", "values": {"group": "Release", "prompt": "Write the release notes"}}'
@@ -207,11 +207,16 @@ if [ "${SCENES:-}" = meta ]; then
             --scene 'meta-tool:set_setting:{"name": "access_shell", "value": "den: nobody"}' \
             --scene 'meta-tool:set_setting:{"name": "access_shell", "value": "den: everybody"}'
         shot meta-access-all default "$mode" --open meta --scene 'meta-tool:show:{"what": "setting:access_docker_read"}'
+        # (NAME[+submit]:ARGS: that form up, and its button pressed)
         for form in 'new_page:{"form": "new_page", "values": {"name": "Pancakes", "under": "Recipes", "text": "Two eggs, milk and flour."}}' \
-                    'new_notebook:{"form": "new_notebook", "values": {"name": "kitchen"}}'; do
+                    'new_notebook:{"form": "new_notebook", "values": {"name": "kitchen"}}' \
+                    'new_page+submit:{"form": "new_page", "values": {"name": "Pancakes", "under": "Recipes", "text": "Two eggs, milk and flour."}}' \
+                    'new_notebook+submit:{"form": "new_notebook", "values": {"name": "Garden"}}'; do
             name=record-${form%%:*}
+            pressed=(); [[ $name = *+submit ]] && pressed=(--scene meta-tool:submit); name=${name/+submit/-made}
+            printf '%s' "$records" >"$sandbox/record/records.json"
             look=(--scene light); [ "$mode" = dark ] && look=(--dark)
-            shown=("${look[@]}" --notebook Kitchen --snapshot "$out/$name-default-$mode-gpui.png" --size 1250x760 --scene "meta-tool:open_form:${form#*:}")
+            shown=("${look[@]}" --notebook Kitchen --snapshot "$out/$name-default-$mode-gpui.png" --size 1250x760 --scene "meta-tool:open_form:${form#*:}" ${pressed[@]+"${pressed[@]}"})
             RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${shown[@]}" >"$out/$name-default-$mode-gpui.log" 2>&1 </dev/null \
                 && echo "drew $name $mode" || echo "$name $mode failed"
         done

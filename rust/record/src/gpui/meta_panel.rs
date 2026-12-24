@@ -896,10 +896,18 @@ impl Record {
         Ok(client_core::meta_forms::opened_said(&id, &form, &values, self.form_wrong(name, &values).as_deref()))
     }
 
-    /// A tool of Meta's run as its call is (a scene's: no agent asks for it), what it answers said on stderr.
+    /// A tool of Meta's run as its call is (a scene's: no agent asks for it), what it answers said on stderr; submit,
+    /// the user's press on the form that's up.
     #[cfg(feature = "snapshot")]
     pub(super) fn meta_tool_scene(&mut self, tool: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
         (self.right_open, self.right_page) = (true, 0);
+        if tool == "submit" {
+            if let Some(id) = self.meta.forms.iter().rev().find(|f| f.over.is_none()).map(|f| f.id.clone()) {
+                self.meta_form_submit(&id, window, cx);
+                eprintln!("submit: {:?}, told {:?}", self.meta.forms.iter().find(|f| f.id == id).map(|f| (&f.over, &f.problem)), self.meta.told);
+            }
+            return;
+        }
         let said = self.meta_call(tool, serde_json::from_str(args).unwrap_or_default(), window, cx);
         eprintln!("{tool}: {}", match said {
             Ok(Ok(said)) => said,

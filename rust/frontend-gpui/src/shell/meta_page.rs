@@ -756,7 +756,7 @@ impl Shell {
                 use frontend_gpui::host_pages::{HostPagesHost as _, HostPagesOps as _};
                 let look = frontend_gpui::prefs_kit::Look::of(cx);
                 let rows = if self.hp_open() { vec![] } else { self.access_rows(&hosts, &capability, look, cx) };
-                (!rows.is_empty()).then(|| frontend_gpui::prefs_kit::group(None, None, rows, look).into_any_element())
+                (!rows.is_empty()).then(|| div().mb(px(6.)).child(frontend_gpui::prefs_kit::group(None, None, rows, look)).into_any_element())
             }
             // (Meta's changelog: its link, opening the app's changelog)
             Shown::Changelog => Some(

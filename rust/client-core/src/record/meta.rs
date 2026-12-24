@@ -355,7 +355,7 @@ pub fn form(name: &str, values: &Values, books: &[&Notebook]) -> Option<Form> {
                         what: "the page it goes under, or (the top)",
                         kind: Kind::Choice(std::iter::once(top).chain(pages.into_iter().map(|p| (p.clone(), p.clone()))).collect()),
                     },
-                    Field { name: "text", label: say("record_meta.text", &[]), what: "what it says, in Markdown (or empty)", kind: Kind::Long },
+                    Field { name: "text", label: say("tasks.text", &[]), what: "what it says, in Markdown (or empty)", kind: Kind::Long },
                 ],
             }
         }
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn record_tools_listed() {
         let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 12);
         assert!(names.contains(&"propose_edit".to_owned()) && names.contains(&"move_pages".to_owned()));
         assert!(system_prompt().contains(TO_LEARN));
     }

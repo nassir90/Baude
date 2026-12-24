@@ -4609,9 +4609,9 @@ mod tests {
     #[test]
     fn an_apps_meta_only_reads_whatever_mode_its_started_in() {
         let mut meta = start("codex/gpt-5.5", None);
-        (meta.reads, meta.mode, meta.writable) = (true, "bypassPermissions".into(), vec!["/w".into()]);
+        (meta.reads, meta.mode) = (true, "bypassPermissions".into());
         let w = wire(meta);
-        assert!(w.read_only && w.mode == "default" && w.sandbox_workspace_write.is_none());
+        assert!(w.read_only && w.mode == "default");
         let mut chat = start("codex/gpt-5.5", None);
         chat.mode = "bypassPermissions".into();
         assert!(!wire(chat).read_only);

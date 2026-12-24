@@ -1,0 +1,168 @@
+use super::{ask, serve};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+use std::{fs, path::Path, time::Duration};
+
+struct Head(UnixStream, BufReader<UnixStream>);
+
+impl Head {
+    fn new(socket: &Path, acting: Option<&str>) -> Self {
+        let stream = UnixStream::connect(socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let mut head = Self(stream.try_clone().unwrap(), BufReader::new(stream));
+        let mut hello = json!({"op":"hello","client":"mode-test"});
+        if let Some(id) = acting {
+            hello["as"] = json!(id);
+        }
+        assert_eq!(head.ask(hello)["op"], "hello");
+        head
+    }
+
+    fn ask(&mut self, mut input: Value) -> Value {
+        input["req"] = json!(42);
+        ask(&mut self.0, &mut self.1, &input.to_string())
+    }
+
+    fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..100 {
+            let mut line = String::new();
+            assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
+            let event: Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(event["op"], "error", "{event}");
+            if matches(&event) {
+                return event;
+            }
+        }
+        panic!("no matching event");
+    }
+
+    fn start(&mut self) -> String {
+        let reply = self.ask(json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}));
+        assert_eq!(reply["op"], "started", "{reply}");
+        self.until(|e| e["msg"]["type"] == "result");
+        reply["session"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn choose(&mut self, sid: &str, mode: &str) {
+        let pick = json!({"op":"input","session":sid,"req":43,"msg":{"type":"control_request",
+            "request_id":mode,"request":{"subtype":"set_permission_mode","mode":mode}}});
+        writeln!(self.0, "{pick}").unwrap();
+    }
+
+    fn reply(&mut self, mode: &str) -> Value {
+        self.until(|e| e["msg"]["response"]["request_id"] == mode)["msg"]["response"].take()
+    }
+
+    fn listing(&mut self, sid: &str) -> Value {
+        self.ask(json!({"op":"attach","session":sid,"live":true}))["session"].take()
+    }
+}
+
+#[test]
+#[ignore = "build the companion first with cargo build -p baude-testkit --bin fake-claude"]
+fn permission_mode_saved_launched_and_cancelled() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = home.path().join("run/host.sock");
+    let fake = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("fake-claude");
+    assert!(fake.is_file(), "build fake-claude first");
+    std::os::unix::fs::symlink(fake, home.path().join("claude")).unwrap();
+    let log = home.path().join("agent.log");
+    let _daemon = serve(home, &socket);
+    let mut desktop = Head::new(&socket, None);
+    let mut phone = Head::new(&socket, None);
+    let sid = desktop.start();
+    desktop.choose(&sid, "bypassPermissions");
+    let saved = desktop.reply("bypassPermissions");
+    assert_eq!(
+        saved["next_permission_mode"], "bypassPermissions",
+        "{saved}"
+    );
+    let listing = phone.listing(&sid);
+    assert_eq!(listing["mode"], "default");
+    assert_eq!(listing["next_permission_mode"], "bypassPermissions");
+    assert_eq!(
+        desktop.ask(json!({"op":"stop","session":sid}))["op"],
+        "stopped"
+    );
+    desktop.until(|e| e["op"] == "exited" && e["session"] == sid);
+    let sent = desktop.ask(json!({"op":"input","session":sid,
+        "msg":{"type":"user","message":{"role":"user","content":"again"}}}));
+    assert_eq!(sent["op"], "accepted", "{sent}");
+    desktop.until(|e| e["msg"]["type"] == "result");
+    let listing = phone.listing(&sid);
+    assert_eq!(listing["mode"], "bypassPermissions");
+    assert!(listing.get("next_permission_mode").is_none());
+    let launches = fs::read_to_string(log).unwrap();
+    assert!(launches.lines().any(|line| line.starts_with("START ")
+        && line.contains(r#""--permission-mode","bypassPermissions""#)));
+    let second = desktop.start();
+    desktop.choose(&second, "bypassPermissions");
+    assert_eq!(
+        desktop.reply("bypassPermissions")["next_permission_mode"],
+        "bypassPermissions"
+    );
+    phone.choose(&second, "plan");
+    assert_eq!(phone.reply("plan")["subtype"], "success");
+    let listing = desktop.listing(&second);
+    assert_eq!(listing["mode"], "plan");
+    assert!(listing.get("next_permission_mode").is_none());
+}
+
+#[test]
+fn permission_mode_exit_and_shell_gate_on_pending_input() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = home.path().join("run/host.sock");
+    let state = home.path().join("state");
+    let caller = "11111111-1111-4111-8111-111111111111";
+    fs::create_dir_all(state.join("sessions")).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        state.join("access.json"),
+        r#"{"rules":{"shell":{"who":"nobody"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        state.join(format!("sessions/{caller}.json")),
+        json!({"id":caller,
+        "started_by":{"id":"22222222-2222-4222-8222-222222222222","verified":true}})
+        .to_string(),
+    )
+    .unwrap();
+    // Exit only after the other connection has tried to send in the pending window.
+    let release = home.path().join("release");
+    let cli = home.path().join("claude");
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *set_permission_mode*) i=0; while [ ! -f "$HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done; exit 0 ;;
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *user*) echo '{"type":"result","subtype":"success","result":"ok"}' ;;
+    esac
+done
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let mut restricted = Head::new(&socket, Some(caller));
+    let sid = owner.start();
+    owner.choose(&sid, "bypassPermissions");
+    owner.until(|e| e["op"] == "accepted" && e["req"] == 43);
+    let denied = restricted.ask(json!({"op":"input","session":sid,
+        "msg":{"type":"user","message":{"role":"user","content":"check"}}}));
+    fs::write(release, "").unwrap();
+    assert_eq!(denied["denied"], "shell", "{denied}");
+    let reply = owner.reply("bypassPermissions");
+    assert_eq!(reply["subtype"], "error");
+    assert_eq!(reply["error"], "The agent stopped before answering");
+    assert!(reply.get("next_permission_mode").is_none());
+    assert_eq!(owner.listing(&sid)["mode"], "default");
+}

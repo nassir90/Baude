@@ -42,14 +42,6 @@ pub struct Laid {
     covers: bool,
 }
 
-impl IntoElement for CodeCorner {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for CodeCorner {
     type RequestLayoutState = LayoutId;
     type PrepaintState = Laid;
@@ -133,5 +125,53 @@ impl Element for CodeCorner {
             BorderStyle::default(),
         ));
         self.shown.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Context, Render, TestAppContext, canvas};
+
+    use super::*;
+
+    struct Page {
+        line: Arc<Mutex<InlineState>>,
+        drawn: Rc<Cell<bool>>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.drawn.set(false);
+            let drawn = self.drawn.clone();
+            let copy = canvas(|_, _, _| (), move |_, _, _, _| drawn.set(true)).w(px(40.)).h(px(20.));
+            div().size_full().child(
+                div()
+                    .relative()
+                    .w(px(300.))
+                    .h(px(60.))
+                    .child(CodeCorner::new(gpui::white(), px(4.), copy).over(self.line.clone())),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn over_the_first_line_its_there_only_under_the_pointer(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for (end, clear) in [(100., true), (280., false)] {
+            let line = Arc::new(Mutex::new(InlineState::default()));
+            line.lock().unwrap().first_line_end = Some(px(end));
+            let drawn = Rc::new(Cell::new(false));
+            let seen = drawn.clone();
+            let (_, cx) = cx.add_window_view(|_, _| Page { line, drawn });
+            let mut at = |x: f32, y: f32| {
+                cx.simulate_mouse_move(point(px(x), px(y)), None, gpui::Modifiers::default());
+                cx.run_until_parked();
+                seen.get()
+            };
+            // (off the block, on its far end from the corner, off again)
+            assert_eq!([at(500., 200.), at(10., 50.), at(500., 200.)], [clear, true, clear], "ends at {end}");
+        }
     }
 }

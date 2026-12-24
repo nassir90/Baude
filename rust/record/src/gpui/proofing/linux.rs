@@ -158,8 +158,9 @@ fn receive(reader: &mut impl BufRead) -> Option<Value> {
     reader.read_exact(&mut bytes).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
+/// (spelling is Enchant's; a heading in sentence case isn't a mistake, as macOS has it)
 fn config() -> Value {
-    json!({"linters":{"SpellCheck":false,"spell_check":false}})
+    json!({"linters":{"SpellCheck":false,"spell_check":false,"UseTitleCase":false}})
 }
 impl Harper {
     fn start() -> Option<Self> {

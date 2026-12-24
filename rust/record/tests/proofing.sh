@@ -1,5 +1,6 @@
-# Run with bash from the repo root on macOS with English spelling enabled.
-# Build record-gpui with runtime-shaders and snapshot first.
+# Run with bash from the repo root, with English spelling on: macOS's own, or on Linux Enchant 2 with an English
+# dictionary, and harper-ls on PATH (on a display of its own: xvfb-run). Build record-gpui with runtime-shaders and
+# snapshot first.
 set -eu
 dest=${1:-$(mktemp -d "${TMPDIR:-/tmp}/proofing.XXXXXXXX")}
 mkdir -p "$dest"

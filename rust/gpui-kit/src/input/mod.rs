@@ -2,6 +2,7 @@ mod blink_cursor;
 mod change;
 mod clear_button;
 mod cursor;
+mod display_map;
 mod element;
 mod indent;
 mod input;
@@ -21,6 +22,7 @@ mod selection;
 
 pub(crate) use clear_button::*;
 pub use cursor::*;
+pub use display_map::*;
 pub use indent::TabSize;
 pub use input::*;
 pub use lsp::*;

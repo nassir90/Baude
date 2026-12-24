@@ -153,7 +153,7 @@ struct Note {
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
     /// Its links to pages with nothing on them yet, drawn grey (P150-1).
-    empty: frontend_gpui::markdown_style::EmptyLinks,
+    empty: frontend_gpui::page_looks::EmptyLinks,
 }
 
 
@@ -1888,7 +1888,7 @@ impl Record {
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
         let marks = page_editor::Marks::default();
-        let empty = frontend_gpui::markdown_style::EmptyLinks::default();
+        let empty = frontend_gpui::page_looks::EmptyLinks::default();
         let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {

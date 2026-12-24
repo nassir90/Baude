@@ -281,6 +281,26 @@ impl TextElement {
 
             let line_origin = point(px(0.), offset_y);
 
+            // (a page's line: its rows aren't all a line height tall, nor all of its source drawn)
+            if line.is_page() {
+                let (from, to) = (prev_lines_offset, prev_lines_offset + line.len());
+                if start_ix <= to && end_ix > from {
+                    let part = start_ix.saturating_sub(from)..end_ix.min(to) - from;
+                    for ink in line.ink(&part, end_ix > to, line_height) {
+                        let (at, far) = (line_origin + ink.origin, line_origin + ink.bottom_right());
+                        line_corners.push(Corners {
+                            top_left: at,
+                            top_right: point(far.x, at.y),
+                            bottom_left: point(at.x, far.y),
+                            bottom_right: far,
+                        });
+                    }
+                }
+                offset_y += line_size.height;
+                prev_lines_offset = to + 1;
+                continue;
+            }
+
             let line_cursor_start =
                 line.position_for_index(start_ix.saturating_sub(prev_lines_offset), line_height);
             let line_cursor_end =
@@ -701,11 +721,13 @@ impl TextElement {
 
             debug_assert_eq!(line_item.len(), line.len());
 
-            let block = text_wrapper.blocks.get(visible_range.start + ix).copied().unwrap_or_default();
+            if let Some(block) = text_wrapper.blocks.get(visible_range.start + ix).filter(|_| line_item.page.is_some()) {
+                lines.push(Self::layout_page_line(line, offset, line_item, block, font_size, runs, window));
+                offset += line.len() + 1;
+                continue;
+            }
+
             let mut line_layout = LineLayout::new();
-            line_layout.inset = block.inset();
-            line_layout.preview = line_item.preview;
-            let font_size = font_size * block.scale();
             let mut wrapped_lines = SmallVec::with_capacity(1);
 
             for range in &line_item.wrapped_lines {
@@ -720,19 +742,11 @@ impl TextElement {
                     )
                 };
 
-                let mut sub_line = line[range.clone()].to_string();
-                if range.start == 0 && line_layout.inset > px(0.) && sub_line.starts_with('>') {
-                    // Preserve source byte indices while drawing the marker as a rule.
-                    sub_line.replace_range(..1, " ");
-                }
-                let sub_line: SharedString = sub_line.into();
+                let sub_line: SharedString = line[range.clone()].to_string().into();
                 let shaped_line = window
                     .text_system()
                     .shape_line(sub_line, font_size, &line_runs, None);
 
-                if range.start == 0 && line_layout.inset > px(0.) {
-                    line_layout.marker = shaped_line.x_for_index(if line.starts_with("> ") { 2 } else { 1 });
-                }
                 wrapped_lines.push(shaped_line);
             }
 
@@ -744,6 +758,61 @@ impl TextElement {
         }
 
         lines
+    }
+
+    /// A page's line shaped as its PageLine says: what it draws, in its own size and family.
+    fn layout_page_line(
+        line: &str,
+        offset: usize,
+        item: &super::text_wrapper::LineItem,
+        block: &super::PageLine,
+        font_size: Pixels,
+        runs: &[TextRun],
+        window: &mut Window,
+    ) -> LineLayout {
+        let mut layout = LineLayout::of(item);
+        let font_size = font_size * block.scale;
+        let mut rows: SmallVec<[ShapedLine; 1]> = SmallVec::with_capacity(1);
+        let shape = |text: String, mut runs: Vec<TextRun>, window: &mut Window| {
+            if let Some(family) = &block.family {
+                for run in &mut runs {
+                    run.font.family = family.clone();
+                }
+            }
+            // (an insert's line break ends its row: nothing to draw)
+            window.text_system().shape_line(text.replace('\n', " ").into(), font_size, &runs, None)
+        };
+        match layout.map().cloned() {
+            None => {
+                for range in &item.wrapped_lines {
+                    rows.push(shape(line[range.clone()].to_owned(), runs_for_range(runs, offset, range), window));
+                }
+            }
+            Some((map, drawn)) => {
+                for range in &drawn {
+                    let mut row_runs = Vec::new();
+                    for (piece, part) in map.drawn_in(range) {
+                        if let super::display_map::Kind::Insert(n) = piece.kind {
+                            // (over the text around it, plain)
+                            let Some(base) = runs.first() else { continue };
+                            row_runs.push(insert_run(base, map.style(n), part.len()));
+                        } else {
+                            let from = piece.source.start + (part.start - piece.drawn.start);
+                            row_runs.extend(runs_for_range(runs, offset, &(from..from + part.len())));
+                        }
+                    }
+                    rows.push(shape(map.text()[range.clone()].to_owned(), row_runs, window));
+                }
+            }
+        }
+        layout.inset = block.inset;
+        if block.hang > 0 && let Some(first) = rows.first() {
+            let hang = layout.map().map_or(block.hang, |(map, _)| map.to_drawn(block.hang, super::Side::Before));
+            layout.hang = first.x_for_index(hang.min(first.len));
+        }
+        layout.set_wrapped_lines(rows);
+        layout.set_len(line.len());
+        layout
     }
 
     /// First usize is the offset of skipped.
@@ -943,7 +1012,7 @@ impl Element for TextElement {
             if state.mode.is_auto_grow() {
                 // Auto grow to let height match to rows, but not exceed max rows.
                 let rows = state.mode.max_rows().min(state.mode.rows());
-                style.min_size.height = if state.text_wrapper.tables.is_empty() {
+                style.min_size.height = if state.text_wrapper.page_layout.is_none() {
                     (rows * line_height).into()
                 } else {
                     state.text_wrapper.page_height(line_height).max(line_height).into()
@@ -1159,7 +1228,7 @@ impl Element for TextElement {
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let content_height = if state.text_wrapper.tables.is_empty() {
+        let content_height = if state.text_wrapper.page_layout.is_none() {
             state.text_wrapper.len() as f32 * line_height
         } else { state.text_wrapper.page_height(line_height) };
         let empty_bottom_height = if state.mode.is_code_editor() {
@@ -1415,6 +1484,7 @@ impl Element for TextElement {
             window.paint_path(path.clone(), *color);
         }
 
+        let marks: Vec<_> = state.text_wrapper.blocks.iter().map(|b| b.mark).collect();
         let previews = state.text_wrapper.tables.iter().filter(|t| t.shown).map(|t| t.rows.clone()).collect::<Vec<_>>();
         let page_selection = (state.text_wrapper.page_layout.is_some() && state.has_selection()
             && state.ime_marked_range.is_none()).then(|| state.selection_range());
@@ -1438,29 +1508,34 @@ impl Element for TextElement {
                 byte += line.len() + 1;
                 continue;
             }
-            if line.inset > px(0.) {
-                window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), line.size(line_height).height)), rule));
+            let mark = marks.get(row).copied().unwrap_or_default();
+            let high = line.size(line_height).height;
+            match mark {
+                super::LineMark::None => {}
+                super::LineMark::Quote => {
+                    window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), high)), rule));
+                }
+                super::LineMark::Shade(color) => {
+                    window.paint_quad(fill(Bounds::new(p, size(bounds.size.width, high)), color));
+                }
+                super::LineMark::Rule(color, thick) if line.longest_width == px(0.) => {
+                    let at = p + point(px(0.), (high * 0.5).round());
+                    window.paint_quad(fill(Bounds::new(at, size(bounds.size.width, thick)), color));
+                }
+                super::LineMark::Rule(..) => {}
             }
             _ = line.paint(p, line_height, window, cx);
             if let Some(selection) = &page_selection {
                 // Shade the actual ink span of each display row, including a small
                 // extension only when the hard newline itself was selected.
-                for (i, run) in line.wrapped_lines.iter().enumerate() {
-                    let end = byte + run.len;
-                    let newline = i + 1 == line.wrapped_lines.len() && selection.end > end;
-                    if selection.start <= end && selection.end > byte && (selection.start < end || newline) {
-                        let x = (line.left(i) + run.x_for_index(selection.start.saturating_sub(byte))).max(line.inset);
-                        let mut right = line.left(i) + run.x_for_index((selection.end - byte).min(run.len));
-                        let h = (run.font_size * 1.15).min(line_height);
-                        if newline { right += h * 0.35; }
-                        if right > x {
-                            let at = p + point(x, i * line_height + (line_height - h) * 0.5);
-                            window.paint_quad(fill(Bounds::new(at, size(right - x, h)), shade));
-                        }
+                let end = byte + line.len();
+                if selection.start <= end && selection.end > byte {
+                    let part = selection.start.saturating_sub(byte)..selection.end.min(end) - byte;
+                    for ink in line.ink(&part, selection.end > end, line_height) {
+                        window.paint_quad(fill(Bounds::new(p + ink.origin, ink.size), shade));
                     }
-                    byte = end;
                 }
-                byte += 1;
+                byte = end + 1;
             }
             offset_y += line.size(line_height).height;
 
@@ -1585,6 +1660,25 @@ impl Element for TextElement {
 /// Get the runs for the given range.
 ///
 /// The range is the byte range of the wrapped line.
+/// Words put in a line: the box's text style with the insert's over it.
+fn insert_run(base: &TextRun, style: HighlightStyle, len: usize) -> TextRun {
+    let mut font = base.font.clone();
+    if let Some(weight) = style.font_weight {
+        font.weight = weight;
+    }
+    if let Some(slant) = style.font_style {
+        font.style = slant;
+    }
+    TextRun {
+        len,
+        font,
+        color: style.color.unwrap_or(base.color),
+        background_color: style.background_color,
+        underline: style.underline,
+        strikethrough: style.strikethrough,
+    }
+}
+
 pub(super) fn runs_for_range(
     runs: &[TextRun],
     line_offset: usize,

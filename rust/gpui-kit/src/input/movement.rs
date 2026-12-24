@@ -77,13 +77,19 @@ impl InputState {
         let mut display_point = self.text_wrapper.offset_to_display_point(offset);
         display_point.row = display_point.row.saturating_add_signed(move_lines);
         display_point.column = 0;
+        // (a row that's all words put in has no place for the caret: on past it, or stay if there's no more)
+        if self.text_wrapper.page_layout.is_some() {
+            match self.text_wrapper.caret_row(display_point.row, move_lines.signum()) {
+                Some(row) => display_point.row = row,
+                None => return,
+            }
+        }
         let mut new_offset = self.text_wrapper.display_point_to_offset(display_point);
 
         if let Some((preferred_x, column)) = was_preferred_column {
             // Get display point again to update local_row.
-            let mut next_display_point = self.text_wrapper.offset_to_display_point(new_offset);
-            next_display_point.column = 0;
-            let next_point = self.text_wrapper.display_point_to_point(next_display_point);
+            let next_display_point = self.text_wrapper.offset_to_display_point(new_offset);
+            let next_point = self.text.offset_to_point(new_offset);
             let line_start_offset = self.text.line_start_offset(next_point.row);
 
             // If in visible range, prefer to use position to get column.
@@ -91,7 +97,7 @@ impl InputState {
                 if let Some(x) = line.closest_index_for_position(
                     Point {
                         x: preferred_x,
-                        y: next_display_point.local_row * last_layout.line_height,
+                        y: line.row_top(next_display_point.local_row, last_layout.line_height),
                     },
                     last_layout.line_height,
                 ) {
@@ -116,10 +122,15 @@ impl InputState {
         cx.notify();
     }
 
+    /// An offset inside a hidden stretch of the page moved to its end that way: a step of the caret is one that's seen.
+    pub(super) fn past_hidden(&self, offset: usize, forward: bool) -> usize {
+        self.text_wrapper.hidden_around(offset).map_or(offset, |r| if forward { r.end } else { r.start })
+    }
+
     pub(super) fn left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.pause_blink_cursor(cx);
         if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor()), None, cx);
+            self.move_to(self.past_hidden(self.previous_boundary(self.cursor()), false), None, cx);
         } else {
             self.move_to(self.selected_range.start, None, cx)
         }
@@ -128,7 +139,7 @@ impl InputState {
     pub(super) fn right(&mut self, _: &MoveRight, _: &mut Window, cx: &mut Context<Self>) {
         self.pause_blink_cursor(cx);
         if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), None, cx);
+            self.move_to(self.past_hidden(self.next_boundary(self.selected_range.end), true), None, cx);
         } else {
             self.move_to(self.selected_range.end, None, cx)
         }

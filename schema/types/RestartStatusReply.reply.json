@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "restart_status's answer.",
+  "properties": {
+    "op": {
+      "const": "restart_status",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The commit the running code is from (null: it can't say)."
+    },
+    "to": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The version it has ready and restarts onto once nothing blocks it (its commit), or null: none waiting."
+    },
+    "pending": {
+      "type": "boolean",
+      "description": "A restart is kept till nothing blocks it: an update's, or one a head asked for."
+    },
+    "paused": {
+      "type": "boolean",
+      "description": "A head is holding the pending restart while it shows what it waits for."
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "$ref": "RestartBlocker.json"
+      },
+      "description": "What a restart waits for, and one forced stops, pending or not. One of a chat or terminal the asker's access rules don't let it see has its kind only, its name empty."
+    },
+    "cuts": {
+      "type": "integer",
+      "description": "How many chats are at a turn, or waiting on an answer: one forced cuts those turns short, whether or not they're running a command."
+    },
+    "may_restart": {
+      "type": "boolean",
+      "description": "The host's access rules let the asker restart it."
+    }
+  },
+  "required": [
+    "op",
+    "commit",
+    "to",
+    "pending",
+    "paused",
+    "blockers",
+    "cuts",
+    "may_restart"
+  ],
+  "additionalProperties": false
+}

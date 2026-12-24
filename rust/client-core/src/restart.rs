@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use baude_wire::types::{
-    Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlockerKind,
+    Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlocker, RestartBlockerKind,
     RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -153,14 +153,36 @@ pub async fn send_restart(
     host_ask::call_or_error::<Restart, RestartPending>(client, request).await
 }
 
+/// A pending restart, said: how many things it waits for, or that it's paused.
+pub fn waits(paused: bool, n: usize) -> String {
+    if paused { say("hosts.restart_paused", &[]) } else { say("hosts.restart_waiting", &[("n", n.into())]) }
+}
+
+/// The restart dialog's answer sent: a restart now, or once nothing's running. Err: why the host didn't take it.
+pub async fn ask(client: Option<Client>, now: bool) -> Result<(), String> {
+    let refused = if now {
+        match host_ask::call_or_error::<Restart, Quitting>(client.clone(), &restart_msg(true)).await {
+            // (it stops at once: its connection may go before its answer's through)
+            Err(why) if why == host_ask::conn_error(crate::connection::Error::Closed) => return Ok(()),
+            answer => answer?.err(),
+        }
+    } else {
+        send_restart(client.clone(), &restart_msg(false)).await?.err()
+    };
+    match refused {
+        None => Ok(()),
+        Some(error) if error.code == Some(UNSUPPORTED) => match send_quit(client, &older_msg(now)).await? {
+            QuitReply::Quitting(_) => Ok(()),
+            QuitReply::Busy(busy) => Err(waits(false, busy.sessions.map_or(1, |s| s.len().max(1)))),
+            QuitReply::Error(error) => Err(error.error),
+        },
+        Some(error) => Err(error.error),
+    }
+}
+
 /// What a host's pending restart's toast says (its info's restart), or None; host: its name, said first.
 pub fn said(state: &WireRestartState, host: Option<&str>) -> Option<String> {
-    let said = if state.paused {
-        say("hosts.restart_paused", &[])
-    } else {
-        let n = state.blockers.len();
-        say("hosts.restart_waiting", &[("n", n.into())])
-    };
+    let said = waits(state.paused, state.blockers.len());
     Some(match host {
         Some(host) => say(
             "hosts.restart_on",
@@ -170,82 +192,63 @@ pub fn said(state: &WireRestartState, host: Option<&str>) -> Option<String> {
     })
 }
 
-/// A row of Waiting For.
+/// A row of the restart dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blocker {
     pub title: String,
-    pub tip: Option<String>,
+    /// Its tooltip: its name, then what it runs.
+    pub tip: String,
     pub icon: &'static str,
     /// A task's run waiting for input: drawn in the warning colour.
     pub waiting: bool,
-    /// See Thread's target: the chat (its host's key and id) or terminal.
+    /// See Thread's target: the chat.
     pub session: Option<String>,
-    pub terminal: Option<String>,
     /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
     pub bot: Option<(String, String, String)>,
 }
 
-/// Waiting For's rows: the host's restart's blockers (its info's restart, else what an Update said), then the
-/// app's own (own: what the app restarting stops besides, "running: <command>"…).
+/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat's is, by the chat's id.
 pub fn blockers(
-    state: Option<&WireRestartState>,
-    own: &[String],
-    host_key: &str,
-    chat: impl Fn(&str) -> Option<(String, Option<(String, String, String)>)>,
+    blockers: &[RestartBlocker],
+    bot: impl Fn(&str) -> Option<(String, String, String)>,
 ) -> Vec<Blocker> {
-    let mut out = vec![];
-    for b in state.into_iter().flat_map(|s| s.blockers.iter()) {
-        let session = b.session.clone();
-        let known = (b.kind == RestartBlockerKind::Chat)
-            .then(|| session.as_deref().and_then(&chat))
-            .flatten();
-        let title = known
-            .as_ref()
-            .map(|(name, _)| name.clone())
-            .filter(|n| !n.is_empty())
-            .or_else(|| (!b.name.is_empty()).then(|| b.name.clone()))
-            .or_else(|| b.what.clone())
-            .unwrap_or_default();
-        let mut tips: Vec<String> = vec![title.clone()];
-        if let Some(what) = b.what.as_deref()
-            && what != title
-        {
-            tips.push(what.to_owned());
-        }
-        let bot = session.as_deref().and_then(&chat).and_then(|(_, bot)| bot);
-        let _ = host_key;
-        let waiting = b.waiting == Some(true);
-        out.push(Blocker {
-            title,
-            tip: Some(tips.join("\n")).filter(|t| !t.is_empty()),
-            icon: if waiting {
-                "baude-waiting-symbolic"
-            } else {
-                match b.kind {
-                    RestartBlockerKind::Task => "media-playback-start-symbolic",
-                    RestartBlockerKind::Agent => "emblem-system-symbolic",
-                    RestartBlockerKind::Terminal => "input-keyboard-symbolic",
-                    RestartBlockerKind::Chat => "utilities-terminal-symbolic",
-                }
-            },
-            waiting,
-            session,
-            terminal: b.terminal.clone(),
-            bot,
-        });
-    }
-    for what in own {
-        out.push(Blocker {
-            title: what.clone(),
-            tip: Some(what.clone()),
-            icon: "utilities-terminal-symbolic",
-            waiting: false,
-            session: None,
-            terminal: None,
-            bot: None,
-        });
-    }
-    out
+    blockers
+        .iter()
+        .map(|b| {
+            let bot = b.session.as_deref().and_then(&bot);
+            let title = bot
+                .as_ref()
+                .filter(|_| b.kind == RestartBlockerKind::Chat)
+                .map(|(_, _, name)| name.clone())
+                .into_iter()
+                .chain([b.name.clone()])
+                .chain(b.what.clone())
+                .find(|t| !t.is_empty())
+                .unwrap_or_else(|| say("hosts.restart_hidden", &[]));
+            let tip = match b.what.as_deref().filter(|what| *what != title && !what.is_empty()) {
+                Some(what) => format!("{title}\n{what}"),
+                None => title.clone(),
+            };
+            let waiting = b.waiting == Some(true);
+            Blocker {
+                title,
+                tip,
+                icon: if waiting {
+                    "baude-waiting-symbolic"
+                } else {
+                    match b.kind {
+                        RestartBlockerKind::Task => "media-playback-start-symbolic",
+                        RestartBlockerKind::Agent => "emblem-system-symbolic",
+                        RestartBlockerKind::Terminal => "input-keyboard-symbolic",
+                        RestartBlockerKind::Chat => "utilities-terminal-symbolic",
+                    }
+                },
+                waiting,
+                session: b.session.clone(),
+                bot,
+            }
+        })
+        .collect()
 }
 
 /// What the app keeps across ☰ → Restart Baude: each window as it was (its folder, chat, size, side panel), and

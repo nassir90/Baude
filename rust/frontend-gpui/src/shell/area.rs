@@ -53,11 +53,8 @@ pub enum Overlay {
     Feedback,
     /// Mark Regions over a feedback note's capture (which, and the drag: area.feedback.marking).
     MarkRegions,
-    WaitingFor {
-        host: Option<String>,
-        initial: Option<client_core::wire::types::RestartState>,
-        own: Vec<String>,
-    },
+    /// A host's restart (its key): what it waits for, Restart and Force Restart.
+    Restart(String),
     BotSettings {
         host: String,
         session: String,
@@ -531,7 +528,7 @@ impl Shell {
     }
 
     /// The tick pages that read again run on while they're shown (Subscriptions' usage every 30 s, Telemetry's
-    /// machine every 5 s, Mesh and Waiting For as their hosts change).
+    /// machine every 5 s, Mesh as its hosts change).
     pub(super) fn tick_area(&mut self, cx: &mut Context<Self>) {
         if self.area.ticking {
             return;

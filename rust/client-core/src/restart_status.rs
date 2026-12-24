@@ -1,0 +1,235 @@
+//! Where a host's restart stands (the wire's restart_status): the version waiting, and what holds its restart or would
+//! be stopped by one forced. The one source for the restart dialog and for ☰ → Mesh, of this machine's host and every
+//! other: asked of each host itself (look), kept on its Remote (HostState::restart), read from there.
+
+use baude_wire::types::{RestartStatus, RestartStatusOp, RestartStatusReply};
+
+use crate::{connection::Client, copy::say, host_ask, network::Network, restart, state::AppState};
+
+/// What a host said, as last asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Known {
+    Told(RestartStatusReply),
+    /// Its code is older than the question: whether anything's waiting or running there isn't known.
+    Older,
+    /// It didn't answer, and why.
+    Unanswered(String),
+}
+
+/// A host's answer, of the connection it came by (one gone since says nothing of the host now), and whether it's
+/// being asked again.
+#[derive(Debug, Default)]
+pub struct Asked {
+    pub(crate) known: Option<(u64, Known)>,
+    pub(crate) asking: bool,
+}
+
+async fn ask(client: Client) -> Known {
+    let msg = RestartStatus { op: RestartStatusOp::Value, req: None, trace: None };
+    match host_ask::call_or_error::<RestartStatus, RestartStatusReply>(Some(client), &msg).await {
+        Ok(Ok(status)) => Known::Told(status),
+        Ok(Err(error)) if error.code == Some(restart::UNSUPPORTED) => Known::Older,
+        Ok(Err(error)) => Known::Unanswered(error.error),
+        Err(why) => Known::Unanswered(why),
+    }
+}
+
+/// The host at key asked where its restart stands, unless it's being asked already.
+pub async fn look(network: &Network, key: &str) {
+    let Some((slot, connection, client)) = network.restart_asking(key) else { return };
+    let known = ask(client).await;
+    network.restart_known(slot, connection, known);
+}
+
+/// The hosts to look at for ☰ → Mesh: each reached that's a host process (a phone has none).
+pub fn askable(app: &AppState) -> Vec<String> {
+    app.hosts.remotes.values().filter(|r| r.alive() && !r.phone()).map(|r| r.key.clone()).collect()
+}
+
+/// What the host at key last said on the connection there's now, or None: not asked yet, or not reached.
+pub fn known<'a>(app: &'a AppState, key: &str) -> Option<&'a Known> {
+    let remote = app.hosts.remotes.get(key).filter(|r| r.alive())?;
+    remote.restart.known.as_ref().filter(|(connection, _)| *connection == remote.connection).map(|(_, known)| known)
+}
+
+/// What holds a host's restart, or one forced would stop, as rows: a Bot's by its name and picture.
+pub fn rows(app: &AppState, key: &str) -> Vec<restart::Blocker> {
+    let Some(Known::Told(status)) = known(app, key) else { return vec![] };
+    restart::blockers(&status.blockers, |id| {
+        let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
+        let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
+        Some((key.to_owned(), id.to_owned(), bot.name.clone()))
+    })
+}
+
+/// How many of what holds a restart ☰ → Mesh names.
+const NAMED: usize = 3;
+
+/// ☰ → Mesh's lines under a host, dim: its update waiting and for what, by name; or that it can't say.
+pub fn mesh_lines(app: &AppState, key: &str, host: &str) -> Vec<String> {
+    let status = match known(app, key) {
+        None => return vec![],
+        Some(Known::Older) => return vec![say("hosts.restart_older", &[("host", host.into())])],
+        Some(Known::Unanswered(why)) => {
+            return vec![say("hosts.restart_unanswered", &[("host", host.into()), ("why", why.as_str().into())])];
+        }
+        Some(Known::Told(status)) => status,
+    };
+    let Some(line) = waiting_line(status) else { return vec![] };
+    let names: Vec<String> = rows(app, key).into_iter().map(|r| r.title).collect();
+    let mut lines = vec![line];
+    if !names.is_empty() {
+        let named = names[..names.len().min(NAMED)].join(", ");
+        lines.push(match names.len().saturating_sub(NAMED) {
+            0 => named,
+            more => say("mesh_versions.holding_more", &[("names", named.into()), ("n", more.into())]),
+        });
+    }
+    lines
+}
+
+/// What a host's pending restart is onto, and what it waits for; None with none pending.
+fn waiting_line(status: &RestartStatusReply) -> Option<String> {
+    if !status.pending {
+        return None;
+    }
+    let n = status.blockers.len();
+    let Some(to) = status.to.as_deref() else {
+        // (one only a head asked for: onto the code it runs)
+        return Some(restart::waits(status.paused, n));
+    };
+    // (a commit, short as the rows have it; one without a name says its version code)
+    let commit = to.chars().all(|c| c.is_ascii_hexdigit());
+    let version: String = to.chars().take(if commit { 7 } else { usize::MAX }).collect();
+    let key = match (status.paused, n) {
+        (true, _) => "mesh_versions.update_held",
+        (false, 0) => "mesh_versions.update_ready",
+        (false, _) => "mesh_versions.update_waiting",
+    };
+    Some(say(key, &[("version", version.into()), ("n", n.into())]))
+}
+
+/// The restart dialog's: its lines under the heading, its rows, and what can be done.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dialog {
+    pub heading: String,
+    /// What waits, and what a restart forced would stop, said before it's pressed.
+    pub lines: Vec<String>,
+    /// None: what's running isn't known (it's being asked, didn't answer, or can't say).
+    pub rows: Option<Vec<restart::Blocker>>,
+    /// Restart and Force Restart are offered.
+    pub can: bool,
+}
+
+pub fn dialog(app: &AppState, key: &str) -> Dialog {
+    let remote = app.hosts.remotes.get(key);
+    let host = remote.and_then(|r| r.label()).unwrap_or(key).to_owned();
+    let on_host = |k: &str| say(k, &[("host", host.as_str().into())]);
+    let heading = on_host("hosts.restart_heading");
+    if !remote.is_some_and(|r| r.alive()) {
+        return Dialog { heading, lines: vec![on_host("hosts.down")], rows: None, can: false };
+    }
+    match known(app, key) {
+        None => Dialog { heading, lines: vec![on_host("hosts.restart_asking")], rows: None, can: false },
+        Some(Known::Unanswered(why)) => Dialog {
+            heading,
+            lines: vec![say("hosts.restart_unanswered", &[("host", host.as_str().into()), ("why", why.as_str().into())])],
+            rows: None,
+            can: false,
+        },
+        // (it takes a restart as it always has: whether it lets this one is its own to say)
+        Some(Known::Older) => Dialog { heading, lines: vec![on_host("hosts.restart_older")], rows: None, can: true },
+        Some(Known::Told(status)) => {
+            let mut lines: Vec<String> = waiting_line(status).into_iter().collect();
+            if status.may_restart {
+                if !status.blockers.is_empty() {
+                    lines.push(say("hosts.force_stops", &[]));
+                }
+                if let Some(cuts) = status.cuts.as_i64().filter(|n| *n > 0) {
+                    lines.push(say("hosts.force_cuts", &[("n", cuts.into())]));
+                }
+            } else {
+                lines.push(on_host("hosts.restart_refused"));
+            }
+            Dialog { heading, lines, rows: Some(rows(app, key)), can: status.may_restart }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "ssh:studio";
+
+    /// An app reaching one host, which said this.
+    fn app(known: Option<Known>) -> AppState {
+        let mut app = AppState::default();
+        let key = app.hosts.add(crate::hosts::ssh_where("studio").unwrap(), true);
+        assert_eq!(key, HOST);
+        let remote = app.hosts.remotes.get_mut(&key).unwrap();
+        remote.alias = Some("Studio".into());
+        remote.link = crate::state::LinkState::Connected;
+        remote.connection = 4;
+        remote.chats = serde_json::from_str(r#"[{"id": "b", "title": "its first message", "bot": {"name": "Juniper"}}]"#).unwrap();
+        remote.restart.known = known.map(|k| (4, k));
+        app
+    }
+
+    fn told(text: &str) -> Option<Known> {
+        Some(Known::Told(serde_json::from_str(text).unwrap()))
+    }
+
+    const WAITING: &str = r#"{"op": "restart_status", "commit": "0a1b2c3d4", "to": "7d71fac59", "pending": true,
+        "paused": false, "cuts": 2, "may_restart": true, "blockers": [
+        {"kind": "chat", "session": "b", "name": "its first message", "what": "cargo build"},
+        {"kind": "terminal", "terminal": "t", "name": "Release build", "what": "make"},
+        {"kind": "task", "session": "b", "name": "Nightly"}, {"kind": "chat", "name": ""}]}"#;
+
+    #[test]
+    fn mesh_and_the_dialog_say_the_same_of_a_host_waiting() {
+        let app = app(told(WAITING));
+        let line = "7d71fac is ready: it starts once 4 things running there are done";
+        assert_eq!(mesh_lines(&app, HOST, "Studio"), [line, "Juniper, Release build, Nightly and 1 more"]);
+        let d = dialog(&app, HOST);
+        assert_eq!(d.heading, "Restart Studio");
+        assert_eq!(
+            d.lines,
+            [line, "Force Restart stops what's listed now", "2 chats are at work: Force Restart cuts their turns short"]
+        );
+        let titles: Vec<String> = d.rows.unwrap().into_iter().map(|r| r.title).collect();
+        assert_eq!(titles, ["Juniper", "Release build", "Nightly", "Something you don't have access to see"]);
+        assert!(d.can);
+    }
+
+    #[test]
+    fn a_host_that_refuses_a_restart_offers_none() {
+        let app = app(told(&WAITING.replace("\"may_restart\": true", "\"may_restart\": false")));
+        let d = dialog(&app, HOST);
+        assert!(!d.can && d.lines[1].starts_with("Studio doesn't let you restart it"), "{:?}", d.lines);
+    }
+
+    #[test]
+    fn nothing_waiting_isnt_said_of_a_host_that_cant_say() {
+        let quiet = r#"{"op": "restart_status", "commit": "0a", "to": null, "pending": false, "paused": false,
+            "blockers": [], "cuts": 0, "may_restart": true}"#;
+        assert!(mesh_lines(&app(told(quiet)), HOST, "Studio").is_empty());
+        assert_eq!(dialog(&app(told(quiet)), HOST).rows, Some(vec![]));
+        for (known, says) in [
+            (Known::Older, "Studio runs an older version, which can't say"),
+            (Known::Unanswered("no".into()), "Studio didn't say what's running: no"),
+        ] {
+            let app = app(Some(known));
+            assert!(mesh_lines(&app, HOST, "Studio")[0].starts_with(says));
+            assert_eq!(dialog(&app, HOST).rows, None);
+        }
+    }
+
+    #[test]
+    fn what_a_connection_gone_since_said_isnt_kept() {
+        let mut app = app(told(WAITING));
+        app.hosts.remotes.get_mut(HOST).unwrap().connection = 5;
+        assert_eq!(known(&app, HOST), None);
+        assert!(!dialog(&app, HOST).can);
+    }
+}

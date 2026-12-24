@@ -52,7 +52,10 @@ impl Shell {
                 Overlay::TranscriptSearch => self.transcript_search_view(look, cx),
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),
-                Overlay::WaitingFor { .. } => self.waiting_view(i, look, cx),
+                Overlay::Restart(key) => {
+                    let key = key.clone();
+                    frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx)
+                }
                 Overlay::Feedback => frontend_gpui::feedback_ui::dialog(self, look, cx),
                 Overlay::MarkRegions => frontend_gpui::feedback_ui::regions(self, look, cx),
                 Overlay::BotSettings { .. } => self.bot_view(i, look, cx),
@@ -172,13 +175,7 @@ impl Shell {
                 self.refresh(cx);
             }
             ToastAction::WaitingFor(host) => {
-                self.area.overlays.push(Overlay::WaitingFor {
-                    host: Some(host),
-                    initial: None,
-                    own: vec![],
-                });
-                let _ = window;
-                cx.notify();
+                frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, host, cx);
             }
         }
     }
@@ -246,6 +243,7 @@ impl Shell {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "MeshVersions.dialog", None);
         self.area.overlays.push(Overlay::Mesh);
         self.tick_area(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
         cx.notify();
     }
 
@@ -397,166 +395,6 @@ impl Shell {
             ),
             responses,
             400.,
-            look,
-        )
-        .into_any_element()
-    }
-
-    // ---- Waiting For
-
-    fn waiting_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::WaitingFor { host, initial, own } = &self.area.overlays[i] else {
-            return div().into_any_element();
-        };
-        let (host, initial, own) = (host.clone(), initial.clone(), own.clone());
-        let hostkey = host.clone().unwrap_or_default();
-        let state = host
-            .as_ref()
-            .and_then(|h| {
-                self.network.read(|app| {
-                    app.hosts
-                        .remotes
-                        .get(h)
-                        .and_then(|r| r.info.as_ref())
-                        .and_then(|i| i.restart.clone().flatten())
-                })
-            })
-            .or(initial);
-        let chat = |id: &str| {
-            self.network.read(|app| {
-                let s = app
-                    .hosts
-                    .remotes
-                    .get(&hostkey)?
-                    .chats
-                    .iter()
-                    .find(|c| c.id == id)?;
-                let name = s
-                    .bot
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .map(|b| b.name.clone())
-                    .unwrap_or_default();
-                let bot = s
-                    .bot
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .map(|_| (hostkey.clone(), id.to_owned(), name.clone()));
-                Some((name, bot))
-            })
-        };
-        let rows = restart::blockers(state.as_ref(), &own, &hostkey, chat);
-        let list: AnyElement = if rows.is_empty() {
-            kit::boxed(
-                vec![
-                    div()
-                        .py(px(12.))
-                        .flex()
-                        .justify_center()
-                        .text_color(look.dim)
-                        .child(say("hosts.restart_nothing", &[]))
-                        .into_any_element(),
-                ],
-                look,
-            )
-            .into_any_element()
-        } else {
-            let els: Vec<AnyElement> = rows
-                .into_iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    let prefix = match &b.bot {
-                        Some((_, _, name)) => kit::avatar(name, 20.),
-                        None => kit::icon(kit::icon_path(b.icon), 16.)
-                            .text_color(if b.waiting { look.warning } else { look.fg })
-                            .into_any_element(),
-                    };
-                    let see = b.session.clone().map(|s| {
-                        let h = hostkey.clone();
-                        kit::text_button(
-                            SharedString::from(format!("see-{s}")),
-                            say("hosts.see_thread", &[]),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.area.overlays.clear();
-                            this.open_chat(
-                                client_core::state::HostItem {
-                                    host: h.clone(),
-                                    id: s.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        }))
-                        .into_any_element()
-                    });
-                    // (one line each, cut where it's too long, as GTK's: P489-1)
-                    let title = div().truncate().child(b.title).into_any_element();
-                    let row = kit::action_row_el("", Some(title), vec![prefix], see.into_iter().collect(), look);
-                    // (what it is, as its tooltip: its name, then what the host says it is, "a task's run, waiting
-                    // for input")
-                    match b.tip {
-                        Some(tip) => div()
-                            .id(SharedString::from(format!("blocker-{i}")))
-                            .child(row)
-                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                            .into_any_element(),
-                        None => row.into_any_element(),
-                    }
-                })
-                .collect();
-            kit::boxed(els, look).into_any_element()
-        };
-        let h2 = host.clone();
-        let respond = move |now: Option<bool>| {
-            let h = h2.clone();
-            move |this: &mut Shell,
-                  _: &gpui::ClickEvent,
-                  _: &mut Window,
-                  cx: &mut Context<Shell>| {
-                this.close_overlay(cx);
-                let msg = match now {
-                    Some(now) => Some(restart::restart_msg(now)),
-                    None => h.as_ref().map(|_| restart::free_msg()),
-                };
-                if let (Some(msg), Some(h)) = (msg, h.clone()) {
-                    let client = this.client_for(&h);
-                    let _ = this
-                        .runtime
-                        .spawn(async move { restart::send_restart(client, &msg).await });
-                }
-            }
-        };
-        let responses = vec![
-            kit::response(
-                "wait-force",
-                say("hosts.force_restart", &[]),
-                Response::Destructive,
-            )
-            .cursor_pointer().on_click(cx.listener(respond(Some(true))))
-            .into_any_element(),
-            kit::response(
-                "wait-restart",
-                say("shared_settings.restart", &[]),
-                Response::Suggested,
-            )
-            .on_click(cx.listener(respond(Some(false))))
-            .into_any_element(),
-        ];
-        let extra = kit::column().gap(px(8.)).child(
-            div()
-                .id("wait-list")
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .child(list),
-        );
-        kit::alert(
-            "waiting-for",
-            say("hosts.restart_blockers", &[]),
-            None,
-            Some(extra.into_any_element()),
-            responses,
-            560.,
             look,
         )
         .into_any_element()
@@ -1615,12 +1453,11 @@ impl Shell {
                         let _ = restart::send_restart(client, &restart::pause_msg()).await;
                     });
                 }
-                self.area.overlays.push(Overlay::WaitingFor {
-                    host: Some(host),
-                    initial: None,
-                    own: vec![],
-                });
-                cx.notify();
+                // (waiting-for:other, a scene's: another host's)
+                let other = (arg.as_deref() == Some("other"))
+                    .then(|| self.network.read(|app| app.hosts.remotes.values().find(|r| r.alive() && !r.mine()).map(|r| r.key.clone())))
+                    .flatten();
+                frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
             // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
             "add-account" => {
@@ -1832,8 +1669,33 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         });
         cx.notify();
     }
-    fn ad_waiting_for(&mut self, key: String, state: client_core::wire::types::RestartState, cx: &mut Context<Self>) {
-        self.area.overlays.push(Overlay::WaitingFor { host: Some(key), initial: Some(state), own: vec![] });
+    fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
+        self.area.overlays.push(Overlay::Restart(key));
+        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
         cx.notify();
+    }
+    fn ad_restart_close(&mut self, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
+    }
+    fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
+        use frontend_gpui::app_dialogs_ui::RestartsShown;
+        let overlays = &self.area.overlays;
+        if overlays.iter().any(|o| matches!(o, Overlay::Mesh)) {
+            return RestartsShown::All;
+        }
+        overlays
+            .iter()
+            .find_map(|o| match o {
+                Overlay::Restart(key) => Some(RestartsShown::Of(key.clone())),
+                _ => None,
+            })
+            .unwrap_or(RestartsShown::None)
+    }
+    fn ad_sees_chats(&self) -> bool {
+        true
+    }
+    fn ad_see_chat(&mut self, chat: client_core::state::HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.area.overlays.clear();
+        self.open_chat(chat, window, cx);
     }
 }

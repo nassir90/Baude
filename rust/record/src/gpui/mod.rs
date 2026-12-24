@@ -806,8 +806,7 @@ impl Record {
                     let _ = this.update_in(cx, |this, _, cx| match ask {
                         "changelog" => frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_open_changelog(this, None, cx),
                         "mesh" => {
-                            this.app_dialog = Some(AppDialog::Mesh);
-                            cx.notify();
+                            this.open_mesh(cx);
                         }
                         _ => this.toggle_maximised(cx),
                     });
@@ -4971,8 +4970,8 @@ impl Record {
             menu_ui::item_row("rmenu-changelog", Action::Changelog.label(), None, None, true, look, cx, |r: &mut Record, _, cx| {
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_open_changelog(r, None, cx)
             }),
-            menu_ui::item_row("rmenu-mesh", Action::Mesh.label(), None, None, true, look, cx, |r: &mut Record, _, _| {
-                r.app_dialog = Some(AppDialog::Mesh)
+            menu_ui::item_row("rmenu-mesh", Action::Mesh.label(), None, None, true, look, cx, |r: &mut Record, _, cx| {
+                r.open_mesh(cx)
             }),
         ]);
         // (Send Feedback… (⌘.), its own dialog over whatever's open (B-69); Ongoing Feedback, its page in a tab (B-70))
@@ -5014,9 +5013,18 @@ impl Record {
 enum AppDialog {
     Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
+    /// A host's restart (its key): what it waits for, Restart and Force Restart; mesh: opened from Mesh, which it
+    /// closes to.
+    Restart { key: String, mesh: bool },
 }
 
 impl Record {
+    fn open_mesh(&mut self, cx: &mut Context<Self>) {
+        self.app_dialog = Some(AppDialog::Mesh);
+        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        cx.notify();
+    }
+
     /// Maximise the Chat (☰, Ctrl+Shift+Enter): the left bar and the right panel put away, and again, back as they
     /// were (P344-2).
     fn toggle_maximised(&mut self, cx: &mut Context<Self>) {
@@ -5054,6 +5062,10 @@ impl Record {
                 let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
                 ("mesh", kit::heading(say("mesh_versions.title", &[])).into_any_element(), end, body)
             }
+            AppDialog::Restart { key, .. } => {
+                let key = key.clone();
+                return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
+            }
         };
         let mut end = end;
         end.push(
@@ -5077,6 +5089,24 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
         cx.notify();
+    }
+    fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
+        let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh));
+        self.app_dialog = Some(AppDialog::Restart { key, mesh });
+        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        cx.notify();
+    }
+    fn ad_restart_close(&mut self, cx: &mut Context<Self>) {
+        self.app_dialog = matches!(self.app_dialog, Some(AppDialog::Restart { mesh: true, .. })).then_some(AppDialog::Mesh);
+        cx.notify();
+    }
+    fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
+        use frontend_gpui::app_dialogs_ui::RestartsShown;
+        match &self.app_dialog {
+            Some(AppDialog::Mesh) => RestartsShown::All,
+            Some(AppDialog::Restart { key, .. }) => RestartsShown::Of(key.clone()),
+            _ => RestartsShown::None,
+        }
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         let (label, own, alias) = self.network.read(|app| {

@@ -477,17 +477,20 @@ impl Record {
         }
         let previous_notebook = self.meta.notebook.clone();
         let same_host = self.meta.about.as_ref() == Some(&self.store.host);
-        let text = if start.is_none() && same_host && self.meta.notebook.changed(self.current.as_deref()) {
-            let (full, brief) = self.meta_told();
-            record_meta::first_message(&self.res_settings, &text, &full, &brief)
-        } else {
-            text
-        };
-        if same_host {
+        let mut outgoing = text;
+        if same_host && start.is_some() {
             self.meta.notebook.sent(self.current.clone());
+        } else if same_host && self.meta.notebook.changed(self.current.as_deref()) {
+            let (full, brief) = self.meta_told();
+            let prompt = record_meta::first_message(&self.res_settings, &outgoing, &full, &brief);
+            // If even the brief context did not fit, retry on the next message.
+            if prompt != outgoing {
+                self.meta.notebook.sent(self.current.clone());
+            }
+            outgoing = prompt;
         }
         let network = self.network.clone();
-        let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, text));
+        let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, outgoing));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {

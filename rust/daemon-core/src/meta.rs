@@ -313,6 +313,9 @@ pub(crate) struct Resumed {
 /// What a chat waits on (its waits_on): another chat's or a subagent's turn.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WaitOn {
+    /// Who asked for the report. The sender shown in the chat is the source, not this writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<crate::agent_access::Writer>,
     pub session: String,
     /// Its host (None: this one).
     #[serde(default)]
@@ -355,6 +358,9 @@ fn no_time(x: &f64) -> bool {
 /// A report sent to a chat, kept till it's taken in.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Report {
+    /// Who asked for the report. The sender shown in the chat is the source, not this writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<crate::agent_access::Writer>,
     pub id: String,
     pub text: String,
     /// Who sent it (a stored sender).

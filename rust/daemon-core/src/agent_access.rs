@@ -4,6 +4,7 @@ use crate::{
     meta::StartedBy,
     server::{Origin, Req, Server, denied},
     state::Session,
+    wording::{say, say_with},
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,10 +68,29 @@ impl Writer {
 
 pub(crate) fn reason(cap: &str) -> String {
     match cap {
-        "shell" => "Shell access is required".into(),
-        "browser_write" => "Browser write access is required for this Bot".into(),
-        _ => format!("{} access is required", crate::access::label(cap)),
+        "browser_write" => say("agent_access.browser", &[]),
+        _ => say_with(
+            "agent_access.required",
+            &[("name", crate::access::label(cap).into())],
+        ),
     }
+}
+
+fn held_reason(key: &str, cap: &str) -> String {
+    say_with(key, &[("why", reason(cap).into())])
+}
+
+pub(crate) fn queue_access(
+    server: &Server,
+    session: &Session,
+    id: &str,
+) -> Result<(), &'static str> {
+    session
+        .meta
+        .queue_writers
+        .get(id)
+        .unwrap_or(&Writer::Unknown)
+        .check(server, session, false)
 }
 
 pub(crate) fn refusal(req: Req, cap: &str) -> baude_wire::types::Error {
@@ -89,20 +109,20 @@ pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String
         .queue
         .iter()
         .flat_map(|q| &q.turns)
-        .find_map(|turn| {
-            session
-                .meta
-                .queue_writers
-                .get(&turn.id)
-                .unwrap_or(&Writer::Unknown)
-                .check(server, session, false)
-                .err()
-        })
+        .find_map(|turn| queue_access(server, session, &turn.id).err())
     {
-        held.push(format!("Queued message on hold. {}", reason(cap)));
+        held.push(held_reason("agent_access.queue", cap));
     }
     if let Some(cap) = server.inbox.held_for(server, session) {
-        held.push(format!("Inbox reply on hold. {}", reason(cap)));
+        held.push(held_reason("agent_access.inbox", cap));
+    }
+    if let Some(cap) = session
+        .meta
+        .reports
+        .iter()
+        .find_map(|r| r.access(server, session).err())
+    {
+        held.push(held_reason("agent_access.report", cap));
     }
     if let Some(af) = &session.meta.autofix
         && let Err(cap) = af
@@ -111,7 +131,7 @@ pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String
             .unwrap_or(&Writer::Unknown)
             .check(server, session, true)
     {
-        held.push(format!("Auto-fix on hold. {}", reason(cap)));
+        held.push(held_reason("agent_access.autofix", cap));
     }
     (!held.is_empty()).then(|| held.join(". "))
 }

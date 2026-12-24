@@ -399,14 +399,12 @@ fn restricted_inbox_answers_and_permission_text_leave_the_ask_open() {
     ] {
         assert_denied(&mut head, action, "shell");
     }
-    for behavior in ["deny", "allow"] {
-        assert_denied(
-            &mut head,
-            json!({"op":"input","session":sid,"msg":{"type":"control_response",
-            "response":{"subtype":"success","request_id":"pending","response":{"behavior":behavior,"message":"example"}}}}),
-            "shell",
-        );
-    }
+    let answer = |behavior: &str| {
+        json!({"op":"input","session":sid,"msg":{"type":"control_response",
+        "response":{"subtype":"success","request_id":"pending","response":{"behavior":behavior,"message":"example"}}}})
+    };
+    assert_denied(&mut head, answer("allow"), "shell");
+    assert_eq!(allowed(&mut head, answer("deny"))["op"], "accepted");
     let reply = owner.ask(json!({"op":"inbox_press","ask":aid,"button":0}));
     assert_ne!(reply["op"], "error", "{reply}");
 }
@@ -465,6 +463,8 @@ done
     let saved = fs::read(state.join(format!("{sid}.json"))).unwrap();
     let (next, _) = restricted_writer();
     let sock = next.path().join("run/host.sock");
+    fixture_agent(next.path(), false);
+    let log = next.path().join("received");
     fs::write(
         next.path().join(format!("state/sessions/{sid}.json")),
         saved,
@@ -489,6 +489,24 @@ done
     );
     let kept = local.ask(json!({"op":"attach","session":sid,"live":true}));
     assert_eq!(kept["queue"]["turns"][0]["id"], TURN, "{kept}");
+    assert!(!log.exists());
+    if revoked {
+        allowed(
+            &mut local,
+            json!({"op":"access_set","capability":"shell","rule":{"who":"everybody"}}),
+        );
+    } else {
+        local.choose(sid, "plan");
+        assert_eq!(local.reply("plan")["subtype"], "success");
+    }
+    let delivered = received(&log, &["queued"]);
+    assert_eq!(delivered.matches("queued").count(), 1);
+    let ready = local.ask(json!({"op":"attach","session":sid,"live":true}));
+    assert!(ready["session"]["delivery_hold"].is_null(), "{ready}");
+    assert!(
+        ready["queue"]["turns"].as_array().unwrap().is_empty(),
+        "{ready}"
+    );
 }
 
 #[test]
@@ -895,4 +913,180 @@ fi
         );
         allowed(&mut actor, wait_for(sid, caller));
     }
+}
+
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+#[test]
+fn owner_queues_behind_a_held_writer_and_receives_the_change_once() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    fs::write(home.path().join(format!("state/sessions/{sid}.json")),json!({
+        "id":sid,"mode":"bypassPermissions","cwd":home.path(),
+        "queue":{"rev":1,"turns":[{"id":TURN,"text":"held-first","content":"held-first"}]},
+        "queue_writers":{(TURN):{"Member":{"id":"22222222-2222-4222-8222-222222222222","verified":true}}}
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    assert!(owner.listing(sid)["delivery_hold"].is_string());
+    let request = json!({"op":"queue","session":sid,"req":44,"add":[{
+        "id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","text":"owner-second","content":"owner-second"}]});
+    writeln!(owner.0, "{request}").unwrap();
+    let changed = owner.until(|v| {
+        v["op"] == "queue_changed"
+            && v["queue"]["turns"]
+                .as_array()
+                .is_some_and(|ts| ts.len() == 2)
+    });
+    assert_eq!(changed["session"], sid);
+    let reply = owner.until(|v| v["req"] == 44);
+    assert_eq!(
+        reply["queue"]["turns"].as_array().unwrap().len(),
+        1,
+        "{reply}"
+    );
+    assert_eq!(reply["queue"]["turns"][0]["id"], TURN);
+    assert!(!received(&log, &["owner-second"]).contains("held-first"));
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["held-first"]);
+    assert_eq!(delivered.matches("owner-second").count(), 1);
+    assert_eq!(delivered.matches("held-first").count(), 1);
+}
+
+#[test]
+fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
+    let (home, caller) = restricted_writer();
+    fixture_agent(home.path(), true);
+    let busy = home.path().join("busy");
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let start = allowed(
+        &mut owner,
+        json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}),
+    );
+    let sid = start["session"]["id"].as_str().unwrap();
+    let mut source = Head::new(&socket, Some(sid));
+    let raised = allowed(
+        &mut source,
+        json!({"op":"inbox_raise","session":sid,"body":"Example","buttons":[{"label":"OK"}]}),
+    );
+    let id = &raised["ask"];
+    let mut member = Head::new(&socket, Some(caller));
+    allowed(
+        &mut member,
+        json!({"op":"inbox_say","ask":id,"text":"member-comment"}),
+    );
+    allowed(
+        &mut source,
+        json!({"op":"inbox_revise","ask":id,"body":"Updated","buttons":[{"label":"owner-choice"}]}),
+    );
+    owner.choose(sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    fs::remove_file(busy).unwrap();
+    allowed(&mut owner, ordinary_request(sid));
+    owner.until(|e| e["msg"]["type"] == "result");
+    allowed(&mut owner, json!({"op":"inbox_press","ask":id,"button":0}));
+    let first = received(&log, &["owner-choice"]);
+    assert!(!first.contains("member-comment"), "{first}");
+    assert!(
+        owner.listing(sid)["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Inbox reply")
+    );
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["member-comment"]);
+    assert_eq!(delivered.matches("owner-choice").count(), 1, "{delivered}");
+    assert_eq!(delivered.matches("member-comment").count(), 1);
+    assert!(owner.listing(sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn wait_report_keeps_its_member_across_mode_change_and_restart() {
+    let (home, caller) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let cli = home.path().join("claude");
+    let script=fs::read_to_string(&cli).unwrap().replace("    *user*)",r#"    *wait-source*)
+      i=0; while [ ! -f "$HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+      echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"wait-result"}]}}'
+      echo '{"type":"result","subtype":"success","result":"wait-result"}' ;;
+    *user*)"#);
+    fs::write(cli, script).unwrap();
+    let socket = home.path().join("run/host.sock");
+    let path = home.path().join("state/sessions");
+    let log = home.path().join("received");
+    let release = home.path().join("release");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let sid = owner.start();
+    let target = allowed(
+        &mut owner,
+        json!({"op":"start","attach":true,"prompt":"wait-source"}),
+    );
+    let source = target["session"]["id"].as_str().unwrap();
+    let mut member = Head::new(&socket, Some(caller));
+    let mut wait = wait_for(&sid, source);
+    wait["on"]["until"] = json!(epoch() + 60.0);
+    allowed(&mut member, wait);
+    let file = path.join(format!("{sid}.json"));
+    let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        disk()["waits_on"][0]["writer"]["Member"]["id"],
+        "22222222-2222-4222-8222-222222222222"
+    );
+    owner.choose(&sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    // Let the host attach to the source before it emits a reply.
+    std::thread::sleep(Duration::from_millis(350));
+    fs::write(release, "").unwrap();
+    for _ in 0..200 {
+        if disk()["reports"][0]["text"].is_string() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let saved = disk();
+    assert_eq!(saved["reports"][0]["text"], "wait-result", "{saved}");
+    assert_eq!(
+        saved["reports"][0]["writer"]["Member"]["id"],
+        "22222222-2222-4222-8222-222222222222"
+    );
+    assert!(!fs::read_to_string(log).unwrap().contains("wait-result"));
+    let (next, _) = restricted_writer();
+    fixture_agent(next.path(), false);
+    let sock = next.path().join("run/host.sock");
+    let next_log = next.path().join("received");
+    fs::write(
+        next.path().join(format!("state/sessions/{sid}.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    let _restarted = serve(next, &sock);
+    let mut local = Head::new(&sock, None);
+    let listing = local.listing(&sid);
+    assert!(
+        listing["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Chat report"),
+        "{listing}"
+    );
+    assert!(!next_log.exists());
+    local.choose(&sid, "plan");
+    assert_eq!(local.reply("plan")["subtype"], "success");
+    let sent = received(&next_log, &["wait-result"]);
+    assert_eq!(sent.matches("wait-result").count(), 1);
+    assert!(local.listing(&sid)["delivery_hold"].is_null());
 }

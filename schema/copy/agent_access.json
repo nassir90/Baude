@@ -1,0 +1,11 @@
+{
+  "description": "Access a person needs to deliver work to a chat and why delivery is on hold.",
+  "messages": {
+    "required": "{$name} access is required",
+    "browser": "Browser write access is required for this Bot",
+    "queue": "Queued message on hold. {$why}",
+    "inbox": "Inbox reply on hold. {$why}",
+    "report": "Chat report on hold. {$why}",
+    "autofix": "Auto-fix on hold. {$why}"
+  }
+}

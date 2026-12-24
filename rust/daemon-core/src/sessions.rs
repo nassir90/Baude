@@ -1416,8 +1416,9 @@ fn session_request(
             };
             // A wait can deliver a report to this chat immediately or after
             // a restart. Cancelling an existing wait never supplies text.
+            let writer = Writer::from_connection(server, conn);
             if waits_on.done != Some(true) {
-                Writer::from_connection(server, conn).check(server, session, false)
+                writer.check(server, session, false)
                     .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))?;
             }
             let key = on.key.as_deref().map(|s| shorten(s, 64)).filter(|k| !k.is_empty());
@@ -1432,6 +1433,7 @@ fn session_request(
             if waits_on.done != Some(true) {
                 let notify = on.notify == Some(true);
                 let wait = crate::meta::WaitOn {
+                    writer: Some(writer),
                     session: on_session.to_owned(),
                     host: on_host.map(str::to_owned),
                     kind: if on.kind == Some(wire::WaitTargetKind::Chat) {
@@ -3033,10 +3035,17 @@ fn queue_change(
         }));
     }
     let send_now = asked.upto.clone().flatten();
+    // Only an explicit attempt to send a held item is refused. Appending
+    // someone else's work behind it must still succeed and reach the caller.
+    if let Some(id) = send_now.as_deref().filter(|id| was.turns.iter().any(|t| &t.id == id))
+        && let Err(cap) = agent_access::queue_access(server, session, id)
+    {
+        return Ok(agent_access::refusal(req_of(msg), cap).into());
+    }
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
     if was.turns != turns || was_upto.as_deref() != upto {
-        write_queue(server, session, &turns, upto, Some(conn), Writer::from_connection(server, conn))?;
+        write_queue(server, session, &turns, upto, None, Writer::from_connection(server, conn))?;
         server.dirty = true;
     }
     let paused = !turns.is_empty() && queue_paused(&server.dir, session);
@@ -3059,9 +3068,7 @@ fn queue_change(
     {
         // (none going: at once; its subscription out: once it's back, send_ready; a send-now goes while it's only
         // exhausted, its limit's reset maybe not known yet)
-        if let Some(cap) = send_queue(server, session)? {
-            return Ok(agent_access::refusal(req_of(msg), cap).into());
-        }
+        send_queue(server, session)?;
     }
     Ok(Outgoing::from(wire::QueueReply {
         req: crate::server::req_of(msg),
@@ -3379,9 +3386,16 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
     }
 }
 
-/// Whether a chat's queue waits for its subscription to be back (send_ready's).
-fn waits_paused(s: &Session) -> bool {
-    s.meta.queue_paused && queued(s) && !s.busy && s.deleting.is_none() && !s.queue_left
+/// The idle watch also notices mode and access changes. Recheck only
+/// queues previously held for access, leaving deliberately stopped turns alone.
+fn waits_paused(server: &Server, s: &Session) -> bool {
+    if !(s.meta.queue_paused || s.queue_access_held) || s.busy || s.deleting.is_some()
+        || s.queue_left || s.queue_held || s.meta.archived
+    {
+        return false;
+    }
+    s.meta.queue.as_ref().is_some_and(|q| q.turns.iter()
+        .any(|t| agent_access::queue_access(server, s, &t.id).is_ok()))
 }
 
 /// The chats whose queues wait for their subscription, with it and their model (under the lock), and the host's
@@ -3390,7 +3404,7 @@ pub(crate) fn ready_asked(server: &Server) -> (PathBuf, Vec<(String, Option<Stri
     let asked = server
         .sessions
         .iter()
-        .filter(|(_, s)| waits_paused(s))
+        .filter(|(_, s)| waits_paused(server, s))
         .map(|(id, s)| {
             (
                 id.clone(),
@@ -3426,7 +3440,7 @@ pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
         let Some(mut s) = server.sessions.remove(&id) else {
             continue;
         };
-        if waits_paused(&s) {
+        if waits_paused(server, &s) {
             let _ = send_queue(server, &mut s);
         }
         server.sessions.insert(id, s);
@@ -3450,25 +3464,22 @@ pub(crate) fn send_left(server: &mut Server) {
     }
 }
 
-/// A held batch stays in the queue. Return its missing capability to
-/// the requesting head and derive the persistent line from the same writers.
-pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<Option<&'static str>> {
+/// Keep the relative order of both the permitted messages and those
+/// left for a later access change. Never join a held turn into a sender run.
+pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
     let ChatQueue { turns, upto, .. } = queue(session);
     let upto = upto.flatten();
-    let count = turns
-        .iter()
-        .position(|turn| Some(turn.id.as_str()) == upto.as_deref())
+    let count = turns.iter().position(|t| Some(t.id.as_str()) == upto.as_deref())
         .map_or(turns.len(), |index| index + 1);
-    if count == 0 {
-        return Ok(None);
-    }
-    // Re-check the whole batch before removing anything or joining runs.
-    // Send now authorizes the caller, never substitutes them for an author.
-    for turn in &turns[..count] {
-        let writer = session.meta.queue_writers.get(&turn.id).unwrap_or(&Writer::Unknown);
-        if let Err(cap) = writer.check(server, session, false) {
-            return Ok(Some(cap));
+    let (going, rest): (Vec<_>, Vec<_>) = turns.iter().enumerate()
+        .partition(|(index, turn)| *index < count && agent_access::queue_access(server, session, &turn.id).is_ok());
+    session.queue_access_held = going.len() < count;
+    if going.is_empty() {
+        // A stale Send now boundary must not keep later appends behind it.
+        if upto.is_some() {
+            put_queue(server, session, &turns, None, None)?;
         }
+        return Ok(());
     }
     // Leave the entire queue intact for the next ready_back pass.
     if let Err(error) = desktop_ready(server, session) {
@@ -3479,9 +3490,10 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         return Err(error);
     }
     session.meta.queue_paused = false;
-    let (going, rest) = turns.split_at(count);
+    let going: Vec<_> = going.into_iter().map(|(_, t)| t).collect();
+    let rest: Vec<_> = rest.into_iter().map(|(_, t)| t.clone()).collect();
     let writers = session.meta.queue_writers.clone();
-    put_queue(server, session, rest, None, None)?;
+    put_queue(server, session, &rest, None, None)?;
     session.queue_held = false;
     session.queue_left = false;
     let mut offset = 0;
@@ -3526,7 +3538,9 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         if result.is_err() {
             // Restore the original attribution along with any unsent turns.
             session.meta.queue_writers = writers;
-            put_queue(server, session, &turns[offset..], None, None)?;
+            let taken: BTreeSet<_> = going[..offset].iter().map(|t| t.id.as_str()).collect();
+            let remaining: Vec<_> = turns.iter().filter(|t| !taken.contains(t.id.as_str())).cloned().collect();
+            put_queue(server, session, &remaining, None, None)?;
             break;
         }
         // (a task's asks it held: sent, their waits on, joined in one message or not)
@@ -3539,7 +3553,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
     }
-    Ok(None)
+    Ok(())
 }
 
 /// A request's integer, as i64 (None: not given, or past i64).
@@ -3570,8 +3584,9 @@ fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid, raw: &Value
         return Some(false);
     }
     Some(match said.kind.as_deref() {
-        Some("control_response") => said.response.response.behavior.as_deref() != Some("deny")
-            && ask_key(&said.response.request_id)
+        // The same management permission that allows interrupt also allows declining a prompt.
+        Some("control_response") if said.response.response.behavior.as_deref() == Some("deny") => return None,
+        Some("control_response") => ask_key(&said.response.request_id)
                 .and_then(|id| session.asks.get(&id))
                 .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"])),
         Some("control_request") => match said.request.subtype.as_deref() {

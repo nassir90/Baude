@@ -988,15 +988,21 @@ impl KeptAsk {
         let Some(session) = server.sessions.get(&self.session) else { return Ok(()) };
         let check = |key: &str| self.writers.get(key).unwrap_or(&Writer::Unknown)
             .check(server, session, false).map_err(ActionError::Access);
-        if self.answer.as_ref().is_none_or(|a| a.button != -1) || !self.comments.iter().any(|c| c.pending) {
-            check("")?;
-            for c in self.comments.iter().filter(|c| c.pending) {
-                check(&c.id)?;
+        if let Some(key) = specific {
+            check(key)?;
+        }
+        // A revised ask can have both a button answer and pending comments
+        // from the previous version. Send the button as its own message.
+        let has_answer = self.writers.contains_key("");
+        if has_answer && specific.is_none() && check("").is_ok() {
+            self.comment = None;
+            for comment in &mut self.comments {
+                comment.pending = false;
             }
             return Ok(());
         }
-        if let Some(key) = specific {
-            check(key)?;
+        if !self.comments.iter().any(|c| c.pending) {
+            return check("");
         }
         let mut held = None;
         for c in self.comments.iter_mut().filter(|c| c.pending) {
@@ -1009,6 +1015,9 @@ impl KeptAsk {
         if self.comment.is_none() && let Some(issue) = held {
             return Err(issue);
         }
+        // Never repeat a button, form or dismissal in a comment delivery.
+        let at = self.comments.iter().rev().find(|c| c.pending).and_then(|c| c.at.as_f64()).unwrap_or_default();
+        self.answer = Some(Answer { button: -1, at, ..Default::default() });
         self.join_comments();
         Ok(())
     }
@@ -1038,6 +1047,7 @@ impl KeptAsk {
         self.answer = None;
         self.proposal = None;
         self.tell = false;
+        self.writers.remove("");
         if !self.comments.iter().any(|comment| comment.pending) {
             self.writers.clear();
         }
@@ -2112,7 +2122,9 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
     }
     server.inbox.untold.remove(aid);
     let a = mut_ask(server, aid);
-    a.writers.remove("");
+    if ask.comment.is_none() {
+        a.writers.remove("");
+    }
     for (saved, delivered) in a.comments.iter_mut().zip(&ask.comments) {
         if delivered.pending {
             saved.pending = false;
@@ -2120,7 +2132,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
         }
     }
     a.comment = a.comments.iter().rev().find(|c| c.pending).map(|c| c.id.clone());
-    a.tell = a.comment.is_some();
+    a.tell = a.comment.is_some() || a.writers.contains_key("");
     if a.tell {
         a.join_comments();
     }

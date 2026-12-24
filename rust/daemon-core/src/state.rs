@@ -411,6 +411,8 @@ pub(crate) struct Session {
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
     pub queue_held: bool,
+    /// Reconsider these messages on the idle watch when their writers regain access.
+    pub queue_access_held: bool,
     /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
@@ -888,6 +890,14 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
             if meta.queue_writers.is_empty() && let Some(queue) = &meta.queue {
                 for turn in &queue.turns {
                     meta.queue_writers.insert(turn.id.clone(), crate::agent_access::Writer::Host);
+                    migrated = true;
+                }
+            }
+            for writer in meta.waits_on.iter_mut().map(|w| &mut w.writer)
+                .chain(meta.reports.iter_mut().map(|r| &mut r.writer))
+            {
+                if writer.is_none() {
+                    *writer = Some(crate::agent_access::Writer::Host);
                     migrated = true;
                 }
             }

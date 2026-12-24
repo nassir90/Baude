@@ -209,7 +209,8 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
                 s.meta.waits_on.push(kept);
                 let _ = s.save(&dir);
             }
-            crate::reports::add(&mut server, sid, &got.text, sender, None);
+            crate::reports::add_from(&mut server, sid, &got.text, sender, None,
+                w.writer.clone().unwrap_or(crate::agent_access::Writer::Unknown));
             drop(server);
             continue;
         }
@@ -231,7 +232,8 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
             return done();
         } else if w.notify {
             let _ = s.save(&dir);
-            crate::reports::add(&mut server, sid, &got.text, sender, None);
+            crate::reports::add_from(&mut server, sid, &got.text, sender, None,
+                w.writer.clone().unwrap_or(crate::agent_access::Writer::Unknown));
         } else {
             // (a wait its own call was at, cut short by the host's stop: held for it, what the call would have given,
             // till a head sends it or drops it; its agent isn't woken for it)

@@ -1,5 +1,5 @@
 //! A package's own theme.css, read for the renderers that aren't GTK (the GPUI frontend): its rules matched against
-//! a path of Baude's widgets (GTK's node names, style classes and states, as the Python app's are), the cascade by
+//! a path of Baude's widgets (GTK's node names, style classes and states), the cascade by
 //! specificity and order, and what they paint (background colour under gradient layers, borders, corners, text
 //! colour, shadows, opacity) as values. servo's cssparser tokenises and splits rules and declarations; its selectors
 //! crate parses, matches and weighs the selectors. GTK's own colour syntax (`@define-color`, `@name`, `shade()`,

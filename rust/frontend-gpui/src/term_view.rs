@@ -1,4 +1,4 @@
-//! ☰ → Terminal (terminalpane.TerminalView, GTK's terminal::view), Baude's and Record's: over the app's window, tabs
+//! ☰ → Terminal (GTK's terminal::view), Baude's and Record's: over the app's window, tabs
 //! of terminals each run on a host by its host process and drawn here; or out in a window of their own (Multiplex's
 //! look), put back over the window when that's closed. Hidden (×), its terminals keep running on their hosts and are
 //! there again when it opens; the last one's closing hides it. What a terminal on a host runs is its app's to say

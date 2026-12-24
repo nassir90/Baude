@@ -46,7 +46,7 @@ import kotlin.math.sqrt
 @Composable
 fun themeTokens(): ThemeTokens = if (LocalBaude.current.dark) Tokens.dark else Tokens.light
 
-/** Positions for table cards (schemadata.schema_layout): linked tables in columns, each one column right of the tables it
+/** Positions for table cards: linked tables in columns, each one column right of the tables it
  * references; tables with no links in a grid beside them. sizes: (w, h) each; links: (child, parent). */
 fun schemaLayout(sizes: List<Pair<Float, Float>>, links: List<Pair<Int, Int>>, gap: Float): List<Pair<Float, Float>> {
     val n = sizes.size
@@ -315,7 +315,7 @@ fun measureCard(t: Msg.DbTable, measure: TextMeasurer, density: Density, headH: 
 
 private fun Color.a(alpha: Float) = copy(alpha = alpha)
 
-/** The diagram (schemaview.SchemaCanvas): a card for each table, a curve for each foreign key, and a minimap. Drag a card
+/** The diagram: a card for each table, a curve for each foreign key, and a minimap. Drag a card
  * to move it or the background to pan, pinch to zoom, tap a card to select it, tap it twice for its rows. */
 @Composable
 fun SchemaCanvas(d: SchemaDiagram, modifier: Modifier = Modifier, onRows: (Msg.DbTable) -> Unit) {

@@ -1,8 +1,7 @@
 //! The tools a chat's agent has of its host (BaudeInternal#604), each an MCP server on stdin and stdout that Claude
 //! Code starts from the chat's --mcp-config: `baude-daemon chat-tools|mesh-tools|emission-tools|multiplex-tools
-//! --socket <the host's socket>`. Each is a client of the host process's socket, as Python's were (the same wire
-//! requests, the same hello `as`, the same relays through the mesh), in a process of this binary's a few MB big, not
-//! a Python interpreter each.
+//! --socket <the host's socket>`. Each is a client of the host process's socket (the same wire
+//! requests, the same hello `as`, the same relays through the mesh), in a process of this binary's a few MB big.
 
 pub(crate) mod chat;
 pub(crate) mod client;
@@ -13,7 +12,7 @@ pub(crate) mod mesh;
 pub(crate) mod multiplex;
 pub(crate) mod notebooks;
 
-/// Each server's tools/list, as Python's servers list them (tools/*.json, written by tools/generate.py).
+/// Each server's tools/list (tools/*.json).
 pub(crate) mod lists {
     pub(crate) const CHAT: &str = include_str!("../../tools/chat.json");
     pub(crate) const MESH: &str = include_str!("../../tools/mesh.json");
@@ -53,7 +52,7 @@ pub(crate) use crate::given as args;
 /// The tools servers' own subcommands, run in place of the daemon: Some(exit code) if args name one.
 pub fn run(args: &[String]) -> Option<i32> {
     if args.first().is_some_and(|a| a == "tools") {
-        // (an agent's on another host: its tools here, in the chat's folder, hosttools')
+        // (an agent's on another host: its tools here, in the chat's folder)
         let (mut cwd, mut only) = (None, None);
         let mut rest = args[1..].iter();
         while let Some(arg) = rest.next() {

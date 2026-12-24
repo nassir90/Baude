@@ -1,5 +1,5 @@
 //! A folder Claude Code hasn't been told to trust (BaudeInternal#545), trusted for a chat (the trust_folder op), as
-//! Python's baudelib/claudetrust.py does it: projects[folder].hasTrustDialogAccepted in one of this host's Claude
+//! the CLI keeps it: projects[folder].hasTrustDialogAccepted in one of this host's Claude
 //! configs (its own .claude.json, or an account folder's), the rest of the file kept; read again if Claude writes it
 //! meanwhile.
 

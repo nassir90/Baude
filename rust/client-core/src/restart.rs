@@ -1,4 +1,4 @@
-//! A host's restart and what it waits for (meshui.ask_restart, restart_dialog, restart_said): ☰ → Restart Daemon,
+//! A host's restart and what it waits for (restart_dialog, restart_said): ☰ → Restart Daemon,
 //! ☰ → Mesh's Update, and Baude's Update with things running open "Waiting For": a row for each thing the restart
 //! waits for (a chat running a command, a task's run, an agent, an attached terminal), See Thread on each, the
 //! restart paused while it's open; Restart (once nothing's running), Force Restart (now). Restarting the app itself
@@ -10,6 +10,7 @@ use baude_wire::types::{
     Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlockerKind,
     RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -254,6 +255,55 @@ pub struct RestartState {
     pub drafts: Vec<(Option<HostItem>, String)>,
     #[serde(default)]
     pub pending: Vec<(HostItem, i64, String)>,
+    /// Messages given to their hosts, not answered for yet: sent again by the next process, by the ids they have.
+    #[serde(default)]
+    pub unanswered: Vec<Unanswered>,
+}
+
+/// A message its host may or may not have: as a draft it could be sent twice, so it's sent again as itself
+/// (crate::resend, BaudeInternal#743).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub id: String,
+    pub to: SentTo,
+    pub text: String,
+    /// For its chat's queue (crate::outbox::Message::queued).
+    #[serde(default)]
+    pub queued: bool,
+    /// A reply's: the chat whose box has its words if its ask won't take them.
+    #[serde(default)]
+    pub chat: Option<HostItem>,
+    #[serde(default)]
+    pub files: Vec<KeptFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SentTo {
+    Chat(HostItem),
+    /// An ask in the Inbox.
+    Ask(HostItem),
+}
+
+/// What's attached to one, kept with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptFile {
+    name: String,
+    media_type: String,
+    /// Its bytes, base64.
+    data: String,
+}
+
+impl From<crate::inboxask::Attachment> for KeptFile {
+    fn from(a: crate::inboxask::Attachment) -> Self {
+        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data) }
+    }
+}
+
+impl KeptFile {
+    pub fn attachment(self) -> Option<crate::inboxask::Attachment> {
+        let data = BASE64.decode(self.data).ok()?;
+        Some(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data })
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -279,7 +329,7 @@ pub struct WindowState {
     pub inbox: Option<InboxState>,
 }
 
-/// The Inbox as a restart found it (baudewindow.inbox_state, BaudeInternal#372, P626-1): whether its page was shown,
+/// The Inbox as a restart found it (BaudeInternal#372, P626-1): whether its page was shown,
 /// the asks open in its tabs in their order, and the one in front (None: its list).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InboxState {
@@ -314,10 +364,17 @@ pub fn keep(state: &RestartState) -> std::io::Result<()> {
     let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
     // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
     unsafe { std::env::set_var(STATE_VAR, &path) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    // (what's written and attached in it: its person's to read alone)
+    crate::record::store::write_whole(&path, &serde_json::to_vec(state)?, Some(0o600))
+}
+
+/// What keep wrote let go of: this process goes on after all.
+pub fn forget() {
+    if let Some(path) = own_state_path() {
+        let _ = std::fs::remove_file(path);
     }
-    std::fs::write(path, serde_json::to_vec(state)?)
+    // SAFETY: as keep's.
+    unsafe { std::env::remove_var(STATE_VAR) };
 }
 
 /// What the last process kept, taken (read once, then gone).
@@ -382,6 +439,7 @@ pub struct RestartDrafts {
     /// Messages sent whose hosts hadn't said they have them, in order; with each, its chat's draft as its host last
     /// told it.
     unsent: Vec<(Option<HostItem>, String, (i64, String))>,
+    pub unanswered: Vec<Unanswered>,
 }
 
 impl RestartDrafts {
@@ -424,7 +482,7 @@ impl RestartDrafts {
             }
         }
         let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
-        RestartState { windows, drafts, pending: self.pending }
+        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered }
     }
 }
 
@@ -508,6 +566,7 @@ fn restored_window_keeps_its_live_and_pending_drafts_before_cached_copies() {
         windows: vec![],
         drafts: (0..205).map(|n| (Some(chat(n)), n.to_string())).collect(),
         pending: vec![(chat(1), 2, "base".into())],
+        ..Default::default()
     };
     let mut cache = crate::chat::DraftCache::default();
     for (chat, text) in window_drafts(&state, Some("0")) {
@@ -704,7 +763,7 @@ fn restart_round_trip_preserves_windows_and_their_host_specific_drafts() {
 #[test]
 fn every_window_after_the_first_is_opened_again() {
     let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
-    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![], pending: vec![] };
+    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], ..Default::default() };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
     assert!(others(&RestartState::default()).is_empty());
@@ -729,4 +788,20 @@ fn placed_on_a_display_only() {
     // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
     assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
+}
+
+#[test]
+fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let file = crate::inboxask::Attachment { name: "a.png".into(), media_type: "image/png".into(), data: vec![0, 255, 7] };
+    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: true, chat: None, files: vec![file.clone().into()] };
+    let mut kept = RestartDrafts::default();
+    kept.unanswered.push(sent.clone());
+    let state = kept.finish(vec![]);
+    assert!(state.drafts.is_empty());
+    let back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(back.unanswered, vec![sent]);
+    assert_eq!(back.unanswered[0].files[0].clone().attachment(), Some(file));
+    // (an older build's file has none)
+    assert!(serde_json::from_str::<RestartState>(r#"{"windows":[],"drafts":[]}"#).unwrap().unanswered.is_empty());
 }

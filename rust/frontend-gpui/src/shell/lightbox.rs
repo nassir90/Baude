@@ -1,4 +1,4 @@
-//! A chat's pictures opened large over the window, as GTK's lightbox (lightbox.Lightbox, imageviews.ImageActions):
+//! A chat's pictures opened large over the window, as GTK's lightbox:
 //! flown out of the picture clicked (out of the middle if it isn't in sight) as what's behind dims nearly away, and back
 //! into it as it closes; a bar with its name, its size, Copy, Show in folder, Open and ✕; ← and → (and the side
 //! arrows) step through every picture in the conversation; zoomed by a mouse wheel, a pinch, a double click, + and −
@@ -349,7 +349,7 @@ pub(super) fn with_menu(
             .when(me.media.as_ref().is_none_or(|f| f.from.is_none()), |menu| {
                 menu.item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
             });
-        // (a web picture's: the original where it came from (imageviews.image_menu))
+        // (a web picture's: the original where it came from)
         let menu = menu.when_some(me.url.clone(), |menu, url| {
             menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
         });
@@ -635,8 +635,13 @@ impl Shell {
     }
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
+    /// One clicked in Files is opened by the next draw: kept for that (lightbox_view).
     pub(super) fn press_ended(&mut self, window: &Window, cx: &mut Context<Self>) {
-        cx.defer_in(window, |this, _, _| this.pressed_from = None);
+        cx.defer_in(window, |this, _, cx| {
+            if !this.side.files.read(cx).opening() {
+                this.pressed_from = None;
+            }
+        });
     }
 
     /// What's shown and how far it's got (the voice:click-media scene).
@@ -729,6 +734,7 @@ impl Shell {
     pub(super) fn lightbox_view(&mut self, over_dialog: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (a picture clicked in Files: opened among its folder's, out of the middle)
         let main = !over_dialog && window.window_handle() == self.window;
+        let opening = main && self.side.files.read(cx).opening();
         if main && let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
             let items = files(&paths);
             if let Some(me) = items.get(at).cloned() {
@@ -743,6 +749,9 @@ impl Shell {
             let from = (chat.host, chat.id);
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
             self.open_there(from, path.into(), beside, window.window_handle(), cx);
+        }
+        if opening {
+            self.pressed_from = None;
         }
         let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle() && l.over_dialog == over_dialog)?;
         let shown = l.items.get(l.at)?.clone();
@@ -846,7 +855,7 @@ impl Shell {
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
                     .on_click(move |_, _, cx| open_outside(&s3, &shell, cx)),
             )
-            // (one fetched from the web: Open in Browser, its original there (lightbox.py's browser button))
+            // (one fetched from the web: Open in Browser, its original there)
             .when_some(shown.url.clone(), |bar, url| {
                 bar.child(
                     button("lightbox-browser", say("images.open_in_browser", &[]), say("images.open_original_in_browser", &[]))

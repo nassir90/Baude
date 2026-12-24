@@ -1,11 +1,14 @@
-//! Meta, the helper in the app's right bar (meta.py, metaagent.py, metatools.py, baudemeta.py): a Claude chat its host
+//! Meta, the helper in the app's right bar: a Claude chat its host
 //! runs (start's system and as_meta), whose tools are the app's own (start's app_tools: one MCP server, "app", relayed
-//! to the app by its host, answered here with baude_mcp's server). Here: what it's started with, the index it reads the
+//! to the app by its host, answered here). Here: what it's started with, the index it reads the
 //! app through (its parts, opened in full with app_index), the settings it may change, its tools' calls, and the
 //! actions they make, each undone and done again by its id. What a head draws (the conversation, the actions under a
 //! reply, a setting's row, a highlighted chat) is the head's: it's told through Env.
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use baude_mcp::server::{Tool, ToolResult};
 use baude_wire::types as wire;
@@ -16,6 +19,7 @@ use crate::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     network::Network,
+    resend::Sent,
     state::{AppState, HostItem, Settings},
 };
 
@@ -23,34 +27,46 @@ pub use baude_mcp::server::{RpcId, result_line};
 
 /// The app's tool server's name, as the chat's claude knows it (mcp__app__*).
 pub const SERVER: &str = "app";
-/// Its tools (tools/meta.json: Meta's own, as metaagent.py's and baudemeta.py's said them).
+/// Its tools (tools/meta.json: Meta's own).
 const TOOLS: &str = include_str!("../tools/meta.json");
 /// The most of a chat read_chat gives, from its end.
 const READ_MOST: usize = 12_000;
 /// The most app_index gives.
 const INDEX_MOST: usize = 12_000;
 
-/// What's said to Meta sent: its chat started with it (the new chat's id then), or sent to the chat it has (shown at once,
-/// as the host tells its other windows: it doesn't tell the one that sent it).
+/// What's said to Meta sent, by the id it has (outbox): its chat started with it (the new chat's id then), or sent to
+/// the chat it has (shown at once, as the host tells its other windows: it doesn't tell the one that sent it).
 pub async fn say_to(
-    client: crate::connection::Client,
     network: Network,
+    host: String,
+    id: Option<String>,
     start: Option<wire::Start>,
     chat: Option<HostItem>,
     text: String,
 ) -> Result<Option<String>, String> {
-    match (start, chat) {
-        (Some(start), _) => {
-            let started = client.call::<_, wire::Started>(&start).await.map_err(|e| e.to_string())?;
-            Ok(started.session.map(|s| s.id))
-        }
-        (None, Some(chat)) => {
-            let uuid = client.send_chat(&chat.id, &text).await.map_err(|e| e.to_string())?;
-            network.said(&chat.host, &chat.id, &uuid, &text);
-            Ok(None)
-        }
-        (None, None) => Ok(None),
+    let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let sent = Sent { host: &host, id: &id, again: false, needs_once: start.is_some() };
+    if let Some(mut start) = start {
+        start.start_key = Some(id.clone());
+        let asked = AtomicBool::new(false);
+        let started = network.answered(sent, |client, _| {
+            let (start, again) = (start.clone(), asked.swap(true, Ordering::Relaxed));
+            async move {
+                let started: wire::Started = client.call(&start).await?;
+                // (started the first time, on a connection that's gone: its tools are this one's now)
+                if again && let Some(chat) = &started.session { client.attach_app_tools(&chat.id).await?; }
+                Ok(started)
+            }
+        });
+        return Ok(started.await.map_err(|e| e.to_string())?.session.map(|s| s.id));
     }
+    let Some(chat) = chat else { return Ok(None) };
+    network.answered(sent, |client, _| {
+        let (chat, id, text) = (chat.id.clone(), id.clone(), text.clone());
+        async move { client.send_chat_as(&chat, &id, &text, &[]).await }
+    }).await.map_err(|e| e.to_string())?;
+    network.said(&chat.host, &chat.id, &id, &text);
+    Ok(None)
 }
 
 /// Meta's tools, as tools/list says them.
@@ -373,7 +389,7 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
 
 const PARTS: [&str; 6] = ["settings", "chats", "groups", "hosts", "forms", "buttons"];
 
-/// The buttons show offers (button:<action>): what each does (baudemeta.buttons).
+/// The buttons show offers (button:<action>): what each does.
 const BUTTONS: [(&str, &str); 2] = [
     ("trash", "Move to Trash… a chat (items: its id), to the system's trash or its host's; asks first, and can't be undone here"),
     ("host", "Open a host (items: its name): the left bar lists its chats, and New session's on it"),

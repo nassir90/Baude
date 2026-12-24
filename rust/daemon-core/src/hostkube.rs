@@ -1,5 +1,5 @@
-//! The clusters this host's kubeconfig reaches, read for a head elsewhere (baudelib/hostkube.py, with what it uses of
-//! kubedata.py and lookupkube.py): each kind's objects, an object's YAML, what controls an object, a pod deleted,
+//! The clusters this host's kubeconfig reaches, read for a head elsewhere:
+//! each kind's objects, an object's YAML, what controls an object, a pod deleted,
 //! objects applied, a pod's log as it is, a command run in a pod, the whole stack's CPU and memory with its history
 //! (kube); a pod's log followed, a kind's list watched and the kubeconfig's contexts as they change (kube_follow).
 //! Secrets' values are never read, and kubectl is only ever given the arguments these build.
@@ -1052,7 +1052,7 @@ impl Proc {
             crate::platform::terminate_pid(pid);
         }
     }
-    /// Stopped as Python's stop(conn) does: terminated, killed if it lingers 3 s.
+    /// Stopped: terminated, killed if it lingers 3 s.
     fn stop(&self) {
         self.terminate();
         let me = self.clone();

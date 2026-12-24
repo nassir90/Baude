@@ -1,5 +1,5 @@
 //! A page in GPUI's window (wry: WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux). On macOS the page
-//! is WKWebView itself, as emissionmac.MacWeb has it: the page script runs in Emission's own content world
+//! is WKWebView itself: the page script runs in Emission's own content world
 //! (callAsyncJavaScript, awaited), its state is the view's own (title, address, progress, back and forward). Elsewhere a
 //! script's answer comes back through wry's IPC.
 

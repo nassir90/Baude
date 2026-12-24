@@ -1,4 +1,4 @@
-//! Signal's reader (signalreader.SignalReader): a model session (Claude Code, Sonnet by default) that reads the chat
+//! Signal's reader: a model session (Claude Code, Sonnet by default) that reads the chat
 //! in order, part by part, like a person following along, and decides what each name in each reply points at, with
 //! Signal's lookups as its tools (known, lookup, kube, schema, decide) served over MCP: the frontend's own binary,
 //! run with --signal-mcp SOCKET, relays them (mcp_relay) to the socket this listens on (serve). Its decisions are

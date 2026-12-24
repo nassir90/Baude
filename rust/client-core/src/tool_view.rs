@@ -1,4 +1,4 @@
-//! How a tool call's card reads, for any head (toolcards.tool_input_view, set_input, build_output): what its Input
+//! How a tool call's card reads, for any head (set_input, build_output): what its Input
 //! toggle opens, as its kind reads best; whether it has one at all; how its output is drawn; a run's open key. The
 //! heads draw these; the choices are made once, here.
 
@@ -199,7 +199,7 @@ pub fn lang_of(path: &str) -> String {
     file.rsplit_once('.').map_or("", |(_, ext)| ext).to_owned()
 }
 
-/// What a call was given, as its kind reads best (toolcards.tool_input_view). Claude Code's own tools by their exact
+/// What a call was given, as its kind reads best. Claude Code's own tools by their exact
 /// names: an MCP server's "…__Task" is that server's, drawn as a table.
 // (the tool's input, free form: only the keys each kind is known to have read, as text)
 pub fn input_view(tool: &ToolCall) -> InputView {
@@ -307,7 +307,7 @@ pub fn input_view(tool: &ToolCall) -> InputView {
     }
 }
 
-/// A call's arguments as a table's rows (toolcards._kv_rows): each name in words, its value as text, a list or an
+/// A call's arguments as a table's rows: each name in words, its value as text, a list or an
 /// object as compact JSON; empty ones and those in skip left out; a huge one cut.
 // (the tool's arguments, free form: shown, not read)
 pub fn kv_rows(input: &Value, skip: &[&str]) -> Vec<KvRow> {
@@ -348,7 +348,7 @@ pub fn kv_rows(input: &Value, skip: &[&str]) -> Vec<KvRow> {
         .collect()
 }
 
-/// snake_case, camelCase, kebab-case in words (toolnames.humanize): "file_path" → "file path".
+/// snake_case, camelCase, kebab-case in words: "file_path" → "file path".
 pub fn humanize(name: &str) -> String {
     let mut out = String::new();
     let mut prev_lower = false;
@@ -368,7 +368,7 @@ pub fn humanize(name: &str) -> String {
     out
 }
 
-/// Whether a call's input says nothing its line doesn't (toolcards.set_input): a plain Read's only input is its path,
+/// Whether a call's input says nothing its line doesn't: a plain Read's only input is its path,
 /// a WebSearch's its query: no Input toggle for them.
 pub fn input_redundant(tool: &ToolCall) -> bool {
     let has = |k: &str| tool.input.get(k).is_some_and(|v| !v.is_null() && v != &Value::from(0));
@@ -379,7 +379,7 @@ pub fn input_redundant(tool: &ToolCall) -> bool {
     }
 }
 
-/// How a call's output is drawn (toolcards.build_output).
+/// How a call's output is drawn.
 pub fn output_view(tool: &ToolCall) -> OutputView {
     if tool.failed {
         return OutputView::Plain;
@@ -446,7 +446,7 @@ pub fn ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Opti
     waiting_ask(tool, asks)
 }
 
-/// The ask a running AskUserQuestion call waits on: its questions, answered in its card (toolcards.QuestionForm) or in
+/// The ask a running AskUserQuestion call waits on: its questions, answered in its card or in
 /// the Inbox, whichever's first (its host closes the other).
 /// (by its tool alone: the ask's input on the wire is cut short (its host's shown: options three deep come as
 /// "(list)"), never the call's; the form is drawn from the call's own input)

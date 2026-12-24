@@ -1,4 +1,4 @@
-//! The open chat (chatview.py, the GTK frontend's chat pane): its transcript as client-core's blocks (what you
+//! The open chat (the GTK frontend's chat pane): its transcript as client-core's blocks (what you
 //! said in a bubble, Claude's replies and thinking as markdown, tool calls as cards), kept at the bottom while
 //! you're there, and the box to write the next message in.
 //!
@@ -266,7 +266,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
     }
 }
 
-/// The chat's box (composerview's Composer): what's sent goes to the chat, or, while an ask of the chat's is being
+/// The chat's box: what's sent goes to the chat, or, while an ask of the chat's is being
 /// replied to, to that ask in words, its line over the box saying so.
 #[component]
 fn ChatComposer() -> impl IntoView {

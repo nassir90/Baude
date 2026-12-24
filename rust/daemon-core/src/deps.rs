@@ -1,4 +1,4 @@
-//! The programs a host's features need that aren't Baude's own (schema/deps), as baudelib/deps.py finds them:
+//! The programs a host's features need that aren't Baude's own (schema/deps):
 //! `program` (where one is), `info` (the wire's Dep) and `missing` (its Dep if it isn't here). A way is an env var
 //! (`decides`: set, even empty, it's the only answer), `which` (on PATH, but not `not`), a `glob`, a `run` that
 //! succeeds (its answer kept 30 s), or a shared library's file (`lib`), or a probe.
@@ -91,7 +91,7 @@ fn detect(d: &Entry) -> &[Way] {
     d.detect.get(SYSTEM).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// Python's shutil.which: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
+/// Where a program is: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
@@ -106,7 +106,7 @@ fn hidden() -> Vec<String> {
         .collect()
 }
 
-/// The first runnable path (sorted, os.access X_OK, as Python's: a folder counts) that pattern, its ~ expanded, names.
+/// The first runnable path (sorted, os.access X_OK: a folder counts) that pattern, its ~ expanded, names.
 fn glob_first(pattern: &str) -> Option<PathBuf> {
     let path = expand(pattern);
     let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy())
@@ -261,7 +261,7 @@ fn needed(d: &Entry) -> bool {
     d.detect.contains_key(SYSTEM) && !(d.no_display && has_display())
 }
 
-/// Which install command is this machine's (by /etc/os-release on Linux), as deps.platform.
+/// Which install command is this machine's (by /etc/os-release on Linux).
 fn platform() -> Option<&'static str> {
     if SYSTEM == "macos" {
         return Some("macos");
@@ -305,7 +305,7 @@ pub(crate) fn info(key: &str) -> wire::Dep {
     {
         fix = platform().and_then(|p| start.get(p));
     }
-    // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+    // (Ollama answered, wanting a key: its probe says so)
     let ready = there.then(|| {
         let ready = if n == Some(crate::providers::WANTS_KEY) {
             "deps.running_key"
@@ -408,7 +408,7 @@ pub(crate) fn look_for_programs() {
     }
 }
 
-/// What a feature can't do without it, in a line (deps.say): what's missing and how it's installed.
+/// What a feature can't do without it, in a line: what's missing and how it's installed.
 pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
     let name = wording::say(feature, &[]);
     let depname = dep.name.as_str();
@@ -439,7 +439,7 @@ const GROUPS: [&str; 8] = [
 ];
 
 /// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by
-/// name, each check after its program (a check of a program that isn't here left out), as deps.report.
+/// name, each check after its program (a check of a program that isn't here left out).
 pub(crate) fn report() -> Vec<wire::Dep> {
     let t = table();
     let group = |k: &str| {

@@ -14,13 +14,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Characters of each tool call's input, and of its result, in a copied conversation (meta.REPORT_ITEM). */
+/** Characters of each tool call's input, and of its result, in a copied conversation. */
 private const val ITEM = 4000
 
-/** How long a copied conversation is at most (meta.report_most: what an issue's body holds, with room for the note). */
+/** How long a copied conversation is at most (what an issue's body holds, with room for the note). */
 private const val MOST = 65_000 - 5_000
 
-/** ⋮ → Copy Transcript for an Issue (baude.copy_report): the chat as text for an issue on the clipboard, its head (the
+/** ⋮ → Copy Transcript for an Issue: the chat as text for an issue on the clipboard, its head (the
  * app, the session, its model, effort, mode, host and folder, when it was copied) and then the whole transcript read
  * from its host, each tool call with its input and result; "Transcript copied". */
 fun copyReport(ctx: Context, hostId: String, sid: String) {
@@ -68,7 +68,7 @@ private suspend fun readTranscript(hostId: String, sid: String): String {
     return String(all.toByteArray(), Charsets.UTF_8)
 }
 
-/** A text as meta.trimmed has it: its start as far as limit, and how much is left. */
+/** A text: its start as far as limit, and how much is left. */
 fun trimmed(text: String, limit: Int = ITEM): String =
     if (text.length <= limit) text else text.take(limit).trimEnd() + "\n" + Wording.Report.moreCharacters(n = (text.length - limit).toString())
 
@@ -79,7 +79,7 @@ fun headText(head: List<Pair<String, String>>): String {
     return shown.joinToString("\n") { (it.first + ":").padEnd(width + 1) + " " + it.second }
 }
 
-/** The head, then the parts as many of the last as fit (meta.capped_report), what was left out said. */
+/** The head, then the parts as many of the last as fit, what was left out said. */
 fun capped(head: List<Pair<String, String>>, parts: List<String>): String {
     val top = headText(head)
     val kept = ArrayList<String>()
@@ -97,7 +97,7 @@ fun capped(head: List<Pair<String, String>>, parts: List<String>): String {
         .joinToString("\n\n").trim() + "\n"
 }
 
-/** A compaction as its marker says it (chatparts.compact_text). */
+/** A compaction as its marker says it. */
 fun compactText(meta: JSONObject?): String {
     fun num(a: String, b: String): Long? = meta?.let { m -> listOf(a, b).firstNotNullOfOrNull { k -> m.opt(k).takeIf { it is Number } as Number? } }?.toLong()
     val pre = num("pre_tokens", "preTokens")
@@ -122,7 +122,7 @@ private fun blocks(content: Any?): List<JSONObject> = when (content) {
     else -> emptyList()
 }
 
-/** The transcript as text for an issue (meta.transcript_report): the head, then who said what, each tool call with its
+/** The transcript as text for an issue: the head, then who said what, each tool call with its
  * whole input, its result and whether it failed (each as far as ITEM); its end, if it's longer than MOST. A transcript
  * that couldn't be read (read null: why) is said in place of its parts. */
 private fun report(head: List<Pair<String, String>>, read: String?, why: String = ""): String {

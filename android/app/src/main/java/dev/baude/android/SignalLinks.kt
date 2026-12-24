@@ -170,7 +170,7 @@ private fun NamesPopover(chat: Chat, surface: String) {
                         RefIcons.Draw(refIcon(r.kind, r.found, listOf(role)) ?: "code", c.fg, 16.dp.icon)
                         Text(name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    // (what's there, unless the logo says it: a file's or a folder's; refpopovers.ref_place_items)
+                    // (what's there, unless the logo says it: a file's or a folder's)
                     val about = listOf(if (role == "file" || role == "folder") "" else role.replaceFirstChar { it.uppercase() }, where)
                         .filter { it.isNotEmpty() }.joinToString(" · ")
                     Text(about, style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.6f))

@@ -1,4 +1,4 @@
-//! ☰ → Copy Transcript for an Issue (windowproc.report, meta.transcript_report): the open chat as text for an issue
+//! ☰ → Copy Transcript for an Issue: the open chat as text for an issue
 //! — a header (app, session, model, effort, mode, host, account, folder, Claude Code's version, context, tools, when
 //! copied), then each message and tool call with its input and result (each cut at 4000 characters), compactions
 //! as their own headings; as many of the last as fit. Send Feedback attaches the same when asked.
@@ -413,7 +413,7 @@ pub fn report(head: &[(String, String)], entries: Vec<ReportEntry>, most: usize)
     capped(head, &p, most)
 }
 
-/// The header's lines (windowproc.report).
+/// The header's lines.
 #[allow(clippy::too_many_arguments)]
 pub fn head(
     session: Option<&str>,

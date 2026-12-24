@@ -381,6 +381,8 @@ impl Shell {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
             return cx.notify();
         };
+        // (the box the click took the keys from: theirs again once what's come is left, if they've gone nowhere since)
+        let pressed = self.pressed_from.clone();
         let (host, asked) = (from.0.clone(), path.clone());
         let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&asked)).await.remove(&asked) });
         cx.spawn(async move |weak, cx| {
@@ -396,7 +398,9 @@ impl Shell {
                 let _ = over.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         let among = (!beside.is_empty()).then(|| beside.iter().map(File::shown).collect());
+                        this.pressed_from = pressed;
                         this.open_picture_among(&file.shown(), among, None, window, cx);
+                        this.pressed_from = None;
                     });
                 });
                 return;

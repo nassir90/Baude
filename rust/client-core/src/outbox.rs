@@ -45,6 +45,10 @@ pub struct Message<T> {
     pub now: bool,
     /// Sent while another was on its way to the same place: queued behind the turn that one begins.
     pub behind: bool,
+    /// Given to its host by this app before it restarted, and not answered for (Outbox::again).
+    pub again: bool,
+    /// Given to its host for its chat's queue: sent again there, not as an ordinary one.
+    pub queued: bool,
     pub at: Instant,
     stage: Stage,
     pub with: T,
@@ -63,6 +67,11 @@ impl<T> Message<T> {
     /// Its host has said it has it.
     pub fn arrived(&self) -> bool {
         matches!(self.stage, Stage::Gone(_))
+    }
+
+    /// Given to its host, which hasn't said whether it has it.
+    pub fn going(&self) -> bool {
+        self.stage == Stage::Going
     }
 
     /// Not given to its host yet: it can still be taken back.
@@ -85,8 +94,15 @@ impl<T> Outbox<T> {
         let id = Uuid::new_v4().to_string();
         let behind = self.busy(&to);
         let stage = if hearing { Stage::Hearing } else { Stage::Ready };
-        self.0.push(Message { id: id.clone(), to, text, now, behind, at: Instant::now(), stage, with });
+        self.0.push(Message { id: id.clone(), to, text, now, behind, again: false, queued: false, at: Instant::now(), stage, with });
         id
+    }
+
+    /// One given to its host before the app restarted, which hadn't said whether it has it: sent again, by the id it
+    /// was sent with, so it's taken once (crate::resend).
+    pub fn again(&mut self, id: String, to: To, text: String, queued: bool, with: T) {
+        let behind = self.busy(&to);
+        self.0.push(Message { id, to, text, now: false, behind, again: true, queued, at: Instant::now(), stage: Stage::Ready, with });
     }
 
     pub fn get(&self, id: &str) -> Option<&Message<T>> {

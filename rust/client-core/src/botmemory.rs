@@ -1,4 +1,4 @@
-//! What changed from one text to another, by whole lines (botmemory.py's changes, with difflib's matching): what
+//! What changed from one text to another, by whole lines (with difflib's matching): what
 //! an Inbox ask's earlier version changed from the one before (its thread's Changes), drawn as Record draws a
 //! change, the old struck through, the new after it.
 

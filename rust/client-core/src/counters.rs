@@ -1,4 +1,4 @@
-//! How many times each thing a head did was used or run, and how long it took (counters.py; the wire's TelemetryCount):
+//! How many times each thing a head did was used or run, and how long it took (the wire's TelemetryCount):
 //! a wire op asked of a host (each answer's wait), a menu item or a screen opened (by its schema/ui name). A count is a
 //! number added to in memory; take() gives what's counted since it was last taken as one row (TelemetryCounters) about
 //! once a minute (FLUSH_S), for the machine's host to keep: Settings → Telemetry's Most Used and Slowest (P557-1).
@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use baude_wire::types::{TelemetryCount, TelemetryCountKind};
 
-/// A row a minute, a process (counters.FLUSH_S).
+/// A row a minute, a process.
 pub const FLUSH_S: f64 = 60.;
 const NAME_MAX: usize = 200;
 

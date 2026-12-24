@@ -65,6 +65,21 @@ impl Hands<'_> {
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
+    /// A click as the app has one: the next draw a frame after it, what it left for its end done by then.
+    async fn click_then_draw(&mut self, position: Point<gpui::Pixels>) {
+        let button = MouseButton::Left;
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+            PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }),
+        ] {
+            let _ = self.cx.update(|window, cx| {
+                window.dispatch_event(event, cx);
+            });
+            self.cx.background_executor().timer(Duration::from_millis(16)).await;
+        }
+    }
+
     /// A click on a link, another chat's folder the last that was drawn as it's let go of.
     async fn press(&mut self, position: Point<gpui::Pixels>, button: MouseButton) {
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
@@ -405,6 +420,134 @@ impl Shell {
             eprintln!("voice:frame-keys passed");
             let app: &mut gpui::AsyncApp = hands.cx;
             app.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:files-picture` (#747): a picture clicked in the Files page beside the chat, opened large at the next draw, and
+    /// left with Escape: the box dictated into has its keys again, and what's said there goes on into it.
+    pub(in crate::shell) fn scene_files_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's box", |shell, _, _| shell.box_key().is_some() && !shell.shown.is_empty()).await;
+            hands
+                .until("Files at the photos", |shell, _, cx| {
+                    let photos = std::env::current_dir().expect("the chat's folder").join("photos");
+                    shell.open_in_files(&photos, true, cx);
+                    true
+                })
+                .await;
+            hands.dictate().await;
+            hands.write().await;
+            hands.hear("before".into()).await;
+            let at = hands.spotted("dawn.jpg in Files", [0xd9, 0x8a, 0x5b], 60).await;
+            for n in 0..2 {
+                hands.click_then_draw(at).await;
+                hands.until("the picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+                if n == 0 {
+                    hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.up("escape");
+                hands.back("a picture in Files").await;
+                hands.hear(format!("before after {n}")).await;
+            }
+            // (one of a host's, asked for by the click and there a while later; this machine's asked as another's is)
+            let button = MouseButton::Left;
+            hands.event(PlatformInput::MouseDown(MouseDownEvent { position: at, button, click_count: 1, ..Default::default() }));
+            hands
+                .until("asked of its host", |shell, window, cx| {
+                    let Some(chat) = shell.view.selected_chat.clone() else { return false };
+                    let dusk = std::env::current_dir().expect("the chat's folder").join("photos/dusk.jpg");
+                    shell.open_there((chat.host, chat.id), dusk, Vec::new(), window.window_handle(), cx);
+                    shell.press_ended(window, cx);
+                    true
+                })
+                .await;
+            hands.until("its picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.back("a host's picture").await;
+            eprintln!("voice:files-picture: a host's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            eprintln!("voice:files-picture passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:enter-sends` and `:frame` (#749), in the Baude window and one of its own: Enter while dictating sends what's
+    /// in the box, once however long it's held, and the dictation goes on. Shift+Enter's a new line, an open / list's Enter
+    /// its pick, and with no dictation Enter's a new line.
+    pub(in crate::shell) fn scene_enter_sends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
+            let sent = |shell: &mut Shell, cx: &mut Context<Shell>, words: &str| said(shell, cx).0.iter().filter(|w| w.trim() == words).count();
+            let speaker = hands.listen().await;
+            hands.write().await;
+            hands.say(&speaker, "Sent by Enter", "Sent by Enter").await;
+            hands.key("enter", false);
+            hands.until("Enter sends it", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Sent by Enter") == 1).await;
+            hands.say(&speaker, "Said on", "Said on").await;
+            for _ in 0..6 {
+                hands.key("enter", true);
+                hands.cx.background_executor().timer(Duration::from_millis(80)).await;
+            }
+            hands
+                .until("Enter still held sends nothing more", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on" && sent(shell, cx, "Said on") == 0 && sent(shell, cx, "Sent by Enter") == 1
+                })
+                .await;
+            hands.up("enter");
+            eprintln!("voice:enter-sends: sent, once");
+            hands.key("shift-enter", false);
+            hands.up("enter");
+            hands
+                .until("Shift+Enter's a new line, nothing sent", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on\n" && sent(shell, cx, "Said on") == 0
+                })
+                .await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands.until("a fresh Enter sends that", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Said on") == 1).await;
+            // (the / list open: its pick, held too)
+            let _ = hands.cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke { key_char: Some("/".into()), ..Keystroke::parse("/").expect("a key") }, cx);
+            });
+            hands.until("the / list", |shell, _, cx| shell.slash_list_up(cx)).await;
+            hands.key("enter", false);
+            hands.key("enter", true);
+            hands.until("Enter picks from the / list", |shell, _, cx| !shell.slash_list_up(cx) && shell.composer.read(cx).value().len() > 1).await;
+            hands.key("enter", true);
+            hands.up("enter");
+            hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+            hands
+                .until("its command still in the box, dictated into yet", |shell, _, cx| {
+                    let value = shell.composer.read(cx).value();
+                    value.starts_with('/') && !value.contains('\n') && shell.voice.dictation.as_ref().is_some_and(|d| d.listening())
+                })
+                .await;
+            eprintln!("voice:enter-sends: the / list's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            hands.until("written by hand", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_value("Typed", window, cx)); true }).await;
+            hands.until("the caret at its end", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_cursor(5, window, cx)); true }).await;
+            hands.write().await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands
+                .until("not dictating, Enter's a new line", |shell, _, cx| shell.composer.read(cx).value().as_ref() == "Typed\n" && sent(shell, cx, "Typed") == 0)
+                .await;
+            eprintln!("voice:enter-sends passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
     }
@@ -783,6 +926,31 @@ impl Shell {
                     hands.hear(format!("sound {n} {how} during after")).await;
                     eprintln!("voice:click-media: sound {how}");
                 }
+            }
+            // (one still playing as the box is written in: Escape there pauses it, a press of its own before the dictation's)
+            if let Some(sound) = sounds.first() {
+                let mut at = Point::default();
+                hands
+                    .until("its bar again", |_, _, cx| {
+                        let track = sound.read(cx).scene().1;
+                        at = gpui::point(track.left() - px(20.), track.center().y);
+                        track.size.width > px(0.)
+                    })
+                    .await;
+                hands.click(at).await;
+                hands.until("the sound playing on", |_, _, cx| sound.read(cx).scene().0 == "playing").await;
+                hands.write().await;
+                hands.hear("over a sound".into()).await;
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.up("escape");
+                hands
+                    .until("Escape in the box pauses the sound alone", |shell, _, cx| {
+                        sound.read(cx).scene().0 == "paused" && shell.voice.dictation.as_ref().is_some_and(|d| d.listening())
+                    })
+                    .await;
+                hands.hear("over a sound after".into()).await;
+                eprintln!("voice:click-media: a sound paused from the box");
             }
             hands.key("escape", false);
             hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;

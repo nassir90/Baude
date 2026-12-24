@@ -199,11 +199,16 @@ private val shownAgents = java.util.WeakHashMap<Chat, androidx.compose.runtime.M
 
 /** Per-request cap for subagent transcript fetches (1 MiB, matching daemon-core's default chunk limit). */
 internal const val SUBAGENT_CHUNK_LIMIT = 1 shl 20
+/** Cap while looking for which file is its own (its host sends only the small meta.json files: as many as most chats have). */
+internal const val SUBAGENT_METAS_LIMIT = 64 shl 10
+/** The same, asked of a host too old to leave the transcripts out: little of each comes before it's said to be had whole. */
+internal const val SUBAGENT_OLD_HOST_LIMIT = 4096
 
 /** One subagent's own transcript, read incrementally from its host's subagents op: asks for only its own file by
- *  name once its agentId is known (falling back on older hosts that ignore or refuse name), discovers its agentId
- *  from agent-<id>.meta.json's toolUseId when not yet known, and parses thinking, tool calls/results, replies,
- *  notes, errors and compaction marks as chunks arrive. */
+ *  name once its agentId is known; till then asks for the meta.json files alone (metas) and discovers its agentId from
+ *  agent-<id>.meta.json's toolUseId. An older host refuses these (asked again without them) or ignores them (what
+ *  comes of others' transcripts is said to be had whole, so no more of them is sent). Parses thinking, tool
+ *  calls/results, replies, notes, errors and compaction marks as chunks arrive. */
 internal class SubagentFeed(val agent: Subagent) {
     val lines = mutableStateListOf<Line>()
     val calls = ChatCalls()
@@ -212,6 +217,8 @@ internal class SubagentFeed(val agent: Subagent) {
     private val parsedUpTo = HashMap<String, Long>() // (for our target file: bytes actually parsed into lines/calls)
     private val ends = HashMap<String, Int>()
     var useName = true
+    private var useMetas = true // (a host can know name and not metas)
+    private var oldHost = false // (it's sent transcripts not asked for)
 
     /** The filename of this subagent's transcript, or null until its agentId is known. */
     fun targetName(): String? = agent.agentId.value?.takeIf { it.isNotBlank() }?.let { "agent-$it.jsonl" }
@@ -222,14 +229,22 @@ internal class SubagentFeed(val agent: Subagent) {
         if (target != null && (parsedUpTo[target] ?: 0L) == 0L) held.remove(target)
         val have = JSONObject()
         for ((n, sm) in held) have.put(n, org.json.JSONArray(listOf(sm.first, sm.second)))
-        return Msg.Subagents(session = session, name = target.takeIf { useName }, have = have, limit = limit).json()
+        val upTo = when {
+            target != null -> limit
+            oldHost || !useMetas -> SUBAGENT_OLD_HOST_LIMIT
+            else -> SUBAGENT_METAS_LIMIT
+        }
+        return Msg.Subagents(session = session, name = target.takeIf { useName }, metas = true.takeIf { useMetas && target == null },
+            have = have, limit = upTo).json()
     }
 
-    /** True if an older host refused `name` as an unknown field: disables `name` so the caller retries immediately. */
-    fun rejectedName(reply: JSONObject): Boolean {
-        if (!useName || targetName() == null || reply.optString("op") != Op.ERROR) return false
+    /** True if an older host refused the field asked with (`name`, or `metas` while its agentId isn't known) as unknown:
+     *  that field's asked with no more, so the caller retries immediately. */
+    fun refused(reply: JSONObject): Boolean {
+        val named = targetName() != null
+        if (!(if (named) useName else useMetas) || reply.optString("op") != Op.ERROR) return false
         if (Msg.Error.from(reply).code != WireCheck.INVALID) return false
-        useName = false
+        if (named) useName = false else useMetas = false
         return true
     }
 
@@ -274,7 +289,10 @@ internal class SubagentFeed(val agent: Subagent) {
                     needTargetFromZero = true
                 }
             }
-            held[n] = next to mtime
+            // (another's transcript, or one not known to be its own yet: said to be had whole, so its host sends no more)
+            val others = n != name && n.endsWith(".jsonl")
+            if (others) oldHost = true
+            held[n] = (if (others) f.size?.toLong() ?: next else next) to mtime
         }
         // If agentId was just discovered via `.meta.json` after we had already skipped bytes of its `.jsonl`,
         // drop its `held` entry so the next request fetches it cleanly from offset 0.
@@ -338,7 +356,7 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
     LaunchedEffect(a) {
         while (true) { // (each file held said, so only what's new comes; one request at a time)
             val r = asked(chat.hostId, feed.request(chat.sid))
-            if (feed.rejectedName(r)) continue
+            if (feed.refused(r)) continue
             if (r.optString("op") != Op.SUBAGENTS) { delay(5_000); continue }
             val again = feed.take(Msg.SubagentsReply.from(r)) { bytes ->
                 withContext(Dispatchers.Default) { parse(bytes, sidechain = true) }

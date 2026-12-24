@@ -118,11 +118,11 @@ pub(crate) fn settle(dir: &Path, sessions: &mut BTreeMap<String, Session>) {
 }
 
 /// Its agent between turns let go of, as a new one starts with its next message.
-pub(crate) fn let_go(session: &mut Session) {
+pub(crate) fn let_go(server: &Server, session: &mut Session) {
     if let Some(mut proc) = session.process.take() {
         proc.stop(false, false);
         session.track.forget();
-        session.routes.clear();
+        crate::sessions::cancel_routes(session, |conn, reply| server.send(conn, reply));
     }
 }
 
@@ -184,6 +184,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     };
     meta.id = tid.clone();
     meta.archived = true;
+    meta.next_permission_mode = None;
     meta.thread_of = Some(sid.clone());
     meta.title = Some(format!("{bot_name} / {title}"));
     meta.bot_of = crate::bot::bot_itself(session, server.id());
@@ -230,7 +231,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         undo(&server.dir, &sid, &tid);
         return Err(e);
     }
-    let_go(session);
+    let_go(server, session);
     thread.meta.rotating = Default::default();
     if let Err(e) = thread.save(&server.dir) {
         eprintln!("baude-server: rotating {sid}: {tid} not marked done yet: {e}");
@@ -306,6 +307,7 @@ fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static 
 /// native conversation, so what ties it to the old one is dropped.
 pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String>) {
     let was = program(session.meta.model.as_deref());
+    crate::sessions::apply_safer_mode(session);
     let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);
@@ -364,10 +366,11 @@ pub(crate) fn move_fresh(server: &mut Server, session: &mut Session, model: &str
         ));
     }
     move_onto(session, model, session.meta.effort.clone());
+    crate::sessions::cancel_incompatible_mode(server, session);
     session
         .save(&server.dir)
         .map_err(|e| crate::state::os_text(&e, Some(&session_file(&server.dir, session.session_id()))))?;
-    let_go(session);
+    let_go(server, session);
     eprintln!("baude-server: moved {} onto {model}", session.session_id());
     Ok(())
 }
@@ -400,10 +403,11 @@ fn rotate_onto(
     };
     let effort = effort.filter(|e| !e.is_empty()).map(str::to_owned).or_else(|| session.meta.effort.clone());
     move_onto(session, name, effort);
+    crate::sessions::cancel_incompatible_mode(server, session);
     session
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;
-    let_go(session);
+    let_go(server, session);
     eprintln!("baude-server: moved {} onto {name}", session.session_id());
     Ok(thread)
 }

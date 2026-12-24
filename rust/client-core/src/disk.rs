@@ -193,6 +193,7 @@ pub fn scan(path: &Path) -> Option<Session> {
         fast: None,
         effort: None,
         mode: None,
+        next_permission_mode: None,
         group: None,
         created: Some(created.and_then(json_number)),
         said: Some(json_number(said_ts)),

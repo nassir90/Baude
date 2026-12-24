@@ -260,6 +260,25 @@ impl Network {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
 
+    /// Follow the agent's answer even when its chat is no longer visible.
+    pub async fn change_mode(&self, chat: &crate::state::HostItem, mode: String) -> Result<crate::chat::ModeReply, crate::connection::Error> {
+        use crate::{chat::ControlRequest, connection::Error};
+        let id = uuid::Uuid::new_v4().to_string();
+        let (client, answer) = {
+            let mut inner = self.shared.lock();
+            let remote = inner.state.hosts.remotes.get_mut(&chat.host).ok_or(Error::Closed)?;
+            let client = remote.client.clone().ok_or(Error::Closed)?;
+            (client, remote.mode_requests.watch(&chat.id, &id))
+        };
+        // A delivery timeout leaves the mode undecided. The agent may
+        // still answer, including before the delivery acknowledgement.
+        let request = ControlRequest::SetPermissionMode { mode, save_for_next_launch: Some(true) };
+        match client.send_control(&chat.id, &id, &request).await {
+            Ok(()) | Err(Error::Timeout) => answer.await.map_err(|_| Error::Closed),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Snapshot fixture only. Change the displayed provider without launching a real agent.
     #[cfg(feature = "meta-scenes")]
     pub fn scene_neon(&self, item: &crate::state::HostItem) {

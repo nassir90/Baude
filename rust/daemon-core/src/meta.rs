@@ -34,6 +34,10 @@ pub(crate) struct SessionMeta {
     /// Its permission mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The next launch can differ from the live mode. Persist a safer
+    /// choice before asking the agent, in case it exits mid-request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

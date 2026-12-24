@@ -1310,6 +1310,9 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            if self.meta.passages.page.is_some() {
+                self.meta.passages = Default::default();
+            }
         }
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
         if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
@@ -1653,6 +1656,24 @@ impl Record {
             }
         });
         self._subscriptions.push(typed);
+        let mut last = None;
+        let observed = cx.observe_in(&body, window, move |this, input, _, cx| {
+            if !this.right_open || this.right_page != 0 { return; }
+            let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { return };
+            if note.text != input { return; }
+            let state = input.read(cx);
+            let range = state.selection_range();
+            if range.is_empty() { last = None; return; }
+            if last.as_ref() == Some(&range) { return; }
+            last = Some(range.clone());
+            if let Some(selected) = state.value().get(range)
+                && let Some(passage) = client_core::record::meta::Passages::note(&note.page, selected)
+            {
+                this.meta.passages = passage;
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(observed);
         let renamed = cx.subscribe_in(
             &title,
             window,
@@ -3075,6 +3096,21 @@ impl Record {
         self.keep_open(cx);
     }
 
+    /// Observe the text view's own selection. Copy, Cite and Bookmark continue
+    /// to use that live selection even after the composer has kept a passage.
+    fn quote_selected(&mut self, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.meta.reading) || !self.right_open || self.right_page != 0 { return; }
+        let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
+        let Some((view, text)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) else { return };
+        if (0..chat.records.items.len()).any(|i| {
+            let key = said_id(&chat.chat.path, i).to_string();
+            view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+        }) {
+            self.meta.passages.pick(&text, false);
+            cx.notify();
+        }
+    }
+
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         // (Signal for the chat shown, as Baude's chat's: its names linked in its replies once known (B-48); signal-on, a
         // scene's: its switches on, for a shot of them)
@@ -3376,6 +3412,9 @@ impl Record {
                 }
                 div()
                     .id("chat")
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.meta.reading = true))
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
+                    .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
                     .size_full()
                     .overflow_y_scroll()

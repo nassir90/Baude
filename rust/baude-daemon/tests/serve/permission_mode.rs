@@ -1452,3 +1452,52 @@ fn replacement_keeps_waiting_for_a_held_target_to_start() {
     assert_eq!(fs::read_to_string(log).unwrap().matches("released-result").count(), 1);
     assert!(disk()["waits_on"][0].is_null());
 }
+
+/// Exercise the socket, input gate and Codex adapter together. The local
+/// stand-in only exchanges protocol lines and records the agent's decision.
+#[test]
+fn management_writer_denial_reaches_codex_through_input_without_member_text() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("codex");
+    let log = home.path().join("codex-input");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    fs::write(home.path().join(format!("state/sessions/{sid}.json")), json!({
+        "id":sid,"cwd":home.path(),"model":"codex/default","mode":"default","bot":{"name":"Sample"}
+    }).to_string()).unwrap();
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$HOME/codex-input"
+    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"initialize"'*) result='{"userAgent":"fixture"}' ;;
+      *'"method":"model/list"'*) result='{"data":[],"nextCursor":null}' ;;
+      *'"method":"thread/start"'*|*'"method":"thread/resume"'*) result='{"thread":{"id":"fixture"},"model":"test"}' ;;
+      *'"method":"turn/start"'*)
+        printf '{"id":%s,"result":{"turn":{"id":"turn","status":"inProgress"}}}\n' "$id"
+        echo '{"method":"turn/started","params":{"threadId":"fixture","turn":{"id":"turn","status":"inProgress"}}}'
+        echo '{"id":51,"method":"item/commandExecution/requestApproval","params":{"threadId":"fixture","turnId":"turn","itemId":"command","command":"ls","availableDecisions":["accept","decline"]}}'
+        continue ;;
+      *'"method":'*) result='{}' ;;
+      *) continue ;;
+    esac
+    if [ -n "$id" ]; then printf '{"id":%s,"result":%s}\n' "$id" "$result"; fi
+done
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    local.listing(sid);
+    allowed(&mut local, ordinary_request(sid));
+    local.until(|e| e["msg"]["request_id"] == 51);
+    let mut member = Head::new(&socket, Some(caller));
+    let answer = |behavior: &str| json!({"op":"input","session":sid,"msg":{
+        "type":"control_response","response":{"request_id":51,"subtype":"success",
+        "response":{"behavior":behavior,"message":"member supplied text"}}}});
+    assert_denied(&mut member, answer("allow"), "shell");
+    allowed(&mut member, answer("deny"));
+    let written = received(&log, &["decline"]);
+    assert!(!written.contains("member supplied text"));
+    assert!(written.lines().any(|line| serde_json::from_str::<Value>(line).unwrap()
+        == json!({"id":51,"result":{"decision":"decline"}})));
+}

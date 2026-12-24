@@ -133,7 +133,7 @@ mod mac {
 
     use dispatch2::DispatchQueue;
     use objc2::{
-        DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
+        MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
         runtime::NSObjectProtocol, runtime::ProtocolObject, sel,
     };
     use objc2_app_kit::{
@@ -326,14 +326,10 @@ mod mac {
         ask(|host| host.lock().unwrap().halt(false));
     }
 
-    #[derive(Default)]
-    struct TargetIvars;
-
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and Target no Drop.
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[ivars = TargetIvars]
         struct Target;
 
         unsafe impl NSObjectProtocol for Target {}
@@ -364,7 +360,7 @@ mod mac {
 
     impl Target {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(TargetIvars);
+            let this = Self::alloc(mtm).set_ivars(());
             // SAFETY: NSObject's init.
             unsafe { msg_send![super(this), init] }
         }

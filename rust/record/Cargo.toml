@@ -31,3 +31,8 @@ gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }
 frontend-gpui = { path = "../frontend-gpui", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSTextCheckingResult", "NSValue"] }
+objc2-app-kit = { version = "0.3", features = ["NSSpellChecker"] }

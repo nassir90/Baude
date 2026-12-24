@@ -181,6 +181,8 @@ if [ "${SCENES:-}" = panes ]; then
         } &
         drawing+=($!)
     done
+    kept='{"row": [{"pane": "chat"}, {"column": [{"kind": "chat", "chat": "'"$(id long)"'", "focused": true}, {"kind": "terminal"}]}]}'
+    shot panes-restored default light --session "$(id login)" --scene "restore-layout:$kept"
     shot panes-undone default light --session "$(id login)" --scene "meta-tool:set_layout:$tree" --scene 'meta-tool:undo:{"action": "last"}' \
         --scene 'meta-tool:redo:{"action": "last"}' --scene 'meta-tool:set_layout:{"layout": {"row": [{"kind": "terminal"}]}}' \
         --scene 'meta-tool:undo:{"action": "last"}' --scene "meta-tool:layout:{}"

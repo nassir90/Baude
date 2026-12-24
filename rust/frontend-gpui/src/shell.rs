@@ -1251,7 +1251,10 @@ impl Shell {
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
-            restoring: launch.layout.clone().map(|l| (l, std::time::Instant::now())),
+            // (restore-layout:LAYOUT: a scene's, as a restart kept it)
+            restoring: launch.layout.clone()
+                .or_else(|| launch.scene.iter().find_map(|s| serde_json::from_str(s.strip_prefix("restore-layout:")?).ok()))
+                .map(|l| (l, std::time::Instant::now())),
             active_frame: None,
             drawing_inactive: false,
             reverting: None,

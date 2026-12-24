@@ -1766,6 +1766,67 @@ mod tests {
     use super::InputQueue;
 
     #[test]
+    fn picture_recovers_on_the_same_tab_after_a_missing_reply() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        #[derive(Default)]
+        struct Tab(std::cell::Cell<bool>);
+        struct Window;
+
+        impl Web for Tab {
+            fn run_js(&self, code: String, _: bool) -> Fut<Result<String, String>> {
+                assert!(code.contains("innerWidth"));
+                Box::pin(ready(Ok(r#"{"w":320,"h":200}"#.into())))
+            }
+            fn snapshot(&self) -> Fut<Result<Picture, String>> {
+                if !self.0.replace(true) {
+                    return Box::pin(pending());
+                }
+                Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })))
+            }
+            fn alive(&self) -> bool { unreachable!() }
+            fn state(&self) -> PageState { unreachable!() }
+            fn load(&self, _: &str) { unreachable!() }
+            fn back(&self) { unreachable!() }
+            fn forward(&self) { unreachable!() }
+            fn reload(&self) { unreachable!() }
+            fn pdf(&self, _: PathBuf) -> Fut<Result<(), String>> { unreachable!() }
+            fn move_to(&self, _: f64, _: f64) { unreachable!() }
+            fn click( &self, _: f64, _: f64, _: &str, _: u32, _: &[String], _: Option<u64>) { unreachable!() }
+            fn drag(&self, _: &[(f64, f64)]) { unreachable!() }
+            fn key(&self, _: &str, _: &[String]) -> Result<(), String> { unreachable!() }
+            fn type_char(&self, _: char) -> bool { unreachable!() }
+            fn wheel(&self, _: f64, _: f64, _: i64, _: i64) -> Result<(), String> { unreachable!() }
+        }
+        impl Browser for Window {
+            type Web = Tab;
+            fn sleep(&self, d: Duration) -> Fut<()> {
+                // Advance the settle timer and the capture deadline without sleeping.
+                match d.as_millis() {
+                    120 | 10_000 => Box::pin(ready(())),
+                    120_000 => Box::pin(pending()),
+                    _ => panic!("unexpected timer {d:?}"),
+                }
+            }
+            fn tabs(&self) -> Vec<(String, Rc<Self::Web>)> { unreachable!() }
+            fn selected(&self) -> Option<String> { unreachable!() }
+            fn select(&self, _: &str) { unreachable!() }
+            fn open(&self, _: &str) -> (String, Rc<Self::Web>) { unreachable!() }
+            fn close(&self, _: &str) { unreachable!() }
+            fn profile(&self) -> String { unreachable!() }
+        }
+
+        let control = Control::new(Rc::new(Window));
+        let tab = Rc::new(Tab::default());
+        let first = control.picture(&tab).now_or_never().expect("capture must time out");
+        assert_eq!(first.err().as_deref(), Some("no screenshot after 10 s"));
+        let (image, size) = control.picture(&tab).now_or_never().unwrap().unwrap();
+        assert_eq!(size, (320., 200.));
+        assert_eq!(image.rgba, [1, 2, 3, 255]);
+    }
+
+    #[test]
     fn missing_snapshot_callback_does_not_hold_up_the_next_capture() {
         use futures_util::FutureExt;
         use std::future::{pending, ready};

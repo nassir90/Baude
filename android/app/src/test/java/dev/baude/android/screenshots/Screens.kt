@@ -1143,9 +1143,8 @@ abstract class Screens(private val theme: String) {
                     dep("kubeconfig", "kubeconfig", false, null, "window.kubernetes").put("check", true)
                         .put("link", "https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/"),
                     docker.put("group", "window.database_schemas"),
-                    dep("vte", "VTE", true, "sudo apt install gir1.2-vte-3.91", "deps.multiplex").put("where", "app"),
                     dep("xvfb", "Xvfb", true, "sudo apt install xvfb", "deps.multiplex"),
-                    dep("webkit", "WebKitGTK", true, "sudo apt install gir1.2-webkit-6.0", "mesh_versions.emission").put("where", "app"),
+                    dep("webkit", "WebKitGTK", true, "sudo apt install libwebkit2gtk-4.1-0", "mesh_versions.emission").put("where", "app"),
                     dep("node", "Node.js", true, "sudo apt install nodejs npm", "side_panel.signal").put("where", "app"))))
                 "deciders" -> r.put("what", "list").put("deciders", org.json.JSONArray(listOf( // (one answering, one not)
                     org.json.JSONObject().put("value", "triage").put("id", "triage").put("name", "Triage")

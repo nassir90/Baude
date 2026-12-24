@@ -245,7 +245,6 @@ Baude and Record draw the same package: its colours (`tokens.json`, as any host 
 Settings → Theme lists this machine's host's themes, then those with a package that the mesh's other hosts keep
 (Name on Host), made for this Baude: picking one of those fetches it with `theme_file`, checks its SHA-256 and keeps
 it on this machine. A package made for another Baude (its manifest's `baude`) has its colours drawn and nothing more.
-The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>/`.
 
 - **The scene** (`rust/scene`) is the phone's renderer on desktop OpenGL: the same scene.json, glTF reading, shaders,
   hooks, slots, bloom and tone mapping, so a package looks the same in both. It's drawn offscreen (a headless EGL or CGL

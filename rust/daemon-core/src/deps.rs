@@ -197,6 +197,10 @@ fn library(file: &str) -> bool {
     if let Ok(entries) = std::fs::read_dir("/usr/lib") {
         dirs.extend(entries.flatten().map(|e| e.path()));
     }
+    library_in(&dirs, file)
+}
+
+fn library_in(dirs: &[PathBuf], file: &str) -> bool {
     dirs.iter().any(|d| d.join(file).is_file())
 }
 
@@ -501,5 +505,16 @@ mod docker_found {
             std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(glob_first(&docker.to_string_lossy()), Some(docker));
+    }
+
+    /// WebKitGTK's found by its library's file (not one a program would run), wherever the system keeps it.
+    #[test]
+    fn webkitgtk_is_found_by_its_library() {
+        let ways = &table()["webkit"].detect["linux"];
+        let file = ways[0].lib.as_deref().unwrap();
+        let (dir, empty) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(dir.path().join(file), "").unwrap();
+        assert!(library_in(&[empty.path().into(), dir.path().into()], file));
+        assert!(!library_in(&[empty.path().into()], file));
     }
 }

@@ -2046,13 +2046,12 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
-        // (its pages' asks answered no: WebKit wants each told before it lets them go)
-        self.model.cancel_waiting(None);
-        // (let go of already (host.rs), its tabs written down then: not written again, as none)
+        // A hosted browser may have saved and released its pages already.
         if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);
-            self.model.release_pages();
         }
+        // Break the listener's reference to the model for standalone windows too.
+        self.model.release_pages();
         if self.model.hosted {
             // (a Bot's hosted in Baude: let go of its own way, its lock a moment on (host.rs))
             if self.model.released.borrow().is_none() {

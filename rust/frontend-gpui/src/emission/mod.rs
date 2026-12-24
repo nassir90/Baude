@@ -786,13 +786,17 @@ impl Model {
             let builder=if me.upgrade().is_some_and(|m|m.hosted){
                 builder.with_initialization_script("window.addEventListener('pointerdown', e => { if(e.isTrusted) window.ipc.postMessage('pane.select'); }, true)")
             }else{builder};
+            let receive = move |body: &str| {
+                if body == "pane.select" {
+                    if let Some(clicked) = &clicked { clicked.set(true); }
+                } else {
+                    web::answered(&pending, body);
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let builder = builder.with_ipc_handler(move |req| receive(req.body()));
             let builder = builder
                 .with_url(url.clone().unwrap_or_else(|| "about:blank".into()))
-                .with_ipc_handler(move |req| {
-                    if req.body()=="pane.select" {
-                        if let Some(clicked)=&clicked{clicked.set(true)}
-                    }else{web::answered(&pending, req.body())}
-                })
                 .with_document_title_changed_handler(move |t| *title.borrow_mut() = t)
                 .with_on_page_load_handler({
                     let (owner, tab) = (me.clone(), tab_id.clone());
@@ -859,6 +863,21 @@ impl Model {
             };
             #[cfg(not(target_os = "linux"))]
             let view = builder.build_as_child(window);
+            // Wry 0.53 builds an HTTP request from the page URI and unwraps it
+            // before invoking its IPC callback. Valid WebKit addresses (file:///…)
+            // need not be HTTP URIs. Read the registered channel directly instead.
+            #[cfg(target_os = "linux")]
+            if let Ok(v) = &view {
+                use webkit2gtk::{UserContentManagerExt, WebViewExt};
+                use wry::WebViewExtUnix;
+                if let Some(manager) = v.webview().user_content_manager() {
+                    manager.connect_script_message_received(Some("ipc"), move |_, message| {
+                        if let Some(value) = message.js_value() {
+                            receive(&value.to_string());
+                        }
+                    });
+                }
+            }
             // (a place under the bar, the window's size, before it's drawn: a Bot's window is never shown, nor is a
             // Bot's browser hosted in Baude till its Browser page shows it, so neither's drawn, and a page with no size
             // has nothing on screen to click or read. Drawn, its place is page()'s)

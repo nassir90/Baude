@@ -34,10 +34,7 @@ pub fn system_prompt() -> String {
 /// What Meta's chat in Record is started with: Meta's model and effort, Record's tools relayed back to it (its app
 /// server), its prompt, and the first message (what was said, then the notebook open: first_message).
 pub fn start(settings: &Settings, cwd: &str, first: String) -> Result<wire::Start, String> {
-    let model = crate::meta_settings::model(settings);
-    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
-        return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
-    }
+    let model = crate::meta::runnable(settings)?;
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),

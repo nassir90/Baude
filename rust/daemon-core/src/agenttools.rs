@@ -96,7 +96,42 @@ impl Tools {
 }
 
 pub(crate) fn supports_tools(session: &Session) -> bool {
-    !session.meta.ephemeral && TOOLED.contains(&crate::sessions::program(session.meta.model.as_deref()))
+    !session.meta.ephemeral
+        && (TOOLED.contains(&crate::sessions::program(session.meta.model.as_deref())) || session.local_meta())
+}
+
+/// The built-in tools Meta on a local model has beside its own: it only reads.
+pub(crate) const READS: [&str; 3] = ["Read", "Glob", "Grep"];
+
+/// Whether Meta on a local model runs a tool without asking: its head's and the mesh's (as their rules say), and a
+/// look in its own folder. The programs these models run in ask about every call.
+/// (input: the tool's own, any JSON)
+pub(crate) fn runs_unasked(session: &Session, tool: &str, input: &Value) -> bool {
+    if !session.local_meta() {
+        return false;
+    }
+    if let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
+        return session.meta.app_tools.iter().any(|own| own == server)
+            || server == "mesh" && !ASKED.contains(&name) && names(crate::tools::lists::MESH).iter().any(|t| t == name);
+    }
+    let said = |key: &str| input[key].as_str().filter(|s| !s.is_empty());
+    let within = |path: &str| {
+        let (folder, path) = (Path::new(&session.meta.cwd), crate::state::expand(path));
+        match (folder.canonicalize(), folder.join(path).canonicalize()) {
+            (Ok(folder), Ok(path)) => path.starts_with(folder),
+            _ => false,
+        }
+    };
+    match tool {
+        "Read" => said("file_path").or_else(|| said("path")).is_some_and(within),
+        "Grep" => said("path").is_none_or(within),
+        // (its pattern may name another folder itself)
+        "Glob" => {
+            said("path").is_none_or(within)
+                && said("pattern").is_some_and(|p| !p.starts_with(['/', '~']) && !p.split('/').any(|part| part == ".."))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
@@ -113,14 +148,19 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         env: Some(env),
         url: None,
     };
-    servers.insert(
+    // (Meta on a local model: its head's tools and the mesh's alone, for its small window. Apple's, the smallest,
+    // which the mesh's would fill, its head's)
+    let local_meta = session.local_meta();
+    if !local_meta {
+        servers.insert(
         "chat".to_owned(),
         spec(
             vec!["chat-tools".into(), "--socket".into(), socket.clone()],
             BTreeMap::from([("BAUDE_SESSION".to_owned(), sid.to_owned())]),
         ),
-    );
-    let mut rules: Vec<String> = names(crate::tools::lists::CHAT)
+        );
+    }
+    let mut rules: Vec<String> = if local_meta { Vec::new() } else { names(crate::tools::lists::CHAT) }
         .iter()
         .map(|t| format!("mcp__chat__{t}"))
         .collect();
@@ -135,7 +175,9 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         }
         spec(vec![cmd.to_owned(), "--socket".into(), socket.clone()], env)
     };
-    servers.insert("emission".into(), server_of("emission-tools"));
+    if !local_meta {
+        servers.insert("emission".into(), server_of("emission-tools"));
+    }
     // (the tools its head runs itself, start's app_tools: a relay each, to this host; all of each server's allowed)
     let mut head_tools = false;
     for (name, args) in crate::apptools::servers(server, sid, &socket) {
@@ -145,7 +187,8 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
     }
     // (the mesh's tools: a Bot's and its chats'; and Meta's (a chat a head relays its own tools to: start's app_tools),
     // which operates the app for its user and talks to their agents on any host, as a Bot does: owner, 2026-12-13)
-    let mesh_tools = session.meta.bot.is_some() || bot.is_some() || head_tools;
+    let small = local_meta && crate::sessions::program(session.meta.model.as_deref()) == "apple";
+    let mesh_tools = (session.meta.bot.is_some() || bot.is_some() || head_tools) && !small;
     if mesh_tools {
         servers.insert("mesh".into(), server_of("mesh-tools"));
         if session.meta.bot.is_some() {
@@ -171,6 +214,6 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         }
     }
     // (its tools as commands in its shell, where its agent runs here: not a model of another host's, proxied)
-    let shell = crate::shellmcp::here(session).then(|| crate::shellmcp::prepare(session, &servers, &rules)).flatten();
+    let shell = (!local_meta && crate::shellmcp::here(session)).then(|| crate::shellmcp::prepare(session, &servers, &rules)).flatten();
     Some(Tools { servers, rules, shell })
 }

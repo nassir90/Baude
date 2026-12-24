@@ -1184,6 +1184,15 @@ pub(crate) mod windows {
         with(|m| m.get(model).copied())
     }
 
+    /// said, else what a local model holds at the least till it has said: pi's (its CONTEXT), Apple's.
+    pub fn at_least(model: &str) -> Option<u64> {
+        said(model).or(match crate::models::runs_on(model) {
+            "pi" => Some(32_768),
+            "apple" => Some(4_096),
+            _ => None,
+        })
+    }
+
     pub fn remember(model: &str, tokens: i64) {
         let Ok(tokens) = u64::try_from(tokens) else { return };
         if model.is_empty() || tokens == 0 || said(model) == Some(tokens) {

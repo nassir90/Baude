@@ -470,6 +470,13 @@ impl Session {
         &self.meta.id
     }
 
+    /// Meta (a chat its head runs tools of its own for: start's app_tools) on a local model, which reads and acts
+    /// with its tools, and runs no commands.
+    pub fn local_meta(&self) -> bool {
+        !self.meta.app_tools.is_empty()
+            && matches!(crate::sessions::program(self.meta.model.as_deref()), "apple" | "pi")
+    }
+
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         if self.meta.ephemeral || self.meta.draft || self.meta.listed_only {
             return Ok(());

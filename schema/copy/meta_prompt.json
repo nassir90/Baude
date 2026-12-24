@@ -17,7 +17,7 @@
     "highlighted": "Highlighted {$n} chats in the left bar.",
     "shown": "Shown under your reply.",
     "chat_unread": "(its conversation couldn't be read: {$why})",
-    "claude_only": "Meta’s tools need Claude or Codex. Choose a supported model in Settings → Meta to replace {$model}.",
+    "not_antigravity": "Meta doesn’t run on Antigravity’s models. Choose another in Settings → Meta to replace {$model}.",
     "which_chat": "More than one chat is {$chat}: {$ids}. Name it by its whole id.",
     "needs": "It needs a {$field}."
   }

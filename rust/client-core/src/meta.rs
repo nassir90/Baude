@@ -125,15 +125,22 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
     out
 }
 
+/// Meta's model (Settings → Meta), or why Meta doesn't run on it.
+pub(crate) fn runnable(settings: &Settings) -> Result<String, String> {
+    let model = crate::meta_settings::model(settings);
+    if crate::models::runs_on(&model) == "antigravity" {
+        return Err(say("meta_prompt.not_antigravity", &[("model", crate::models::unlisted_name(&model).into())]));
+    }
+    Ok(model)
+}
+
 /// What Meta's chat is started with: its model and effort (Settings → Meta), the app's tools relayed back to this
 /// head, its prompt and the app's index with the user's first message. (Not as_meta: that marks a message Meta sends
 /// another chat, said to it as from Meta, not from its user.)
 pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -> Result<wire::Start, String> {
-    let model = crate::meta_settings::model(settings);
-    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
-        return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
-    }
-    let commands = crate::meta_settings::commands_on(settings);
+    let model = runnable(settings)?;
+    // (a local model only reads: it runs no commands)
+    let commands = crate::meta_settings::commands_on(settings) && matches!(crate::models::runs_on(&model), "claude" | "codex");
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
@@ -155,6 +162,8 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
 pub fn start_error(error: String) -> String {
     if error.contains("app_tools require a provider adapter")
         || error.contains("app_tools are a head's, for a claude here")
+        || error.contains("app_tools require Claude or the Codex Meta relay")
+        || error.starts_with("system: claude's, not ")
     {
         "Update and restart the Baude daemon on this host to use Meta with this model.".into()
     } else {
@@ -190,7 +199,7 @@ fn remember_usage(model: &str, usage: &wire::ContextUsage) {
 /// optional app context, never to reject or truncate the user's first turn.
 pub(crate) fn fresh_prompt(settings: &Settings, said: &str, extra: &str) -> String {
     let model = crate::meta_settings::model(settings);
-    with_room(said, extra, crate::chat::windows::said(&model))
+    with_room(said, extra, crate::chat::windows::at_least(&model))
 }
 
 fn with_room(said: &str, extra: &str, window: Option<u64>) -> String {

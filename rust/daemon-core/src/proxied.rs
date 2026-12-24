@@ -94,7 +94,9 @@ pub(crate) fn start(
         })
         .map(|(n, s)| (n.clone(), s.clone()))
         .collect();
-    let host_tools = crate::tools::host::wanted(None);
+    // (Meta only reads there too)
+    let reads = session.local_meta().then(|| crate::agenttools::READS.map(str::to_owned));
+    let host_tools = crate::tools::host::wanted(reads.as_ref().map(|r| r.as_slice()));
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
     servers.insert(
         crate::tools::host::NAME.into(),
@@ -121,7 +123,7 @@ pub(crate) fn start(
         mode: Some(Some("default".into())),
         effort: Some(effort),
         resume: Some(Some(sid.clone())),
-        system_prompt: Some(None),
+        system_prompt: Some(session.meta.options.system.clone()),
         persist: Some(true),
         append_system_prompt: Some(told),
         servers: Some(servers.keys().cloned().collect()),

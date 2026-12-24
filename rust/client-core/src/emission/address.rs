@@ -21,41 +21,6 @@ fn quote(text: &str, plus: bool) -> String {
     out
 }
 
-/// A single, script-safe filename for an Emission viewer URL.
-pub fn pdf_component(name: &str) -> String {
-    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
-    quote(
-        if matches!(name, "" | "." | "..") {
-            "document.pdf"
-        } else {
-            name
-        },
-        false,
-    )
-}
-
-/// A server can send an attachment as a generic download. A specific non-PDF
-/// Content-Type still takes priority over a misleading filename.
-pub fn pdf_response(mime: &str, name: &str) -> bool {
-    match mime
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "application/pdf" | "application/x-pdf" => true,
-        "application/octet-stream"
-        | "binary/octet-stream"
-        | "application/download"
-        | "application/force-download"
-        | "application/x-download"
-        | "application/unknown" => name.to_ascii_lowercase().ends_with(".pdf"),
-        _ => false,
-    }
-}
-
 /// The host of "//text", as urlsplit has it: lowercased, no user, no port, an IPv6 address without its brackets.
 fn host_of(text: &str) -> String {
     let rest = text.split(['/', '?', '#']).next().unwrap_or("");
@@ -223,20 +188,6 @@ pub fn is_pdf(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pdf_response_uses_the_mime_or_a_generic_download_name() {
-        assert!(pdf_response("Application/PDF; charset=binary", "export"));
-        assert!(pdf_response("application/x-pdf", "output.bin"));
-        assert!(pdf_response("application/octet-stream", "Field notes.PDF"));
-        assert!(!pdf_response("text/html", "report.pdf"));
-        assert!(!pdf_response("application/octet-stream", "report.pdf.zip"));
-        assert_eq!(
-            pdf_component("../../Sam's notes.pdf"),
-            "Sam%27s%20notes.pdf"
-        );
-        assert_eq!(pdf_component(".."), "document.pdf");
-    }
 
     #[test]
     fn addresses_as_emission_reads_them() {

@@ -2545,7 +2545,6 @@ pub(crate) struct CodexWire {
     said: HashMap<String, &'static str>,
     continuing: bool,
     broken: bool,
-    limit_exe: fn() -> Option<PathBuf>, // Resolve on demand. A recorded conversation supplies its own lookup.
     completing: Option<Turn>, // (a turn's end waiting on its limits being read: stopped_by_limit)
     reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host: hostresume.rs)
 }
@@ -2646,7 +2645,6 @@ fn wire(start: Start) -> CodexWire {
         said: HashMap::new(),
         continuing: false,
         broken: false,
-        limit_exe: exe,
         completing: None,
         reset: None,
     }
@@ -2953,7 +2951,7 @@ impl CodexWire {
             .filter(|_| self.limits_at >= self.turn_at);
         if fresh.is_none()
             && said_limit
-            && let Some(exe) = (self.limit_exe)()
+            && let Some(exe) = exe()
         {
             let profile = self.profile.clone();
             // (a job's answer: JSON, as agent.rs's Io hands it back to back())
@@ -3919,9 +3917,6 @@ mod tests {
     /// step, kept in codex_golden.json (written by the code before its typing, BaudeInternal#618) to be the same.
     fn conversation(start: Start, steps: &[(&str, Value)]) -> Value {
         let mut w = wire(start);
-        // Conversation a supplies a recorded limits reply. Queue that job even on a host without
-        // Codex. The recorder counts and drops jobs without ever running the executable.
-        w.limit_exe = || Some("codex".into());
         let mut io = Io::default();
         let mut out = vec![];
         let mut record = |what: &str, given: &Value, io: &mut Io| {
@@ -4601,25 +4596,6 @@ mod tests {
         .map(|a| json!(auth_tokens(&serde_json::to_vec(&a).unwrap())));
         let f = json!({"usage": usage, "auth": auth});
         json!({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f})
-    }
-
-    #[test]
-    fn usage_limit_without_codex_finishes_immediately() {
-        let mut w = wire(start("codex/default", None));
-        w.limit_exe = || None;
-        let mut io = Io::default();
-        let message = "You've hit your usage limit.";
-        let completed = json!({"method": "turn/completed", "params": {"turn": {
-            "id": "tu2", "status": "failed",
-            "error": {"message": message, "codexErrorInfo": "usageLimitExceeded"}
-        }}});
-        w.out(&completed.to_string(), &mut io);
-        assert!(io.jobs.is_empty());
-        assert!(w.completing.is_none());
-        assert_eq!(io.emit.len(), 1);
-        assert_eq!(io.emit[0]["type"], "result");
-        assert_eq!(io.emit[0]["is_error"], true);
-        assert_eq!(io.emit[0]["result"], message);
     }
 
     #[test]

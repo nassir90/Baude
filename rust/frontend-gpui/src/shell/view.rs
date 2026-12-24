@@ -2812,6 +2812,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // of one here nor the place it flies from)
         let well = self.drawing_well;
         // (your own messages, each with its ⟳ (revert.rs); a revert waiting: it and what's after it hidden)
+        let can_revert = self.can_revert();
         let own = Rc::clone(&self.revert_targets);
         // (only in its own chat, found by its uuid wherever it is now)
         let hidden_from = self
@@ -2870,9 +2871,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
-            if let Some(uuid) = own.get(&index).cloned() {
+            if can_revert && let Some(uuid) = own.get(&index).cloned() {
                 let turn = std::sync::Arc::clone(block);
                 let group = SharedString::from(format!("own-turn-{well}-{uuid}"));
+                let fade = window.use_keyed_state(group.clone(), cx, |_, _| super::revert::HoverFade::default());
+                let over = fade.read(cx).over;
+                let (opacity, moving) = fade.read(cx).sample(std::time::Instant::now(), cx.reduce_motion());
+                if moving {
+                    window.request_animation_frame();
+                }
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
                 // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
@@ -2887,27 +2894,34 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .cursor_pointer()
-                            .opacity(0.)
-                            .group_hover(group.clone(), |s| s.opacity(1.))
-                            .hover(|s| s.bg(fg.opacity(0.08)))
-                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .opacity(opacity)
                             // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
                             .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
-                            .on_click(move |_, window, cx| {
-                                let ChatBlock::User(text) = turn.as_ref() else { return };
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.activate_well(well, false, window, cx);
-                                    if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
-                                        this.start_revert(uuid.clone(), text.clone(), window, cx);
-                                    }
-                                });
-                            });
+                            .when(over, |button| button
+                                .cursor_pointer()
+                                .hover(|s| s.bg(fg.opacity(0.08)))
+                                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                                .on_click(move |_, window, cx| {
+                                    let ChatBlock::User(text) = turn.as_ref() else { return };
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.activate_well(well, false, window, cx);
+                                        if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
+                                            this.start_revert(uuid.clone(), text.clone(), window, cx);
+                                        }
+                                    });
+                                })
+                            );
                 let item = transcript_item_beside(
                     &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,
                     Some(button.into_any_element()), window, cx,
                 );
-                let row = div().group(group).w_full().child(item);
+                let row = div().id(group).w_full().child(item).on_hover(move |over, _, cx| {
+                    let reduced = cx.reduce_motion();
+                    fade.update(cx, |fade, cx| {
+                        fade.set(*over, std::time::Instant::now(), reduced);
+                        cx.notify();
+                    });
+                });
                 // (the last block: the queued messages under it still, as the others' are)
                 if index + 1 == shown.len()
                     && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())

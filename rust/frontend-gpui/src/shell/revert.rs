@@ -3,12 +3,62 @@
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
 //! then, once the chat's cut back, sends what's in the box.
 
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, time::{Duration, Instant}};
 
 use client_core::{copy::say, state::HostItem};
 use gpui::{Context, Window};
 
 use super::Shell;
+
+/// Keep the current opacity when the pointer reverses direction. GPUI
+/// owns this state only while the corresponding message row is rendered.
+#[derive(Default)]
+pub(super) struct HoverFade {
+    pub over: bool,
+    from: f32,
+    start: Option<Instant>,
+}
+
+impl HoverFade {
+    const DURATION: Duration = Duration::from_millis(150);
+
+    pub fn sample(&self, now: Instant, reduced: bool) -> (f32, bool) {
+        let target = if self.over { 1. } else { 0. };
+        if !reduced && let Some(start) = self.start {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < Self::DURATION && self.from != target {
+                let left = 1. - elapsed.as_secs_f32() / Self::DURATION.as_secs_f32();
+                return (target + (self.from - target) * left * left, true);
+            }
+        }
+        (target, false)
+    }
+
+    pub fn set(&mut self, over: bool, now: Instant, reduced: bool) {
+        if self.over != over {
+            self.from = self.sample(now, reduced).0;
+            self.start = (!reduced).then_some(now);
+            self.over = over;
+        }
+    }
+}
+
+#[test]
+fn revert_hover_eases_reverses_and_stops() {
+    let start = Instant::now();
+    let mut fade = HoverFade::default();
+    assert_eq!(fade.sample(start, false), (0., false));
+    fade.set(true, start, false);
+    let half = start + Duration::from_millis(75);
+    assert_eq!(fade.sample(half, false), (0.75, true));
+    assert_eq!(fade.sample(start + HoverFade::DURATION, false), (1., false));
+    fade.set(false, half, false);
+    assert_eq!(fade.sample(half, false), (0.75, true));
+    assert_eq!(fade.sample(half + Duration::from_millis(75), false), (0.1875, true));
+    assert_eq!(fade.sample(half + HoverFade::DURATION, false), (0., false));
+    fade.set(true, half, true);
+    assert_eq!(fade.sample(half, true), (1., false));
+}
 
 /// A revert not sent yet: from which of the shown blocks it hides, the message's uuid, its chat, and the box's text
 /// before it (Esc's).
@@ -24,10 +74,15 @@ pub(super) struct Reverting {
 }
 
 impl Shell {
+    pub(super) fn can_revert(&self) -> bool {
+        !client_core::main_menu::active_elsewhere(self.current())
+            && !self.reverting.as_ref().is_some_and(|r| r.asked)
+    }
+
     /// ⟳ on the message at from: it and what's after it hidden, what it said in the box (the box's text kept for Esc).
     pub(super) fn start_revert(&mut self, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
-        if self.reverting.as_ref().is_some_and(|r| r.asked) {
+        if !self.can_revert() {
             return;
         }
         let draft = match self.reverting.take() {

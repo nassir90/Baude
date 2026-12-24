@@ -1070,6 +1070,54 @@ impl Mesh {
             .unwrap_or_else(|| shorten(member, 8))
     }
 
+    /// A peer supplies its own display name. Compare what will actually
+    /// be shown, including after shortening and removing direction controls.
+    pub(crate) fn member_label(&self, own: &str, name: &str, id: &str) -> Option<(String, bool)> {
+        use unicode_normalization::UnicodeNormalization;
+
+        fn clean(name: &str) -> String {
+            // Some invisible fillers are themselves Unicode letters.
+            static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                // Keep a letter's vowel signs and accents, never standalone marks.
+                regex::Regex::new(concat!(
+                    r"[\p{L}&&\P{Default_Ignorable_Code_Point}]",
+                    r"[\p{M}&&\P{Default_Ignorable_Code_Point}]*",
+                    r"|[\p{Nd} .,_'’()\-]",
+                )).unwrap()
+            });
+            let normalized: String = name.nfc().collect();
+            let plain: String = DISPLAY.find_iter(&normalized).map(|m| m.as_str()).collect();
+            let mut short = crate::state::tidy(&plain, 33);
+            if short.chars().count() > 32 {
+                short = format!("{}…", shorten(&short, 31).trim_end());
+            }
+            short
+        }
+        let skeleton = |label: &str| {
+            // Fold accents consistently whether NFC composed them or not.
+            let letters: String = label.nfd().filter(|c| {
+                c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(*c)
+            }).collect();
+            unicase::UniCase::new(letters).to_folded_case()
+        };
+        let members = self.records.keys().map(String::as_str)
+            .chain(self.found.iter().map(|m| m.id.as_str()))
+            .chain(self.links.values().map(|l| l.peer.id.as_str()))
+            .chain(std::iter::once(own));
+        if !members.clone().any(|other| other == id) {
+            return None;
+        }
+        let label = clean(&self.name(own, name, id));
+        let folded = skeleton(&label);
+        if folded.is_empty() {
+            return Some((shorten(id, 8), false));
+        }
+        let ambiguous = matches!(folded.as_str(), "you" | "host" | "owner")
+            || members.filter(|other| *other != id)
+                .any(|other| skeleton(&clean(&self.name(own, name, other))) == folded);
+        Some((label, ambiguous))
+    }
+
     pub fn view(&self, server: &Server) -> wire::MeshView {
         let routes = self.routes(server.id());
         let mut newest = server.made.zip(server.commit.clone());

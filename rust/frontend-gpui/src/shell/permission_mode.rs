@@ -59,24 +59,23 @@ impl Changes {
     }
 
     pub(super) fn listed(&mut self, chat: &HostItem, active: &str, next: Option<&str>) {
-        let resolved = |mode: &str| active == mode || next == Some(mode);
-        if self.notices.get(chat).is_some_and(|(mode, _)| resolved(mode)) {
+        // A safer selection can already be listed for the next launch
+        // while the agent is still deciding whether to switch now.
+        if self.notices.get(chat).is_some_and(|(mode, _)| mode == active) {
             self.notices.remove(chat);
         }
-        if self.pending.get(chat).is_some_and(|change| change.slow && resolved(&change.mode)) {
-            self.pending.remove(chat);
+        if let Some(change) = self.pending.get_mut(chat).filter(|change| change.slow) {
+            if change.mode == active {
+                self.pending.remove(chat);
+            } else if next == Some(change.mode.as_str()) {
+                change.slow = false;
+            }
         }
     }
 
-    fn notice(&self, chat: &HostItem, model: Option<&str>, active: &str, next: Option<&str>) -> Option<(String, bool)> {
+    fn feedback(&self, chat: &HostItem, model: Option<&str>, active: &str, next: Option<&str>) -> Option<(String, bool)> {
         let label = |value: &str| permission_mode_label(model, value).unwrap_or_else(|| value.to_owned());
-        if let Some(next) = next.filter(|&mode| mode != active) {
-            let (mode, was) = (label(next), label(active));
-            return Some((say("chat_header.mode_next_launch", &[
-                ("mode", mode.as_str().into()), ("was", was.as_str().into()),
-            ]), false));
-        }
-        if let Some(change) = self.pending.get(chat).filter(|p| p.slow && p.mode != active) {
+        if let Some(change) = self.pending.get(chat).filter(|p| p.slow && p.mode != active && next != Some(p.mode.as_str())) {
             let mode = label(&change.mode);
             return Some((say("chat_header.mode_waiting", &[("mode", mode.as_str().into())]), false));
         }
@@ -89,6 +88,19 @@ impl Changes {
         Some((say("chat_header.mode_refused_still", &[
             ("mode", requested.as_str().into()), ("was", was.as_str().into()), ("why", why.as_str().into()),
         ]), true))
+    }
+
+    fn lines(&self, chat: &HostItem, model: Option<&str>, active: &str, next: Option<&str>) -> Vec<(String, bool)> {
+        let mut lines = Vec::new();
+        lines.extend(self.feedback(chat, model, active, next));
+        if let Some(next) = next.filter(|&mode| mode != active) {
+            let label = |value: &str| permission_mode_label(model, value).unwrap_or_else(|| value.to_owned());
+            let (mode, was) = (label(next), label(active));
+            lines.push((say("chat_header.mode_next_launch", &[
+                ("mode", mode.as_str().into()), ("was", was.as_str().into()),
+            ]), false));
+        }
+        lines
     }
 }
 
@@ -128,19 +140,37 @@ impl Shell {
         }).detach();
     }
 
-    pub(super) fn mode_notice(&self) -> Option<(String, bool)> {
-        let chat = self.view.selected_chat.as_ref()?;
+    pub(super) fn mode_notices(&self) -> Vec<(String, bool)> {
+        let Some(chat) = self.view.selected_chat.as_ref() else { return Vec::new() };
         let next = self.current().and_then(|chat| chat.next_permission_mode.as_deref());
         if next.is_none() && !self.mode_changes.notices.contains_key(chat) && !self.mode_changes.pending.contains_key(chat) {
-            return None;
+            return Vec::new();
         }
-        self.mode_changes.notice(chat, self.model_value().as_deref(), &self.chat_mode(), next)
+        self.mode_changes.lines(chat, self.model_value().as_deref(), &self.chat_mode(), next)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_mode_late_refusal_and_saved_downgrade_are_both_visible() {
+        let chat = HostItem { host: "a".into(), id: "chat".into() };
+        let mut changes = Changes::default();
+        let pick = changes.begin(chat.clone(), "plan".into());
+        changes.waiting(&chat, pick);
+        changes.listed(&chat, "bypassPermissions", Some("plan"));
+        assert_eq!(changes.lines(&chat, None, "bypassPermissions", Some("plan")).len(), 1);
+        changes.finish(&chat, pick, ModeReply::Refused(Some("Unavailable.".into())));
+        changes.listed(&chat, "bypassPermissions", Some("plan"));
+        let lines = changes.lines(&chat, None, "bypassPermissions", Some("plan"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].1 && lines[0].0.contains("Unavailable"));
+        assert!(!lines[1].1 && lines[1].0.contains("Plan") && lines[1].0.contains("next time"));
+        changes.listed(&chat, "plan", None);
+        assert!(changes.lines(&chat, None, "plan", None).is_empty());
+    }
 
     #[test]
     fn permission_mode_late_answers_and_latest_selection_stay_with_their_chat() {
@@ -152,32 +182,32 @@ mod tests {
         assert!(changes.finish(&a, first, ModeReply::Applied).is_none());
         assert!(!changes.waiting(&a, first));
         assert!(changes.waiting(&a, next));
-        assert!(changes.notice(&a, None, "default", None).unwrap().0.contains("No answer yet"));
-        assert!(changes.notice(&b, None, "default", None).is_none());
+        assert!(changes.feedback(&a, None, "default", None).unwrap().0.contains("No answer yet"));
+        assert!(changes.feedback(&b, None, "default", None).is_none());
         assert_eq!(changes.finish(&a, next, ModeReply::Applied), Some(ChatSetting::Mode("auto".into())));
-        assert!(changes.notice(&a, None, "auto", None).is_none());
+        assert!(changes.feedback(&a, None, "auto", None).is_none());
         assert!(!changes.waiting(&a, next));
         let last = changes.begin(a.clone(), "plan".into());
         assert!(changes.finish(&a, last, ModeReply::Refused(Some("unavailable".into()))).is_none());
-        assert!(changes.notice(&b, None, "default", None).is_none());
-        let (message, failed) = changes.notice(&a, None, "auto", None).unwrap();
+        assert!(changes.feedback(&b, None, "default", None).is_none());
+        let (message, failed) = changes.feedback(&a, None, "auto", None).unwrap();
         assert!(failed && message.contains("unavailable") && message.contains("Auto"));
         let saved = changes.begin(a.clone(), "bypassPermissions".into());
         assert!(changes.finish(&a, saved, ModeReply::NextLaunch).is_none());
-        assert!(changes.notice(&a, None, "default", None).is_none());
+        assert!(changes.feedback(&a, None, "default", None).is_none());
         let mut other = Changes::default();
-        let (message, failed) = other.notice(&a, Some("sonnet"), "default", Some("bypassPermissions")).unwrap();
+        let (message, failed) = other.lines(&a, Some("sonnet"), "default", Some("bypassPermissions")).pop().unwrap();
         assert!(!failed && message.contains("Manual") && message.contains("next time"));
-        assert!(other.notice(&a, None, "plan", None).is_none());
+        assert!(other.feedback(&a, None, "plan", None).is_none());
         let lost = other.begin(a.clone(), "bypassPermissions".into());
         assert!(other.waiting(&a, lost));
         other.listed(&a, "bypassPermissions", None);
-        assert!(other.notice(&a, None, "plan", None).is_none());
+        assert!(other.feedback(&a, None, "plan", None).is_none());
         let denied = other.begin(a.clone(), "bypassPermissions".into());
         other.finish(&a, denied, ModeReply::Refused(Some("No bypassPermissions.".into())));
-        let (text, _) = other.notice(&a, None, "default", None).unwrap();
+        let (text, _) = other.feedback(&a, None, "default", None).unwrap();
         assert!(!text.contains("bypassPermissions") && !text.contains(". (still"));
         other.listed(&a, "bypassPermissions", None);
-        assert!(other.notice(&a, None, "default", None).is_none());
+        assert!(other.feedback(&a, None, "default", None).is_none());
     }
 }

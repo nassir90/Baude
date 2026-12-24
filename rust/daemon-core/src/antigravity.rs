@@ -2736,7 +2736,8 @@ mod tests {
         assert_eq!(ask["request_id"], "p1");
         assert_eq!(ask["request"]["tool_use_id"], "t2");
         assert_eq!(ask["request"]["input"], json!({"input": "ls"}));
-        w.input(crate::sessions::restricted_denial(&ask["request_id"]), &mut io);
+        w.input(crate::sessions::member_denial(&ask["request_id"]), &mut io);
+        assert!(!serde_json::to_string(&io.write).unwrap().contains("member supplied text"));
         assert_eq!(
             io.write.pop().unwrap(),
             json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected", "optionId": "no"}}})

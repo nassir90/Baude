@@ -406,6 +406,13 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (waitingMode != null && status.waiting == null) androidx.compose.runtime.SideEffect {
             if (chat.chrome.waitingMode.value == waitingMode) chat.chrome.waitingMode.value = null
         }
+        // A live refusal is separate from the saved next launch and any send error.
+        val refusal = chat.chrome.modeRefusal.value
+        val reason = refusal?.forListing(session)
+        if (refusal != null && reason == null) androidx.compose.runtime.SideEffect {
+            if (chat.chrome.modeRefusal.value === refusal) chat.chrome.modeRefusal.value = null
+        }
+        if (reason != null) Text(reason, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
         for (line in status.lines) {
             Text(line, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
         }

@@ -180,6 +180,9 @@ class Chat(hostId: String, sid: String) {
 
     fun heardAgent(m: JSONObject) {
         val type = m.optString("type")
+        if (type == "control_response") chrome.modePick?.let { pick ->
+            m.optJSONObject("response")?.let { pick.answer(chrome, it, Mesh.session(hostId, sid))?.let { line -> said.value = line } }
+        }
         if (type in setOf("stream_event", "assistant", "user") ||
             type == "system" && m.optString("subtype").startsWith("task_"))
             activityAt = android.os.SystemClock.elapsedRealtime()

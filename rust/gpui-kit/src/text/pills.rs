@@ -93,6 +93,8 @@ impl Moves {
 
 /// A space no line ends at.
 const SPACE: &str = "\u{a0}";
+/// What's kept clear of a pill's patch at each end.
+const MARGIN: Pixels = px(1.);
 /// A pill's words longer than this may go over a line's end; shorter ones are kept together.
 const TOGETHER: usize = 32;
 
@@ -114,14 +116,14 @@ pub fn place_pills(
         .advance(system.resolve_font(&style.font()), font, ' ')
         .map_or(font * 0.25, |s| s.width)
         .max(px(1.));
-    let room = |wide: Pixels| SPACE.repeat((wide / space).ceil().max(1.) as usize);
+    let room = |wide: Pixels| SPACE.repeat((wide / space).round().max(1.) as usize);
     let mut out = String::with_capacity(text.len());
     let (mut moves, mut placed, mut at) = (Moves::default(), Vec::new(), 0);
     for (range, pill) in pills {
         let Some(said) = text.get(range.clone()).filter(|s| !s.is_empty() && range.start >= at) else { continue };
         out.push_str(&text[at..range.start]);
         let start = out.len();
-        out.push_str(&room(px(1.) + pill.room.before + logo_size(font) + pill.room.gap));
+        out.push_str(&room(MARGIN + pill.room.before + logo_size(font) + pill.room.gap));
         let words = out.len();
         // (what's shortened, and the spaces its words are kept together by)
         let mut cuts = pill.edits.clone();
@@ -138,7 +140,7 @@ pub fn place_pills(
         }
         out.push_str(&said[from..]);
         let end = out.len();
-        out.push_str(&room(pill.room.after));
+        out.push_str(&room(pill.room.after + MARGIN));
         moves.0.push(Move {
             was: range.clone(),
             now: start..out.len(),
@@ -161,33 +163,36 @@ impl PlacedPill {
         Copies { range: self.range.clone(), copied: self.pill.copied.clone(), written: self.written.clone() }
     }
 
-    /// Its patch, a piece for each line it's on, and where on the first its words start.
+    /// Its patch, a piece for each line it's on, and where on the first its words start. The spaces made for it are its
+    /// room, whatever they came to in the letters they're drawn in: it's as near to what's before it as to what's after.
     fn patches(&self, text: &str, layout: &TextLayout, font: Pixels) -> (Vec<Bounds<Pixels>>, Option<Pixels>) {
         let line = layout.line_height();
         let tall = (font * 1.3).round().min(line);
         let mut lines: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
-        let mut from = None;
-        for (i, ch) in text[self.words()].char_indices() {
-            let Some((at, next)) = super::inline::glyph_span(layout, self.words + i, ch) else { continue };
+        let mut words = None;
+        for (i, ch) in text[self.range.clone()].char_indices() {
+            let i = self.range.start + i;
+            let Some((at, next)) = super::inline::glyph_span(layout, i, ch) else { continue };
             let right = next.filter(|n| n.y == at.y).map_or(at.x + font * 0.5, |n| n.x);
-            from.get_or_insert(at.x);
+            if i == self.words {
+                words = Some(at.x);
+            }
             match lines.last_mut() {
                 Some(l) if l.0 == at.y => l.2 = l.2.max(right),
                 _ => lines.push((at.y, at.x, right)),
             }
         }
-        let room = self.pill.room;
         if let Some(first) = lines.first_mut() {
-            first.1 -= room.gap + logo_size(font) + room.before;
+            first.1 += MARGIN;
         }
         if let Some(last) = lines.last_mut() {
-            last.2 += room.after;
+            last.2 -= MARGIN;
         }
         let patches = lines
             .into_iter()
             .map(|(y, left, right)| Bounds::new(point(left, y + (line - tall) / 2.), size(right - left, tall)))
             .collect();
-        (patches, from)
+        (patches, words)
     }
 
     /// Its patch and logo, to go under the text that's laid out.
@@ -198,7 +203,9 @@ impl PlacedPill {
         }
         if let (Some(first), Some(words)) = (patches.first(), words) {
             let logo = logo_size(font);
-            let at = point(words - self.pill.room.gap - logo, first.center().y - logo / 2.);
+            let room = self.pill.room;
+            let before = (words - first.left() - logo) * (room.before / (room.before + room.gap).max(px(1.)));
+            let at = point(first.left() + before, first.center().y - logo / 2.);
             let _ = window.paint_svg(
                 Bounds::new(at, size(logo, logo)),
                 self.pill.logo.clone(),

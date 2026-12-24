@@ -130,16 +130,20 @@ fn pill_of(repo: &str, pull: Pull, edits: Vec<(Range<usize>, String)>, copied: S
     Pill { edits, tip: pr_title(&pull, Some(repo)), state: pull.state, copied }
 }
 
-/// The bare #12s in text that are pull requests of repo's, as far as has been read, each with its page.
+/// The bare #12s and PR #12s in text that are pull requests of repo's, as far as has been read, each with its page.
 pub fn bare(text: &str, repo: &str) -> Vec<(Range<usize>, String)> {
-    static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#(\d{1,7})").expect("a pattern"));
+    static BARE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:(?:PR|pull request) )?#(\d{1,7})").expect("a pattern"));
     BARE.captures_iter(text)
         .filter_map(|c| {
-            let at = c.get(0)?.range();
+            let (all, hash) = (c.get(0)?.range(), c.get(1)?.start() - 1);
             // (not &#12;, owner/name#12 or #12-a)
-            if text[..at.start].ends_with(|c| within(c) && c != ';') || text[at.end..].starts_with(joined) {
+            let free = |at: usize| !text[..at].ends_with(|c| within(c) && c != ';');
+            let start = [all.start, hash].into_iter().find(|at| free(*at))?;
+            if text[all.end..].starts_with(joined) {
                 return None;
             }
+            let at = start..all.end;
             let pull = read(repo, c[1].parse().ok()?)?;
             let url = Some(pull.url).filter(|u| !u.is_empty());
             Some((at, url.unwrap_or_else(|| format!("https://github.com/{repo}/pull/{}", pull.number))))
@@ -272,6 +276,9 @@ mod tests {
         let found = bare(text, "acme/links-c");
         assert_eq!(found.iter().map(|(at, _)| at.start).collect::<Vec<_>>(), [0, text.len() - 4]);
         assert_eq!(found[0].1, "https://github.com/acme/links-c/pull/12");
+        let said = "in PR #12, pull request #12 and xPR #12";
+        let found_in = bare(said, "acme/links-c");
+        assert_eq!(found_in.iter().map(|(at, _)| &said[at.clone()]).collect::<Vec<_>>(), ["PR #12", "pull request #12", "#12"]);
         // (copied as its number: nobody wrote a link)
         assert_eq!(pill(&found[0].1, "#12", true).unwrap().copied, "12");
         let named = |number| Named {

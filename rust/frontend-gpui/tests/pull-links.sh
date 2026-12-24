@@ -76,6 +76,10 @@ if signal:
     db.execute("INSERT INTO entity (id,kind,canonical,status) VALUES (1,'file','stations.py','resolved')")
     db.execute("INSERT INTO alias (surface,entity_id) VALUES ('stations.py',1)")
     db.execute("INSERT INTO location (entity_id,role,path,line) VALUES (1,'definition','stations.py',1)")
+    for i, (name, repo, n, state) in enumerate([("PR #12", "acme/trail", 12, "OPEN"), ("acme/trail#9", "acme/trail", 9, "MERGED")], 2):
+        data = dict(number=n, repo=repo, url=page % (repo, n), state=state)
+        db.execute("INSERT INTO entity (id,kind,canonical,status,data) VALUES (?,'pr',?,'resolved',?)", (i, f"{repo}#{n}", json.dumps(data)))
+        db.execute("INSERT INTO alias (surface,entity_id) VALUES (?,?)", (name, i))
     db.commit()
 asked = "Where do the weekly totals stand?"
 chat = dict(key="totals", folder="trail", title="Weekly totals", prompts=[asked])

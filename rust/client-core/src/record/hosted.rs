@@ -192,10 +192,15 @@ fn advance_base(change: &mut NotebookChange, previous: &History, current: &BTree
     if let Some(Some(base)) = &mut change.was {
         for (page, revisions) in previous {
             let Some(here) = current.get(page) else { continue };
-            let Some(text) = revisions.iter().find(|t| *t == here).or_else(||
-                revisions.iter().rev().find(|text| base.get(page).is_some_and(|old| {
-                baude_notesync::clean_merge(old, here, text).as_ref() == Some(here)
-            }))) else { continue };
+            if page.is_empty() { continue; }
+            let text = if revisions.contains(here) {
+                here
+            } else {
+                let Some(old) = base.get(page) else { continue };
+                if old == &revisions.latest ||
+                    baude_notesync::clean_merge(old, here, &revisions.latest).as_ref() != Some(here) { continue; }
+                &revisions.latest
+            };
             if let Some(Some(edit)) = change.pages.as_mut().and_then(Option::as_mut).and_then(|p| p.get_mut(page)) {
                 let Some(merged) = baude_notesync::clean_merge(text, here, edit) else { continue };
                 *edit = merged;
@@ -218,7 +223,7 @@ impl From<String> for Failure {
     fn from(why: String) -> Self { Self::Connection(why) }
 }
 
-async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::sync::mpsc::Sender<Progress>) -> Result<(), Failure> {
+async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::sync::mpsc::Sender<Progress>, wake: &tokio::sync::Notify) -> Result<(), Failure> {
     let id = change.id.clone();
     let dropping = change.drop.flatten() == Some(true);
     let mut pages: Vec<String> = change.pages.as_ref().and_then(Option::as_ref)
@@ -228,14 +233,21 @@ async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::
         op: NotesOp::Value, req: None, trace: None, action: Some("write".into()),
         have: None, changes: Some(vec![change]), moved: None,
     };
-    let reply: NotesReply = crate::host_ask::call_dispatched(Some(client.clone()), &request, || {
-        if let Some(Some(changes)) = &request.changes.as_ref().unwrap()[0].pages && !changes.is_empty() {
-            let _ = back.send(Progress::Sent(host.to_owned(), id.clone(), changes.clone()));
-        }
-    }).await?;
-    if let Some(why) = &reply.error && !reply.conflicts.as_ref().is_some_and(|c| c.contains_key(&id)) {
-        return Err(Failure::Connection(why.clone()));
-    }
+    let mut local = false;
+    let reply = crate::host_ask::call_after(Some(client.clone()), &request, || async {
+        let change = &request.changes.as_ref().unwrap()[0];
+        let mut changes = change.pages.clone().flatten().unwrap_or_default();
+        if let Some(Some(name)) = &change.name { changes.insert(String::new(), Some(name.clone())); }
+        if changes.is_empty() { return true; }
+        let (ack, wait) = tokio::sync::oneshot::channel();
+        if back.send(Progress::Prepare(host.to_owned(), id.clone(), changes, ack)).is_err() { return false; }
+        wake.notify_one();
+        local = !wait.await.unwrap_or(false);
+        !local
+    }).await;
+    if local { return Err(Failure::Local); }
+    let reply: NotesReply = reply?;
+    check_temporary(&id, &reply)?;
     if dropping && acknowledged(&id, &reply).is_err() && reply.conflicts.is_none() {
         let listing = ask(client, Notes {
             op: NotesOp::Value, req: None, trace: None, action: None,
@@ -244,6 +256,13 @@ async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::
         if absent(&id, &listing) { return Ok(()); }
     }
     acknowledged(&id, &reply).map_err(|why| Failure::Refused(why, pages))
+}
+
+fn check_temporary(id: &str, reply: &NotesReply) -> Result<(), Failure> {
+    if let Some(why) = &reply.error && !reply.conflicts.as_ref().is_some_and(|c| c.contains_key(id)) {
+        return Err(Failure::Connection(why.clone()));
+    }
+    Ok(())
 }
 
 fn absent(id: &str, listing: &NotesReply) -> bool {
@@ -264,25 +283,60 @@ fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
 /// Keep one writer per notebook, but acknowledge each accepted page separately.
 pub type Receipt = (String, String, Option<(String, BTreeMap<String, String>)>, Result<(), Failure>, Vec<String>);
 
-pub type History = BTreeMap<String, Vec<String>>;
+// Only the latest text needs a three-way merge. Older candidates need exact equality.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Revisions {
+    latest: String,
+    older: Vec<[u8; 32]>,
+}
+
+impl Revisions {
+    fn fingerprint(text: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(text.as_bytes()).into()
+    }
+    fn contains(&self, text: &str) -> bool {
+        self.latest == text || (!self.older.is_empty() && self.older.contains(&Self::fingerprint(text)))
+    }
+    fn push(&mut self, text: &str) {
+        if self.latest == text { return; }
+        let key = Self::fingerprint(text);
+        self.older.retain(|d| *d != key);
+        self.older.push(Self::fingerprint(&self.latest));
+        if self.older.len() > 15 { self.older.remove(0); }
+        self.latest = text.into();
+    }
+}
+
+pub type History = BTreeMap<String, Revisions>;
 
 // Earlier pending files held a single revision per page.
 fn read_history<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, History>, D::Error> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
-    enum Saved { One(String), Many(Vec<String>) }
+    enum Saved { One(String), Many(Vec<String>), Compact(Revisions) }
     let map: BTreeMap<String, BTreeMap<String, Saved>> = serde::Deserialize::deserialize(d)?;
-    Ok(map.into_iter().map(|(id, pages)| (id, pages.into_iter().map(|(page, saved)| {
-        (page, match saved { Saved::One(t) => vec![t], Saved::Many(v) => v })
+    Ok(map.into_iter().map(|(id, pages)| (id, pages.into_iter().filter_map(|(page, saved)| {
+        let revisions = match saved {
+            Saved::Compact(r) => r,
+            Saved::One(latest) => Revisions { latest, older: vec![] },
+            Saved::Many(texts) => {
+                let mut it = texts.into_iter();
+                let mut r = Revisions { latest: it.next()?, older: vec![] };
+                for text in it { r.push(&text); }
+                r
+            }
+        };
+        Some((page, revisions))
     }).collect())).collect())
 }
 
 pub enum Progress {
-    Sent(String, String, BTreeMap<String, Option<String>>),
+    Prepare(String, String, BTreeMap<String, Option<String>>, tokio::sync::oneshot::Sender<bool>),
     Finished(Receipt),
 }
 
-pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::sync::mpsc::Sender<Progress>) -> Receipt {
+pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::sync::mpsc::Sender<Progress>, wake: &tokio::sync::Notify) -> Receipt {
     let mut accepted = Vec::new();
     let result = async {
         if let Some(previous) = &out.previous {
@@ -296,7 +350,7 @@ pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::
             for (page, text) in pages.unwrap() {
                 let was = base.and_then(|m| m.get(page)).map(|t| (page.clone(), t.clone())).into_iter().collect();
                 let change = pages_change(out.id.clone(), BTreeMap::from([(page.clone(), text.clone())]), was);
-                match write(client, change, &host, back).await {
+                match write(client, change, &host, back, wake).await {
                     Ok(()) => accepted.push(page.clone()),
                     Err(Failure::Refused(why, pages)) => {
                         first.get_or_insert(why);
@@ -307,7 +361,7 @@ pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::
             }
             return first.map_or(Ok(()), |why| Err(Failure::Refused(why, refused)));
         }
-        write(client, out.change, &host, back).await
+        write(client, out.change, &host, back, wake).await
     }.await;
     (host, out.id, out.now, result, accepted)
 }
@@ -375,10 +429,9 @@ impl Books {
     pub fn dispatched(&mut self, id: &str, changes: &BTreeMap<String, Option<String>>) {
         for (page, value) in changes {
             let Some(text) = value else { continue };
-            let history = self.attempted.entry(id.into()).or_default().entry(page.clone()).or_default();
-            history.retain(|t| t != text);
-            history.push(text.clone());
-            if history.len() > 16 { history.remove(0); }
+            self.attempted.entry(id.into()).or_default().entry(page.clone())
+                .and_modify(|r| r.push(text))
+                .or_insert_with(|| Revisions { latest: text.clone(), older: vec![] });
         }
     }
 
@@ -413,7 +466,7 @@ impl Books {
                 || self.attempted.get(id).is_some_and(|sent| sent.contains_key(*p))
         }).map(|(p, _)| p.clone()).collect();
         if let Some((name, base)) = self.was.get(id) {
-            if name != &n.name { pages.insert(String::new()); }
+            if name != &n.name || self.attempted.get(id).is_some_and(|m| m.contains_key("")) { pages.insert(String::new()); }
             pages.extend(base.keys().filter(|p| !n.pages.contains_key(*p)).cloned());
         }
         pages.into_iter().collect()
@@ -635,7 +688,7 @@ impl Books {
                 .collect();
             pages.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
             if let Some(attempted) = self.attempted.get(&n.id) {
-                for page in attempted.keys() {
+                for page in attempted.keys().filter(|p| !p.is_empty()) {
                     pages.insert(page.clone(), n.pages.get(page).cloned());
                 }
             }
@@ -644,7 +697,7 @@ impl Books {
                 pages.retain(|page, _| !refused.contains_key(page));
             }
             if had.is_none() && self.refused.get(&n.id).is_some_and(|r| !r.is_empty()) { continue; }
-            let rename = was_name != n.name && !self.refused.get(&n.id).is_some_and(|r| r.contains_key(""));
+            let rename = (was_name != n.name || self.attempted.get(&n.id).is_some_and(|m| m.contains_key(""))) && !self.refused.get(&n.id).is_some_and(|r| r.contains_key(""));
             if pages.is_empty() && !rename { continue; }
             if let Some((_, until, sent)) = self.retry.get(&n.id) {
                 if sent.as_ref() != Some(&n.pages) { self.retry.remove(&n.id); }
@@ -921,7 +974,7 @@ mod tests {
                     b.failure(id,Some(&offline.now.as_ref().unwrap().1),&Failure::Connection("offline".into()));
                     b.wrote(id,offline.now,false);
                     assert!(b.outgoing().is_empty());
-                    assert_eq!(b.attempted[id]["Home"].len(), attempts);
+                    assert_eq!(b.attempted[id]["Home"].older.len() + 1, attempts);
                     b.books[0].pages.insert("Home".into(),last.into());
                     assert!(!b.outgoing().is_empty());
                     assert!(Books::keep(&path,[&b].into_iter()).unwrap());

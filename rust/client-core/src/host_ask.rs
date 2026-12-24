@@ -32,18 +32,18 @@ pub async fn call<Q: Message + Sync, R: Message>(
     client: Option<Client>,
     request: &Q,
 ) -> Result<R, String> {
-    call_dispatched(client, request, || {}).await
+    call_after(client, request, || std::future::ready(true)).await
 }
 
-pub(crate) async fn call_dispatched<Q: Message + Sync, R: Message>(
-    client: Option<Client>, request: &Q, dispatched: impl FnOnce(),
+pub(crate) async fn call_after<Q: Message + Sync, R: Message, F: std::future::Future<Output = bool>>(
+    client: Option<Client>, request: &Q, ready: impl FnOnce() -> F,
 ) -> Result<R, String> {
     let Some(client) = client else {
         return Err(say("host_status.no_answer", &[]));
     };
     // (each op asked counted, its answer's wait its time: Settings → Telemetry's Slowest, P557-1)
     let asked = rt::now();
-    let answer = match rt::timeout(ASK_TIMEOUT, client.call_dispatched::<Q, R>(request, dispatched)).await {
+    let answer = match rt::timeout(ASK_TIMEOUT, client.call_after::<Q, R, _>(request, ready)).await {
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(error)) => Err(conn_error(error)),
         Err(_) => Err(say("host_status.no_answer", &[])),

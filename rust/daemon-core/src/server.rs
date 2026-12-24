@@ -120,11 +120,16 @@ fn look(host: &Host) {
             let snap = server.tick_prepare(notes, ready, scanned);
             (snap, server.last_sessions.clone())
         };
-        if let Some((dir, entries)) = snap {
+        if let Some((dir, entries, publish)) = snap {
             let mut listing: Vec<wire::Session> = entries
                 .into_iter()
                 .map(|e| e.into_session(&dir))
                 .collect();
+            // (the host's own chats only: the item's a count of what runs here)
+            crate::menubar::sessions(&listing);
+            if !publish {
+                return;
+            }
             // (and Claude Code's chats here the host hasn't taken up, listed only: not one it's taken up since)
             let have: std::collections::HashSet<String> = listing.iter().map(|s| s.id.clone()).collect();
             listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
@@ -209,6 +214,8 @@ pub(crate) fn off_lock(
     });
 }
 
+/// How often the menu bar's item is looked at with no app connected.
+const MENU_LOOK: Duration = Duration::from_secs(2);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
 
 pub struct Options {
@@ -265,6 +272,8 @@ pub(crate) struct Connection {
     pub archived: bool,
     /// It's told what's changed, not every chat again (its subscribe's changes).
     pub changes: bool,
+    /// It opens a chat it's asked to (Subscribe.shows_chats).
+    pub shows_chats: bool,
     pub origin: Option<Origin>,
     pub head: Option<(String, Option<String>)>,
     /// The chat (or a task's Bot) this connection's tools act for: its hello's `as`.
@@ -319,6 +328,8 @@ pub(crate) struct Server {
     exit: Duration,
     last_connection: Instant,
     last_ping: Instant,
+    /// When the menu bar's item last had its sessions looked at.
+    menu_looked: Instant,
     /// The listing last published (shared: the look compares the next with it off the lock).
     last_sessions: Arc<Vec<wire::Session>>,
     last_info: Option<Arc<wire::Info>>,
@@ -641,7 +652,7 @@ impl Server {
         notes: Option<((String, String), String)>,
         ready: Vec<String>,
         scanned: Vec<(String, crate::state::Scanned)>,
-    ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>)> {
+    ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>, bool)> {
         if self.stopped {
             return None;
         }
@@ -679,15 +690,18 @@ impl Server {
                     let _ = session.scanned(&self.dir, scanned);
                 }
             }
-            if self.connections.values().any(|c| c.subscribed) {
-                let entries: Vec<crate::state::ListingSnapshot> = self
-                    .sessions
-                    .values()
-                    .filter(|s| !s.meta.ephemeral)
-                    .map(|s| crate::bot::listing_snapshot(self, s))
-                    .collect();
-                snap = Some((self.dir.clone(), entries));
-            }
+        }
+        // (with no app to tell, what runs here is still looked at for the menu bar's item, less often)
+        let told = self.connections.values().any(|c| c.subscribed);
+        if told || crate::menubar::shown() && self.menu_looked.elapsed() >= MENU_LOOK {
+            self.menu_looked = Instant::now();
+            let entries: Vec<crate::state::ListingSnapshot> = self
+                .sessions
+                .values()
+                .filter(|s| !s.meta.ephemeral)
+                .map(|s| crate::bot::listing_snapshot(self, s))
+                .collect();
+            snap = Some((self.dir.clone(), entries, told));
         }
         // (a chat idle this long, no one watching, its claude stopped: not one at work, its background shells,
         // monitors and subagents too, which would die with it, the notice it waits for never coming: BaudeInternal#607)
@@ -862,6 +876,7 @@ impl Server {
     }
 
     pub fn quitting(&self, left: usize, total: usize) {
+        crate::menubar::stopping(crate::menubar::Stopping { restart: self.restart, left: Some((left, total)) });
         let msg = wire::Stopping {
             left: Some((left as i64).into()),
             procs: Some((total as i64).into()),
@@ -1193,6 +1208,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             connection.subscribed = true;
             connection.archived = archived;
             connection.changes = changes;
+            connection.shows_chats = subscribe.shows_chats == Some(true);
             if head_changed {
                 Mesh::publish(&mut server);
             }
@@ -1564,6 +1580,7 @@ where
                 subscribed: false,
                 archived: false,
                 changes: false,
+                shows_chats: false,
                 origin,
                 head: None,
                 acting: None,
@@ -1833,6 +1850,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         exit: options.exit,
         last_connection: Instant::now(),
         last_ping: Instant::now(),
+        menu_looked: Instant::now(),
         last_sessions: Arc::default(),
         last_info: None,
     }));
@@ -1850,6 +1868,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         );
         io::stdout().flush()?;
     }
+    crate::menubar::start(&local);
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
@@ -1982,7 +2001,6 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
             let mut command = std::process::Command::new(env::current_exe()?);
             command
                 .arg("serve")
-                .arg("--no-menu-bar")
                 .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

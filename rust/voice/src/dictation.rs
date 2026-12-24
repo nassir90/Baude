@@ -201,6 +201,8 @@ pub struct Dictation {
     /// Text typed after a stopped recognizer's partial stays after its eventual final.
     trailing: String,
     received: Arc<std::sync::atomic::AtomicBool>,
+    /// Nothing more's said for it (Event::Cut): only the phrases already begun are still to come.
+    cut: bool,
     release: Option<channel::Sender<Capture>>,
     errors: Option<UnboundedReceiver<Event>>,
     muted: Arc<std::sync::atomic::AtomicBool>,
@@ -234,6 +236,7 @@ impl Dictation {
             edited_chars: 0,
             trailing: String::new(),
             received: Default::default(),
+            cut: false,
             release: None,
             errors: None,
             muted: Default::default(),
@@ -357,6 +360,12 @@ impl Dictation {
         }
     }
 
+    /// The send asked for has to wait (its chat being started, or moved): asked again as the box is next looked at.
+    pub fn ask_again(&mut self, now: bool) {
+        self.now = now;
+        self.asked = true;
+    }
+
     /// The send asked for couldn't go (a chat that takes none now): its words stay in the box, and the microphone
     /// goes off if it was to.
     pub fn stayed(&mut self) {
@@ -380,6 +389,8 @@ impl Dictation {
             }
         };
         words.asked = false;
+        // (the microphone's given nothing yet: there's nothing of it to wait for)
+        words.cut = !words.received.load(Ordering::Relaxed);
         Some(Leaving { words, since: Instant::now() })
     }
 
@@ -736,6 +747,7 @@ impl Dictation {
                     continue;
                 }
                 Ok(Event::Failed(e)) => return Some(Err(e)),
+                Ok(Event::Cut) => self.cut = true,
                 Err(state) => {
                     if let Some(errors) = self.errors.as_mut() {
                         while let Ok(event) = errors.try_recv() {
@@ -802,6 +814,10 @@ impl Leaving {
             Some(Ok(SpaceAction::Draft(text))) => return Some((text, None)),
             Some(Err(why)) => return Some((self.heard(), Some(why))),
             _ => {}
+        }
+        // (every phrase begun before it was sent is in: the recogniser needn't be done, or even loaded, to know it)
+        if self.words.cut && self.words.pending_phrases == 0 && self.words.preview.unsent().is_none() {
+            return Some((self.heard(), None));
         }
         let captioned = self.words.pending_phrases <= 1 && self.words.preview.unsent().is_some();
         (captioned && self.since.elapsed() >= CAPTIONED)
@@ -973,6 +989,7 @@ fn transcribe(
                 live.send(Decode::Frame(streaming::Input::End))
                     .context("Recognition stopped")?;
             }
+            let _ = tx.send(Event::Cut);
             if let Some(Capture::Route(next)) = command {
                 // A route change is a phrase boundary even mid-word. Neither the
                 // detector's history nor its pre-roll may cross into the new chat.
@@ -1030,6 +1047,9 @@ impl Dictation {
                     Err(channel::RecvTimeoutError::Timeout) => None,
                     Err(_) => return,
                 };
+                if command.is_some() {
+                    let _ = tx.send(Event::Cut);
+                }
                 if speaking.as_ref().is_some_and(|(_, at)| command.is_some() || at.elapsed() >= pause()) {
                     std::thread::sleep(decode);
                     let _ = tx.send(Event::Said(speaking.take().unwrap().0));
@@ -1097,6 +1117,7 @@ fn recording(mut d: Dictation) -> (Dictation, mpsc::UnboundedSender<Event>) {
     let (tx, events) = mpsc::unbounded_channel();
     // (kept: a send routes what's said next elsewhere)
     std::mem::forget(control);
+    d.received.store(true, Ordering::Relaxed);
     d.release = Some(stop);
     d.events = Some(events);
     d.released = Some(Tier::Dictate);
@@ -1243,6 +1264,31 @@ fn speaking_again_after_a_send_is_another_message() {
     look(&mut slot, &mut text, 1200);
     assert_eq!(text, "four five");
     assert_eq!(settled(leaving), ("Typed one two three".into(), None));
+}
+
+#[test]
+fn a_message_with_nothing_said_for_it_waits_for_no_recogniser() {
+    // (typed while dictation listens, no word said: the decoder still loading, or busy, is nothing to it)
+    let (mut d, tx) = recording(Dictation::gesture("typed"));
+    assert_eq!(d.poll_editor("typed"), None);
+    let mut leaving = Dictation::leave(&mut Some(d), "typed", true).unwrap();
+    assert_eq!(leaving.poll(), None, "a word just begun may still be told of");
+    tx.send(Event::Cut).unwrap();
+    assert_eq!(leaving.poll(), Some(("typed".into(), None)));
+    // (one begun before the send is waited for)
+    let (mut d, tx) = recording(Dictation::gesture("typed"));
+    assert_eq!(d.poll_editor("typed"), None);
+    let mut leaving = Dictation::leave(&mut Some(d), "typed", true).unwrap();
+    tx.send(Event::SpeechStarted).unwrap();
+    tx.send(Event::Cut).unwrap();
+    assert_eq!(leaving.poll(), None);
+    tx.send(Event::Said("too".into())).unwrap();
+    assert_eq!(leaving.poll(), Some(("typed too".into(), None)));
+    // (the microphone not on yet: at once)
+    let (mut d, _tx) = recording(Dictation::gesture("typed"));
+    d.received.store(false, Ordering::Relaxed);
+    assert_eq!(d.poll_editor("typed"), None);
+    assert_eq!(Dictation::leave(&mut Some(d), "typed", true).unwrap().poll(), Some(("typed".into(), None)));
 }
 
 #[test]

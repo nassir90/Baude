@@ -1,7 +1,7 @@
 //! Messages on their way out of a box, whichever way they were sent (typed, dictated, spoken in a call): out of the box
 //! and shown as said from the moment they're sent. Each place they go to has a line of its own, one message at a time
-//! and in order, so one whose last words are still being recognised holds back what's written after it, and none is
-//! ever sent twice: a message is given to be sent once (Outbox::next), and only a refused one comes back.
+//! and in order, so one whose last words are still being recognised holds back what's written after it. Each is given
+//! to be sent once (Outbox::next); only a refused one comes back, to its box.
 
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,16 @@ pub struct Message<T> {
 impl<T> Message<T> {
     pub fn hearing(&self) -> bool {
         self.stage == Stage::Hearing
+    }
+
+    /// Taken back while its last words were still coming, now they're in.
+    pub fn settled(self, text: String) -> Self {
+        Self { text, stage: Stage::Ready, ..self }
+    }
+
+    /// Its host has said it has it.
+    pub fn arrived(&self) -> bool {
+        matches!(self.stage, Stage::Gone(_))
     }
 
     /// Not given to its host yet: it can still be taken back.
@@ -134,15 +144,15 @@ impl<T> Outbox<T> {
         Some(self.0.remove(at))
     }
 
-    /// Everything not given to its host yet, the outbox let go of.
+    /// Everything not given to its host yet (one that's having its new chat started too), the outbox let go of.
     pub fn into_waiting(self) -> impl Iterator<Item = Message<T>> {
-        self.0.into_iter().filter(Message::waiting)
+        self.0.into_iter().filter(|m| m.waiting() || (m.to == To::New && m.stage == Stage::Going))
     }
 
-    /// The new chat's there: what was written for it goes to it. One given to start it (Outbox::next) is its first
-    /// message, still to be sent.
-    pub fn started(&mut self, chat: &HostItem) {
-        for m in self.0.iter_mut().filter(|m| m.to == To::New) {
+    /// A new chat's there: what was written for it (`its`) goes to it. One given to start it (Outbox::next) is its
+    /// first message, still to be sent.
+    pub fn started(&mut self, chat: &HostItem, its: impl Fn(&T) -> bool) {
+        for m in self.0.iter_mut().filter(|m| m.to == To::New && its(&m.with)) {
             m.to = To::Chat(chat.clone());
             if m.stage == Stage::Going {
                 m.stage = Stage::Ready;
@@ -150,9 +160,9 @@ impl<T> Outbox<T> {
         }
     }
 
-    /// The new chat couldn't be started: everything written for it, to be given back.
-    pub fn not_started(&mut self) -> Vec<Message<T>> {
-        self.0.extract_if(.., |m| m.to == To::New).collect()
+    /// A new chat couldn't be started: everything written for it, to be given back.
+    pub fn not_started(&mut self, its: impl Fn(&T) -> bool) -> Vec<Message<T>> {
+        self.0.extract_if(.., |m| m.to == To::New && its(&m.with)).collect()
     }
 
     /// Those its host has and its chat shows by itself (`shows`) let go of.
@@ -220,13 +230,27 @@ mod tests {
         outbox.add(To::New, "second".into(), false, false, ());
         assert_eq!(given(&mut outbox, &To::New), None);
         let To::Chat(made) = chat("made") else { panic!() };
-        outbox.started(&made);
+        outbox.started(&made, |_| true);
         assert_eq!(given(&mut outbox, &chat("made")).as_deref(), Some("first"));
         assert_eq!(given(&mut outbox, &chat("made")), None);
         // (refused: both given back, in order)
         outbox.add(To::New, "third".into(), true, false, ());
-        assert_eq!(outbox.not_started().iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["third"]);
+        assert_eq!(outbox.not_started(|_| true).iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["third"]);
         assert!(outbox.busy(&chat("made")) && !outbox.busy(&To::New));
+    }
+
+    #[test]
+    fn a_new_chat_takes_no_message_written_for_another() {
+        let mut outbox = Outbox::default();
+        outbox.add(To::New, "left".into(), false, false, 1);
+        outbox.add(To::New, "right".into(), false, false, 2);
+        let To::Chat(made) = chat("made") else { panic!() };
+        outbox.started(&made, |page| *page == 2);
+        assert_eq!(outbox.next(&chat("made")).unwrap().text, "right");
+        assert_eq!(outbox.next(&To::New).unwrap().text, "left");
+        assert!(outbox.not_started(|page| *page == 2).is_empty());
+        // (being started as the app quits: still to be sent, unlike one its chat's host was given)
+        assert_eq!(outbox.into_waiting().map(|m| m.text).collect::<Vec<_>>(), ["left"]);
     }
 
     #[test]

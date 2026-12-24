@@ -113,7 +113,11 @@ def run(root, server, binary, out, baseline):
             assert [r[:2] for r in seen] == [("GET","/June.pdf"),("GET","/June.pdf"),("POST","/export")], seen
             assert not ask("tabs")["downloads"]
             ask("navigate", url=url + "/notes.txt")
-            until(lambda: "notes.txt" in str(ask("tabs").get("downloads")))
+            downloads = until(lambda: ask("tabs").get("downloads"))
+            assert len(downloads) == 1 and downloads[0]["name"] == "notes.txt", downloads
+            assert not downloads[0].get("error"), downloads
+            target = Path(downloads[0]["path"]).resolve()
+            assert target.is_relative_to(root.resolve()) and target.read_bytes() == b"Field notes", downloads
             print("Passed", seen, ask("tabs"), flush=True)
         finally:
             proc.terminate()

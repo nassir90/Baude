@@ -177,7 +177,8 @@ fn download(_: &webkit2gtk::WebContext, d: &webkit2gtk::Download) {
     let target = doc.as_ref().map(|doc| doc.path());
     d.connect_decide_destination(move |d, name| {
         let path = target.clone().unwrap_or_else(|| super::download_path(name));
-        d.set_destination(&gio::File::for_path(path).uri());
+        // Use the native filename, as Wry does for WebKitGTK.
+        d.set_destination(&path.to_string_lossy());
         true
     });
     let failed = Rc::new(Cell::new(false));
@@ -189,9 +190,13 @@ fn download(_: &webkit2gtk::WebContext, d: &webkit2gtk::Download) {
             doc.finish(ok);
             return;
         }
-        let path = d
-            .destination()
-            .and_then(|uri| gio::File::for_uri(&uri).path());
+        let path = d.destination().and_then(|name| {
+            if name.starts_with("file:") {
+                gio::File::for_uri(&name).path()
+            } else {
+                Some(PathBuf::from(name.as_str()))
+            }
+        });
         (tab.completed)(url.to_string(), path, ok);
     });
 }

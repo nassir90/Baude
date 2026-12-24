@@ -67,6 +67,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn save_group_filter(&mut self) {
+        let picked = &self.view.sidebar_groups;
+        let saved = (!picked.is_empty()).then(|| picked.clone());
+        if saved != self.area.settings.sidebar_groups {
+            self.save_setting(|settings| settings.sidebar_groups = saved);
+        }
+    }
+
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let settings = &self.area.settings;
@@ -80,11 +88,13 @@ impl Shell {
         let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
         // (a group made, or a chat moved into one: the Groups filter lists it now, not at the next refresh)
         let made = desktop_made(&self.area.settings);
-        if self.applied_made_groups.as_ref() != Some(&made) {
+        let picked = self.area.settings.sidebar_groups.clone().unwrap_or_default();
+        if self.applied_made_groups.as_ref() != Some(&made)
+            || self.view.sidebar_grouping != grouping
+            || self.view.sidebar_groups != picked
+        {
             self.applied_made_groups = Some(made);
-            self.refresh(cx);
-        }
-        if self.view.sidebar_grouping != grouping {
+            self.view.sidebar_groups = picked;
             self.view.sidebar_grouping = grouping;
             self.refresh(cx);
         }

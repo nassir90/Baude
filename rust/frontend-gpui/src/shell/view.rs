@@ -2457,7 +2457,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     match menu {
                         Menu::Host => this.pick_new_host(key),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
-                        _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
+                        _ => {
+                            desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
+                            this.save_group_filter();
+                        }
                     }
                     if !additive {
                         this.menu = None;

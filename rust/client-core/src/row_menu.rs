@@ -295,6 +295,7 @@ pub struct GroupsBefore {
     name: String,
     members: Vec<String>,
     made: bool,
+    picked: bool,
 }
 
 impl GroupsBefore {
@@ -307,7 +308,8 @@ impl GroupsBefore {
             .map(|(id, _)| id.clone())
             .collect();
         let made = s.group_names.as_ref().is_some_and(|g| g.iter().any(|g| g == name));
-        Self { name: name.to_owned(), members, made }
+        let picked = s.sidebar_groups.as_ref().is_some_and(|groups| groups.contains(name));
+        Self { name: name.to_owned(), members, made, picked }
     }
 
     pub fn name(&self) -> &str {
@@ -317,7 +319,13 @@ impl GroupsBefore {
     pub fn restore(self, s: &mut crate::state::Settings) {
         let groups = s.chat_groups.get_or_insert_with(Default::default);
         for id in self.members {
-            groups.entry(id).or_insert_with(|| self.name.clone());
+            let current = groups.entry(id).or_default();
+            if current.is_empty() {
+                current.clone_from(&self.name);
+            }
+        }
+        if self.picked {
+            s.sidebar_groups.get_or_insert_with(Default::default).insert(self.name.clone());
         }
         if self.made {
             let made = s.group_names.get_or_insert_with(Vec::new);
@@ -331,6 +339,11 @@ impl GroupsBefore {
 /// A group renamed (Rename Group…, Meta's rename_group): its chats in the new one, the new one made in the old one's
 /// place.
 pub fn rename_group(s: &mut crate::state::Settings, old: &str, new: &str) {
+    if let Some(picked) = &mut s.sidebar_groups {
+        if picked.remove(old) {
+            picked.insert(new.to_owned());
+        }
+    }
     for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
         if g == old {
             *g = new.to_owned();
@@ -345,6 +358,11 @@ pub fn rename_group(s: &mut crate::state::Settings, old: &str, new: &str) {
 
 /// A group deleted (Delete Group, Meta's delete_group): its chats in none, it no longer made.
 pub fn delete_group(s: &mut crate::state::Settings, name: &str) {
+    if let Some(picked) = &mut s.sidebar_groups {
+        if picked.remove(name) && picked.is_empty() {
+            s.sidebar_groups = None;
+        }
+    }
     for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
         if g == name {
             g.clear();
@@ -580,6 +598,32 @@ mod tests {
         app.hosts.remotes.get_mut(&item.host).unwrap().chats.remove(0);
         assert!(!listed(&app, &item));
         assert!(RowFacts::read(&app, &item, 0).is_none());
+    }
+
+    #[test]
+    fn sidebar_picks_survive_relaunch_and_group_edits_before_hosts_connect() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"sidebar_groups":["","Away","Work","Work"]}"#,
+        ).unwrap();
+        create_group(&mut settings, "Work".into(), Some("a".into()));
+        create_group(&mut settings, "Work".into(), Some("b".into()));
+        rename_group(&mut settings, "Work", "Review");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        settings.save(&path).unwrap();
+        let mut loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.sidebar_groups.as_ref().unwrap(), &["".into(), "Away".into(), "Review".into()].into());
+        let before = GroupsBefore::of(&loaded, "Review");
+        delete_group(&mut loaded, "Review");
+        assert_eq!(loaded.sidebar_groups.as_ref().unwrap().len(), 2);
+        create_group(&mut loaded, "Other".into(), Some("b".into()));
+        before.restore(&mut loaded);
+        assert_eq!(loaded.sidebar_groups, settings.sidebar_groups);
+        assert_eq!(loaded.chat_groups.as_ref().unwrap()["a"], "Review");
+        assert_eq!(loaded.chat_groups.as_ref().unwrap()["b"], "Other");
+        loaded.sidebar_groups = Some(["Review".into()].into());
+        delete_group(&mut loaded, "Review");
+        assert!(loaded.sidebar_groups.is_none());
     }
 
     #[test]

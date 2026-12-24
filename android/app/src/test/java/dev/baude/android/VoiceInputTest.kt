@@ -43,22 +43,21 @@ class VoiceInputTest {
 
     private fun advance(ms: Long = 12000) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    @Test fun changingChatsKeepsDraftAndRejectsLateWordsAndAutoSend() {
+    @Test fun changingChatsKeepsDraftAndRejectsLateWords() {
         val first = input("first")
         val second = input("second")
         val old = Dictation(first)
         old.start()
-        old.toggleAuto()
         old.onResults(words("draft."))
         Dictating.leave(first)
         assertNull(Dictating.now)
-        assertTrue(Dictating.pending!!.auto)
+        assertEquals(Dictating.Mode.Recording, Dictating.pending)
         Dictating.enter(second)
         old.onResults(words("too late"))
         advance()
         assertTrue(sent.isEmpty())
         assertNull(first.active)
-        assertTrue(second.active!!.auto)
+        assertFalse(second.active!!.paused)
         second.active!!.onPartialResults(words("new speech"))
         assertEquals("first draft.", first.text())
         assertEquals("second new speech", second.text())
@@ -81,25 +80,26 @@ class VoiceInputTest {
         assertEquals("chat", chat.text())
     }
 
-    @Test fun pauseAndTurningOffAutoInvalidateThePendingSend() {
+    @Test fun dictationNeverSendsAfterSilenceAndPauseSurvivesAHandoff() {
         val input = input("notes")
         Dictation(input).start()
         val first = input.active!!
-        first.toggleAuto()
         first.onResults(words("a sentence."))
-        first.toggleAuto()
         advance()
         assertTrue(sent.isEmpty())
-        first.toggleAuto()
         first.onResults(words("another."))
         first.togglePause()
         assertTrue(input.active!!.paused)
         first.onPartialResults(words("stale"))
         advance()
         assertTrue(sent.isEmpty())
-        input.active!!.togglePause()
-        assertFalse(input.active!!.paused)
-        assertTrue(input.active!!.auto)
+        val other = this.input("other")
+        Dictating.leave(input)
+        Dictating.enter(other)
+        assertTrue(other.active!!.paused)
+        other.active!!.togglePause()
+        assertFalse(other.active!!.paused)
+        assertEquals("other", other.text())
         assertEquals("notes a sentence. another.", input.text())
     }
 
@@ -123,7 +123,6 @@ class VoiceInputTest {
         val input = input("notes")
         val d = Dictation(input)
         d.start()
-        d.toggleAuto()
         d.onResults(words("done."))
         input.write("/help")
         advance()
@@ -190,22 +189,34 @@ class VoiceInputTest {
         assertEquals("first private phrase", first.text())
     }
 
-    @Test fun manualCallAndAutoUseTheSameQueueWithoutSendingOnToggle() {
+    @Test fun callsWaitForSilenceAndQueueEachTurnOnce() {
         val chat = Chat("offline", "call")
         val call = VoiceCall(app, chat, chat.hostId)
-        call.auto = false
-        call.pending = "First turn."
-        call.toggleAuto()
-        assertTrue(chat.queued.isEmpty())
-        call.toggleAuto()
+        call.said("First phrase.")
+        advance(3000)
+        call.speechStarted()
         advance()
         assertTrue(chat.queued.isEmpty())
-        call.send(false)
-        call.send(false)
-        assertEquals(listOf("First turn."), chat.queued.map { it.text })
-        call.pending = "Second turn."
-        call.toggleAuto()
+        call.said("Second phrase.")
+        advance(2000)
+        assertTrue(chat.queued.isEmpty())
         advance()
-        assertEquals(listOf("First turn.", "Second turn."), chat.queued.map { it.text })
+        assertEquals(listOf("First phrase. Second phrase."), chat.queued.map { it.text })
+        call.said("Next turn.")
+        advance()
+        assertEquals(listOf("First phrase. Second phrase.", "Next turn."), chat.queued.map { it.text })
+    }
+
+    @Test fun cancelCallDropsOnlyTheUnsentTurnAndIgnoresLateRecognition() {
+        val chat = Chat("offline", "call")
+        val call = VoiceCall(app, chat, chat.hostId)
+        call.said("Sent.")
+        advance()
+        call.said("Still talking.")
+        call.stop()
+        call.said("Late.")
+        advance()
+        assertEquals(listOf("Sent."), chat.queued.map { it.text })
+        assertEquals("", call.pending)
     }
 }

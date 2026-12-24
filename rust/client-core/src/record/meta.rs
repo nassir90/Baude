@@ -333,6 +333,7 @@ pub enum PageMark<'a> {
 pub fn page_marks<'a>(book: &Notebook, changes: impl IntoIterator<Item = &'a PagesChange>) -> BTreeMap<String, PageMark<'a>> {
     use PageMark::*;
     let changes: Vec<_> = changes.into_iter().filter(|c| c.before.contains_key(&book.id)).collect();
+    if changes.is_empty() { return BTreeMap::new(); }
     // Recover each operation's result even when the name was reused.
     let mut present: std::collections::BTreeSet<&str> = book.pages.keys().map(String::as_str).collect();
     let mut deleted = std::collections::BTreeSet::new();

@@ -724,6 +724,7 @@ impl TextElement {
             }
 
             line_layout.set_wrapped_lines(wrapped_lines);
+            line_layout.review_rows = line_item.review_rows;
             lines.push(line_layout);
 
             // +1 for the `\n`

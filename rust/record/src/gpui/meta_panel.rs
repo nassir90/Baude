@@ -350,7 +350,6 @@ impl Record {
         cx.notify();
     }
 
-    /// Whether this turn's changes are all on the host picked (Undo only then: another's aren't listed here).
     pub(super) fn page_marks(&self) -> std::collections::BTreeMap<String, record_meta::PageMark<'_>> {
         let Some(book) = self.notebook() else { return Default::default() };
         record_meta::page_marks(book, self.meta.turn.iter().filter_map(|done| match done {
@@ -359,6 +358,7 @@ impl Record {
         }))
     }
 
+    /// Whether this turn's changes are all on the host picked (Undo only then: another's aren't listed here).
     fn meta_undoable(&self) -> bool {
         self.meta.turn.iter().all(|d| match d {
             Done::Pages { host, .. } | Done::Made { host, .. } => *host == self.store.host,
@@ -384,6 +384,7 @@ impl Record {
             }
         }
         let open_pages: Vec<String> = self.notebook().map(|n| n.pages.keys().cloned().collect()).unwrap_or_default();
+        self.tabs.retain(|t| !matches!(t, super::Tab::Deleted(name, _) if open_pages.contains(name)));
         self.tabs.retain(|t| !matches!(t, super::Tab::Note(n) if gone.contains(&n.page) && !open_pages.contains(&n.page)));
         self.selected = self.selected.min(self.tabs.len().saturating_sub(1));
         self.remember_reading(cx);

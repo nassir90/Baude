@@ -701,6 +701,25 @@ impl InputState {
         self.selected_range = (self.selected_range.end..self.selected_range.end).into();
     }
 
+    /// Allocate non-editable rows after source lines, in source order.
+    pub fn review_space(&mut self, requests: &[(usize, usize)]) -> Vec<usize> {
+        let tops = self.text_wrapper.review_space(requests);
+        self.mode.update_auto_grow(&self.text_wrapper);
+        tops
+    }
+
+    pub fn review_metrics(&self) -> Option<(Pixels, Pixels)> {
+        let layout = self.last_layout.as_ref()?;
+        Some((layout.wrap_width?, layout.line_height))
+    }
+
+    /// Apply a reviewed change separately from typing before and after it.
+    pub fn apply_review(&mut self, range: Range<usize>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.break_group();
+        self.replace_range(range, text, window, cx);
+        self.history.break_group();
+    }
+
     /// Where the text at byte `offset` was last drawn (window coordinates): a line's height tall, no wider.
     pub fn bounds_for_offset(&self, offset: usize) -> Option<Bounds<Pixels>> {
         self.range_to_bounds(&(offset..offset))

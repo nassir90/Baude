@@ -11,6 +11,7 @@ use crate::input::RopeExt;
 pub(super) struct LineItem {
     /// The original line text, without end `\n`.
     line: Rope,
+    pub(super) review_rows: usize,
     /// The soft wrapped lines relative byte range (0..line.len) of this line (Include first line).
     ///
     /// Not contains the line end `\n`.
@@ -27,7 +28,7 @@ impl LineItem {
     /// Get number of soft wrapped lines of this line (include the first line).
     #[inline]
     pub(super) fn lines_len(&self) -> usize {
-        self.wrapped_lines.len()
+        self.wrapped_lines.len() + self.review_rows
     }
 
     /// Get the height of this line item with given line height.
@@ -95,6 +96,27 @@ impl TextWrapper {
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.soft_lines
+    }
+
+    /// Reserve display rows below a source line. These have no byte ranges,
+    /// so the caret, clipboard, search and undo only ever see the real text.
+    pub(super) fn review_space(&mut self, requests: &[(usize, usize)]) -> Vec<usize> {
+        let mut tops = vec![0; requests.len()];
+        let mut top = 0;
+        let mut jobs = requests.iter().enumerate().peekable();
+        for (row, line) in self.lines.iter_mut().enumerate() {
+            top += line.wrapped_lines.len();
+            self.soft_lines -= line.review_rows;
+            line.review_rows = 0;
+            while jobs.peek().is_some_and(|(_, (r, _))| *r == row) {
+                let (index, (_, count)) = jobs.next().unwrap();
+                tops[index] = top;
+                line.review_rows += count;
+                top += count;
+            }
+            self.soft_lines += line.review_rows;
+        }
+        tops
     }
 
     /// Get the line item by row index.
@@ -288,6 +310,7 @@ impl TextWrapper {
 
             new_lines.push(LineItem {
                 line: Rope::from(line),
+                review_rows: 0,
                 wrapped_lines,
             });
         }
@@ -342,7 +365,7 @@ impl TextWrapper {
 
         // Otherwise return the eof of the line.
         let last_range = line.wrapped_lines.last().unwrap_or(&(0..0));
-        let ix = line.lines_len().saturating_sub(1);
+        let ix = line.wrapped_lines.len().saturating_sub(1);
         return DisplayPoint::new(wrapped_row + ix, ix, last_range.len());
     }
 
@@ -413,6 +436,7 @@ pub(crate) struct LineLayout {
     /// The soft wrapped lines of this line (Include the first line).
     pub(crate) wrapped_lines: SmallVec<[ShapedLine; 1]>,
     pub(crate) longest_width: Pixels,
+    pub(super) review_rows: usize,
 }
 
 impl LineLayout {
@@ -420,6 +444,7 @@ impl LineLayout {
         Self {
             len: 0,
             longest_width: px(0.),
+            review_rows: 0,
             wrapped_lines: SmallVec::new(),
         }
     }
@@ -547,7 +572,7 @@ impl LineLayout {
     }
 
     pub(super) fn size(&self, line_height: Pixels) -> Size<Pixels> {
-        size(self.longest_width, self.wrapped_lines.len() * line_height)
+        size(self.longest_width, (self.wrapped_lines.len() + self.review_rows) * line_height)
     }
 
     pub(super) fn paint(
@@ -838,21 +863,25 @@ mod tests {
         wrapper.lines = vec![
             // range: 0..15
             LineItem {
+                review_rows: 0,
                 line: Rope::from("Hello, 世界!\r"),
                 wrapped_lines: vec![0..15],
             },
             // range: 16..36
             LineItem {
+                review_rows: 0,
                 line: Rope::from("This is second line."),
                 wrapped_lines: vec![0..10, 10..20],
             },
             // range: 37..56
             LineItem {
+                review_rows: 0,
                 line: Rope::from("This is third line."),
                 wrapped_lines: vec![0..9, 9..15, 15..20],
             },
             // range: 57..79
             LineItem {
+                review_rows: 0,
                 line: Rope::from("这里是第 4 行。"),
                 wrapped_lines: vec![0..22],
             },

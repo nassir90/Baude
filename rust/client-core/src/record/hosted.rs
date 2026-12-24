@@ -201,7 +201,8 @@ fn advance_base(change: &mut NotebookChange, previous: &BTreeMap<String, String>
 
 /// A change written to a host's notebooks.
 pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String> {
-    ask(
+    let id = change.id.clone();
+    let reply = ask(
         client,
         Notes {
             op: NotesOp::Value,
@@ -213,8 +214,18 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
             moved: None,
         },
     )
-    .await
-    .map(|_| ())
+    .await?;
+    acknowledged(&id, &reply)
+}
+
+fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
+    if let Some(page) = reply.conflicts.as_ref().and_then(|pages| pages.get(id)) {
+        return Err(crate::copy::say("hosts.page_conflict", &[("page", page.as_str().into())]));
+    }
+    if !reply.done.iter().flatten().any(|done| done == id) {
+        return Err(crate::copy::say("hosts.notebook_missing", &[]));
+    }
+    Ok(())
 }
 
 /// A Bot or Shared document can conflict independently of the other pages.
@@ -702,6 +713,18 @@ mod tests {
         b.wrote(id, None, false);
         assert!(b.discard(id));
         assert!(!b.unsent());
+    }
+
+    #[test]
+    fn only_a_named_acknowledgement_completes_the_write() {
+        let mut reply = NotesReply::default();
+        assert!(acknowledged("a", &reply).is_err());
+        reply.done = Some(vec!["b".into()]);
+        assert!(acknowledged("a", &reply).is_err());
+        reply.done = Some(vec!["a".into()]);
+        assert!(acknowledged("a", &reply).is_ok());
+        reply.conflicts = Some(BTreeMap::from([("a".into(), "Plan".into())]));
+        assert!(acknowledged("a", &reply).is_err());
     }
 
     #[test]

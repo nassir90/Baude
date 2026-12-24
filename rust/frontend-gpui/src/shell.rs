@@ -2679,7 +2679,7 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host

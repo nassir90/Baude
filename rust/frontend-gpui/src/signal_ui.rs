@@ -633,6 +633,7 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
+    let artifacts = std::cell::RefCell::new(Vec::new());
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
     let mut n = 0usize;
@@ -658,7 +659,7 @@ pub fn reply<H: SignalHost>(
             let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
             *prev_depth = Some(depth);
             let drawn = paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base, window, cx,
+                index, *n, plain, runs, linked, level, depth, &found, &artifacts.borrow(), shell, metrics, &theme, &base, window, cx,
             );
             out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
         }
@@ -745,6 +746,15 @@ pub fn reply<H: SignalHost>(
                 ));
             }
             Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
+            Event::Start(Tag::Link { dest_url, .. }) if client_core::side_panel::artifacts::url_re()
+                .find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) => {
+                let mut urls = artifacts.borrow_mut();
+                styles.push(Style::Artifact(urls.len()));
+                urls.push(dest_url.to_string());
+            }
+            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Artifact(_))) => {
+                styles.pop();
+            }
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
             Event::Start(Tag::Emphasis) => styles.push(Style::Italic),
             Event::Start(Tag::Strikethrough) => styles.push(Style::Strike),
@@ -764,6 +774,9 @@ pub fn reply<H: SignalHost>(
                 }
                 if code {
                     b.1.push((span.clone(), Style::Code));
+                }
+                if styles.iter().any(|s| matches!(s, Style::Artifact(_))) {
+                    continue;
                 }
                 // (the Signal links in this stretch of the source, where they land in the plain text)
                 for (i, l) in found.iter().enumerate() {
@@ -795,6 +808,7 @@ pub fn reply<H: SignalHost>(
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
+    Artifact(usize),
     Bold,
     Italic,
     Strike,
@@ -814,6 +828,7 @@ fn paragraph<H: SignalHost>(
     level: u8,
     depth: usize,
     found: &[Link],
+    artifacts: &[String],
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
     theme: &Theme,
@@ -873,8 +888,12 @@ fn paragraph<H: SignalHost>(
         .filter(|(r, _)| {
             !linked.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
                 && !counts.iter().any(|c| c.start < r.end && r.start < c.end)
-                && !runs.iter().any(|(c, st)| *st == Style::Code && c.start < r.end && r.start < c.end)
+                && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Artifact(_)) && c.start < r.end && r.start < c.end)
         })
+        .chain(runs.iter().filter_map(|(r, st)| match st {
+            Style::Artifact(i) => Some((r.clone(), artifacts[*i].clone())),
+            _ => None,
+        }))
         .collect();
     // (the text cut where any style starts or ends; each piece a run of its own)
     let mut cuts: Vec<usize> = vec![0, plain.len()];

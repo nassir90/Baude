@@ -84,7 +84,6 @@ enum Job {
     Stale(String),
     /// The catalogue read again (the host's), and the replies shown while it isn't running linked from it.
     Catalogue,
-    Tables(std::sync::Weak<live::Discovery>),
 }
 
 /// What it's doing and has found, shared by the worker and the windows.
@@ -109,30 +108,9 @@ pub struct State {
     /// The reader: its chat, its decisions, its spending.
     pub reader: reader::ReaderState,
     /// The replies queued (their texts): linked again from the catalogue once it's in.
-    pub tables_revision: u64,
     pub shown_texts: Vec<String>,
     /// The chat shown's events (your messages, its tool calls and results, its replies): its tool cards' calls.
     pub chat_events: Vec<reader::Event>,
-}
-
-/// A palette only needs to reload on the completed schema snapshot,
-/// not for each name a chat looks up.
-pub struct TableWatch {
-    signal: Arc<Signal>,
-    changes: watch::Receiver<u64>,
-    revision: u64,
-}
-
-impl TableWatch {
-    pub async fn changed(&mut self) {
-        while self.changes.changed().await.is_ok() {
-            let revision = self.signal.with(|s| s.tables_revision);
-            if revision != self.revision {
-                self.revision = revision;
-                return;
-            }
-        }
-    }
 }
 
 pub struct Signal {
@@ -147,7 +125,8 @@ pub struct Signal {
     session: Mutex<Option<reader::Session>>,
     tools_socket: Mutex<Option<std::path::PathBuf>>,
     /// The host its chats run on (what it asks about databases and the catalogue), and what it said.
-    discovery: Mutex<Arc<live::Discovery>>,
+    host: Mutex<Option<live::Host>>,
+    live: Mutex<live::Live>,
     /// The language servers (lsp.rs), started as code names need them.
     code: Mutex<lsp::Code>,
 }
@@ -203,7 +182,8 @@ impl Signal {
             changed: watch::channel(0).0,
             session: Mutex::new(None),
             tools_socket: Mutex::new(None),
-            discovery: Mutex::default(),
+            host: Mutex::new(None),
+            live: Mutex::new(live::Live::default()),
             code: Mutex::new(lsp::Code::default()),
         });
         let worker = Arc::downgrade(&signal);
@@ -238,10 +218,6 @@ impl Signal {
     /// Told each time what it knows or is doing changes.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
-    }
-
-    pub fn watch_tables(self: &Arc<Self>) -> TableWatch {
-        TableWatch { signal: self.clone(), changes: self.subscribe(), revision: self.with(|s| s.tables_revision) }
     }
 
     pub fn generation(&self) -> u64 {
@@ -282,14 +258,14 @@ impl Signal {
         // (nothing drawn is of these, so nobody's told: a redraw for each reply scrolled into sight otherwise)
         remember_shown(&mut self.state.lock().unwrap().shown_texts, text);
         if self
-            .discovery().live
+            .live
             .lock()
             .unwrap()
             .catalogue
             .as_ref()
             .is_none_or(|c| c.0.elapsed() > live::TTL)
         {
-            self.discovery().live.lock().unwrap().catalogue =
+            self.live.lock().unwrap().catalogue =
                 Some((std::time::Instant::now(), self.catalogue_now()));
             self.post(Job::Catalogue);
         }
@@ -616,8 +592,6 @@ fn work(
     rx: mpsc::Receiver<Job>,
 ) {
     let mut glossary = glossary::Glossary::new(place);
-    let mut deferred = BTreeMap::<String, (Ref, bool, Option<Mention>)>::new();
-    let mut pending_host = std::sync::Weak::new();
     while let Ok(job) = rx.recv() {
         let Some(signal) = signal.upgrade() else {
             return;
@@ -648,32 +622,10 @@ fn work(
                     ));
                 });
             }
-            Job::Catalogue | Job::Tables(_) => {
-                let current = signal.discovery();
-                let late = matches!(&job, Job::Tables(_));
-                if let Job::Tables(source) = &job {
-                    if !source.ptr_eq(&Arc::downgrade(&current)) { continue; }
-                } else {
-                    current.live.lock().unwrap().catalogue = None;
-                    signal.catalogue();
-                }
-                if !Arc::ptr_eq(&current, &signal.discovery()) { continue; }
-                let cat = signal.catalogue_now();
-                let tables = current.live.lock().unwrap().databases.as_ref()
-                    .map(|(_, tables, _)| tables.clone()).unwrap_or_default();
-                let mut settled = Vec::new();
-                if late && !deferred.is_empty() && pending_host.ptr_eq(&Arc::downgrade(&current)) {
-                    let snapshot = current.completed();
-                    for (surface, (miss, keep, mention)) in std::mem::take(&mut deferred) {
-                        let Ok(answer) = Signal::db_answer(&snapshot, &surface) else { continue };
-                        let mut answer = answer.unwrap_or(miss);
-                        if !keep { answer.data.local = Some(true); }
-                        if keep {
-                            glossary.save(&answer, true, mention.as_ref().map(|m| (m.session.as_str(), m.message.as_str(), m.written_at)));
-                        }
-                        settled.push((surface, answer));
-                    }
-                }
+            Job::Catalogue => {
+                signal.live.lock().unwrap().catalogue = None; // (read afresh below)
+                let cat = signal.catalogue();
+                let tables = signal.databases().0;
                 // (the names the replies shown have that the catalogue knows: linked from what it says, nothing
                 // looked up, while Signal isn't running; looked up once it is)
                 let texts = signal.with(|s| s.shown_texts.clone());
@@ -687,12 +639,8 @@ fn work(
                     }
                 }
                 signal.update(|st| {
-                    if late { st.tables_revision = st.tables_revision.wrapping_add(1); }
-                    for (surface, answer) in settled {
-                        st.refs.insert(surface, answer);
-                    }
                     for name in found {
-                        if st.refs.get(&name).is_none_or(|r| r.status == "not_found")
+                        if !st.refs.contains_key(&name)
                             && let Some(entry) = cat.get(&name)
                         {
                             st.refs
@@ -757,30 +705,9 @@ fn work(
                                 && regex::Regex::new(r"^[A-Za-z_]\w{2,}$")
                                     .unwrap()
                                     .is_match(&surface)
+                                && let Some(db) = signal.live_db_name(&surface)
                             {
-                                let source = Arc::downgrade(&signal.discovery());
-                                match signal.live_db_name(&surface) {
-                                    Ok(Some(db)) => r = db,
-                                    Ok(None) => {}
-                                    Err(in_flight) => {
-                                        // Completion is queued on this same worker, so even
-                                        // a reply racing the deadline sees this pending name.
-                                        if in_flight {
-                                            if !pending_host.ptr_eq(&source) {
-                                                deferred.clear();
-                                                pending_host = source;
-                                            }
-                                            deferred.insert(surface.clone(), (r, keep, mention.clone()));
-                                        }
-                                        signal.update(|st| {
-                                            st.looked.remove(&surface);
-                                            if st.refs.get(&surface).is_some_and(|r| r.status == "pending") {
-                                                st.refs.remove(&surface);
-                                            }
-                                        });
-                                        continue;
-                                    }
-                                }
+                                r = db;
                             }
                             for loc in &mut r.locations {
                                 anchor(&repo.root, loc);
@@ -791,7 +718,6 @@ fn work(
                             r
                         }
                     };
-                    deferred.remove(&surface);
                     let mut found = found;
                     if let Some(m) = &mention {
                         found.written_at = found.written_at.or(m.written_at);

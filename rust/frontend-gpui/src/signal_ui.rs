@@ -296,10 +296,13 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
                     }
                     found
                 } else if let Some(name) = ask.strip_prefix("signal-hover:") {
-                    // Hover only reads cached references.
+                    // (the pointer on a name's link: its Git row lit, its database looked for)
                     if let Some(sig) = current()
                         && sig.with(|st| st.refs.get(name).is_some_and(|r| r.found()))
                     {
+                        if page::db_target(&sig, name, None).is_some() {
+                            sig.prefetch_db();
+                        }
                         let lit = page::hover(&sig, name);
                         if let Some(git) = shell.signal_git() {
                             git.update(cx, |git, cx| git.hover(lit, cx));
@@ -1082,6 +1085,12 @@ fn paragraph<H: SignalHost>(
                     return;
                 }
                 with(|w| w.hovered = uri.clone());
+                // (a table or column: its running database looked for now, so a click opens it at once)
+                if let (Some(s), Some(sig)) = (&uri, current())
+                    && page::db_target(&sig, s, with(|w| w.message.clone()).as_deref()).is_some()
+                {
+                    sig.prefetch_db();
+                }
                 let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
                 let _ = weak.update(cx, |this, cx| {
                     if let Some(git) = this.signal_git() {
@@ -1319,7 +1328,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                     this.open_kube(host, Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
                 }
                 Destination::Context(context) => this.open_kube(host, Some(KubeScene::target(Some(context), None, None)), window, cx),
-                Destination::Problem(reason) => this.signal_state().toast = Some((reason, false, std::time::Instant::now())),
+
                 Destination::ChooseTable(tables) => this.signal_state().tables = Some((host, tables)),
                 Destination::Database(target) => this.open_diagram(host, false, Some(target), window, cx),
                 Destination::Folder(path) => {

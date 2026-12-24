@@ -336,13 +336,6 @@ pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
     palette_names_at(crate::side_panel::signal::glossary::place(folder), host)
 }
 
-pub fn watched_palette_names(folder: &str, host: &str) -> (Vec<RefItem>, Option<crate::side_panel::signal::TableWatch>) {
-    use crate::side_panel::signal::{Signal, glossary};
-    let place = glossary::place(folder);
-    let watch = Signal::cached(&place).map(|s| s.watch_tables());
-    (palette_names_at(place, host), watch)
-}
-
 /// Record also retains the resolved checkout for the Signal reader.
 pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
     use crate::side_panel::signal::{Signal, glossary};

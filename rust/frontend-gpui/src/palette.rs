@@ -24,7 +24,6 @@ use crate::{
 pub struct Palette {
     query: Entity<InputState>,
     loading: Option<std::time::Instant>,
-    names_task: Option<gpui::Task<()>>,
     refresh: bool,
     navigated: bool,
     items: Rc<Vec<RefItem>>,
@@ -86,7 +85,6 @@ pub trait PaletteOps: PaletteHost {
             query: input.clone(),
             refresh: false,
             navigated: false,
-            names_task: None,
             loading: folder.as_ref().map(|_| std::time::Instant::now()),
             items: Rc::new(items),
             host: host.clone(),
@@ -98,30 +96,21 @@ pub trait PaletteOps: PaletteHost {
         });
         if let Some(folder) = folder {
             let query = input.entity_id();
-            let task = cx.spawn(async move |weak, cx| {
-                let mut initial = None;
-                loop {
-                    let (folder, host) = (folder.clone(), host.clone());
-                    let (names, watch) = cx.background_executor().spawn(async move {
-                        ref_search::watched_palette_names(&folder, &host)
-                    }).await;
-                    let active = weak.update(cx, |this, cx| {
-                        let Some(p) = this.palette().as_mut().filter(|p| p.query.entity_id() == query) else { return false };
-                        p.loading = None;
-                        let count = *initial.get_or_insert(p.items.len());
-                        let items = Rc::make_mut(&mut p.items);
-                        items.truncate(count);
-                        items.extend(names);
+            cx.spawn(async move |weak, cx| {
+                let names = cx.background_executor().spawn(async move {
+                    ref_search::palette_names(&folder, &host)
+                }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    // A close and reopen may have changed the chat or folder.
+                    let Some(p) = this.palette().as_mut().filter(|p| p.query.entity_id() == query) else { return };
+                    p.loading = None;
+                    if !names.is_empty() {
+                        Rc::make_mut(&mut p.items).extend(names);
                         p.refresh = true;
-                        cx.notify();
-                        true
-                    });
-                    if !matches!(active, Ok(true)) { break; }
-                    let Some(mut watch) = watch else { break };
-                    watch.changed().await;
-                }
-            });
-            if let Some(p) = self.palette().as_mut() { p.names_task = Some(task); }
+                    }
+                    cx.notify();
+                });
+            }).detach();
         }
         self.palette_shown(true, cx);
         cx.notify();

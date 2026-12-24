@@ -12,8 +12,6 @@
     "pr_merged": "Merged",
     "pr_closed_unmerged": "Closed without being merged",
     "looking_for": "Looking for @{$name}…",
-    "no_server_list": "The host did not return its list of database servers.",
-    "no_schema": "No schema reply from these database servers: {$servers}.",
     "source_gone": "The saved file for @{$name} is no longer at that location.",
     "not_found_in": "@{$name}: not found in {$folders}",
     "not_found_no_folder": "@{$name}: open a chat to look it up in its folder"

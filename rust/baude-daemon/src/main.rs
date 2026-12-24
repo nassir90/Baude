@@ -49,6 +49,7 @@ fn main() -> ExitCode {
             }
             // (AppKit's run loop has the main thread, for the item in the menu bar: the host is on one of its own,
             // its stack the main thread's size, and the process goes as it does)
+            daemon_core::menubar::prepare();
             std::thread::Builder::new()
                 .name("host".into())
                 .stack_size(8 << 20)

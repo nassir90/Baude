@@ -908,6 +908,7 @@ impl Client {
             trace: None,
             archived: Some(true),
             changes: None,
+            shows_chats: Some(true),
         })
         .await?;
         self.stream(&Inbox {

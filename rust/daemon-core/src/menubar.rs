@@ -102,9 +102,9 @@ pub fn said_stopping(stopping: Stopping) -> Said {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{can_show, run, show};
+pub use mac::{can_show, prepare, run, show};
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{sessions, start, stopping};
+pub(crate) use mac::{sessions, shown, start, stopping};
 
 /// Nowhere else has the item: what the host says of itself goes nowhere.
 #[cfg(not(target_os = "macos"))]
@@ -114,15 +114,19 @@ mod none {
     pub fn can_show(_options: &crate::Options) -> bool {
         false
     }
+    pub fn prepare() {}
     pub fn run() {}
+    pub(crate) fn shown() -> bool {
+        false
+    }
     pub(crate) fn start(_host: &crate::server::Host) {}
     pub(crate) fn sessions(_listing: &[wire::Session]) {}
     pub(crate) fn stopping(_stopping: Stopping) {}
 }
 #[cfg(not(target_os = "macos"))]
-pub use none::{can_show, run};
+pub use none::{can_show, prepare, run};
 #[cfg(not(target_os = "macos"))]
-pub(crate) use none::{sessions, start, stopping};
+pub(crate) use none::{sessions, shown, start, stopping};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -133,14 +137,16 @@ mod mac {
 
     use dispatch2::DispatchQueue;
     use objc2::{
-        MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
+        MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, runtime::NSObject,
         runtime::NSObjectProtocol, runtime::ProtocolObject, sel,
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSMenu,
         NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
     };
-    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString, ns_string};
+    use objc2_foundation::{
+        NSActivityOptions, NSDictionary, NSNumber, NSProcessInfo, NSString, NSUserDefaults, ns_string,
+    };
 
     use super::{Said, Stopping, said, said_stopping, wire};
     use crate::{server::Host, wording::say};
@@ -154,6 +160,8 @@ mod mac {
         said: Said,
         host: Weak<ServerLock>,
         runtime: Option<tokio::runtime::Handle>,
+        /// Quit picked, or AppKit's own asked: once is enough, and one before the host's listening waits for it.
+        quit: bool,
     }
 
     static ITEM: Mutex<Option<Item>> = Mutex::new(None);
@@ -175,10 +183,21 @@ mod mac {
     /// trial's), in a session at its screen (not one ssh started). BAUDE_MENU_BAR=0 keeps it out.
     pub fn can_show(options: &crate::Options) -> bool {
         let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-        !options.isolated()
+        // (--mesh or not: one with a state folder of its own is never this user's host)
+        crate::state::same_dir(&options.state, &crate::state::state_home())
             && !set("SSH_CONNECTION")
             && std::env::var_os("BAUDE_MENU_BAR").is_none_or(|v| v != "0")
             && crate::platform::at_the_screen()
+    }
+
+    /// The item to come: before the host starts on its thread, which tells it what it's doing.
+    pub fn prepare() {
+        ITEM.lock().unwrap().get_or_insert_default();
+    }
+
+    /// Is there an item to tell.
+    pub(crate) fn shown() -> bool {
+        ITEM.lock().unwrap().is_some()
     }
 
     /// AppKit's run loop, on the main thread, till the process ends: the host's on another.
@@ -189,17 +208,26 @@ mod mac {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         let target = Target::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-        ITEM.lock().unwrap().get_or_insert_default();
+        prepare();
+        // (no windows brought back after a crash: AppKit could ask in an alert, and wait on it)
+        let ignore = NSDictionary::from_slices(&[ns_string!("ApplePersistenceIgnoreState")], &[&*NSNumber::new_bool(true)]);
+        // SAFETY: a dictionary of a property list's own kinds.
+        unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(ignore.cast_unchecked::<NSString, AnyObject>()) };
         app.run();
     }
 
     /// The host's listening: its item shown, its picks the host's.
     pub(crate) fn start(host: &Host) {
-        if let Some(item) = ITEM.lock().unwrap().as_mut() {
-            item.host = Arc::downgrade(host);
-            item.runtime = tokio::runtime::Handle::try_current().ok();
-        } else {
-            return;
+        let quit = match ITEM.lock().unwrap().as_mut() {
+            Some(item) => {
+                item.host = Arc::downgrade(host);
+                item.runtime = tokio::runtime::Handle::try_current().ok();
+                item.quit
+            }
+            None => return,
+        };
+        if quit {
+            return halt();
         }
         sessions(&[]);
     }
@@ -317,12 +345,21 @@ mod mac {
         }
     }
 
+    /// Quit: the host stopped, one that's restarting too (it isn't started again).
     fn quit() {
-        // (said at once, before it's begun: the pick shows it's taken; picked again, it's on it already)
-        if ITEM.lock().unwrap().as_ref().is_some_and(|i| i.said.stopping) {
-            return;
+        {
+            let mut item = ITEM.lock().unwrap();
+            let Some(item) = item.as_mut() else { return };
+            if std::mem::replace(&mut item.quit, true) {
+                return;
+            }
         }
+        // (said at once, before it's begun: the pick shows it's taken)
         show(said_stopping(Stopping::default()), false);
+        halt();
+    }
+
+    fn halt() {
         ask(|host| host.lock().unwrap().halt(false));
     }
 
@@ -376,7 +413,7 @@ fn open_chat(host: &crate::server::Host, session: String) {
             .connections
             .iter()
             .rev()
-            .find(|(_, c)| c.origin.is_none() && c.subscribed && c.head.as_ref().is_some_and(|(client, _)| client == "baude"));
+            .find(|(_, c)| c.origin.is_none() && c.shows_chats && c.head.as_ref().is_some_and(|(client, _)| client == "baude"));
         if let Some((&conn, _)) = app {
             server.send(conn, wire::ShowChat { session, ..Default::default() });
             return;

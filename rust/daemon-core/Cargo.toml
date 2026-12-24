@@ -68,7 +68,7 @@ core-foundation = "0.10"
 # (the host's item in the menu bar: menubar.rs)
 objc2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString", "NSProcessInfo", "NSNotification"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString", "NSProcessInfo", "NSNotification", "NSDictionary", "NSUserDefaults", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSView", "NSControl", "NSButton", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem"] }
 
 [dev-dependencies]

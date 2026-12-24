@@ -1007,7 +1007,11 @@ impl Dictation {
         std::thread::spawn(move || {
             let mut speaking: Option<(String, Instant)> = None;
             loop {
-                if let Ok(words) = heard.try_recv() {
+                if let Ok(mut words) = heard.try_recv() {
+                    // (speaking again before the detector's pause is up: the same phrase, longer)
+                    if let Some((said, _)) = &speaking {
+                        words = format!("{said} {words}");
+                    }
                     if speaking.is_none() {
                         let _ = tx.send(Event::SpeechStarted);
                     }

@@ -593,6 +593,7 @@ impl Shell {
         const FIRST: &str = "Dictated and sent by letting go of Space.";
         const SECOND: &str = "Spoken straight after the release.";
         let decode = Duration::from_millis(std::env::var("SCENE_DECODE_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(300));
+        let tail: u64 = std::env::var("SCENE_TAIL_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(100);
         let space = |down: bool| {
             let keystroke = gpui::Keystroke::parse("space").unwrap();
             if down {
@@ -626,14 +627,16 @@ impl Shell {
                         s.voice.dictation = Some(dictation);
                         s.voice.dictation_owner = s.box_key();
                         s.watch_dictation(s.composer.clone(), window, cx);
-                        words.say(text);
                         speaker = Some(words);
                     }
                 });
                 wait(cx, 300).await;
                 if !typed {
+                    // (the last word ends `tail` before the key's let go)
                     let _ = cx.update(|window, cx| { window.dispatch_event(space(true), cx); });
-                    wait(cx, 500).await;
+                    wait(cx, 500 - tail).await;
+                    speaker.as_ref().unwrap().say(text);
+                    wait(cx, tail).await;
                 }
                 let at = std::time::Instant::now();
                 let _ = cx.update(|window, cx| if typed {

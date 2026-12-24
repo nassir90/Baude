@@ -2571,6 +2571,16 @@ Which one leads the listing?
         render("10-permission-refused") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
     }
 
+    @Test fun deliveryOnHold() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "bypassPermissions")
+                .put("delivery_hold", "Inbox reply on hold. Shell access is required")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        render("10-delivery-hold") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
     @Test fun savedPermissionWithError() {
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.id == "a") Msg.Session.from(it.json().put("mode", "default")

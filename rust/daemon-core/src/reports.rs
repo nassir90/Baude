@@ -8,6 +8,7 @@ use baude_wire::types as wire;
 use serde_json::json;
 
 use crate::{
+    agent_access::Writer,
     server::Server,
     sessions,
     meta::Report,
@@ -38,6 +39,19 @@ fn tidied(s: wire::StoredSender) -> wire::StoredSender {
 
 /// text kept for the chat sid, from sender, and sent if it's idle. key: one kept with the same key replaced.
 pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::StoredSender, key: Option<String>) {
+    add_from(server, sid, text, sender, key, Writer::Host);
+}
+
+impl Report {
+    pub(crate) fn access(&self, server: &Server, session: &crate::state::Session) -> Result<(), &'static str> {
+        self.writer.as_ref().unwrap_or(&Writer::Unknown).check(server, session, false)
+    }
+}
+
+/// A followed wait keeps the requesting writer through restarts and later delivery.
+pub(crate) fn add_from(
+    server: &mut Server, sid: &str, text: &str, sender: wire::StoredSender, key: Option<String>, writer: Writer,
+) {
     let dir = server.dir.clone();
     let Some(s) = server.sessions.get_mut(sid) else {
         return;
@@ -52,11 +66,12 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
     }
     let sender = tidied(sender);
     // (the same words from the same chat kept already: not kept twice)
-    if reports.iter().any(|r| r.text == text && same_sender(r.sender.as_ref(), Some(&sender))) {
+    if reports.iter().any(|r| r.writer.as_ref() == Some(&writer) && r.text == text && same_sender(r.sender.as_ref(), Some(&sender))) {
         let _ = s.save(&dir);
         return give(server, sid);
     }
     reports.push(Report {
+        writer: Some(writer),
         id: new_id(),
         text: text.to_owned(),
         sender: Some(sender),
@@ -65,6 +80,7 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
         at: now(),
     });
     let _ = s.save(&dir);
+    server.dirty = true;
     give(server, sid);
 }
 
@@ -88,7 +104,8 @@ fn give(server: &mut Server, sid: &str) {
     let Some(s) = server.sessions.get(sid) else {
         return;
     };
-    let Some(r) = s.meta.reports.first().cloned() else {
+    // A held report must neither expire as a failed send nor stall later work.
+    let Some(r) = s.meta.reports.iter().find(|r| r.access(server, s).is_ok()).cloned() else {
         return;
     };
     if stuck(&r, now()) {
@@ -126,7 +143,7 @@ fn give(server: &mut Server, sid: &str) {
                 let name = r.sender.as_ref().map_or("someone", |s| s.name.as_deref().unwrap_or("someone"));
                 eprintln!("baude-server: {sid}: a message from {name} not taken yet: {e}");
             }
-            if let Some(first) = s.meta.reports.first_mut() {
+            if let Some(first) = s.meta.reports.iter_mut().find(|item| item.id == r.id) {
                 if first.retry.is_none() {
                     // From its first refusal on: one that waited its turn an hour isn't let go of on one refusal.
                     first.at = now();
@@ -163,7 +180,7 @@ pub(crate) fn tidy(sid: &str, reports: &mut Vec<Report>) -> bool {
     let before = reports.len();
     let mut kept: Vec<Report> = Vec::with_capacity(before);
     for r in reports.drain(..) {
-        if quiet(&r) || kept.iter().any(|k| k.text == r.text && same_sender(k.sender.as_ref(), r.sender.as_ref())) {
+        if quiet(&r) || kept.iter().any(|k| k.writer == r.writer && k.text == r.text && same_sender(k.sender.as_ref(), r.sender.as_ref())) {
             continue;
         }
         kept.push(r);

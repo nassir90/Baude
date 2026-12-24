@@ -152,6 +152,9 @@ pub(crate) struct SessionMeta {
     pub composer: Option<ChatDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<ChatQueue>,
+    /// Private authorizations, keyed by queued turn id. Never taken from a head.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queue_writers: BTreeMap<String, crate::agent_access::Writer>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub queue_paused: bool,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
@@ -227,6 +230,7 @@ impl SessionMeta {
         self.bot_folder = None;
         self.bot_moving = None;
         self.queue = None;
+        self.queue_writers.clear();
     }
 
     /// The id its agent knows it by.
@@ -309,6 +313,9 @@ pub(crate) struct Resumed {
 /// What a chat waits on (its waits_on): another chat's or a subagent's turn.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WaitOn {
+    /// Who asked for the report. The sender shown in the chat is the source, not this writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<crate::agent_access::Writer>,
     pub session: String,
     /// Its host (None: this one).
     #[serde(default)]
@@ -351,6 +358,9 @@ fn no_time(x: &f64) -> bool {
 /// A report sent to a chat, kept till it's taken in.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Report {
+    /// Who asked for the report. The sender shown in the chat is the source, not this writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<crate::agent_access::Writer>,
     pub id: String,
     pub text: String,
     /// Who sent it (a stored sender).

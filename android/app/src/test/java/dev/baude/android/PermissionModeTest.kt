@@ -7,6 +7,14 @@ import org.json.JSONObject
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 class PermissionModeTest {
+    @Test fun heldDeliveryFollowsTheListingAndCoexistsWithErrors() {
+        val hold = "Inbox reply on hold. Shell access is required"
+        val error = Wording.ChatTurns.couldntRevert(why = Wording.HostStatus.noAnswer)
+        val chat = Msg.Session(id = "chat", deliveryHold = hold)
+        assertEquals(listOf(error, hold), modeStatus(chat, error, null).lines)
+        assertEquals(listOf(error), modeStatus(Msg.Session(id = "chat"), error, null).lines)
+    }
+
     @Test fun savedChoiceFollowsTheListingAcrossLaunchAndCancellation() {
         val saved = Msg.Session(id = "chat", mode = "default", nextPermissionMode = "bypassPermissions")
         assertEquals("Manual is active. Bypass permissions will apply the next time this chat starts.", nextModeLine(saved))

@@ -1,11 +1,13 @@
 package dev.baude.android
 
+import android.os.Looper
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 /** What the phone's app holds, in a memory snapshot (MemorySnap: its caches' registry, each with its change since the
  * snapshot before), rolled up as they age (TelemetryStore.rollMemory, memsnap.roll's), and as the Telemetry page says
@@ -36,6 +38,20 @@ class MemorySnapTest {
         assertEquals(4, held.getLong("count_change"))
         assertEquals(400, held.getLong("bytes_change"))
         Msg.TelemetryMemory.from(r) // (as the wire has it)
+    }
+
+    /** A cache made on the main thread (the first chat opened) while a snapshot waits for that thread: neither waits for
+     * the other. */
+    @Test fun aCacheIsMadeAsOneIsTaken() {
+        var row: JSONObject? = null
+        val taking = Thread { row = MemorySnap.take() }.apply { start() }
+        while (taking.isAlive && taking.stackTrace.none { it.className == "java.util.concurrent.CountDownLatch" }) Thread.sleep(1)
+        assertTrue("it waits for the main thread", taking.isAlive)
+        MemorySnap.hold("test.made") { MemorySnap.Held(1) }
+        assertTrue("made only once the snapshot had given up waiting", taking.isAlive)
+        shadowOf(Looper.getMainLooper()).idle()
+        taking.join()
+        assertTrue("and what's held is in it", row!!.getJSONArray("held").length() > 0)
     }
 
     private fun snap(at: Double, count: Long, change: Long?, objects: Long? = null, app: String = "phone", pid: Long = 7) =

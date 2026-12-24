@@ -27,6 +27,8 @@
     "no_commands": "{$host} has no Baude commands yet: run `baude-daemon install` there",
     "reconnecting": "Reconnecting…",
     "waits_for": "Sent once {$host} is back",
+    "notebook_missing": "This notebook is no longer on that host.",
+    "page_conflict": "Someone else changed {$page}. The edits overlap.",
     "not_saved": "{$host} didn't save the change: {$why}"
   }
 }

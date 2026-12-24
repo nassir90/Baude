@@ -3785,6 +3785,21 @@ mod tests {
 
     // (each expected value is codex.py's own answer for the same input)
     #[test]
+    fn settings_controls_at_the_agent_boundary() {
+        let mut adapter = wire(start("codex/default", None));
+        for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+            let mut io = Io::default();
+            let request = json!({"type":"control_request","request_id":"settings","request":{
+                "subtype":kind,"settings":{"effortLevel":"low"}}});
+            adapter.input(request, &mut io);
+            let result = if kind == "apply_flag_settings" { "success" } else { "error" };
+            assert_eq!(io.emit[0]["response"]["subtype"], result, "{kind}: {:?}", io.emit);
+            assert!(io.write.is_empty());
+            assert_eq!(adapter.effort.as_deref(), Some("low"));
+        }
+    }
+
+    #[test]
     fn says_codex_as_codex_py_does() {
         let long = "x".repeat(400);
         assert_eq!(

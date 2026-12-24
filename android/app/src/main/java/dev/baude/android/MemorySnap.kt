@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.Process
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -21,7 +22,8 @@ object MemorySnap {
     class Held(val count: Long, val bytes: Long? = null)
 
     private val main = Handler(Looper.getMainLooper())
-    private val holds = LinkedHashMap<String, () -> Held>() // (registered: read on the main thread, where they change)
+    // (registered: read on the main thread, where they change. With no lock: take holds its own while it waits for that thread)
+    private val holds = ConcurrentHashMap<String, () -> Held>()
     private var before: Map<String, Held>? = null
     @Volatile var trim: Int? = null // (the last onTrimMemory's level, since the app started)
         private set
@@ -31,7 +33,6 @@ object MemorySnap {
 
     /** A cache or list of the app's, counted in each snapshot from now (on the main thread): how many it holds and, if
      * it knows, about how many bytes. */
-    @Synchronized
     fun hold(name: String, what: () -> Held) {
         holds[name] = what
     }
@@ -58,7 +59,7 @@ object MemorySnap {
 
     /** What's registered, each read on the main thread (none if it doesn't answer within a second: stalled). */
     private fun holdings(): Map<String, Held> {
-        val these = synchronized(this) { holds.toList() }
+        val these = holds.toList()
         val out = LinkedHashMap<String, Held>()
         if (Looper.myLooper() == Looper.getMainLooper()) {
             for ((name, what) in these) try { out[name] = what() } catch (_: Exception) {}

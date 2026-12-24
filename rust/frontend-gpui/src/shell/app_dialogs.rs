@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use client_core::{
     access_rules as ar, bot_settings,
     copy::say,
-    feedback, host_filter, prefs, restart,
+    feedback, host_filter, restart,
     transcript_report,
 };
 use gpui::{

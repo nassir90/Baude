@@ -216,10 +216,11 @@ fn answer_wait(sid: &str, mut w: WaitOn, mut resumed: bool, mut watch: Arc<Subsc
         FOLLOWING.lock().unwrap().remove(&key);
     };
     let Some(socket) = crate::agenttools::socket() else { return done() };
+    let mut replaced = false;
     loop {
         // (as from the waiting chat: what's asked again is from it)
         let mesh = crate::tools::mesh::Mesh::new(Some(sid.to_owned()), Some(socket.clone()), false, None);
-        let got = mesh.follow(&w, w.notify && !w.asked, resumed, watch.clone());
+        let got = mesh.follow(&w, w.notify && !w.asked, resumed, replaced, watch.clone());
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
         // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone, archived, or going)
@@ -243,6 +244,7 @@ fn answer_wait(sid: &str, mut w: WaitOn, mut resumed: bool, mut watch: Arc<Subsc
             w = current.clone();
             watch = FOLLOWING.lock().unwrap()[&key].clone();
             resumed = false;
+            replaced = true;
             continue;
         }
         let sender = wire::StoredSender {

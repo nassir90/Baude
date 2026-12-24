@@ -424,7 +424,10 @@ pub(crate) struct Followed {
 impl Mesh {
     /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
     /// chat's turn is over, or (asks) a permission or question it waits on its user for.
-    pub(crate) fn follow(&self, w: &crate::meta::WaitOn, asks: bool, resumed: bool, watch: Arc<crate::waits::Subscription>) -> Followed {
+    pub(crate) fn follow(
+        &self, w: &crate::meta::WaitOn, asks: bool, resumed: bool, replaced: bool,
+        watch: Arc<crate::waits::Subscription>,
+    ) -> Followed {
         let place = match self.where_(w.host.as_deref()) {
             Ok(place) => place,
             Err(e) => {
@@ -474,6 +477,7 @@ impl Mesh {
                     skip_first: w.skip.map(i64::from),
                     // The host already owns this registration, including
                     // a synchronous wait resumed after a restart.
+                    recover_finished: replaced || (resumed && !w.notify),
                     watch: Some(watch),
                     resumed,
                     ..Default::default()
@@ -1160,6 +1164,7 @@ impl Mesh {
             asks,
             mut skip_first,
             watch,
+            recover_finished,
             resumed,
         } = a;
         let host = place.host().map(str::to_owned);
@@ -1232,7 +1237,27 @@ impl Mesh {
                         s.state,
                         Some(wire::SessionState::Working | wire::SessionState::Waiting)
                     ) && !stopped;
-                    let chat = self.chat(place, session, text.as_deref(), offset);
+                    let read = || self.chat(place, session, text.as_deref(), offset);
+                    let mut chat = read();
+                    if recover_finished && !working && !stopped {
+                        // A replacement may attach just after the result, before
+                        // its transcript is readable. Never consume a later turn.
+                        for delay in [50, 100, 200, 400, 800] {
+                            let pause = Duration::from_millis(delay);
+                            if chat.next || (chat.asked && !chat.answer.is_empty())
+                                || Instant::now() + pause >= end
+                                || watch.as_ref().is_some_and(|w| w.cancelled())
+                            {
+                                break;
+                            }
+                            std::thread::sleep(pause);
+                            chat = read();
+                        }
+                        if !chat.asked {
+                            c.close();
+                            return Err(Error::value(crate::wording::say("held_answer.unreadable", &[])));
+                        }
+                    }
                     if chat.asked {
                         req = None;
                         if stopped && !chat.next {
@@ -2218,6 +2243,7 @@ struct Answer {
     asks: bool,
     skip_first: Option<i64>,
     watch: Option<Arc<crate::waits::Subscription>>,
+    recover_finished: bool,
     /// A wait taken up again as the host started (waits.rs): one whose chat's had a later turn since is superseded.
     resumed: bool,
 }
@@ -2236,6 +2262,7 @@ impl Default for Answer {
             asks: false,
             skip_first: None,
             watch: None,
+            recover_finished: false,
             resumed: false,
         }
     }

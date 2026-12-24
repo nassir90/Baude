@@ -682,7 +682,7 @@ impl Shell {
     /// An ask answered here (a button, or words sent): its tab closed (AskPage.conclude, P625-1); in front, the next
     /// one still waiting opened in its place, as the Inbox is read now (inbox::next_open: never the one just answered,
     /// nor one answered meanwhile on another head); none, the list.
-    fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+    pub(super) fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
         // (anything left attached to its box let go of: it's answered)
         self.ask_attachments.remove(item);
         let at = self.inbox_inputs.tabs.iter().position(|t| t == item);

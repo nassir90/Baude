@@ -36,6 +36,7 @@ use gpui_kit::{
 
 use crate::assets::Assets;
 use client_core::copy::say;
+use client_core::outbox::To;
 
 mod account_menu;
 mod app_dialogs;

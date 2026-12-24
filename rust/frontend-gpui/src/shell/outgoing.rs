@@ -27,7 +27,7 @@ pub(super) struct Parts {
     attachments: Vec<attachments::Held>,
     /// Written in a chat's box as its reply to one of its asks.
     reply: Option<(HostItem, AskRef)>,
-    /// A call's turn: words only, never one of Baude's commands.
+    /// A call's turn, or a message told again: as it is, never one of Baude's commands.
     spoken: bool,
     /// As the chat shows it.
     blocks: Vec<Arc<ChatBlock>>,
@@ -66,7 +66,7 @@ fn blocks(id: &str, text: &str, attached: &[attachments::Held]) -> Vec<Arc<ChatB
     let attached: Vec<_> = attached.iter().map(attachments::Held::attachment).collect();
     let mut transcript = Transcript::default();
     transcript.push_live(client_core::network::said_frame(id, text, &attached));
-    ChatHistory::read(&transcript).blocks.clone()
+    ChatHistory::read(&transcript).blocks.iter().cloned().map(Arc::new).collect()
 }
 
 impl Shell {
@@ -157,6 +157,11 @@ impl Shell {
     pub(super) fn say_spoken(&mut self, owner: Option<HostItem>, text: String, now: bool, cx: &mut Context<Self>) {
         let to = owner.map_or(To::New, To::Chat);
         self.put_out(to, text, None, now, Parts { spoken: true, ..Default::default() }, cx);
+    }
+
+    /// What a chat was told already, told it again as it was (once signed in, the turn that failed).
+    pub(super) fn say_again(&mut self, chat: HostItem, text: String, cx: &mut Context<Self>) {
+        self.put_out(To::Chat(chat), text, None, false, Parts { spoken: true, ..Default::default() }, cx);
     }
 
     /// The one way out: text on its way to `to`, the words a recogniser still has for it to come.

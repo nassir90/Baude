@@ -120,9 +120,15 @@ class Decoded(val picture: ImageBitmap?)
  * than it's drawn (decodeAt), and kept there. Null till it's come. */
 @Composable
 fun drawnPicture(cache: PictureCache, key: String, most: Int, across: (Int, Int) -> Int, bytes: suspend () -> ByteArray?): Decoded? {
+    return drawnTile(cache, key, most, across, true, bytes)
+}
+
+@Composable
+internal fun drawnTile(cache: PictureCache, key: String, most: Int, across: (Int, Int) -> Int,
+                       visible: Boolean, bytes: suspend () -> ByteArray?): Decoded? {
     val at = "$key@$most" // (one shown at two sizes is two)
     var got by remember(at) { mutableStateOf(cache.get(at)?.let(::Decoded)) }
-    LaunchedEffect(at) {
+    if (visible) LaunchedEffect(at) {
         if (got != null) return@LaunchedEffect
         val b = bytes()
         got = Decoded(withContext(Dispatchers.Default) { b?.let { pictureAt(it, most, across) } }?.also { cache.put(at, it) })

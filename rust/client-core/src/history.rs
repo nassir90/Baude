@@ -940,6 +940,25 @@ impl ChatHistory {
         !id.is_empty() && self.seen.contains(id) && (self.said_at.contains_key(id) || self.user_marks.values().any(|u| u == id))
     }
 
+    /// Revert buttons belong to committed user rows. Grouping tools changes
+    /// row indices but preserves user order, including uncommitted echoes.
+    pub fn revert_targets(&self, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
+        let users = self.blocks.iter().enumerate().filter(|(_, b)| matches!(b, ChatBlock::User(_)));
+        let visible = shown.iter().enumerate().filter_map(|(i, b)| match b.as_ref() {
+            ChatBlock::User(text) => Some((i, text)),
+            _ => None,
+        });
+        users.zip(visible).filter_map(|((at, _), (row, text))| {
+            let uuid = self.user_marks.get(&at)?;
+            crate::sender::said_by(text).is_none().then(|| (row, uuid.clone()))
+        }).collect()
+    }
+
+    pub fn has_user_turn(&self, uuid: &str) -> bool {
+        self.user_marks.values().any(|id| id == uuid)
+    }
+
+    #[cfg(test)]
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
@@ -2816,6 +2835,28 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(a), ChatBlock::Pictures(b)] if a.len() == 1 && b.len() == 1), "{:?}", history.blocks);
+    }
+
+    #[test]
+    fn revert_targets_follow_display_rows_after_grouping_and_paging() {
+        let mut history = ChatHistory::default();
+        history.blocks = vec![
+            ChatBlock::User("pending".into()),
+            ChatBlock::Reply("one".into()),
+            ChatBlock::Reply("two".into()),
+            ChatBlock::User("<baude-sender>Bot</baude-sender>\nhello".into()),
+            ChatBlock::User("own".into()),
+        ];
+        history.user_marks.insert(3, "other".into());
+        history.user_marks.insert(4, "mine".into());
+        let shown = |h: &ChatHistory| h.blocks.iter().filter(|b| !matches!(b, ChatBlock::Reply(_)))
+            .cloned().map(std::sync::Arc::new).collect::<Vec<_>>();
+        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(2, "mine".into())]));
+        history.blocks.insert(0, ChatBlock::User("older".into()));
+        history.user_marks = [(0, "old".into()), (4, "other".into()), (5, "mine".into())].into();
+        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(0, "old".into()), (3, "mine".into())]));
+        assert!(history.has_user_turn("mine"));
+        assert!(!history.has_user_turn("gone"));
     }
 
     #[test]

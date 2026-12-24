@@ -2814,13 +2814,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // of one here nor the place it flies from)
         let well = self.drawing_well;
         // (your own messages, each with its ⟳ (revert.rs); a revert waiting: it and what's after it hidden)
-        let own = Rc::new(self.own_turns());
+        let own = Rc::clone(&self.revert_targets);
         // (only in its own chat, found by its uuid wherever it is now)
         let hidden_from = self
             .reverting
             .as_ref()
             .filter(|r| self.view.selected_chat.as_ref() == Some(&r.chat))
-            .and_then(|r| own.iter().find(|(_, (u, _))| *u == r.uuid).map(|(i, _)| *i));
+            .and_then(|r| own.iter().find(|(_, u)| u.as_str() == r.uuid.as_ref()).map(|(i, _)| *i));
         let reverter = cx.entity().downgrade();
         let revert_tip = say("chat_turns.revert", &[]);
         let fg = theme.foreground;
@@ -2868,7 +2868,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
-            if let Some((uuid, text)) = own.get(&index).cloned() {
+            if let Some(uuid) = own.get(&index).cloned() {
+                let turn = std::sync::Arc::clone(block);
                 let group = SharedString::from(format!("own-turn-{well}-{uuid}"));
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
@@ -2892,7 +2893,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
                             .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
                             .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
+                                let ChatBlock::User(text) = turn.as_ref() else { return };
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.activate_well(well, false, window, cx);
+                                    if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
+                                        this.start_revert(uuid.clone(), text.clone(), window, cx);
+                                    }
+                                });
                             });
                 let item = transcript_item_beside(
                     &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,

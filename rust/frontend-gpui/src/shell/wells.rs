@@ -58,6 +58,7 @@ pub(super) struct Well {
     arcs: Vec<Arc<ChatBlock>>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
+    revert_targets: Rc<std::collections::BTreeMap<usize, String>>,
     pub(super) attached: Option<HostItem>,
     showing: Option<super::showing::Showing>,
     composer: Entity<InputState>,
@@ -119,6 +120,7 @@ impl Shell {
         swap(&mut self.arcs, &mut w.arcs);
         swap(&mut self.shown, &mut w.shown);
         swap(&mut self.shown_keys, &mut w.shown_keys);
+        swap(&mut self.revert_targets, &mut w.revert_targets);
         swap(&mut self.attached, &mut w.attached);
         swap(&mut self.showing, &mut w.showing);
         swap(&mut self.composer, &mut w.composer);
@@ -221,6 +223,7 @@ impl Shell {
             arcs: Vec::new(),
             shown: Rc::default(),
             shown_keys: Rc::default(),
+            revert_targets: Rc::default(),
             attached: None,
             showing: None,
             composer,

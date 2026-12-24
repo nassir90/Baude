@@ -21,6 +21,8 @@ impl Writer {
             Ok(_) => Books::restore(&path),
             Err(e) => Err(io::Error::other(e.to_string())),
         };
+        // A second process may send normally but must never touch the first process's file.
+        let memory_only = lock.is_err();
         let blocked = restored.as_ref().err().map(ToString::to_string);
         let (jobs, rx) = mpsc::channel::<Job>();
         let (errors, failures) = mpsc::channel();
@@ -29,6 +31,7 @@ impl Writer {
             let mut last = None;
             while let Ok((books, complete)) = rx.recv() {
                 let saved = (|| {
+                    if memory_only { return Ok(()); }
                     if let Some(why) = &blocked { return Err(io::Error::other(why.clone())); }
                     let bytes = serde_json::to_vec(&books)?;
                     if last.as_ref() != Some(&bytes) {

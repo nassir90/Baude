@@ -299,11 +299,11 @@ pub struct Record {
     parked: Vec<hosted::Books>,
     pending_writer: pending::Writer,
     pending_warning: bool,
-    reviewed_draft: Option<(String, String, String, String)>,
+    reviewed_draft: Option<(String, String, String, Option<String>)>,
     flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
-    wrote_tx: std::sync::mpsc::Sender<hosted::Receipt>,
-    wrote_rx: std::sync::mpsc::Receiver<hosted::Receipt>,
+    wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
+    wrote_rx: std::sync::mpsc::Receiver<hosted::Progress>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
     bot_rows: Vec<hosted::BotRow>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
@@ -407,9 +407,10 @@ impl Record {
     ) -> Self {
         let store = Store::open();
         let (pending_writer, restored) = pending::Writer::open(Self::pending_path());
+        let pending_warning = restored.is_err();
         let (mut parked, unreadable) = match restored {
             Ok((books, aside)) => (books, aside.map(|p| say("hosts.pending_bad", &[("file", p.display().to_string().into())]))),
-            Err(error) => (vec![], Some(error.to_string())),
+            Err(error) => (vec![], Some(say("hosts.pending_failed", &[("why", error.to_string().into())]))),
         };
         let recovering = !parked.is_empty();
         let hosted = parked.iter().position(|b| b.key == store.host)
@@ -494,7 +495,7 @@ impl Record {
             hosted,
             parked,
             pending_writer,
-            pending_warning: false,
+            pending_warning,
             reviewed_draft: None,
             flushed: false,
             wrote_tx,
@@ -663,7 +664,7 @@ impl Record {
             let (back, host, why) = (me.wrote_tx.clone(), host.to_owned(), why.to_owned());
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
-                let _ = back.send((host, String::new(), None, Err(hosted::Failure::Connection(why)), vec![]));
+                let _ = back.send(hosted::Progress::Finished((host, String::new(), None, Err(hosted::Failure::Connection(why)), vec![])));
             })
             .detach();
         }
@@ -1161,7 +1162,6 @@ impl Record {
             if let Some(b) = self.books_of(&key) {
                 for o in outgoing {
                     if let Some(client) = &client {
-                        b.attempting(&o);
                         requests.push((client.clone(), key.clone(), o));
                     } else {
                         b.wrote(&o.id, None, false);
@@ -1174,12 +1174,12 @@ impl Record {
         self.pending_writer.submit(pending, move |saved| {
             for (client, key, o) in requests {
                 if !saved {
-                    let _ = back.send((key, o.id, o.now, Err(hosted::Failure::Local), vec![]));
+                    let _ = back.send(hosted::Progress::Finished((key, o.id, o.now, Err(hosted::Failure::Local), vec![])));
                     continue;
                 }
                 let back = back.clone();
                 bots_runtime().spawn(async move {
-                    let _ = back.send(hosted::send(&client, key, o).await);
+                    let _ = back.send(hosted::Progress::Finished(hosted::send(&client, key, o, &back).await));
                 });
             }
         });
@@ -1187,6 +1187,16 @@ impl Record {
 
     /// The writes come back taken in (each host's copy moved on, or the change to send again); the hosts left with
     /// nothing more to send let go of.
+    fn receipt(&mut self, event: hosted::Progress) -> Option<hosted::Receipt> {
+        match event {
+            hosted::Progress::Sent(key, id, changes) => {
+                if let Some(b) = self.books_of(&key) { b.dispatched(&id, &changes); }
+                None
+            }
+            hosted::Progress::Finished(result) => Some(result),
+        }
+    }
+
     fn writes_back(&mut self, cx: &mut App) {
         let mut said = Vec::new();
         if let Some(error) = self.pending_writer.failure() && !self.pending_warning {
@@ -1194,8 +1204,9 @@ impl Record {
             said.push(say("hosts.pending_failed", &[("why", error.into())]));
         }
         let mut changed = false;
-        while let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.try_recv() {
+        while let Ok(event) = self.wrote_rx.try_recv() {
             changed = true;
+            let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
             if let Some(b) = self.books_of(&key) {
                 if let Err(failure) = &wrote {
                     b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
@@ -1344,9 +1355,10 @@ impl Record {
 
     fn review_pending(&mut self, key: &str, id: &str, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_host(key.to_owned(), window, cx);
-        if let Some(text) = self.hosted.find(id).and_then(|n| n.pages.get(page)).cloned() {
+        if let Some(n) = self.hosted.find(id) {
+            let text = n.pages.get(page).cloned();
             self.show(Some(id), window, cx);
-            self.open_note(page, true, window, cx);
+            if text.is_some() { self.open_note(page, true, window, cx); }
             if self.hosted.refusal(id, page).is_some() {
                 self.reviewed_draft = Some((key.into(), id.into(), page.into(), text));
             }
@@ -1410,7 +1422,8 @@ impl Record {
         self.save_hosted();
         while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
             let Some(left) = network_until.checked_duration_since(std::time::Instant::now()) else { break };
-            let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.recv_timeout(left) else { break };
+            let Ok(event) = self.wrote_rx.recv_timeout(left) else { break };
+            let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
             if let Some(b) = self.books_of(&key) {
                 if let Err(failure) = &wrote {
                     b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
@@ -4481,7 +4494,7 @@ impl Record {
                     let discard = self.current.as_ref() == Some(id) && self.hosted.key == key
                         && b.refusal(id, &page).is_some()
                         && self.reviewed_draft.as_ref().is_some_and(|(k, i, p, text)|
-                            k == &key && i == id && p == &page && n.pages.get(&page) == Some(text));
+                            k == &key && i == id && p == &page && b.can_discard(id, &page, text));
                     let args = [("name", n.name.as_str().into()), ("page", page.as_str().into())];
                     let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
                     let id = id.clone();

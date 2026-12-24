@@ -37,6 +37,8 @@ const NAME: &str = "baude-headless";
 pub const RELEASE: Option<&str> = option_env!("BAUDE_RELEASE");
 /// The commit this binary was built from (BAUDE_COMMIT at its build, else the checkout's HEAD then).
 pub const COMMIT: Option<&str> = option_env!("BAUDE_COMMIT");
+/// When that commit was made (seconds since the epoch; build.rs asks git at the build), if BAUDE_COMMIT was given.
+pub const COMMIT_MADE: Option<&str> = option_env!("BAUDE_COMMIT_MADE");
 /// The target triple it was built for: the release tarball's name has it.
 pub const TARGET: &str = env!("BAUDE_TARGET");
 

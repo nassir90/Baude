@@ -46,6 +46,7 @@ const SETTLED: &[&str] = &[
     "has another key than",
     "that's this host",
     "another host",
+    "doesn't take links from this host",
     "it gave no id",
     "in no mesh",
     "nowhere ssh can go",

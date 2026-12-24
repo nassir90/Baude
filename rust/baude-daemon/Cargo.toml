@@ -27,4 +27,6 @@ baude-providers = { workspace = true, optional = true }
 baude-telemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
+# (tests/mesh.rs comes to a host over a LAN as another machine would)
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 tempfile = "3"

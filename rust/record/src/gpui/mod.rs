@@ -4328,7 +4328,7 @@ impl Record {
 
 /// ☰'s app dialog over Record's window.
 enum AppDialog {
-    Changelog { commit: Option<String>, all: bool },
+    Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
 }
 
@@ -4356,10 +4356,10 @@ impl Record {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let (id, title, end, body) = match self.app_dialog.as_ref()? {
-            AppDialog::Changelog { commit, all } => {
-                let (commit, all) = (commit.clone(), *all);
-                let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
-                let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, |r: &mut Record, _| {
+            AppDialog::Changelog { log, all } => {
+                let (log, all) = (log.clone(), *all);
+                let (title, subtitle) = log.title();
+                let body = frontend_gpui::app_dialogs_ui::changelog_body(&log, all, look, cx, |r: &mut Record, _| {
                     if let Some(AppDialog::Changelog { all, .. }) = r.app_dialog.as_mut() {
                         *all = true;
                     }
@@ -4391,7 +4391,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
     }
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
-        self.app_dialog = Some(AppDialog::Changelog { commit: commit.or_else(client_core::prefs::started), all: false });
+        self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
         cx.notify();
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {

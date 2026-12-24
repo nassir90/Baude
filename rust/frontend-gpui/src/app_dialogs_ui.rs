@@ -30,28 +30,56 @@ pub trait AppDialogsHost: ResourcesHost {
 
 // ---- Changelog
 
-/// Changelog's title, and its subtitle: the build's commit and when it was made.
-pub fn changelog_title(commit: Option<&str>) -> (String, String) {
-    let subtitle = prefs::version(commit)
-        .map(|(s, m)| say("changelog.version_made", &[("commit", s.into()), ("made", prefs::made_when(m).into())]))
-        .unwrap_or_default();
-    (say("changelog.title", &[]), subtitle)
+/// The history belongs to this dialog only. A late reply cannot replace a newer dialog.
+#[derive(Clone, Debug, Default)]
+pub struct Changelog(std::sync::Arc<std::sync::OnceLock<(String, Vec<prefs::Commit>)>>);
+
+impl Changelog {
+    pub fn load<H: 'static>(commit: Option<String>, cx: &mut Context<H>) -> Self {
+        let log = Self::default();
+        let slot = log.0.clone();
+        let read = cx.background_executor().spawn(async move {
+            let commit = commit.or_else(prefs::started);
+            let subtitle = prefs::version(commit.as_deref())
+                .map(|(s, m)| say("changelog.version_made", &[("commit", s.into()), ("made", prefs::made_when(m).into())]))
+                .unwrap_or_default();
+            (subtitle, prefs::changelog(commit.as_deref()))
+        });
+        cx.spawn(async move |host, cx| {
+            let result = read.await;
+            let _ = slot.set(result);
+            let _ = host.update(cx, |_, cx| cx.notify());
+        }).detach();
+        log
+    }
+
+    pub fn title(&self) -> (String, String) {
+        (say("changelog.title", &[]), self.0.get().map(|s| s.0.clone()).unwrap_or_default())
+    }
 }
 
 /// Changelog's body: the commits up to commit (all, or the first CHANGELOG_FIRST and Show more, which show_all
 /// answers), each with when it was made.
 pub fn changelog_body<H: 'static>(
-    commit: Option<&str>,
+    log: &Changelog,
     all: bool,
     look: Look,
     cx: &mut Context<H>,
     show_all: impl Fn(&mut H, &mut Context<H>) + 'static,
 ) -> AnyElement {
-    let entries = prefs::changelog(commit);
-    let shown = if all { entries.len() } else { entries.len().min(prefs::CHANGELOG_FIRST) };
+    let Some((_, entries)) = log.0.get() else {
+        return gpui_kit::spinner::Spinner::new().into_any_element();
+    };
+    let shown = prefs::changelog_shown(entries.len(), all);
     let mut rows: Vec<AnyElement> = entries[..shown]
         .iter()
-        .map(|c| kit::action_row(c.subject.clone(), Some(prefs::made_when(c.made).into()), vec![], vec![], look).into_any_element())
+        .map(|c| {
+            let hash = c.short.clone();
+            kit::action_row(c.subject.clone(), Some(prefs::made_when(c.made).into()), vec![], vec![], look)
+                .id(SharedString::from(format!("changelog-{hash}")))
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(hash.clone()).build(window, cx))
+                .into_any_element()
+        })
         .collect();
     if shown < entries.len() {
         rows.push(

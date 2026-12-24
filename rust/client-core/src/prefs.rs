@@ -593,6 +593,20 @@ pub fn theme_label(name: &str) -> String {
 /// How many changelog rows show before "Show N more".
 pub const CHANGELOG_FIRST: usize = 50;
 
+pub fn changelog_shown(count: usize, expanded: bool) -> usize {
+    if expanded { count } else { count.min(CHANGELOG_FIRST) }
+}
+
+#[test]
+fn changelog_starts_with_fifty_and_expands_to_every_entry() {
+    for count in [0, 1, 49, 50, 51, 125] {
+        assert_eq!(changelog_shown(count, false), count.min(50));
+        assert_eq!(changelog_shown(count, true), count);
+    }
+    assert!(changelog(None).is_empty());
+    assert_eq!(version(None), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

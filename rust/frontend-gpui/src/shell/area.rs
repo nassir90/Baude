@@ -46,7 +46,7 @@ pub enum Overlay {
     /// ⌘⇧F (transcript_search.rs: its state is the shell's transcript_search).
     TranscriptSearch,
     Changelog {
-        commit: Option<String>,
+        log: frontend_gpui::app_dialogs_ui::Changelog,
         all: bool,
     },
     Mesh,

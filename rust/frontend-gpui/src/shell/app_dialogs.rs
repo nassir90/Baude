@@ -188,20 +188,20 @@ impl Shell {
     pub(super) fn open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "Changelog.dialog", None);
         self.area.overlays.push(Overlay::Changelog {
-            commit: commit.or_else(prefs::started),
+            log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx),
             all: false,
         });
         cx.notify();
     }
 
     fn changelog_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::Changelog { commit, all } = &self.area.overlays[i] else {
+        let Overlay::Changelog { log, all } = &self.area.overlays[i] else {
             return div().into_any_element();
         };
-        let (commit, all) = (commit.clone(), *all);
+        let (log, all) = (log.clone(), *all);
         // (frontend_gpui::app_dialogs_ui's, Record's too)
-        let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
-        let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, move |this: &mut Shell, _| {
+        let (title, subtitle) = log.title();
+        let body = frontend_gpui::app_dialogs_ui::changelog_body(&log, all, look, cx, move |this: &mut Shell, _| {
             if let Some(Overlay::Changelog { all, .. }) = this.area.overlays.get_mut(i) {
                 *all = true;
             }

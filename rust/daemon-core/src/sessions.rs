@@ -295,7 +295,7 @@ fn prepare_mode(session: &mut Session, mode: String) {
 
 pub(crate) fn cancel_routes(session: &mut Session, mut reply: impl FnMut(u64, wire::Claude)) {
     session.pending_modes.clear();
-    for (conn, request_id) in std::mem::take(&mut session.routes) {
+    for (conn, request_id) in std::mem::take(&mut session.routes).into_values() {
         reply(conn, crate::server::claude(session.session_id(), &json!({
             "type":"control_response","response":{"request_id":request_id,"subtype":"error",
                 "error":crate::wording::say("host_errors.agent_replaced", &[])}

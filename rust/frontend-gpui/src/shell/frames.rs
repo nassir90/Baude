@@ -12,8 +12,8 @@ use frontend_gpui::{
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    div, px, size,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::{ActiveTheme, Root};
@@ -343,7 +343,7 @@ impl Render for Frame {
                     .flex_col()
                     .children({
                         b.read(cx).visible(true);
-                        b.read(cx).page()
+                        EmissionView::frame_page(b, window, cx)
                     })
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
@@ -501,12 +501,7 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(gpui_kit::TitleBar::title_bar_options()),
-                        window_decorations: Some(gpui::WindowDecorations::Client),
-                        ..Default::default()
-                    },
+                    frontend_gpui::app_window::options(bounds, None),
                     move |w, cx| {
                         let id = w.window_handle().window_id().as_u64();
                         w.set_window_title(&format!("Baude · {kind} · {host}"));
@@ -1289,7 +1284,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .children(q.browser.read(cx).page())
+            .children(EmissionView::frame_page(&q.browser, window, cx))
             .into_any_element();
         let (panes, grips) = q.layout(w, h, GUTTER as i32);
         let (dragging, hint) = (q.alt_drag, q.drop_hint);

@@ -1,0 +1,37 @@
+# Checks that Baude for the Web (rust/web) still compiles. It shares client-core with the desktop apps, and the release
+# workflow doesn't build it, so a desktop-only change there broke it unnoticed (#1940). Apart from the release
+# workflow, whose waiting runs are cancelled by newer pushes, and which this mustn't hold up.
+name: Web check
+
+on:
+  push:
+    branches: [main]
+    paths: &paths ["rust/**", "schema/**", ".github/workflows/web-check.yml"]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  # (on main each push is checked; a newer push to a PR replaces its running check)
+  group: web-check-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # (no build cache: the release builds' fill most of what GitHub keeps)
+      - name: cargo check
+        working-directory: rust
+        run: cargo check --locked -p baude-web --target wasm32-unknown-unknown

@@ -9,10 +9,57 @@ pub mod listen;
 pub mod markdown;
 pub mod meta;
 pub mod pages;
+pub mod reading;
 pub mod store;
 pub mod transcripts;
 
 use std::path::PathBuf;
+
+use crate::folders;
+
+/// Record keeps Meta first, followed by the shared folder views.
+pub const RIGHT_PAGES: [crate::side_panel::Page; 2] =
+    [crate::side_panel::Page::Files, crate::side_panel::Page::Git];
+
+pub fn right_index(key: &str) -> usize {
+    RIGHT_PAGES.iter().position(|page| page.key() == key).map_or(0, |i| i + 1)
+}
+
+/// Resolve a menu against the same editor or transcript, even if its tab moved.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TabTarget<T> {
+    Note(T),
+    Chat(String),
+    Code(T),
+    Feedback,
+}
+
+impl<T: Eq> TabTarget<T> {
+    pub fn can_rename(&self) -> bool {
+        matches!(self, Self::Chat(_))
+    }
+
+    pub fn find(&self, mut tabs: impl Iterator<Item = Self>) -> Option<usize> {
+        tabs.position(|tab| &tab == self)
+    }
+}
+
+#[test]
+fn tab_menu_stays_with_its_target_and_meta_opens_first() {
+    use TabTarget::*;
+    let target = Chat("selected".into());
+    let mut tabs = vec![Note(1), target.clone(), Code(1), Chat("other".into()), Feedback];
+    assert!(target.can_rename());
+    assert!(!tabs[0].can_rename());
+    tabs.swap(1, 3);
+    assert_eq!(target.find(tabs.iter().cloned()), Some(3));
+    tabs.remove(3);
+    assert_eq!(target.find(tabs.into_iter()), None);
+    assert_eq!(right_index("meta"), 0);
+    assert_eq!(right_index(""), 0);
+    assert_eq!(right_index("files"), 1);
+    assert_eq!(right_index("git"), 2);
+}
 
 pub const APP_ID: &str = "dev.baude.Record";
 /// A notebook's first page, never renamed or deleted.
@@ -35,32 +82,21 @@ pub fn base_name(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn home() -> PathBuf {
-    crate::terminal::pty::home()
-}
-
 /// Where Record keeps its notebooks: RECORD_DATA, else ~/Library/Application Support/Record on macOS, else
 /// $XDG_DATA_HOME/record (notes.data_dir).
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RECORD_DATA").filter(|d| !d.is_empty()) {
-        return dir.into();
+    if let Some(dir) = folders::set("RECORD_DATA") {
+        return dir;
     }
     if cfg!(target_os = "macos") {
-        return home().join("Library/Application Support/Record");
+        return folders::home().join("Library/Application Support/Record");
     }
-    xdg("XDG_DATA_HOME", ".local/share").join("record")
-}
-
-fn xdg(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(fallback))
+    folders::data().join("record")
 }
 
 /// The rolling backup zip (recordui.backup_zip): in a .local folder, on a Mac too.
 pub fn backup_zip() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share")
+    folders::data()
         .join("record")
         .join("notebooks-backup.zip")
 }
@@ -72,26 +108,7 @@ pub const BACKUPS: usize = 50;
 /// How soon a change is written.
 pub const SAVE_MS: u64 = 250;
 
-/// How long ago a time (epoch seconds) was, in short: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago.
-pub fn time_ago(at: f64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-    let secs = (now - at).max(0.0) as u64;
-    for (n, key) in [
-        (365 * 86400, "time.years_ago"),
-        (30 * 86400, "time.months_ago"),
-        (7 * 86400, "time.weeks_ago"),
-        (86400, "time.days_ago"),
-        (3600, "time.hours_ago"),
-        (60, "time.minutes_ago"),
-    ] {
-        if secs >= n {
-            return crate::copy::say(key, &[("n", (secs / n).into())]);
-        }
-    }
-    crate::copy::say("time.just_now", &[])
-}
+pub use crate::when::time_ago;
 
 /// A chat's folder as Record lists it: ~ for home, the desktop app's scratch folders said so.
 pub fn short_dir(dir: &str) -> String {
@@ -101,7 +118,7 @@ pub fn short_dir(dir: &str) -> String {
     if dir.contains("scratch-workspaces") {
         return crate::copy::say("chats.no_folder_desktop", &[]);
     }
-    match std::path::Path::new(dir).strip_prefix(home()) {
+    match std::path::Path::new(dir).strip_prefix(folders::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => dir.into(),

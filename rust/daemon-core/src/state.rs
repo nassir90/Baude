@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,6 +15,7 @@ use baude_wire::types as wire;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::filelines::FileLines;
 use crate::atomic;
 
 pub(crate) fn home() -> PathBuf {
@@ -323,12 +324,7 @@ pub(crate) fn id(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| is_id(s))
 }
 
-/// Whether s is an id the host takes: 1 to 64 letters, digits, _ and -, starting with a letter or digit.
-pub(crate) fn is_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-}
+pub(crate) use baude_wire::text::is_id;
 
 pub(crate) fn new_id() -> String {
     Uuid::new_v4().to_string()
@@ -352,7 +348,8 @@ pub(crate) fn tidy(text: &str, length: usize) -> String {
 
 pub(crate) fn expand(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(path) => home().join(path),
+        // (~//x is ~/x: joined as it is, /x would take the place of home)
+        Some(path) => home().join(path.trim_start_matches('/')),
         None if path == "~" => home(),
         None => PathBuf::from(path),
     }
@@ -405,12 +402,17 @@ pub(crate) struct Session {
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
+    /// Live permission changes in submission order, independent of whether the
+    /// requesting window remains connected to receive the answer.
+    pub pending_modes: Vec<crate::sessions::PendingMode>,
     pub routes: BTreeMap<String, (u64, Value)>,
     pub init: Vec<(u64, Value)>,
     pub attached: bool,
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
     pub queue_held: bool,
+    /// Reconsider these messages on the idle watch when their writers regain access.
+    pub queue_access_held: BTreeSet<String>,
     /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
@@ -434,6 +436,8 @@ pub(crate) struct Session {
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
+    /// More top-level messages arrived while the host awaited a context count.
+    pub context_pending: bool,
     /// Renames its claude was asked to make: route id -> (connection, request, title, when it's done without it).
     pub renames: BTreeMap<String, (u64, Value, String, Instant)>,
 }
@@ -584,6 +588,7 @@ impl Session {
         &self,
         bot_of: Option<wire::BotOf>,
         browser: wire::BotRef,
+        delivery_hold: Option<String>,
     ) -> ListingSnapshot {
         let working = self.busy && self.asks.is_empty();
         let state = if self.process.is_none() {
@@ -647,12 +652,14 @@ impl Session {
             asks,
             bot_of,
             browser,
+            delivery_hold,
         }
     }
 }
 
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
 pub(crate) struct ListingSnapshot {
+    delivery_hold: Option<String>,
     elsewhere: bool,
     meta: crate::meta::Shared,
     scan: TranscriptInfo,
@@ -698,6 +705,8 @@ impl ListingSnapshot {
             fast: Some(meta.fast),
             effort: Some(meta.effort.clone()),
             mode: Some(meta.mode.clone()),
+            next_permission_mode: meta.next_permission_mode.clone(),
+            delivery_hold: self.delivery_hold,
             group: Some(meta.group.clone()),
             created: Some(Some(number(born))),
             said: Some(Some(number(match info.said.or(meta.said) {
@@ -873,14 +882,33 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
                     .ok()
                     .map(|st| mtime(&st));
             }
-            Some((
-                sid,
-                Session {
-                    meta: meta.into(),
-                    scan,
-                    ..Session::default()
-                },
-            ))
+            let mut session = Session { meta: meta.into(), scan, ..Session::default() };
+            // Only the old on-disk format lacks attribution. Stamp it once
+            // before startup can resume a turn, leaving newer writers intact.
+            let mut migrated = false;
+            let meta = &mut *session.meta;
+            if meta.queue_writers.is_empty() && let Some(queue) = &meta.queue {
+                for turn in &queue.turns {
+                    meta.queue_writers.insert(turn.id.clone(), crate::agent_access::Writer::Host);
+                    migrated = true;
+                }
+            }
+            for writer in meta.waits_on.iter_mut().map(|w| &mut w.writer)
+                .chain(meta.reports.iter_mut().map(|r| &mut r.writer))
+            {
+                if writer.is_none() {
+                    *writer = Some(crate::agent_access::Writer::Host);
+                    migrated = true;
+                }
+            }
+            if let Some(af) = &mut meta.autofix && af.writer.is_none() {
+                af.writer = Some(crate::agent_access::Writer::Host);
+                migrated = true;
+            }
+            if migrated && let Err(e) = session.save(dir) {
+                eprintln!("baude-server: saving delivery writers for {sid}: {e}");
+            }
+            Some((sid, session))
         })
         .collect()
 }
@@ -1043,28 +1071,15 @@ impl TranscriptInfo {
         if self.signature == Some(signature) {
             return;
         }
-        let Ok(file) = File::open(path) else { return };
-        if self
+        let again = self
             .signature
-            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len())
-        {
+            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len());
+        let Ok(mut lines) = FileLines::open(path, if again { 0 } else { self.offset }) else { return };
+        if again {
             *self = Self::default();
         }
-        let mut file = BufReader::new(file);
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
-        }
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let Ok(size) = file.read_until(b'\n', &mut line) else {
-                break;
-            };
-            if size == 0 || !line.ends_with(b"\n") {
-                break;
-            }
-            self.offset += size as u64;
-            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        while let Some(line) = lines.next_whole() {
+            let Ok(value) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
 
@@ -1099,6 +1114,7 @@ impl TranscriptInfo {
                 }
             }
         }
+        self.offset = lines.done;
         self.signature = Some(signature);
     }
 }
@@ -1127,7 +1143,7 @@ fn prompt_texts(content: &Value) -> Vec<String> {
     };
     texts
         .into_iter()
-        .map(strip_reminders)
+        .map(baude_wire::text::strip_reminders)
         .filter(|t| {
             !t.trim().is_empty()
                 && !baude_wire::is_image_scale_note(t)
@@ -1135,21 +1151,6 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-
-/// Text without the <system-reminder> blocks put before it.
-fn strip_reminders(text: &str) -> &str {
-    let mut rest = text;
-    loop {
-        let t = rest.trim_start();
-        let Some(after) = t.strip_prefix("<system-reminder>") else {
-            return if std::ptr::eq(rest, text) { text } else { t };
-        };
-        let Some(end) = after.find("</system-reminder>") else {
-            return if std::ptr::eq(rest, text) { text } else { t };
-        };
-        rest = &after[end + "</system-reminder>".len()..];
-    }
 }
 
 /// A user record the person typed (Python's _is_prompt).
@@ -1220,6 +1221,15 @@ fn plain(text: &str) -> String {
 #[cfg(test)]
 mod title_tests {
     use super::*;
+
+    #[test]
+    fn a_path_from_home_stays_in_it() {
+        assert_eq!(expand("~"), home());
+        assert_eq!(expand("~/x"), home().join("x"));
+        assert_eq!(expand("~//x"), home().join("x"));
+        assert_eq!(expand("/x"), PathBuf::from("/x"));
+        assert_eq!(expand("~other/x"), PathBuf::from("~other/x"));
+    }
 
     #[test]
     fn a_transcripts_title_is_pythons() {
@@ -1306,9 +1316,12 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
     })
 }
 
+/// only: the one file asked for, by name (None: all of them). metas: only the meta.json files, those that have changed.
 /// have: where the head's copy of each is, {name: [size, mtime]} (the schema's items are any JSON).
 pub(crate) fn read_subagents(
     path: Option<&Path>,
+    only: Option<&str>,
+    metas: bool,
     have: &BTreeMap<String, Vec<Value>>,
     limit: Option<i64>,
 ) -> wire::SubagentsReply {
@@ -1322,7 +1335,9 @@ pub(crate) fn read_subagents(
     let mut room = chunk_limit(limit) as i64;
     let mut files = Vec::new();
     let mut more = false;
-    for (name, stat) in subagents(Some(path)) {
+    // (picked from the folder's own list, so a name can't lead out of it)
+    let wanted = |name: &str| only.is_none_or(|o| o == name) && (!metas || name.ends_with(".meta.json"));
+    for (name, stat) in subagents(Some(path)).into_iter().filter(|(name, _)| wanted(name)) {
         let file = subagent_dir(path).join(&name);
         let had = have.get(&name);
         let offset = had.and_then(|h| h.first()).and_then(Value::as_u64).unwrap_or_default();
@@ -1334,6 +1349,9 @@ pub(crate) fn read_subagents(
         if changed && room <= 0 {
             more = true;
             break;
+        }
+        if metas && !changed {
+            continue;
         }
         let mut part = wire::SubagentFile {
             name: Some(name.clone()),
@@ -1522,7 +1540,7 @@ mod subagent_files {
         fs::write(subs.join("agent-1.meta.json"), "{\"name\":\"x\"}").unwrap();
         fs::write(subs.join(".hidden.jsonl"), "{}\n").unwrap();
         fs::write(subs.join("notes.txt"), "no").unwrap();
-        let got = read_subagents(Some(&transcript), &BTreeMap::new(), Some(1 << 20));
+        let got = read_subagents(Some(&transcript), None, false, &BTreeMap::new(), Some(1 << 20));
         let files = got.files.unwrap();
         let names: Vec<_> = files.iter().map(|f| f.name.clone().unwrap()).collect();
         assert_eq!(names, ["agent-1.jsonl", "agent-1.meta.json"]);
@@ -1535,10 +1553,29 @@ mod subagent_files {
             ("agent-1.jsonl".to_owned(), vec![json!(16)]),
             ("agent-1.meta.json".to_owned(), vec![json!(12), json!(mtime)]),
         ]);
-        let again = read_subagents(Some(&transcript), &have, Some(1 << 20)).files.unwrap();
+        let again = read_subagents(Some(&transcript), None, false, &have, Some(1 << 20)).files.unwrap();
         assert!(again.iter().all(|f| f.data.as_deref() == Some("")), "{:?}", again.iter().map(|f| &f.data).collect::<Vec<_>>());
+        // (one asked for by name: it alone, however much the others hold, read on from where the head has it)
+        fs::write(subs.join("agent-0.jsonl"), "{\"b\":1}\n".repeat(1000)).unwrap();
+        let one = |name: &str, have: &BTreeMap<String, Vec<Value>>| read_subagents(Some(&transcript), Some(name), false, have, Some(20));
+        let got = one("agent-1.jsonl", &BTreeMap::new());
+        let files = got.files.unwrap();
+        assert_eq!(files.iter().map(|f| f.name.as_deref().unwrap()).collect::<Vec<_>>(), ["agent-1.jsonl"]);
+        assert_eq!((files[0].data.as_deref(), got.more), (Some(STANDARD.encode(b"{\"a\":1}\n{\"a\":2}\n").as_str()), Some(false)));
+        let on = one("agent-1.jsonl", &BTreeMap::from([("agent-1.jsonl".to_owned(), vec![json!(8)])])).files.unwrap();
+        assert_eq!(on[0].data.as_deref(), Some(STANDARD.encode(b"{\"a\":2}\n").as_str()));
+        for none in ["agent-2.jsonl", "../../chat.jsonl", ".hidden.jsonl", ""] {
+            assert!(one(none, &BTreeMap::new()).files.unwrap().is_empty(), "{none}");
+        }
+        // (what each is, for a list: the meta.json files alone, and only those that have changed)
+        let metas = |have: &BTreeMap<String, Vec<Value>>| {
+            let got = read_subagents(Some(&transcript), None, true, have, Some(1 << 20)).files.unwrap();
+            got.into_iter().map(|f| (f.name.unwrap(), f.data.unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(metas(&BTreeMap::new()), [("agent-1.meta.json".to_owned(), STANDARD.encode("{\"name\":\"x\"}"))]);
+        assert!(metas(&have).is_empty());
         // (a chat with none: none)
-        assert!(read_subagents(None, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
+        assert!(read_subagents(None, None, false, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
     }
 }
 

@@ -3,6 +3,7 @@ package dev.baude.android
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,8 +46,6 @@ import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.roundToInt
-import java.util.Base64
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -153,35 +152,47 @@ private fun RevertButton(revert: RevertOffer?, modifier: Modifier) {
 
 /** A message's pictures and files in a row (.attach-thumb, .attach-chip): a picture a 96 square, cropped; a file a chip. */
 @Composable
-private fun Attachments(files: List<Sent>, uuid: String?) {
+internal fun Attachments(files: List<Sent>, uuid: String?,
+                         state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                         read: suspend (HeldPicture) -> ByteArray? = HeldPicture::bytes) {
     val c = LocalBaude.current
     val density = LocalDensity.current
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((index, f) in files.withIndex()) {
-            if (f.kind == "image") {
-                val key = androidx.compose.runtime.remember(f.data) { pictureKey(f.data.orEmpty()) }
-                val bitmap = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-                    thumbnails.get(key), f.data) {
-                    if (value != null) return@produceState
-                    value = withContext(kotlinx.coroutines.Dispatchers.Default) { try {
-                        val want = (Tokens.Markdown.thumb.value * density.density).toInt()
-                        pictureAt(Base64.getDecoder().decode(f.data.orEmpty()), want, ::minOf)?.also { thumbnails.put(key, it) }
-                    } catch (_: Exception) {
-                        null
-                    } }
-                }.value
-                if (bitmap != null) ImageTouch("you:$uuid:$index") {
-                    Image(bitmap, f.name, contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)))
-                }
-            } else Row(Modifier.clip(RoundedCornerShape(Gap.cardRadius)).background(c.raised)
-                .padding(start = 4.dp, top = 2.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(if (f.mime == "application/pdf") Adwaita.XOfficeDocument else Adwaita.TextXGeneric, null, tint = c.fg,
-                    modifier = Modifier.size(16.dp.icon))
-                Text(if (f.name.length > 22) f.name.take(10) + "…" + f.name.takeLast(11) else f.name, style = Type.body, color = c.fg,
-                    maxLines = 1)
+    val height = if (files.any { it.kind == "image" }) Tokens.Markdown.thumb else null
+    PictureStrip(files.size, 6.dp, state, height) { index, visible ->
+        val f = files[index]
+        if (f.kind == "image") {
+            val result = f.picture?.let {
+                drawnTile(thumbnails, it.key, with(density) { Tokens.Markdown.thumb.roundToPx() }, ::minOf, visible) { read(it) }
             }
+            val tile = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp))
+            val bitmap = result?.picture
+            if (bitmap != null) ImageTouch("you:$uuid:$index", visible = visible) {
+                Image(bitmap, f.name, tile, contentScale = ContentScale.Crop)
+            } else Box(tile.background(c.raised), contentAlignment = Alignment.Center) {
+                // Draw captions without a text baseline. Revert aligns to the picture's foot.
+                val pending = result == null && f.picture != null
+                val caption = if (pending) "…" else f.name.takeUnless { it == "image" }
+                if (!pending) Icon(Adwaita.ImageXGeneric, Wording.Inbox.noPicture, tint = c.dim,
+                    modifier = Modifier.padding(bottom = if (caption == null) 0.dp else 16.dp).size(24.dp))
+                if (caption != null) {
+                    val measure = rememberTextMeasurer()
+                    val style = Type.caption
+                    androidx.compose.foundation.Canvas(Modifier.size(Tokens.Markdown.thumb)) {
+                        val label = measure.measure(caption, style, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis,
+                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = size.width.toInt()))
+                        drawText(label, c.dim, topLeft = androidx.compose.ui.geometry.Offset(
+                            center.x - label.size.width / 2f, center.y - label.size.height / 2f + if (pending) 0f else 16.dp.toPx()))
+                    }
+                }
+            }
+        } else Row(Modifier.clip(RoundedCornerShape(Gap.cardRadius)).background(c.raised)
+            .padding(start = 4.dp, top = 2.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(if (f.mime == "application/pdf") Adwaita.XOfficeDocument else Adwaita.TextXGeneric, null, tint = c.fg,
+                modifier = Modifier.size(16.dp.icon))
+            Text(if (f.name.length > 22) f.name.take(10) + "…" + f.name.takeLast(11) else f.name, style = Type.body, color = c.fg,
+                maxLines = 1)
         }
     }
 }
@@ -199,7 +210,7 @@ fun commitRevert(chat: Chat, r: Reverting, text: String, files: List<Picked>, do
         r.asked = false
         if (why != null || response?.optBoolean("rewound") != true) {
             val other = response?.keys()?.asSequence()?.filter { it != "rewound" }?.mapNotNull { response.opt(it) as? String }?.firstOrNull()
-            chat.said.value = Wording.ChatTurns.couldntRevert(why = why ?: other ?: Wording.ChatHeader.claudeSaidNo)
+            chat.said.value = Wording.ChatTurns.couldntRevert(why = why ?: other ?: Wording.ChatHeader.agentDeclined)
             done(false)
             return@controlAnswer
         }

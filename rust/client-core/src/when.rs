@@ -30,9 +30,7 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-pub fn now() -> f64 {
-    rt::now()
-}
+pub use crate::rt::now;
 
 /// How long ago a time was (seconds since 1970), in short: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago.
 pub fn time_ago(at: f64) -> String {

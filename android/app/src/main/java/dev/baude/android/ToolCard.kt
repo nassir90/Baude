@@ -1,7 +1,6 @@
 package dev.baude.android
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -31,12 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -50,11 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 
 private fun JSONObject.said(key: String): String = (opt(key) as? String).orEmpty()
 
@@ -217,39 +211,17 @@ private fun header(call: Call, c: BaudeColors): AnnotatedString {
     }
 }
 
-/** A picture decoded (bmp null: it can't be). */
-private class Pic(val bmp: ImageBitmap?)
-
 private val pics = PictureCache("calls.pictures", 24 * 1024 * 1024)
-private val sizes = android.util.LruCache<String, IntArray>(256) // (by pictureKey)
-
-/** A picture's size from the head of its base64 (its header), [0, 0] if it isn't one. */
-private fun sizeOf(key: String, data: String): IntArray = sizes.get(key) ?: run {
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    try {
-        val head = Base64.getDecoder().decode(data.take(65536))
-        BitmapFactory.decodeByteArray(head, 0, head.size, o)
-    } catch (_: Exception) {}
-    intArrayOf(maxOf(o.outWidth, 0), maxOf(o.outHeight, 0)).also { sizes.put(key, it) }
-}
-
 /** The pictures a call returned, right under its line (6dp below), each as it is up to 480dp on its long side: its
  * place kept from its header before it's decoded (once, off the main thread, to the size shown). */
 @Composable
-private fun Media(id: String, pictures: List<String>) {
+private fun Media(id: String, pictures: List<HeldPicture>) {
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((index, data) in pictures.withIndex()) {
-            val key = remember(data) { pictureKey(data) }
-            val (w, h) = sizeOf(key, data)
-            val got by produceState<Pic?>(pics.get(key)?.let(::Pic), data) {
-                if (value != null) return@produceState
-                value = withContext(Dispatchers.Default) {
-                    val bytes = try { Base64.getDecoder().decode(data) } catch (_: Exception) { ByteArray(0) }
-                    Pic(pictureAt(bytes, (480 * density).toInt(), ::maxOf)?.also { pics.put(key, it) })
-                }
-            }
-            val bitmap = got?.bmp
+        for ((index, picture) in pictures.withIndex()) {
+            val (w, h) = picture.size
+            val got = drawnPicture(pics, picture.key, (480 * density).toInt(), ::maxOf, picture::bytes)
+            val bitmap = got?.picture
             if (w > 0 && h > 0) {
                 val k = minOf(1f, 480f / maxOf(w, h))
                 ImageTouch("call:$id:$index", Modifier.widthIn(max = (w * k).dp).aspectRatio(w / h.toFloat()).clip(RoundedCornerShape(6.dp))) {
@@ -479,15 +451,16 @@ private fun pyJson(v: Any?): String = when (v) {
 // -------------------------------------------------------------------------------------------------- group & lines --
 
 /** Several calls in a row folded into a line, › 5 tool calls, 1 failed (a spinner after it while one runs); opened,
- * their cards under it (ToolGroup). It opens itself for a call with pictures or one asking you. */
+ * their cards under it (ToolGroup). It opens itself for a call asking you. The pictures, videos and sounds its calls
+ * read are at its end, small, folded or not (RunThumbs). */
 @Composable
 fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answer: @Composable (Ask) -> Unit, view: ((Call) -> Unit)?,
               background: ((Call) -> Unit)? = null) {
     val c = LocalBaude.current
     val key = group.first().id
     val open = calls.opened[key] == true
-    val why = group.filter { it.images.isNotEmpty() || asking(it) != null }.joinToString { it.id + if (asking(it) != null) "?" else "" }
-    LaunchedEffect(why) { // (opened once for each call that has pictures or asks; folded by you, it stays so)
+    val why = group.filter { asking(it) != null }.joinToString { it.id }
+    LaunchedEffect(why) { // (opened once for each call that asks; folded by you, it stays so)
         if (why.isNotEmpty() && calls.autoOpened[key] != why) {
             calls.autoOpened[key] = why
             calls.opened[key] = true
@@ -497,7 +470,11 @@ fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answe
     val cut = group.count { it.state == "interrupted" }
     val running = group.any { asking(it) == null && (it.state == "running" || it.state == "background") }
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Row(Modifier.clickable { calls.opened[key] = !open }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val place = LocalChatPlace.current
+        val known = PathCheck.version.intValue
+        val media = remember(group.map { it.images.size to it.state }, place, known) { runMedia(group, place) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f, fill = media.isNotEmpty()).clickable { calls.opened[key] = !open }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (open) Adwaita.PanDown else Adwaita.PanEnd, null, tint = c.fg.copy(alpha = 0.75f), modifier = Modifier.size(16.dp.icon))
@@ -505,6 +482,8 @@ fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answe
                     (if (cut > 0) Wording.ToolCalls.interrupted(n = cut) else ""), style = Type.body, color = c.fg.copy(alpha = 0.8f))
             }
             if (running) RunningSpinner()
+        }
+        if (media.isNotEmpty()) RunThumbs(media)
         }
         AnimatedVisibility(open, enter = expandVertically(slide), exit = shrinkVertically(slide)) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -527,36 +506,40 @@ fun TaskNoteLine(json: String) {
     }
 }
 
-/** A chat's lines as items: runs of two or more calls as a group, a lone call as a card, every other line as line
- * draws it. A mesh call's card, or an Inbox ask's (ASKS_PERSON),
- * isn't grouped; it ends a run. */
+/** The items a chat's lines are drawn as, in order (drawn): each one's first line's place in lines, and its calls (null:
+ * it's a line of its own). A run of calls is one item; a mesh call's card, or an Inbox ask's (ASKS_PERSON), isn't in one
+ * (never folded away), and ends it. */
+inline fun eachItem(lines: List<Line>, calls: ChatCalls, item: (Int, List<Call>?) -> Unit) {
+    var i = 0
+    while (i < lines.size) {
+        val from = i++
+        val run = callAt(lines, calls, from)?.let { arrayListOf(it) }
+        if (run != null && !alone(run[0])) while (true) {
+            run.add(callAt(lines, calls, i)?.takeIf { !alone(it) } ?: break)
+            i++
+        }
+        item(from, run)
+    }
+}
+
+fun callAt(lines: List<Line>, calls: ChatCalls, i: Int): Call? = lines.getOrNull(i)?.takeIf { it.kind == "call" }?.let { calls.byId[it.text] }
+
+fun alone(call: Call): Boolean = call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON
+
+/** A chat's lines as items (eachItem): runs of two or more calls as a group, a lone call as a card, every other line as
+ * line draws it. Each is keyed by its first line, so that what's in view stays there, and a fling goes on, as more's put
+ * above it (Mesh.readEarlier). */
 fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> Ask? = { null }, answer: @Composable (Ask) -> Unit = {},
                         view: ((Call) -> Unit)? = null, background: ((Call) -> Unit)? = null,
                         line: @Composable (Line) -> Unit) {
-    var i = 0
     val keyed = HashSet<String>()
-    while (i < lines.size) {
-        val l = lines[i]
-        val call = if (l.kind == "call") calls.byId[l.text] else null
-        if (call == null) {
-            item(key = summaryKey(l)?.takeIf { keyed.add(it) }) { line(l) } // (a summary keyed, once: SummaryPin)
-            i++
-            continue
+    eachItem(lines, calls) { from, run ->
+        val l = lines[from]
+        when {
+            run == null -> item(key = summaryKey(l)?.takeIf { keyed.add(it) } ?: l.key) { line(l) } // (a summary's its own, once: SummaryPin)
+            run.size >= 2 -> item(key = l.key) { ToolGroup(run, calls, asking, answer, view, background) }
+            else -> item(key = l.key) { ToolCard(run[0], asking(run[0]), answer, view, background) }
         }
-        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
-            item { ToolCard(call, asking(call), answer, view, background) }
-            i++
-            continue
-        }
-        val run = ArrayList<Call>()
-        while (i < lines.size && lines[i].kind == "call") {
-            val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
-            run.add(next)
-            i++
-        }
-        if (run.size >= 2) item { ToolGroup(run, calls, asking, answer, view, background) }
-        else item { ToolCard(run[0], asking(run[0]), answer, view, background) }
     }
 }
 
@@ -564,28 +547,8 @@ fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> A
  * calls.opened) when that item is a group. */
 fun itemOf(lines: List<Line>, calls: ChatCalls, id: String): Pair<Int, String?>? {
     var item = 0
-    var i = 0
-    while (i < lines.size) {
-        val call = if (lines[i].kind == "call") calls.byId[lines[i].text] else null
-        if (call == null) {
-            item++
-            i++
-            continue
-        }
-        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
-            if (call.id == id) return item to null
-            item++
-            i++
-            continue
-        }
-        val run = ArrayList<Call>()
-        while (i < lines.size && lines[i].kind == "call") {
-            val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
-            run.add(next)
-            i++
-        }
-        if (run.any { it.id == id }) return item to (if (run.size >= 2) run.first().id else null)
+    eachItem(lines, calls) { _, run ->
+        if (run != null && run.any { it.id == id }) return item to run.first().id.takeIf { run.size >= 2 }
         item++
     }
     return null

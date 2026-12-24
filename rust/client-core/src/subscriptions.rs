@@ -629,6 +629,12 @@ impl HostSubs {
         self.keep();
     }
 
+    /// Installation guidance belongs only to a successful listing from this host.
+    pub fn missing_tools(&self) -> impl Iterator<Item = &Dep> {
+        PROVIDERS.iter().filter_map(|(id, ..)| self.missing.get(*id))
+            .filter(|dep| self.error.is_none() && !dep.present)
+    }
+
     /// Whether a provider's CLI default has a card.
     pub fn cli_card(&self, provider: &str) -> bool {
         match provider {
@@ -746,7 +752,10 @@ impl HostSubs {
                 tracked: Some(tracked.clone()),
             });
         }
-        (read, stale, as_of)
+        // While refreshing a previously displayed card, keep the newer local
+        // reading, even when the host still carries an older cached value.
+        let refreshing = read.is_some() && self.reading.contains(key);
+        (read, stale || refreshing, as_of)
     }
 }
 
@@ -1296,6 +1305,8 @@ pub fn sign_in_again_msg(account: &Account) -> Accounts {
 /// (with the page's link), then what can be done now.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignInCard {
+    /// A clone used for rendering still belongs to this attempt. A retry gets a new identity.
+    attempt: std::sync::Arc<()>,
     pub codex: bool,
     pub signing_in_key: &'static str,
     pub title: String,
@@ -1340,6 +1351,14 @@ fn split_link(
 }
 
 impl SignInCard {
+    pub fn attempt(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(&self.attempt)
+    }
+
+    pub fn belongs_to(&self, attempt: &std::sync::Weak<()>) -> bool {
+        self.attempt().ptr_eq(attempt)
+    }
+
     /// Claude's (or Antigravity's: signing_in "subscriptions.antigravity_signing_in") code-paste sign-in, starting.
     pub fn code(signing_in_key: &'static str) -> Self {
         let mut card = SignInCard {
@@ -1620,14 +1639,9 @@ pub struct SignIn {
     client: crate::connection::Client,
     req: i64,
     _connection: crate::connection::Connection,
-    task: tokio::task::JoinHandle<()>,
+    /// (stopped as it's dropped)
+    _task: crate::rt::Task,
     seq: i64,
-}
-
-impl Drop for SignIn {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl SignIn {
@@ -1647,7 +1661,7 @@ impl SignIn {
         let client = connection.client.clone();
         let mut replies = client.stream(&msg).await.map_err(|e| e.to_string())?;
         let req = replies.id();
-        let task = tokio::spawn(async move {
+        let task = crate::rt::spawn(async move {
             let mut ended = false;
             loop {
                 let Ok(frame) = replies.recv().await else {
@@ -1693,7 +1707,7 @@ impl SignIn {
             client,
             req,
             _connection: connection,
-            task,
+            _task: task,
             seq: 0,
         })
     }
@@ -1829,6 +1843,24 @@ mod tests {
     }
 
     #[test]
+    fn account_sources_send_only_their_own_fields() {
+        for provider in ["claude", "codex"] {
+            let words = add_words(provider, true);
+            assert_eq!(words.sources, [Source::Login, Source::Token, Source::Folder]);
+            assert_ne!(words.folder_hint, words.token_hint);
+            let login = add_msg(provider, Source::Login, "Test", "ignored");
+            assert!(login.token.is_none() && login.folder.is_none() && login.home.is_none());
+            let token = add_msg(provider, Source::Token, "Test", "sample");
+            assert_eq!(token.token.as_deref(), Some("sample"));
+            assert!(token.folder.is_none() && token.home.is_none());
+            let folder = add_msg(provider, Source::Folder, "Test", "/sample");
+            assert!(folder.token.is_none());
+            assert_eq!(folder.folder.as_deref(), (provider == "claude").then_some("/sample"));
+            assert_eq!(folder.home.as_deref(), (provider == "codex").then_some("/sample"));
+        }
+    }
+
+    #[test]
     fn cards_follow_the_host() {
         let s = section();
         let cards = s.cards();
@@ -1841,6 +1873,166 @@ mod tests {
             format!("{}…", say("subscriptions.replace_token", &[]))
         );
         assert_eq!(s.usage_ids(), vec!["", "w", "t"]);
+    }
+
+    #[test]
+    fn cached_card_refresh_keeps_the_latest_limits_until_the_reply() {
+        let host = HostChoice {
+            key: "cache-refresh-test".into(),
+            remote: "sample".into(),
+            name: "Sample".into(),
+            alive: true,
+        };
+        let mut section = HostSubs::new(host.clone());
+        let mut reply = empty_reply();
+        reply.usage = Some(Some(vec![UsageLimit {
+            key: Some("five_hour".into()),
+            name: "5h".into(),
+            percent: 37.into(),
+            resets: None,
+        }]));
+        section.read("", Ok(&reply));
+        let mut reopened = HostSubs::new(host);
+        assert_eq!(reopened.to_read(reopened.usage_ids()), vec![""]);
+        assert!(reopened.to_read(reopened.usage_ids()).is_empty());
+        let cached = &reopened.cards()[0];
+        assert!(cached.stale);
+        assert_eq!(cached.limits[0].percent, 37.0);
+        reply.usage.as_mut().unwrap().as_mut().unwrap()[0].percent = 54.into();
+        reopened.read("", Ok(&reply));
+        let fresh = &reopened.cards()[0];
+        assert!(!fresh.stale);
+        assert_eq!(fresh.limits[0].percent, 54.0);
+    }
+
+    #[test]
+    fn menu_and_cards_hide_absent_providers_and_follow_the_chat_account() {
+        use crate::main_menu::{UsageRow, UsageTarget, listed};
+        let target = UsageTarget {
+            host: "sample".into(),
+            provider: "claude".into(),
+            account: Some("token".into()),
+        };
+        let mut reply = empty_reply();
+        reply.accounts = Some(vec![]);
+        reply.claude_cli = Some(false);
+        let mut section = HostSubs::default();
+        section.took(Ok(&reply));
+        assert!(section.cards().is_empty());
+        assert_eq!(listed(&target, Ok(&reply)), UsageRow::None);
+        reply.accounts = Some(vec![Account {
+            id: "token".into(),
+            name: "Sample".into(),
+            kind: AccountKind::Token,
+            provider: AccountProvider::Claude,
+        }]);
+        section.took(Ok(&reply));
+        let UsageRow::Shown { name, read: Some(request), .. } = listed(&target, Ok(&reply)) else {
+            panic!("expected the chat's subscription");
+        };
+        assert_eq!(name, "Sample");
+        assert_eq!(request.id.as_deref(), Some("token"));
+        let mut pending = empty_reply();
+        pending.usage = Some(None);
+        pending.after_turn = Some(true);
+        section.read("token", Ok(&pending));
+        let cards = section.cards();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].lines, Some(Lines::Said(say("subscriptions.after_turn", &[]))));
+    }
+
+    #[test]
+    fn menu_and_settings_show_week_before_five_hours_then_other_limits() {
+        let read = Read::Limits {
+            limits: ["other", "five_hour", "seven_day"].into_iter().map(|key| Limit {
+                key: key.into(), name: key.into(), percent: 40.0, resets: None,
+            }).collect(),
+            tracked: None,
+        };
+        let mut host = section();
+        host.usage.insert("w".into(), (read.clone(), None));
+        let settings = host.cards()[1].lines.clone().unwrap();
+        for (expected, lines) in [(1, crate::main_menu::usage_lines(&read, None)), (2, settings)] {
+            let Lines::Bars { columns, groups, .. } = lines else { panic!() };
+            assert_eq!(columns, expected);
+            let labels: Vec<_> = groups.into_iter().flat_map(|(_, cells)| cells)
+                .map(|cell| cell.name).collect();
+            assert_eq!(labels, [say("subscriptions.week", &[]), say("subscriptions.five_hour", &[]), "other".into()]);
+        }
+    }
+
+    #[test]
+    fn pooled_accounts_keep_their_host_and_sort_by_week_or_next_reset() {
+        let make = |name: &str, week: f64, short: f64, seconds: f64| {
+            let mut s = section();
+            let host = s.host.as_mut().unwrap();
+            host.key = name.into();
+            host.remote = name.into();
+            host.name = name.into();
+            let limits = [("five_hour", short), ("seven_day", week)].into_iter().map(|(key, percent)| Limit {
+                key: key.into(), name: key.into(), percent, resets: Some(when::now() + seconds),
+            }).collect();
+            s.usage.insert("w".into(), (Read::Limits { limits, tracked: None }, None));
+            s
+        };
+        let hosts = [make("alpha", 20.0, 90.0, 3600.0), make("beta", 60.0, 5.0, 600.0)];
+        let by_host = arrange(&hosts, View::Host, None);
+        assert_eq!(by_host.len(), 2);
+        assert!(by_host.iter().flat_map(|g| &g.cards).all(|(_, tag)| !tag));
+        for (key, first) in [("usage", "alpha"), ("reset", "beta")] {
+            let groups = arrange(&hosts, View::Provider, Some((key.into(), false)));
+            assert_eq!(groups[0].cards.len(), 6);
+            assert_eq!(groups[0].cards[0].0.host_key, first);
+            assert!(groups[0].cards.iter().all(|(_, tag)| *tag));
+        }
+        let mut settings = Settings::default();
+        settings.subscription_view = Some(View::Provider);
+        assert_eq!(set_view(&settings, View::Provider), View::None);
+    }
+
+    #[test]
+    fn signin_retries_isolate_browser_device_and_pasted_code_events() {
+        let mut card = SignInCard::codex(false, false);
+        let first = card.attempt();
+        assert!(card.clone().belongs_to(&first));
+        card.login(&serde_json::from_str(r#"{"state":"signing_in","method":"browser","url":"https://example.invalid/login","port":1455}"#).unwrap());
+        assert_eq!(card.relay_port, Some(1455));
+        assert!(card.address_box && card.cancel && !card.again);
+        assert!(card.body.as_ref().unwrap().1.is_some());
+        card.ended(Err("cancelled"));
+        assert!(card.again && !card.cancel && !card.address_box);
+        assert_eq!(card.relay_port, None);
+        drop(card);
+        let mut retry = SignInCard::codex(false, true);
+        assert!(!retry.belongs_to(&first));
+        retry.login(&serde_json::from_str(r#"{"state":"signing_in","method":"device","url":"https://example.invalid/device","code":"SAMPLE"}"#).unwrap());
+        assert_eq!(retry.device_code.as_deref(), Some("SAMPLE"));
+        assert!(!retry.address_box);
+        retry.login(&serde_json::from_str(r#"{"state":"signed_in","method":"device"}"#).unwrap());
+        assert!(retry.done && retry.device_code.is_none());
+        let mut claude = SignInCard::code("sign_in.signing_in");
+        claude.heard("Open https://example.invalid/login");
+        assert!(claude.code_box && claude.cancel);
+        claude.code_sent();
+        assert!(claude.checking);
+        claude.ended(Err("cancelled"));
+        assert!(claude.again && !claude.code_box && !claude.cancel);
+    }
+
+    #[test]
+    fn missing_provider_uses_the_hosts_install_guidance_until_refreshed() {
+        let mut host = section();
+        host.missing.get_mut("codex").unwrap().fix = Some(Some("install sample".into()));
+        let dep = host.missing_tools().next().unwrap();
+        assert_eq!(dep.dep, "codex");
+        assert!(matches!(crate::deps_page::dep_end(dep), crate::deps_page::DepEnd::Fix(cmd) if cmd == "install sample"));
+        assert!(!host.cli_card("codex"));
+        host.took(Err("offline"));
+        assert_eq!(host.missing_tools().count(), 0);
+        let mut reply = empty_reply();
+        reply.accounts = Some(vec![]);
+        host.took(Ok(&reply));
+        assert_eq!(host.missing_tools().count(), 0);
     }
 
     #[test]

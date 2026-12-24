@@ -1,5 +1,6 @@
 //! One Baude connection, with correlated replies and ordered desktop updates.
 
+use baude_wire::text::is_id;
 use std::{
     collections::HashMap,
     io,
@@ -89,7 +90,7 @@ impl TryFrom<Where> for Endpoint {
             WhereVia::Mesh => Self::Mesh {
                 member: address
                     .host
-                    .filter(|id| valid_id(id))
+                    .filter(|id| is_id(id))
                     .ok_or_else(|| missing("a valid host id"))?,
                 socket: address.path.map(PathBuf::from),
             },
@@ -97,7 +98,7 @@ impl TryFrom<Where> for Endpoint {
                 url: address.url.unwrap_or_default(),
                 host: address
                     .host
-                    .filter(|id| valid_id(id))
+                    .filter(|id| is_id(id))
                     .ok_or_else(|| missing("a valid host id"))?,
             },
         })
@@ -246,7 +247,7 @@ impl Connection {
             keep,
         } = reach::open(endpoint).await?;
         if let Endpoint::Mesh { member, .. } = endpoint {
-            if !valid_id(member) {
+            if !is_id(member) {
                 return Err(Error::Protocol("invalid mesh member id".into()));
             }
             let relay = Relay {
@@ -287,7 +288,7 @@ impl Connection {
         let server = reply
             .server
             .ok_or_else(|| Error::Protocol("host hello has no server info".into()))?;
-        if !valid_id(&server.id) {
+        if !is_id(&server.id) {
             return Err(Error::Protocol("host hello has no valid host id".into()));
         }
 
@@ -418,23 +419,6 @@ fn with_diagnostics(error: Error, diagnostics: &Diagnostics) -> Error {
     }
 }
 
-/// Can this be given to ssh as where to go: a name, user@host or an address, not an option?
-pub(crate) fn valid_destination(destination: &str) -> bool {
-    !destination.is_empty()
-        && !destination.starts_with('-')
-        && destination
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
-}
-
-pub fn valid_id(id: &str) -> bool {
-    id.len() <= 64
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-}
-
 fn encode_message<Q: Message>(message: &Q) -> Result<String, Error> {
     let mut bytes = baude_wire::encode_line(message)?;
     if bytes.last() == Some(&b'\n') {
@@ -480,8 +464,10 @@ fn encode_traced<Q: Message>(id: i64, message: &Q, from: Option<&serde_json::Val
 /// Who this app's requests are from, as a trace says (TraceFrom), for a host that takes traces; None for one that
 /// doesn't (it'd refuse a request with one).
 fn trace_from(server: &Info, identity: &Identity) -> Option<serde_json::Value> {
+    // (a web page has no process id to give: asking for one panics there)
+    let pid = (!cfg!(target_arch = "wasm32")).then(std::process::id);
     (server.traces == Some(true)).then(|| {
-        serde_json::json!({"app": identity.client, "pid": std::process::id(), "commit": identity.commit})
+        serde_json::json!({"app": identity.client, "pid": pid, "commit": identity.commit})
     })
 }
 
@@ -626,6 +612,34 @@ pub struct Client {
     trace_from: Option<serde_json::Value>,
 }
 
+// Reserve capacity before journaling. A closed queue must not create an attempt,
+// and the network writer must never see a line while its journal is still pending.
+async fn queue_after<F: std::future::Future<Output = bool>>(
+    outgoing: &mpsc::Sender<String>, line: String, ready: impl FnOnce() -> F,
+) -> Result<(), Error> {
+    let permit = outgoing.reserve().await.map_err(|_| Error::Closed)?;
+    if !ready().await { return Err(Error::Closed); }
+    permit.send(line);
+    Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn queue_waits_for_durability_and_skips_closed_channels() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let (ack, wait) = tokio::sync::oneshot::channel();
+    let mut queued = Box::pin(queue_after(&tx, "edit".into(), || async { wait.await.unwrap() }));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    assert!(rx.try_recv().is_err());
+    ack.send(true).unwrap();
+    queued.await.unwrap();
+    assert_eq!(rx.recv().await.as_deref(), Some("edit"));
+    assert!(queue_after(&tx, "bad".into(), || async { false }).await.is_err());
+    assert!(rx.try_recv().is_err());
+    drop(rx);
+    assert!(queue_after(&tx, "gone".into(), || async { panic!("journaled without a slot") }).await.is_err());
+}
+
 impl Client {
     /// Send a typed protocol message that needs no correlated reply (e.g. subscribe, detach).
     pub async fn send<Q: Message>(&self, message: &Q) -> Result<(), Error> {
@@ -634,6 +648,12 @@ impl Client {
 
     /// Send a typed request with a correlated `req` id and receive its stream of reply frames.
     pub async fn stream<Q: Message>(&self, request: &Q) -> Result<FrameReplies, Error> {
+        self.stream_after(request, || std::future::ready(true)).await
+    }
+
+    async fn stream_after<Q: Message, F: std::future::Future<Output = bool>>(
+        &self, request: &Q, ready: impl FnOnce() -> F,
+    ) -> Result<FrameReplies, Error> {
         if Q::KIND != Kind::Request {
             return Err(Error::Protocol("stream expects a request type".into()));
         }
@@ -645,19 +665,26 @@ impl Client {
             pending: Arc::clone(&self.pending),
             rx,
         };
-        self.send_line(encode_traced(id, request, self.trace_from.as_ref())?).await?;
+        let line = encode_traced(id, request, self.trace_from.as_ref())?;
+        queue_after(&self.outgoing, line, ready).await?;
         Ok(replies)
     }
 
     /// A single request/reply pair, checked against the generated protocol types.
     pub async fn call<Q: Message, R: Message>(&self, request: &Q) -> Result<R, Error> {
+        self.call_after(request, || std::future::ready(true)).await
+    }
+
+    pub(crate) async fn call_after<Q: Message, R: Message, F: std::future::Future<Output = bool>>(
+        &self, request: &Q, ready: impl FnOnce() -> F,
+    ) -> Result<R, Error> {
         if Q::KIND != Kind::Request || R::KIND != Kind::Reply {
             return Err(Error::Protocol(
                 "call expects a request type and a reply type".into(),
             ));
         }
         rt::timeout(REQUEST_TIMEOUT, async {
-            let mut replies = self.stream(request).await?;
+            let mut replies = self.stream_after(request, ready).await?;
             let reply = replies.recv().await?;
             reply.decode::<R>()
         })
@@ -697,6 +724,7 @@ impl Client {
             req: None,
             trace: None,
             archived: Some(true),
+            changes: None,
         })
         .await?;
         self.stream(&Inbox {

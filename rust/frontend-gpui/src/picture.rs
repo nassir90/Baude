@@ -47,6 +47,7 @@ const HELD: usize = 16 * 1024 * 1024;
 /// A picture's file, told from another by what's in it: a chat read again has its pictures' bytes afresh.
 #[derive(Clone)]
 struct File {
+    marks: Option<(Arc<client_core::feedback::Capture>, [f32; 3])>,
     data: Arc<[u8]>,
     digest: u64,
     /// Decoded to be at most this many pixels tall (None: its own size).
@@ -68,7 +69,11 @@ impl Asset for Decode {
     fn load(file: File, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let svg = cx.svg_renderer();
         async move {
-            let image = gpui::Image::from_bytes(format_of(&file.data), file.data.to_vec());
+            let bytes = match file.marks {
+                Some((cap, color)) => cap.marked_png(color),
+                None => file.data.to_vec(),
+            };
+            let image = gpui::Image::from_bytes(format_of(&bytes), bytes);
             let decoded = image.to_image_data(svg)?;
             Ok(file.tall.and_then(|tall| shrunk(&decoded, tall)).unwrap_or(decoded))
         }
@@ -172,7 +177,12 @@ impl Held {
             Of::File(file) if Arc::ptr_eq(&file.data, data) => Some(file.digest),
             _ => None,
         });
-        File { data: Arc::clone(data), digest: told.unwrap_or_else(|| digest(data)), tall }
+        File {
+            marks: None,
+            data: Arc::clone(data),
+            digest: told.unwrap_or_else(|| crate::ui::hash(data)),
+            tall,
+        }
     }
 
     /// file's picture as it was decoded smaller for somewhere else, if that's held.
@@ -242,12 +252,6 @@ impl Held {
 
 thread_local!(static PICTURES: RefCell<Held> = RefCell::default());
 
-fn digest(data: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    data.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// of's picture as asset A loads it from source, noted as drawn in window now.
 fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(
     of: &Of,
@@ -258,8 +262,8 @@ fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(
     let window_id = window.window_handle().window_id();
     PICTURES.with_borrow_mut(|p| p.drawn(of, window_id));
     let decoded = window.use_asset::<A>(source, cx);
-    if let Some(Ok(image)) = &decoded {
-        PICTURES.with_borrow_mut(|p| p.decoded(of, pixels(image)));
+    if let Some(result) = &decoded {
+        PICTURES.with_borrow_mut(|p| p.decoded(of, result.as_ref().map_or(0, |image| pixels(image))));
     }
     decoded
 }
@@ -320,6 +324,7 @@ impl ImageCacheProvider for EachFrame {
         }
         let window_id = window.window_handle().window_id();
         let open: Vec<WindowId> = cx.windows().iter().map(gpui::AnyWindowHandle::window_id).collect();
+        gpui_kit::thumbnail::frame(window_id, &open, cx);
         let left = PICTURES.with_borrow_mut(|p| {
             p.next_frame(window_id, &open);
             p.left_undecoded()
@@ -339,26 +344,24 @@ impl ImageCacheProvider for EachFrame {
 
 /// Every window's pictures held as source's are: called once, as an app starts.
 pub fn init(cx: &mut App) {
+    gpui_kit::thumbnail::set_loader(|r, window, cx| Pictures.load(r, window, cx));
     let pictures = cx.new(|_| Pictures);
     gpui_kit::set_root_images(cx, move || Box::new(EachFrame { pictures: pictures.clone(), begun: false }));
 }
 
 /// A picture's size in px, from its file's header: read once, not each frame, for the last few asked.
 pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
-    const KEPT: usize = 64;
-    type Sizes = Vec<(Weak<[u8]>, (u32, u32))>;
+    type Sizes = HashMap<usize, (Weak<[u8]>, Option<(u32,u32)>)>;
     thread_local!(static SIZES: RefCell<Sizes> = RefCell::default());
     SIZES.with_borrow_mut(|sizes| {
-        if let Some((_, size)) = sizes.iter().find(|(d, _)| std::ptr::addr_eq(d.as_ptr(), Arc::as_ptr(data))) {
-            return Some(*size);
+        let key = data.as_ptr() as usize;
+        if let Some((_, size)) = sizes.get(&key) { return *size; }
+        if sizes.len() >= 64 && sizes.len() % 32 == 0 {
+            sizes.retain(|_,(d,_)| d.strong_count() > 0);
         }
-        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok()?.into_dimensions().ok()?;
-        sizes.retain(|(d, _)| d.strong_count() > 0);
-        if sizes.len() >= KEPT {
-            sizes.remove(0);
-        }
-        sizes.push((Arc::downgrade(data), size));
-        Some(size)
+        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        sizes.insert(key, (Arc::downgrade(data), size));
+        size
     })
 }
 
@@ -525,6 +528,34 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn clipped_rows_do_not_start_asset_loads(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, px, prelude::FluentBuilder as _};
+        use std::{cell::RefCell, rc::Rc};
+        struct Rows(Rc<RefCell<std::collections::BTreeSet<u64>>>);
+        impl gpui::Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                div().size_full().overflow_hidden().children((0..300).map(|row| {
+                    let calls = self.0.clone();
+                    div().absolute().top(px(row as f32 * 100.)).size(px(80.))
+                    .when(row % 2 == 1, |d| d.overflow_hidden())
+                    .child(gpui_kit::thumbnail::visible(row, move |_, _, _| {
+                        calls.borrow_mut().insert(row);
+                        div().into_any_element()
+                    }).size_full())
+                }))
+            }
+        }
+        let calls = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(calls.clone()));
+        cx.run_until_parked();
+        let bottom = cx.update(|window,_| f32::from(window.viewport_size().height) * 1.5);
+        let expected = (0..300).filter(|i| (*i as f32) * 100. < if i % 2 == 0 { bottom } else { bottom / 1.5 }).collect::<std::collections::BTreeSet<_>>();
+        assert!(!expected.is_empty() && expected.len() < 300);
+        assert_eq!(*calls.borrow(), expected);
+    }
+
     /// (gpui's own test windows, in the snapshot build: --features runtime-shaders,snapshot)
     #[cfg(feature = "snapshot")]
     #[gpui::test]
@@ -560,4 +591,39 @@ mod tests {
         assert!(!playing(&path));
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Fixed-size slot for a thumbnail whose encoded bytes are already in the transcript.
+pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
+    fitted_thumbnail(data, tall, gpui::ObjectFit::Contain)
+}
+
+pub fn fitted_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit) -> impl gpui::IntoElement + gpui::Styled + use<> {
+    rounded_thumbnail(data, tall, fit, gpui::px(0.))
+}
+
+pub fn rounded_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit, radius: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
+    let data = data.clone();
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, window, cx| {
+        gpui_kit::thumbnail::image(source_in(&data, tall), "", fit, radius, window, cx)
+    })
+}
+
+pub use gpui_kit::thumbnail::loading;
+
+/// Outlining feedback captures involves rendering SVG and encoding a new PNG.
+/// Keep it in the same background asset as the thumbnail decode.
+pub fn capture(key: u64, cap: Arc<client_core::feedback::Capture>, color: [f32; 3]) -> impl gpui::IntoElement + gpui::Styled {
+    gpui_kit::thumbnail::visible(key, move |_, window, cx| {
+        let digest = crate::ui::hash(("feedback", key, color.map(f32::to_bits)));
+        gpui_kit::thumbnail::image(ImageSource::Custom(Arc::new(move |window, cx| {
+            let file = File {
+                marks: Some((cap.clone(), color)),
+                data: Arc::default(),
+                digest,
+                tall: Some((160. * window.scale_factor()) as u32),
+            };
+            drawn::<Decode>(&Of::File(file.clone()), &file, window, cx)
+        })), "", gpui::ObjectFit::Contain, gpui::px(0.), window, cx)
+    })
 }

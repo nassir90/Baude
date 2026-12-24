@@ -82,14 +82,25 @@ fn exists(path: &Path) -> bool {
     ok
 }
 
+/// This machine's home folder.
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
 /// raw (as written: ~/x, ./x, x/y.rs) as an absolute path, against base (the chat's folder).
 fn absolute(raw: &str, base: &Path) -> PathBuf {
-    let path = match raw.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest),
-        None if raw == "~" => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
-        None => PathBuf::from(raw),
+    absolute_on(raw, Some(base), Some(&home())).unwrap_or_default()
+}
+
+/// raw as an absolute path on a host, against base (the chat's folder there) and that host's home; None where it needs
+/// one that isn't known.
+pub fn absolute_on(raw: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let joined = match raw.strip_prefix("~/") {
+        Some(rest) => home?.join(rest),
+        None if raw == "~" => home?.to_path_buf(),
+        None if Path::new(raw).is_absolute() => PathBuf::from(raw),
+        None => base?.join(raw),
     };
-    let joined = if path.is_absolute() { path } else { base.join(path) };
     // (. and .. taken out, as os.path.normpath)
     let mut out = PathBuf::new();
     for part in joined.components() {
@@ -101,7 +112,7 @@ fn absolute(raw: &str, base: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
-    out
+    Some(out)
 }
 
 /// The web addresses in text, in order.
@@ -120,7 +131,13 @@ pub fn find(text: &str, base: &Path) -> Vec<Found> {
 /// Parse without touching the filesystem. File targets must be verified before
 /// rendering or registering them as links.
 pub fn candidates(text: &str, base: &Path) -> Vec<Found> {
-    find_where(text, base, |_, _| true)
+    find_where(text, |raw| Some(absolute(raw, base)))
+}
+
+/// The same for a chat on another host: its folder there and that host's home (what needs one that isn't known is left
+/// out). Whether they're there is asked of the host (host_files::there).
+pub fn candidates_on(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<Found> {
+    find_where(text, |raw| absolute_on(raw, base, home))
 }
 
 /// The blocking part of finding local links. Run on a worker for interactive views.
@@ -138,13 +155,14 @@ pub fn verified(mut links: Vec<Found>) -> Vec<Found> {
 pub fn find_remote(text: &str, base: Option<&Path>) -> Vec<Found> {
     // (~ is that host's home, not this machine's; relative only with its folder known)
     let known = base.is_some();
-    find_where(text, base.unwrap_or(Path::new("/")), |raw, p| {
-        !raw.starts_with('~') && (known || raw.starts_with('/')) && crate::html_links::is_html(p)
+    find_where(text, |raw| {
+        let path = absolute(raw, base.unwrap_or(Path::new("/")));
+        (!raw.starts_with('~') && (known || raw.starts_with('/')) && crate::html_links::is_html(&path)).then_some(path)
     })
 }
 
-/// The links in text: web addresses, and paths (absolute, or relative to base) keep says to link.
-fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Vec<Found> {
+/// The links in text: web addresses, and paths, each as at says (None: not one to link).
+fn find_where(text: &str, at: impl Fn(&str) -> Option<PathBuf>) -> Vec<Found> {
     let mut found: Vec<Found> = URL
         .find_iter(text)
         .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_alphanumeric() || c == '/'))
@@ -167,8 +185,7 @@ fn find_where(text: &str, base: &Path, keep: impl Fn(&str, &Path) -> bool) -> Ve
         if !bounded || raw.as_str().len() < 3 || (url < urls && found[url].start < whole.end()) {
             continue;
         }
-        let path = absolute(raw.as_str(), base);
-        if keep(raw.as_str(), &path) {
+        if let Some(path) = at(raw.as_str()) {
             let line = caps.get(2).and_then(|l| l.as_str().parse().ok());
             found.push(Found { start: whole.start(), end: whole.end(), target: Target::File { path, line } });
         }
@@ -205,6 +222,21 @@ pub fn resolve_remote_link(target: &str, base: Option<&Path>) -> Option<PathBuf>
     }
     let path = absolute(written, base.unwrap_or(Path::new("/")));
     crate::html_links::is_html(&path).then_some(path)
+}
+
+/// Where a [link](target) in a chat on another host points, if at a path there: not known to be there. An address, or a
+/// path that needs a folder that isn't known: None.
+pub fn resolve_on(target: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let written = target.strip_prefix("file://").unwrap_or(target);
+    if written.trim().is_empty() || written == "." || written.starts_with('#') || written.contains("://") || written.starts_with("mailto:") {
+        return None;
+    }
+    let written = written.split('#').next().unwrap_or_default();
+    let written = match written.rsplit_once(':') {
+        Some((path, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => path,
+        _ => written,
+    };
+    absolute_on(&percent_encoding::percent_decode_str(written).decode_utf8_lossy(), base, home)
 }
 
 /// A file link's href taken apart again: its path and line (the label's link handler's).
@@ -261,6 +293,19 @@ mod tests {
         assert_eq!(path_at_line(&path, line), format!("{}:42", file.display()));
         assert_eq!(path_at_line(&path, None), file.display().to_string());
         assert_eq!(parse_href(&Target::File { path: path.clone(), line }.href()), Some((path, line)));
+    }
+
+    #[test]
+    fn another_hosts_paths_against_its_folder_and_home() {
+        let (base, home) = (Path::new("/srv/app"), Path::new("/home/dev"));
+        let at = |target| resolve_on(target, Some(base), Some(home));
+        assert_eq!(at("src/a%20b.rs#L7"), Some("/srv/app/src/a b.rs".into()));
+        assert_eq!((at("~/x.pdf"), at("/etc/hosts:3")), (Some("/home/dev/x.pdf".into()), Some("/etc/hosts".into())));
+        assert_eq!((at("https://x.y/a.png"), at("#top"), at("mailto:a@b.c")), (None, None, None));
+        assert_eq!((resolve_on("a.png", None, None), resolve_on("~/a.png", None, None)), (None, None));
+        let text = "~/x.pdf then src/a.rs:4 and https://x.y/z.rs";
+        let found: Vec<Target> = candidates_on(text, Some(base), None).into_iter().map(|f| f.target).collect();
+        assert_eq!(found, [Target::File { path: "/srv/app/src/a.rs".into(), line: Some(4) }, Target::Web("https://x.y/z.rs".into())]);
     }
 
     #[test]

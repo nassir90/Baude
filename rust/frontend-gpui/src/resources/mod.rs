@@ -40,6 +40,7 @@ pub use crate::host_list::Item;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
+use crate::ui::bar_button;
 use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
@@ -1014,19 +1015,19 @@ pub trait ResCore: ResourcesHost {
             .child(div().w(px(220.)).child(Input::new(&f.filter)))
             .child(div().flex_1())
             .child(
-                icon_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
+                bar_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
             // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
             // windows of its own to move it to: Record's)
             .when(self.res_can_move_out(), |el| {
                 el.child(
-                    icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
+                    bar_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
                         .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
                 )
             })
             .when(!self.res_detached(), |bar| bar.child(
-                icon_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
+                bar_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.res_close(w, window, cx))),
             ))
             .into_any_element()
@@ -1522,7 +1523,7 @@ pub trait ResCore: ResourcesHost {
                         .border_color(theme.border)
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).text_size(px(12.)).child(title))
                         .children(extras)
-                        .child(icon_button("res-hide", "adwaita/window-close-symbolic.svg", say("kube.hide", &[]), &theme).on_click(cx.listener(move |this, _, _, cx| {
+                        .child(bar_button("res-hide", "adwaita/window-close-symbolic.svg", say("kube.hide", &[]), &theme).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(f) = this.res_mut(w) {
                                 f.hide_details();
                             }
@@ -1856,26 +1857,15 @@ fn copy_line<H: ResourcesHost>(w: Which, id: &'static str, text: String, theme: 
         .rounded(px(6.))
         .bg(theme.foreground.opacity(0.06))
         .child(div().font_family(theme.mono_font_family.clone()).text_size(px(12.)).child(text))
-        .child(icon_button(id, "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]), theme).on_click(cx.listener(move |this, _, _, cx| {
+        .child(bar_button(id, "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]), theme).on_click(cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.clone()));
             this.res_note(w, &say("kube.copied_try_again", &[]), cx);
         })))
         .into_any_element()
 }
 
-pub fn icon_button(id: &'static str, path: &'static str, tip: String, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .p(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-        .when(!tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
-        .child(svg().path(path).size(px(16.)).text_color(theme.foreground))
-}
-
 fn toggle(id: &'static str, path: &'static str, tip: String, on: bool, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
-    icon_button(id, path, tip, theme).when(on, |el| el.bg(theme.foreground.opacity(0.14)))
+    bar_button(id, path, tip, theme).when(on, |el| el.bg(theme.foreground.opacity(0.14)))
 }
 
 /// A row's button: unseen and not clickable where the row hasn't it (kept in place: the columns line up).

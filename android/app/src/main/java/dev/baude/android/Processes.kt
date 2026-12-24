@@ -45,13 +45,12 @@ private val processStates = java.util.WeakHashMap<Chat, ProcessesState>()
 fun processesState(chat: Chat): ProcessesState = processStates.getOrPut(chat) { ProcessesState() }
 
 private val STARTED = Regex("""Command (?:running in background|was manually backgrounded by user) with ID: (\S+?)\.?\s+Output is being written to: (\S+)""")
-private val AGENT_ID = Regex("""agentId: (\w+)""")
 
 /** The background tasks a transcript's result and task lines tell of (task_from_result, task_from_note): one the
  * chat doesn't know yet starts as a task, and its end ends it; a known one only gets its output file. */
 fun tasksFrom(chat: Chat, line: Line) {
     val c = chat.chrome
-    val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+    val o = line.said ?: return
     when (line.kind) {
         "result" -> {
             val call = chat.calls.byId[o.optString("id")] ?: return
@@ -60,8 +59,8 @@ fun tasksFrom(chat: Chat, line: Line) {
                 JSONObject().put("task_id", m.groupValues[1]).put("task_type", "local_bash")
                     .put("output_file", m.groupValues[2].trimEnd('.'))
                     .put("description", call.input.optString("description").ifBlank { call.input.optString("command") })
-            } ?: if ("Async agent launched" in text) AGENT_ID.find(text)?.let { m ->
-                JSONObject().put("task_id", m.groupValues[1]).put("task_type", "local_agent")
+            } ?: if ("Async agent launched" in text) findAgentId(text)?.let { id ->
+                JSONObject().put("task_id", id).put("task_type", "local_agent")
                     .put("description", call.input.optString("description"))
                     .put("subagent_type", call.input.optString("subagent_type")).put("prompt", call.input.optString("prompt"))
             } else null

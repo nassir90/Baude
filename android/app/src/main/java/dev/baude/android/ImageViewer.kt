@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -94,17 +93,17 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.util.Base64
-import kotlin.coroutines.resume
 
 /** A picture the large view can show: its bytes (at once, or made when it's asked for), where it is on its host (a
- * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. */
+ * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. linked: a file of
+ * its host's, of its kind, read from there as it's shown; held: a picture a tool's result carried. */
 class ViewItem(
     val key: String, val data: ByteArray?, val hostId: String?, val path: String?, val name: String?, val url: String?,
-    val video: Boolean = false, val load: (suspend () -> ByteArray?)? = null,
+    val video: Boolean = false, val load: (suspend () -> ByteArray?)? = null, val linked: LinkedFile? = null, val held: HeldPicture? = null,
 ) {
+    val kind: MediaKind get() = linked?.kind ?: if (video) MediaKind.VIDEO else MediaKind.IMAGE
+
     suspend fun bytes(): ByteArray? = data ?: load?.invoke()
 }
 
@@ -123,7 +122,7 @@ object Viewer {
     }
 
     private fun place(chat: Chat): ChatPlace =
-        ChatPlace(chat.hostId, Mesh.session(chat.hostId, chat.sid)?.cwd, Mesh.conn(chat.hostId)?.info?.home, chat.artifacts.toList())
+        ChatPlace(chat.hostId, Mesh.session(chat.hostId, chat.sid)?.cwd, Mesh.conn(chat.hostId)?.info?.home, chat.artifacts.toList(), chat.sid)
 
     /** The chat's pictures in the order they stand: those in the box, what's said (yours, its tools', its replies'),
      * then what's just been sent. */
@@ -132,12 +131,9 @@ object Viewer {
         val place = place(chat)
         for (f in chat.files) if (f.mime.startsWith("image/")) out.add(ViewItem("picked:" + System.identityHashCode(f), f.bytes, null, null, f.name, null))
         // (its bytes made when it's shown, not all the chat's at once as one's opened)
-        fun load(base64: String): suspend () -> ByteArray? = {
-            withContext(Dispatchers.Default) { try { Base64.getDecoder().decode(base64) } catch (_: Exception) { null } }
-        }
         fun yours(line: Line) {
             line.files.forEachIndexed { i, f ->
-                if (f.kind == "image" && f.data != null) out.add(ViewItem("you:${line.uuid}:$i", null, null, null, f.name, null, load = load(f.data)))
+                if (f.kind == "image" && f.picture != null) out.add(ViewItem("you:${line.uuid}:$i", null, null, null, f.name, null, load = f.picture::bytes))
             }
         }
         for (line in chat.lines) when (line.kind) {
@@ -145,15 +141,20 @@ object Viewer {
             "call" -> chat.calls.byId[line.text]?.let { call ->
                 val path = call.input.optString("file_path").takeIf { call.base == "Read" && it.isNotBlank() }
                 call.images.forEachIndexed { i, d ->
-                    out.add(ViewItem("call:${call.id}:$i", null, chat.hostId, path?.let { PathCheck.absolute(place, it) }, null, null, load = load(d)))
+                    out.add(ViewItem("call:${call.id}:$i", null, chat.hostId, path?.let { PathCheck.absolute(place, it) }, null, null, load = d::bytes))
                 }
             }
-            "bot" -> for (b in cachedBlocks(line.text).filterIsInstance<Block.Image>()) {
-                if (out.any { it.key == "md:" + b.src }) continue
+            "bot" -> {
+                val linked = LinkedFiles.plan(line.text, place)
+                for ((n, b) in cachedBlocks(line.text).withIndex()) {
+                // (its sounds are played in their cards)
+                linked[n]?.forEach { f -> if (f.kind != MediaKind.AUDIO && out.none { it.key == f.key }) out.add(f.item()) }
+                if (b !is Block.Image || out.any { it.key == "md:" + b.src }) continue
                 val shown = b.src.removePrefix("file://")
                 val web = shown.startsWith("http://") || shown.startsWith("https://")
                 out.add(ViewItem("md:" + b.src, null, chat.hostId, if (web) null else PathCheck.absolute(place, shown), b.alt.ifBlank { null },
-                    if (web) shown else null) { bytesOf(place, shown) })
+                    if (web) shown else null, load = { bytesOf(place, shown) }))
+                }
             }
         }
         for (s in chat.sent) for (line in s.lines) yours(line)
@@ -180,19 +181,26 @@ object ImageSpots {
 val LocalImageOpener = compositionLocalOf<(String) -> Unit> { {} }
 val LocalImageItem = compositionLocalOf<(String) -> ViewItem?> { { null } }
 
+/** Where a picture is on screen, kept (ImageSpots) as long as it's drawn. */
+@Composable
+fun Modifier.spot(key: String, laid: (IntSize) -> Unit = {}): Modifier {
+    androidx.compose.runtime.DisposableEffect(key) { onDispose { ImageSpots.rects.remove(key) } }
+    return onGloballyPositioned {
+        laid(it.size)
+        ImageSpots.rects[key] = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+    }
+}
+
 /** A picture in a chat: a tap opens it large, a long press opens its menu (view, copy, open elsewhere). */
 @Composable
-fun ImageTouch(key: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun ImageTouch(key: String, modifier: Modifier = Modifier, visible: Boolean = true, content: @Composable () -> Unit) {
     val opener = LocalImageOpener.current
     val item = LocalImageItem.current
     var menu by remember { mutableStateOf<Offset?>(null) }
     var height by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    androidx.compose.runtime.DisposableEffect(key) { onDispose { ImageSpots.rects.remove(key) } }
-    Box(modifier.onGloballyPositioned {
-        height = it.size.height
-        ImageSpots.rects[key] = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
-    }.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
+    val tracked = if (visible) modifier.spot(key) { height = it.height } else modifier
+    Box(tracked.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
         .pointerInput(key) { detectTapGestures(onTap = { opener(key) }, onLongPress = { menu = it }) }) {
         content()
         menu?.let { at ->
@@ -201,24 +209,36 @@ fun ImageTouch(key: String, modifier: Modifier = Modifier, content: @Composable 
     }
 }
 
-/** An image's menu (widgets image menu): View, Open in browser (a web one), Copy image, Open with default app, Open in
- * folder (one that's a file on its host). */
+/** An image's menu (widgets image menu), or a video's, a sound's, a PDF's: View (Play, one that's played), Open in
+ * browser (a web one), Copy image, Open with default app, Share, Open in Files (one that's a file on its host). view:
+ * null where it's played already. */
 @Composable
-fun ImageMenu(item: ViewItem?, view: () -> Unit, at: DpOffset, dismiss: () -> Unit) {
+fun ImageMenu(item: ViewItem?, view: (() -> Unit)?, at: DpOffset, dismiss: () -> Unit) {
     val ctx = LocalContext.current
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
+    val kind = item?.kind ?: MediaKind.IMAGE
     Popover(true, dismiss, offset = at) {
-        MenuChoice(Wording.Common.view, false) { dismiss(); view() }
+        if (view != null) MenuChoice(if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) Wording.LinkedMedia.play else Wording.Common.view, false) { dismiss(); view() }
         if (item?.url != null) MenuChoice(Wording.Images.openInBrowser, false) { dismiss(); try { uri.openUri(item.url) } catch (_: Exception) {} }
-        MenuChoice(Wording.Images.copyImage, false) { dismiss(); scope.launch { ImageFiles.copy(ctx, item?.bytes()) } }
-        MenuChoice(Wording.Images.openWithDefaultApp, false) { dismiss(); scope.launch { ImageFiles.open(ctx, item?.bytes()) } }
-        if (item?.hostId != null && item.path != null && hostHit(item) != null) MenuChoice(Wording.Images.openInFolder, false) {
+        if (kind == MediaKind.IMAGE) MenuChoice(Wording.Images.copyImage, false) { dismiss(); scope.launch { ImageFiles.copy(ctx, item?.bytes()) } }
+        MenuChoice(Wording.Images.openWithDefaultApp, false) { dismiss(); handing.launch { openItem(ctx, item) } }
+        MenuChoice(Wording.FileView.share, false) { dismiss(); handing.launch { shareItem(ctx, item) } }
+        if (item?.hostId != null && item.path != null && hostHit(item) != null) MenuChoice(Wording.LinkedMedia.openInFiles, false) {
             dismiss()
-            FileLinks.open(Wanted(item.hostId, item.path, null, false))
+            FileLinks.open(Wanted(item.hostId, item.path, null, false, item.linked?.sid))
         }
     }
 }
+
+/** What's handed to another app goes on being fetched for it once the menu that asked has gone. */
+private val handing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+
+private suspend fun openItem(ctx: Context, item: ViewItem?) =
+    if (item?.linked != null) Handed.open(ctx, item.linked.file) else ImageFiles.open(ctx, item?.bytes())
+
+private suspend fun shareItem(ctx: Context, item: ViewItem?) =
+    if (item?.linked != null) Handed.share(ctx, item.linked.file) else ImageFiles.share(ctx, item?.bytes())
 
 /** The file an image is on its host, if it's known to be there. */
 @Composable
@@ -228,26 +248,40 @@ fun hostHit(item: ViewItem): Hit? {
     return PathCheck.find(ChatPlace(host, null, Mesh.conn(host)?.info?.home, emptyList()), path)
 }
 
-/** Copy and open of an image: its bytes written under the cache (a name of its hash), handed on by a FileProvider. */
-object ImageFiles {
-    private fun ext(b: ByteArray) = when {
-        b.size > 4 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> ".png"
-        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> ".jpg"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> ".gif"
-        b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" -> ".webp"
-        b.size > 8 && String(b, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> ".mp4"
-        else -> ".png"
+/** What a picture's or a video's first bytes say it is: its type and its file's ending; null if none of these. */
+internal fun mediaType(b: ByteArray): Pair<String, String>? {
+    fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
+    return when {
+        at(1, "PNG") -> "image/png" to ".png"
+        b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg" to ".jpg"
+        at(0, "GIF8") -> "image/gif" to ".gif"
+        at(0, "RIFF") -> "image/webp" to ".webp"
+        at(4, "ftyp") -> "video/mp4" to ".mp4"
+        else -> null
     }
+}
 
-    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> {
-        val hash = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
-        val e = ext(bytes)
-        val dir = java.io.File(ctx.cacheDir, "images").also { it.mkdirs() }
-        val f = java.io.File(dir, hash + e)
-        if (!f.exists()) f.writeBytes(bytes)
-        val mime = when (e) { ".jpg" -> "image/jpeg"; ".gif" -> "image/gif"; ".webp" -> "image/webp"; ".mp4" -> "video/mp4"; else -> "image/png" }
-        return androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", f) to mime
+/** A picture's or a video's bytes as a file under the cache, for what reads one (another app, MediaPlayer): named by
+ * their hash, so written once, and whole or not at all. */
+internal fun mediaFile(cacheDir: java.io.File, bytes: ByteArray): java.io.File {
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
+    val dir = java.io.File(cacheDir, "images").apply { mkdirs() }
+    val target = java.io.File(dir, hash + (mediaType(bytes)?.second ?: ".png"))
+    if (target.isFile && target.length() == bytes.size.toLong()) return target
+    val tmp = java.io.File(dir, "$hash-${System.nanoTime()}.tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(target)) {
+        target.writeBytes(bytes)
+        tmp.delete()
     }
+    return target
+}
+
+/** Copy and open of an image: its file (mediaFile) handed on by a FileProvider. */
+object ImageFiles {
+    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> =
+        androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", mediaFile(ctx.cacheDir, bytes)) to
+            (mediaType(bytes)?.first ?: "image/png")
 
     suspend fun copy(ctx: Context, bytes: ByteArray?) {
         try {
@@ -256,6 +290,16 @@ object ImageFiles {
             toast(Wording.Images.copied)
         } catch (_: Exception) {
             toast(Wording.Images.cannotCopy)
+        }
+    }
+
+    suspend fun share(ctx: Context, bytes: ByteArray?) {
+        try {
+            val (u, mime) = withContext(Dispatchers.IO) { uri(ctx, bytes ?: throw IllegalStateException()) }
+            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            toast(Wording.Images.cannotShow)
         }
     }
 
@@ -279,13 +323,8 @@ private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: Byt
 
 private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
     if (video) return (mp4Size(bytes) ?: (1280 to 720)).let { (w, h) -> Loaded(null, w, h, bytes) }
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    if (o.outWidth <= 0) return null
-    var n = 1
-    while (maxOf(o.outWidth, o.outHeight) / (n * 2) >= 4096) n *= 2
-    val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = n }) ?: return null
-    return Loaded(b, o.outWidth, o.outHeight, bytes)
+    val (w, h) = pictureSize(bytes) ?: return null
+    return decodeAt(bytes, 4096, ::maxOf)?.let { Loaded(it, w, h, bytes) }
 }
 
 /** Whether data scaled to a grid across it is the picture small is (imageviews.same_picture): its pixels, 24 by 24,
@@ -302,25 +341,18 @@ fun samePicture(a: Bitmap, b: Bitmap): Boolean {
     return total / (24 * 24 * 3.0) < 14
 }
 
-private suspend fun hostFile(hostId: String, path: String): ByteArray? = suspendCancellableCoroutine { k ->
-    Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 20_000_000).json()) { r ->
-        val f = Msg.File.from(r)
-        k.resume(if (r.optString("op") == Op.FILE && f.error.isNullOrBlank() && f.truncated != true)
-            try { Base64.getDecoder().decode(f.data.orEmpty()) } catch (_: Exception) { null } else null)
-    }
-}
-
 /** A picture's bytes decoded, then swapped for its file's on its host if that's the same picture, larger. */
 @Composable
 private fun loadedOf(item: ViewItem, got: (Loaded) -> Unit): Loaded? {
     val loaded by produceState<Loaded?>(null, item.key) {
         value = null
+        if (item.kind != MediaKind.IMAGE && item.linked != null) return@produceState // (HostPage's)
         val first = withContext(Dispatchers.Default) { item.bytes()?.let { decodeBig(it, item.video) } }
         value = first
         first?.let(got)
         val path = item.path
         val host = item.hostId
-        if (first?.bitmap != null && path != null && host != null && takes(host, "read_file")) { // (the file's own, if it's bigger and the same)
+        if (first?.bitmap != null && item.linked == null && path != null && host != null && takes(host, "read_file")) { // (the file's own, if it's bigger and the same)
             val file = hostFile(host, path)
             val big = withContext(Dispatchers.Default) { file?.let { decodeBig(it) } }
             if (big?.bitmap != null && big.w > first.w && Math.abs(big.w.toDouble() / big.h - first.w.toDouble() / first.h) < 0.02 &&
@@ -449,7 +481,7 @@ private fun ViewerStage(st: ViewerState) {
         fun paged(from: Int) = (pager.currentPage - from) + pager.currentPageOffsetFraction // (in pages, + towards the next)
         moves[0] = { from, zc, dp, centroid, fingers, settling ->
             val resting = Math.abs(paged(from)) < 0.001f
-            if (zc != 1f && fingers > 1 && (resting || settling)) { // (a second finger's landing turns paging into zooming)
+            if (zc != 1f && fingers > 1 && img != null && (resting || settling)) { // (a second finger's landing turns paging into zooming)
                 val z2 = (zoom * zc).coerceIn(1f, maxZoom)
                 val c0 = center + pan
                 val moved = centroid - (centroid - c0) * (z2 / zoom) + dp
@@ -507,6 +539,7 @@ private fun ViewerStage(st: ViewerState) {
                         val e = awaitPointerEvent()
                         val down = e.changes.filter { it.pressed }
                         if (down.isEmpty()) break
+                        if (e.changes.any { it.isConsumed && it.previousPressed }) continue // (a player's bar dragged, a PDF's pages)
                         if (down.size > 1 && !settling && Math.abs((pager.currentPage - from) + pager.currentPageOffsetFraction) > 0.001f) {
                             settling = true
                             scope.launch { pager.animateScrollToPage(from) }
@@ -531,6 +564,10 @@ private fun ViewerStage(st: ViewerState) {
                 val im = loadedOf(pic) { loads[pic.key] = it }
                 DisposableEffect(pic.key) { onDispose { loads.remove(pic.key) } }
                 val here = i == st.index
+                if (pic.linked != null && pic.kind != MediaKind.IMAGE) {
+                    HostPage(pic.linked, here && !closing, bar, Modifier.fillMaxSize().alpha(p))
+                    return@HorizontalPager
+                }
                 val at = if (here) shown else placed(im, fitOf(im), 1f, Offset.Zero)
                 if (im != null && at != null && im.video) Box(Modifier.fillMaxSize().padding(top = bar).clipToBounds()) {
                     // (a video played where its picture would be drawn: in place, zoomed and flown as one is)
@@ -553,7 +590,7 @@ private fun ViewerStage(st: ViewerState) {
             ?: item.name ?: item.url ?: Wording.Images.untitled
         val bytes = img?.bytes?.size ?: 0
         val info = listOfNotNull(
-            img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" },
+            img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" } ?: item.linked?.size?.let { formatBytes(it, ByteStyle.IMAGE) },
             if (n > 1) "${st.index + 1} / $n" else null,
             if (zoom > 1.01f) "${Math.round(zoom * 100)}%" else null).joinToString("  ·  ")
         val hostFile = hostHit(item) != null
@@ -567,14 +604,33 @@ private fun ViewerStage(st: ViewerState) {
                     if (stacked && info.isNotEmpty()) Text(info, style = Type.caption, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
                 }
                 if (!stacked) Text(info, style = Type.body, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
-                ViewerButton(Wording.Common.copy, Wording.Images.copyImage) { scope.launch { ImageFiles.copy(ctx, img?.bytes ?: item.bytes()) } }
-                if (hostFile) ViewerButton(Wording.Images.showInFolder, Wording.Images.openItsFolder) {
-                    FileLinks.open(Wanted(item.hostId!!, item.path!!, null, false))
-                    close()
-                }
-                ViewerButton(Wording.Common.open, Wording.Images.openWithTheDefaultApp) { scope.launch { ImageFiles.open(ctx, img?.bytes ?: item.bytes()) } }
-                if (item.url != null) ViewerButton(Wording.Images.openInBrowser, Wording.Images.openOriginalInBrowser) {
-                    try { uri.openUri(item.url) } catch (_: Exception) {}
+                val image = item.kind == MediaKind.IMAGE
+                fun copy() { scope.launch { ImageFiles.copy(ctx, img?.bytes ?: item.bytes()) } }
+                fun openIt() { handing.launch { if (item.linked != null) openItem(ctx, item) else ImageFiles.open(ctx, img?.bytes ?: item.bytes()) } }
+                fun share() { handing.launch { if (item.linked != null) shareItem(ctx, item) else ImageFiles.share(ctx, img?.bytes ?: item.bytes()) } }
+                fun files() { FileLinks.open(Wanted(item.hostId!!, item.path!!, null, false, item.linked?.sid)); close() }
+                fun browser() { try { uri.openUri(item.url!!) } catch (_: Exception) {} }
+                if (stacked) { // (no room for them all by its title: the rest in a menu)
+                    ViewerButton(Wording.Common.open, Wording.Images.openWithTheDefaultApp) { openIt() }
+                    Box {
+                        var more by remember { mutableStateOf(false) }
+                        Box(Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).clickable { more = true }
+                            .semantics { contentDescription = Wording.LinkedMedia.moreActions }, contentAlignment = Alignment.Center) {
+                            Icon(Adwaita.ViewMore, null, tint = Color.White, modifier = Modifier.size(16.dp.icon))
+                        }
+                        Popover(more, { more = false }) {
+                            MenuChoice(Wording.FileView.share, false) { more = false; share() }
+                            if (image) MenuChoice(Wording.Images.copyImage, false) { more = false; copy() }
+                            if (hostFile) MenuChoice(Wording.LinkedMedia.openInFiles, false) { more = false; files() }
+                            if (item.url != null) MenuChoice(Wording.Images.openInBrowser, false) { more = false; browser() }
+                        }
+                    }
+                } else {
+                    if (image) ViewerButton(Wording.Common.copy, Wording.Images.copyImage) { copy() }
+                    if (hostFile) ViewerButton(Wording.LinkedMedia.openInFiles, Wording.Images.openItsFolder) { files() }
+                    ViewerButton(Wording.FileView.share, Wording.FileView.share) { share() }
+                    ViewerButton(Wording.Common.open, Wording.Images.openWithTheDefaultApp) { openIt() }
+                    if (item.url != null) ViewerButton(Wording.Images.openInBrowser, Wording.Images.openOriginalInBrowser) { browser() }
                 }
                 Box(Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).clickable { close() }
                     .semantics { contentDescription = Wording.Images.close }, contentAlignment = Alignment.Center) {

@@ -1,5 +1,6 @@
 //! Shared desktop state. Apply connection updates in the order they arrive.
 
+use baude_wire::text::is_id;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -8,6 +9,7 @@ use std::{
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
@@ -25,13 +27,13 @@ use notify::{RecommendedWatcher, RecursiveMode};
 #[cfg(not(target_arch = "wasm32"))]
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
-// Free-form settings.json preferences and Transcript.live raw Claude stream-json frames.
+// Free-form settings.json preferences, and raw Claude stream-json frames as they come to Transcript.live.
 use serde_json::{Map, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
 
 use crate::{
-    connection::{Error, Frame, valid_id},
+    connection::{Error, Frame},
     hosts::HostBook,
 };
 
@@ -58,6 +60,7 @@ pub struct HostState {
     pub queue_adding: BTreeMap<String, Vec<baude_wire::types::QueuedMessage>>,
     pub attached: BTreeMap<String, Attached>,
     pub transcripts: BTreeMap<String, Transcript>,
+    pub mode_requests: crate::chat::ModeRequests,
     pub tasks: BTreeMap<String, TasksReply>,
     pub task_runs: BTreeMap<(String, String), TaskRunReply>,
     pub stopping: Option<Stopping>,
@@ -226,7 +229,7 @@ impl DesktopUpdate {
                         removed: raw.removed,
                     }))),
                     MaybeInboxAsk::Unknown { id } => {
-                        id.filter(|id| valid_id(id)).map(|id| Self::InboxDropped { id })
+                        id.filter(|id| is_id(id)).map(|id| Self::InboxDropped { id })
                     }
                 }
             }
@@ -257,6 +260,29 @@ impl DesktopUpdate {
 }
 
 impl HostState {
+    /// Replies, broadcasts and reattachments can arrive in different orders.
+    /// A host echo also confirms a pending add before its own reply arrives.
+    pub(crate) fn accept_queue(&mut self, session: &str, queue: ChatQueue) -> bool {
+        let rev = |q: &ChatQueue| q.rev.as_i64().unwrap_or(0);
+        if self.queues.get(session).and_then(Option::as_ref).is_some_and(|had| rev(had) > rev(&queue)) {
+            return false;
+        }
+        if !queue.turns.is_empty() {
+            if let Some(adding) = self.queue_adding.get_mut(session) {
+                adding.retain(|pending| !queue.turns.iter().any(|turn| turn.id == pending.id));
+                if adding.is_empty() {
+                    self.queue_adding.remove(session);
+                }
+            }
+            if let Some(transcript) = self.transcripts.get_mut(session) {
+                let ids: Vec<_> = queue.turns.iter().map(|turn| turn.id.clone()).collect();
+                transcript.unsay(&ids);
+            }
+        }
+        self.queues.insert(session.to_owned(), Some(queue));
+        true
+    }
+
     /// Apply a typed desktop update in wire order.
     /// own_daemon: the main local host (its chats listed only are kept as any host's are).
     pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
@@ -269,7 +295,7 @@ impl HostState {
                     // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
                     // host does: plain_chats)
                     let _ = own_daemon;
-                    chats.retain(|chat| valid_id(&chat.id));
+                    chats.retain(|chat| is_id(&chat.id));
                     let old: BTreeMap<_, _> = self
                         .chats
                         .iter()
@@ -300,7 +326,7 @@ impl HostState {
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
-                frame.asks.retain(|ask| valid_id(&ask.id));
+                frame.asks.retain(|ask| is_id(&ask.id));
                 self.ask_drafts.clear();
                 for ask in &mut frame.asks {
                     if let Some(draft) = ask.draft.take() {
@@ -316,7 +342,7 @@ impl HostState {
             }
             DesktopUpdate::InboxChanged(frame) => {
                 let mut ask = frame.ask;
-                if !valid_id(&ask.id) {
+                if !is_id(&ask.id) {
                     return Ok(());
                 }
                 let index = self.inbox.iter().position(|old| old.id == ask.id);
@@ -340,31 +366,26 @@ impl HostState {
                 }
             }
             DesktopUpdate::DraftChanged(frame) => {
-                if let Some(ask) = frame.ask.filter(|id| valid_id(id)) {
+                if let Some(ask) = frame.ask.filter(|id| is_id(id)) {
                     self.ask_drafts.insert(ask, Some(frame.draft));
-                } else if let Some(session) = frame.session.filter(|id| valid_id(id)) {
+                } else if let Some(session) = frame.session.filter(|id| is_id(id)) {
                     self.chat_drafts.insert(session, Some(frame.draft));
                 }
             }
             DesktopUpdate::QueueChanged(frame) => {
-                let ids: Vec<String> = frame.queue.turns.iter().map(|t| t.id.clone()).collect();
-                if let Some(t) = self.transcripts.get_mut(&frame.session) {
-                    t.unsay(&ids);
-                }
-                self.queues.insert(frame.session, Some(frame.queue));
+                self.accept_queue(&frame.session, frame.queue);
             }
             DesktopUpdate::Attached(mut frame) => {
                 if let Some(chat) = &frame.session {
                     let id = chat.id.clone();
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
-                    self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    let transcript = self.transcripts.entry(id.clone()).or_default();
-                    transcript.clear_live();
-                    // (what this window said that its host has queued: shown queued, not as said too)
-                    if let Some(queue) = self.queues.get(&id).and_then(Option::as_ref) {
-                        let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
-                        transcript.unsay(&ids);
+                    self.transcripts.entry(id.clone()).or_default().clear_live();
+                    if let Some(queue) = frame.queue.take().flatten() {
+                        self.accept_queue(&id, queue);
+                    } else {
+                        // A read-only attach deliberately withholds the queue.
+                        self.queues.insert(id.clone(), None);
                     }
                     self.attached.insert(id, *frame);
                 }
@@ -378,10 +399,15 @@ impl HostState {
             }
             DesktopUpdate::Claude(frame) => {
                 if let Some(message) = frame.msg {
+                    let kind = message.get("type").and_then(Value::as_str);
+                    let session = (kind == Some("control_response")).then(|| frame.session.clone());
                     let transcript = self.transcripts.entry(frame.session).or_default();
                     // Schema Claude.event.json `msg` is an open agent stream-json object.
-                    let whole = message.get("type").and_then(Value::as_str) == Some("assistant");
+                    let whole = kind == Some("assistant");
                     transcript.push_live(Value::Object(message.into_iter().collect()));
+                    if let (Some(session), Some(message)) = (session, transcript.live.last()) {
+                        self.mode_requests.deliver(&session, message);
+                    }
                     if whole {
                         transcript.settle();
                     }
@@ -411,6 +437,50 @@ impl HostState {
     }
 }
 
+/// What kind of live message one is: as much as those looking for one kind need to pass the others by unread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveKind {
+    /// A spent delta, let go of (Transcript::settle): nothing's left to read.
+    #[default]
+    Spent,
+    /// A message this window sent (`_said`).
+    Said,
+    /// A piece of a message as it streams (`stream_event`).
+    Delta,
+    /// The agent's answer to a control request (`control_response`).
+    Answer,
+    System,
+    Other,
+}
+
+/// A live message as it's held: its JSON text, shared, read when it's wanted. Held read (as a Value), a chat's took
+/// up to 4 times as much.
+#[derive(Clone, Debug, Default)]
+pub struct LiveMessage {
+    pub kind: LiveKind,
+    json: std::sync::Arc<str>,
+}
+
+impl From<&Value> for LiveMessage {
+    fn from(frame: &Value) -> Self {
+        let kind = match frame.get("type").and_then(Value::as_str) {
+            Some("_said") => LiveKind::Said,
+            Some("stream_event") => LiveKind::Delta,
+            Some("control_response") => LiveKind::Answer,
+            Some("system") => LiveKind::System,
+            _ => LiveKind::Other,
+        };
+        Self { kind, json: frame.to_string().into() }
+    }
+}
+
+impl LiveMessage {
+    /// What it says, as a T; None: nothing's left of it, or it isn't one.
+    pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Transcript {
     /// Raw JSONL byte ranges, including earlier pages loaded out of order. Ranges never overlap.
@@ -420,7 +490,7 @@ pub struct Transcript {
     /// History offsets refer only to persisted bytes.
     /// Each shared, so a copy of the transcript taken to read it off the main thread is cheap however long the
     /// turn's been (its frames copied whole, under the network's lock, held the network up: BaudeInternal#646).
-    pub live: Vec<std::sync::Arc<Value>>,
+    pub live: Vec<LiveMessage>,
     /// How many of live's first frames have had their spent deltas let go (settle).
     pub settled: usize,
     /// Shared by snapshots until existing frames or persisted bytes are discarded.
@@ -466,6 +536,18 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_tools_own_copy_of_its_result_isnt_kept() {
+        let mut transcript = Transcript::default();
+        let frame = serde_json::json!({"type": "user", "uuid": "a", "message": {"content": "ok"}});
+        for copy in ["tool_use_result", "toolUseResult"] {
+            let mut came = frame.clone();
+            came[copy] = serde_json::json!({"originalFile": "all of it"});
+            transcript.push_live(came);
+        }
+        assert!(transcript.live.iter().all(|f| f.read::<Value>().as_ref() == Some(&frame)));
+    }
+
+    #[test]
     fn a_messages_deltas_are_let_go_once_it_comes_whole() {
         let mut transcript = Transcript::default();
         let frame = |kind: &str| serde_json::json!({"type": kind});
@@ -475,11 +557,10 @@ mod settle_tests {
                 transcript.settle();
             }
         }
-        let kinds: Vec<_> = transcript.live.iter().map(|f| f.get("type").and_then(Value::as_str)).collect();
-        assert_eq!(
-            kinds,
-            [None, None, Some("assistant"), None, Some("user"), Some("assistant"), Some("stream_event")]
-        );
+        let kinds: Vec<_> = transcript.live.iter().map(|f| f.kind).collect();
+        use LiveKind::{Delta, Other, Spent};
+        assert_eq!(kinds, [Spent, Spent, Other, Spent, Other, Other, Delta]);
+        assert!(transcript.live[0].read::<Value>().is_none());
         transcript.clear_live();
         assert!(transcript.live.is_empty() && transcript.settled == 0);
     }
@@ -491,7 +572,7 @@ mod settle_tests {
         transcript.push_live(serde_json::json!({"type": "_said", "uuid": "a"}));
         transcript.clear_live();
         assert_eq!(transcript.live.len(), 1);
-        assert_eq!(transcript.live[0]["uuid"], "a");
+        assert_eq!(transcript.live[0].read::<Value>().unwrap()["uuid"], "a");
     }
 
     #[test]
@@ -502,27 +583,33 @@ mod settle_tests {
         transcript.push_live(serde_json::json!({"type": "_said", "uuid": "b"}));
         transcript.settle();
         transcript.unsay(&["a".into()]);
-        let uuids: Vec<_> = transcript.live.iter().map(|f| f.get("uuid").and_then(Value::as_str)).collect();
-        assert_eq!(uuids, [None, Some("b")]);
+        let uuids: Vec<_> = transcript.live.iter().map(|f| f.read::<Value>().unwrap()["uuid"].clone()).collect();
+        assert_eq!(uuids, [Value::Null, "b".into()]);
         assert_eq!(transcript.settled, 1);
     }
 }
 
 impl Transcript {
-    /// A message come whole: the deltas streamed before it, its text as it came, let go (left as nulls, so where
-    /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
-    /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
-    /// A live frame come.
-    pub fn push_live(&mut self, frame: Value) {
-        self.live.push(std::sync::Arc::new(frame));
+    /// A live frame come. The copy it has of what its tool gave back, as the tool made it (a whole file, before and
+    /// after an edit), is let go of: no one reads it here, and it's a quarter of what a chat says.
+    pub fn push_live(&mut self, mut frame: Value) {
+        if let Some(frame) = frame.as_object_mut() {
+            for copy in ["tool_use_result", "toolUseResult"] {
+                frame.remove(copy);
+            }
+        }
+        self.live.push(LiveMessage::from(&frame));
     }
 
     /// The messages this window showed as said (`_said`) that its host kept in the chat's queue instead (its
     /// subscription out): dropped, as they're shown queued; the history reads its live frames again.
     pub fn unsay(&mut self, queued: &[String]) {
-        let held = |f: &std::sync::Arc<Value>| {
-            f.get("type").and_then(Value::as_str) == Some("_said")
-                && f.get("uuid").and_then(Value::as_str).is_some_and(|u| queued.iter().any(|q| q == u))
+        #[derive(Deserialize)]
+        struct Sent {
+            uuid: String,
+        }
+        let held = |f: &LiveMessage| {
+            f.kind == LiveKind::Said && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
         };
         if !self.live.iter().any(held) {
             return;
@@ -550,18 +637,21 @@ impl Transcript {
     /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
         let before = self.live.len();
-        self.live.retain(|f| f.get("type").and_then(Value::as_str) == Some("_said"));
+        self.live.retain(|f| f.kind == LiveKind::Said);
         if self.live.len() != before {
             self.revision = Default::default();
         }
         self.settled = 0;
     }
 
+    /// A message come whole: the deltas streamed before it, its text as it came, let go (left empty, so where
+    /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
+    /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
     pub fn settle(&mut self) {
         let end = self.live.len().saturating_sub(1);
         for frame in &mut self.live[self.settled.min(end)..end] {
-            if frame.get("type").and_then(Value::as_str) == Some("stream_event") {
-                *frame = std::sync::Arc::new(Value::Null);
+            if frame.kind == LiveKind::Delta {
+                *frame = LiveMessage::default();
             }
         }
         self.settled = end;
@@ -577,6 +667,17 @@ impl Transcript {
             end = end.max(chunk.next);
         }
         end
+    }
+
+    /// About how much memory it takes: its pages' bytes, and its live messages'.
+    pub fn weight(&self) -> usize {
+        self.chunks.values().map(|c| c.bytes.len()).sum::<usize>() + self.live.iter().map(|m| size_of::<LiveMessage>() + m.json.len()).sum::<usize>()
+    }
+
+    /// All of it let go of but the messages said here that the transcript hasn't yet (clear_live).
+    pub fn let_go(&mut self) {
+        self.clear_live();
+        *self = Self { live: std::mem::take(&mut self.live), ..Self::default() };
     }
 
     /// What's held of it, if anything: from the first byte of its first page to the end of its last.
@@ -810,6 +911,8 @@ settings! {
     editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
+    /// Explicit filter picks, including groups on hosts still connecting.
+    sidebar_groups: BTreeSet<String>,
     /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
     /// and while it's gone or deactivated (sidebarmenu.pick_host).
     new_session_host: String,
@@ -917,7 +1020,7 @@ impl<'de> Deserialize<'de> for SignalChats {
 }
 
 impl Settings {
-    /// The models claude lists (claude_models, which the Python app writes): read, and left as it wrote them.
+    /// Claude models saved by General settings or the legacy Python app.
     pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
         Vec::deserialize(self.rest.get("claude_models")?).ok()
     }
@@ -976,6 +1079,9 @@ impl Settings {
 pub struct SettingsFile {
     path: PathBuf,
     current: Arc<watch::Sender<Settings>>,
+    /// Held while the file's read and what it says taken up, and while a change is made and saved: else what was read
+    /// just before a save was taken up after it, and undid it till the file was read again.
+    in_step: Arc<Mutex<()>>,
     _watcher: Debouncer<RecommendedWatcher>,
 }
 
@@ -996,8 +1102,10 @@ impl SettingsFile {
             .unwrap_or(Path::new("."))
             .to_path_buf();
         fs::create_dir_all(&folder)?;
-        let (target, sender) = (path.clone(), Arc::clone(&current));
+        let in_step = Arc::new(Mutex::new(()));
+        let (target, sender, reading) = (path.clone(), Arc::clone(&current), Arc::clone(&in_step));
         let mut watcher = new_debouncer(Self::SETTLE, move |events: DebounceEventResult| {
+            let _in_step = reading.lock().unwrap_or_else(PoisonError::into_inner);
             if events.is_ok()
                 && let Ok(settings) = Settings::load(&target)
             {
@@ -1019,6 +1127,7 @@ impl SettingsFile {
         Ok(Self {
             path,
             current,
+            in_step,
             _watcher: watcher,
         })
     }
@@ -1035,6 +1144,7 @@ impl SettingsFile {
     /// Keeps changes over the settings now on disk. A file made new has full-width text on. The settings in
     /// memory take the changes even if the disk can't be written.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        let _in_step = self.in_step.lock().unwrap_or_else(PoisonError::into_inner);
         let mut settings = Settings::load(&self.path)?;
         change(&mut settings);
         self.current.send_replace(settings.clone());
@@ -1146,6 +1256,28 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn resetting_chat_zoom_keeps_the_global_scale_and_reading_width() {
+        use crate::prefs::{GeneralSettings, zoom_step};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut saved = Settings::load(&path).unwrap();
+        saved.zoom_default = Some(1.2);
+        saved.full_width = Some(false);
+        saved.zoom = zoom_step(saved.zoom(), saved.zoom_default(), Some(0.1)).unwrap().1;
+        saved.save(&path).unwrap();
+        let mut opened = Settings::load(&path).unwrap();
+        assert_eq!(opened.zoom(), 1.3);
+        assert!(!opened.full_width());
+        opened.zoom = zoom_step(opened.zoom(), opened.zoom_default(), None).unwrap().1;
+        opened.save(&path).unwrap();
+        let reset = Settings::load(&path).unwrap();
+        assert_eq!(reset.zoom(), 1.2);
+        assert!(reset.zoom.is_none());
+        assert!(!reset.full_width());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn first_launch_width_is_visible_before_the_first_save() {
         use crate::prefs::{Flag, GeneralSettings};
         let dir = tempfile::tempdir().unwrap();
@@ -1175,6 +1307,77 @@ mod tests {
         file.update(|settings| settings.full_width = Some(false)).unwrap();
         assert_eq!(file.current().full_width, Some(false));
         assert_eq!(Settings::load(&path).unwrap().full_width, Some(false));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn shared_settings_follow_atomic_saves_in_both_directions() {
+        use crate::prefs::{GeneralSettings, Scale};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let baude = SettingsFile::open(path.clone()).unwrap();
+        let record = SettingsFile::open(path).unwrap();
+        let mut in_record = record.subscribe();
+        let mut in_baude = baude.subscribe();
+        baude.update(|s| {
+            s.zoom = Some(1.7);
+            s.text_scale = Some(1.2);
+            s.icon_scale = Some(1.3);
+            s.accent = Some("green".into());
+            s.code_font = Some("Inconsolata".into());
+            s.auto_update = Some(true);
+            s.meta_model = Some("sample".into());
+            s.meta_effort = Some("high".into());
+        }).unwrap();
+        let expected = baude.current();
+        tokio::time::timeout(Duration::from_secs(5), in_record.wait_for(|s| *s == expected))
+            .await.unwrap().unwrap();
+        record.update(|s| {
+            Scale::Text.step(s, true);
+            Scale::Icon.step(s, false);
+            Scale::Zoom.step(s, true);
+        }).unwrap();
+        let mut expected = expected;
+        expected.text_scale = Some(1.3);
+        expected.icon_scale = Some(1.2);
+        expected.zoom_default = Some(1.1);
+        assert_eq!(record.current(), expected);
+        tokio::time::timeout(Duration::from_secs(5), in_baude.wait_for(|s| *s == expected))
+            .await.unwrap().unwrap();
+        assert_eq!(baude.current().zoom(), 1.7);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_made_here_is_never_undone_by_an_older_read_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::open(dir.path().join("settings.json")).unwrap();
+        // (long enough for the watcher to read among the saves a few times)
+        let until = std::time::Instant::now() + Duration::from_millis(800);
+        let mut n = 0.;
+        while std::time::Instant::now() < until {
+            n += 1.;
+            file.update(|s| s.zoom = Some(n)).unwrap();
+            for _ in 0..20 {
+                assert_eq!(file.current().zoom, Some(n));
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sidebar_grouping_survives_each_menu_choice_and_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(SidebarGrouping::from_setting(&settings), SidebarGrouping::Folder);
+        for mode in [SidebarGrouping::Created, SidebarGrouping::Updated, SidebarGrouping::Folder] {
+            settings.sidebar_group = Some(mode);
+            settings.save(&path).unwrap();
+            settings = Settings::load(&path).unwrap();
+            assert_eq!(SidebarGrouping::from_setting(&settings), mode);
+        }
     }
 
     #[test]

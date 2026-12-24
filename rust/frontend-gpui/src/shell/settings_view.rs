@@ -3,17 +3,16 @@
 //! host_pages. What each row shows and writes is client-core's; the accent and theme picked are applied here.
 
 use client_core::{
-    app_list,
     copy::say,
     prefs::{self, Flag, GeneralSettings, Scale},
 };
 use gpui::{
-    AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, px,
 };
-use gpui_kit::{ActiveTheme, input::InputState};
+use gpui_kit::input::InputState;
 
-use frontend_gpui::settings_ui::{self, accent_hsla};
+use frontend_gpui::settings_ui;
 
 pub(super) use frontend_gpui::settings_ui::SUITE_SCENE;
 
@@ -47,6 +46,7 @@ impl Shell {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
+        self.begin_settings();
         self.area.pages.page = Page::of(page.unwrap_or_default());
         self.page_shown(window, cx);
         self.tick_area(cx);
@@ -58,7 +58,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) {
-            self.call_host::<_, client_core::wire::types::ThemesReply>(
+            self.settings_call::<_, client_core::wire::types::ThemesReply>(
                 &here,
                 client_core::host_ask::themes_msg(),
                 cx,
@@ -68,39 +68,38 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn save_group_filter(&mut self) {
+        let picked = &self.view.sidebar_groups;
+        let saved = (!picked.is_empty()).then(|| picked.clone());
+        if saved != self.area.settings.sidebar_groups {
+            self.save_setting(|settings| settings.sidebar_groups = saved);
+        }
+    }
+
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        // (the chat's zoom changed, here, in another window or by the Global Scale: its items measured again)
-        {
-            use client_core::prefs::GeneralSettings;
-            let zoom = self.area.settings.zoom();
-            if self.applied_zoom != Some(zoom) {
-                self.applied_zoom = Some(zoom);
-                self.list.remeasure();
-            }
+        let settings = &self.area.settings;
+        let scales = (settings.scale(Scale::Text), settings.scale(Scale::Icon), settings.zoom());
+        gpui_kit::set_display_scale(scales.0 as f32, scales.1 as f32);
+        if self.applied_scales != Some(scales) {
+            self.applied_scales = Some(scales);
+            self.remeasure_wells();
+            self.meta.list().remeasure();
         }
         let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
         // (a group made, or a chat moved into one: the Groups filter lists it now, not at the next refresh)
         let made = desktop_made(&self.area.settings);
-        if self.applied_made_groups.as_ref() != Some(&made) {
+        let picked = self.area.settings.sidebar_groups.clone().unwrap_or_default();
+        if self.applied_made_groups.as_ref() != Some(&made)
+            || self.view.sidebar_grouping != grouping
+            || self.view.sidebar_groups != picked
+        {
             self.applied_made_groups = Some(made);
-            self.refresh(cx);
-        }
-        if self.view.sidebar_grouping != grouping {
+            self.view.sidebar_groups = picked;
             self.view.sidebar_grouping = grouping;
             self.refresh(cx);
         }
-        let accent = self.area.settings.accent().map(str::to_owned);
-        if accent != self.applied_accent {
-            let from = cx.theme().primary;
-            let to = accent_hsla(accent.as_deref()).unwrap_or(self.theme_primary.unwrap_or(from));
-            self.theme_primary.get_or_insert(from);
-            self.applied_accent = accent.clone();
-            settings_ui::fade_accent(from, to, cx);
-            let svg = app_list::baude_logo(accent.as_deref());
-            client_core::dock::set_icon(&svg);
-            std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
-        }
+        frontend_gpui::accent::apply_with_logo("baude", self.area.settings.accent(), cx);
         // (another of the theme's options' choices picked, here or in another app: its skin made again, the choice's
         // CSS after the theme's)
         let picked = self.area.settings.theme_options.as_ref().and_then(|all| all.get(&self.package.name)).cloned().unwrap_or_default();
@@ -113,7 +112,7 @@ impl Shell {
             self.applied_theme = theme;
             // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
             let path = client_core::themes::picked_in(&self.area.settings);
-            match super::load_theme(path.as_deref()) {
+            match frontend_gpui::theme::load(path.as_deref()) {
                 Ok(package) => {
                     self.pending_theme = Some(package);
                     self.pending_scene = Some(path);
@@ -245,32 +244,7 @@ impl Shell {
         };
         rows.push(kit::action_row(status, detail, vec![], vec![action], look).into_any_element());
         out.push(kit::group(None, None, rows, look).into_any_element());
-        let sizes = vec![
-            settings_ui::spin_row(self, 
-                "text",
-                say("meta_settings.text_scale", &[]),
-                s.scale(Scale::Text),
-                Scale::Text,
-                look,
-                cx,
-            ),
-            settings_ui::spin_row(self, 
-                "icon",
-                say("meta_settings.icon_scale", &[]),
-                s.scale(Scale::Icon),
-                Scale::Icon,
-                look,
-                cx,
-            ),
-            settings_ui::spin_row(self, 
-                "global",
-                say("meta_settings.global_scale", &[]),
-                s.zoom_default(),
-                Scale::Zoom,
-                look,
-                cx,
-            ),
-        ];
+        let sizes = settings_ui::size_rows(self, look, cx);
         out.push(
             kit::group(Some(say("window.size", &[]).into()), None, sizes, look).into_any_element(),
         );
@@ -327,10 +301,6 @@ impl settings_ui::SettingsHost for Shell {
 
     fn model_search(&self) -> &Entity<InputState> {
         &self.model_search
-    }
-
-    fn theme_primary(&self) -> Option<Hsla> {
-        self.theme_primary
     }
 
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {

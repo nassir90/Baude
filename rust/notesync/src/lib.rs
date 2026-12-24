@@ -10,6 +10,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+/// A page's own name, past its parents': Ideas, of Home:Ideas.
+pub fn short_page(name: &str) -> &str {
+    name.rsplit(':').next().filter(|s| !s.is_empty()).unwrap_or(name)
+}
+
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -48,7 +53,14 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> String {
     if mine == base {
         return theirs.to_owned();
     }
-    merge(base, mine, theirs, true).unwrap_or_default()
+    merge(base, mine, theirs, true, false).unwrap_or_default()
+}
+
+/// As merge3, but never combine competing replacements into a live document.
+pub fn clean_merge(base: &str, mine: &str, theirs: &str) -> Option<String> {
+    if mine == theirs || theirs == base { return Some(mine.into()); }
+    if mine == base { return Some(theirs.into()); }
+    merge(base, mine, theirs, true, true)
 }
 
 type Hunk = (usize, usize, Vec<String>, u8);
@@ -104,7 +116,7 @@ fn both(mine: &str, theirs: &str, lines: bool) -> Option<String> {
     Some(format!("{mine}{gap}{theirs}"))
 }
 
-fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
+fn merge(base: &str, mine: &str, theirs: &str, lines: bool, strict: bool) -> Option<String> {
     let split = |t: &str| -> Vec<String> {
         if lines {
             splitlines_keep(t)
@@ -115,6 +127,17 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
     let (b, m, t) = (split(base), split(mine), split(theirs));
     let mut all = hunks(&b, &m, 0);
     all.extend(hunks(&b, &t, 1));
+    if strict {
+        // A replay can include two adjacent replacements as one hunk on
+        // one side and just the already applied second line on the other.
+        all = all.into_iter().flat_map(|(start, end, rows, side)| {
+            if rows.len() == end - start && rows.len() > 1 {
+                rows.into_iter().enumerate().map(|(i, row)| (start+i, start+i+1, vec![row], side)).collect()
+            } else {
+                vec![(start, end, rows, side)]
+            }
+        }).collect();
+    }
     all.sort_by_key(|h| (h.0, h.1));
     struct Cluster {
         start: usize,
@@ -160,12 +183,14 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
             let (mine_c, theirs_c) = (side(c, 0), side(c, 1));
             if mine_c == theirs_c {
                 out += &mine_c;
+            } else if strict {
+                return None;
             } else if !lines {
                 out += &both(&mine_c, &theirs_c, false)?;
             } else if c.start == c.end {
                 out += &both(&mine_c, &theirs_c, true).unwrap_or_default();
             } else {
-                let by_char = merge(&b[c.start..c.end].concat(), &mine_c, &theirs_c, false);
+                let by_char = merge(&b[c.start..c.end].concat(), &mine_c, &theirs_c, false, strict);
                 out += &by_char
                     .or_else(|| both(&mine_c, &theirs_c, true))
                     .unwrap_or_default();
@@ -231,8 +256,8 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
         if c.drop.flatten() == Some(true) {
             if let Some(at) = at {
                 notebooks.remove(at);
-                done.push(c.id.clone());
             }
+            done.push(c.id.clone());
             continue;
         }
         let at = match at {
@@ -283,6 +308,30 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_replay_preserves_independent_lines_and_rejects_competing_changes() {
+        let base = "L1\nL2";
+        assert_eq!(clean_merge(base,"A","A").as_deref(), Some("A"));
+        assert_eq!(clean_merge(base,"H1\nL2","L1\nE2").as_deref(), Some("H1\nE2"));
+        assert_eq!(clean_merge(base,"H1\nE2","L1\nE2").as_deref(), Some("H1\nE2"));
+        assert_eq!(clean_merge(base,"L1\n","L1\nE2"), None);
+        assert_eq!(clean_merge(base,"X\nL1\nL2","Y\nL1\nL2"), None);
+    }
+
+    #[test]
+    fn never_invent_a_time_or_number_from_competing_edits() {
+        assert_eq!(clean_merge("10", "20", "11"), None);
+        assert_eq!(clean_merge("meet at 10:00", "meet at 11:00", "meet at 10:30"), None);
+    }
+
+    #[test]
+    fn a_repeated_drop_is_done_but_an_edit_to_a_missing_notebook_is_not() {
+        let mut change = Change { id: "gone".into(), name: None, new: None, pages: None, was: None, drop: None };
+        assert!(apply_changes(&mut vec![], &[change.clone()]).is_empty());
+        change.drop = Some(Some(true));
+        assert_eq!(apply_changes(&mut vec![], &[change]), ["gone"]);
+    }
 
     #[test]
     fn a_page_changed_in_two_places_keeps_both_changes() {

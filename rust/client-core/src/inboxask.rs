@@ -104,11 +104,7 @@ pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
 /// Where asks' pictures are kept: the cache's baude/inbox. The one folder a head draws a Markdown picture of a file
 /// from (an ask's, pointed there by with_kept_pictures); never anywhere else on the machine.
 pub fn kept_root() -> std::path::PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
-        .join("baude/inbox")
+    crate::folders::cache().join("baude/inbox")
 }
 
 /// Whether path is one of the kept pictures (in kept_root, once links and ".." are followed): what a Markdown
@@ -134,7 +130,11 @@ pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::p
 
 /// The Markdown with each listed picture pointing at where it's kept, once it is (file://, drawn where it stands,
 /// as inboxview drew it); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
-pub fn with_kept_pictures(text: &str, version: &InboxVersion, kept: impl Fn(&str) -> Option<std::path::PathBuf>) -> (String, Vec<String>) {
+pub fn with_kept_pictures(
+    text: &str,
+    version: &InboxVersion,
+    kept: impl FnMut(&str) -> Option<std::path::PathBuf>,
+) -> (String, Vec<String>) {
     pointed(text, |name| picture(version, name).is_some(), kept)
 }
 
@@ -152,7 +152,7 @@ fn file_url_path(path: &str) -> String {
 fn pointed(
     text: &str,
     listed: impl Fn(&str) -> bool,
-    kept: impl Fn(&str) -> Option<std::path::PathBuf>,
+    mut kept: impl FnMut(&str) -> Option<std::path::PathBuf>,
 ) -> (String, Vec<String>) {
     let mut missing = Vec::new();
     let out = IMAGE

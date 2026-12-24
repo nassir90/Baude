@@ -16,7 +16,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{
     ActiveTheme,
@@ -27,8 +27,8 @@ use crate::ui::{column, icon, row};
 
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
 enum Slot {
-    Loading,
-    Ready(Arc<[u8]>),
+    Loading(gpui_kit::thumbnail::Visit),
+    Ready(Arc<[u8]>, std::rc::Rc<std::cell::RefCell<gpui_kit::thumbnail::Visit>>),
     Failed,
 }
 
@@ -306,11 +306,24 @@ pub fn act<H: FixesHost>(this: &mut H, what: &'static str, cx: &mut Context<H>) 
 }
 
 /// An image, read once: a round's from the host, a capture from this machine (its marked copy if there is one).
-fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
+fn fixes_image<H: FixesHost>(this: &mut H, key: String, visit: gpui_kit::thumbnail::Visit, cx: &mut Context<H>) {
+    if !visit.current() {
+        return;
+    }
+    let mut spare = 32 * 1024 * 1024usize;
+    this.fixes().images.retain(|_, slot| match slot {
+        Slot::Loading(v) => v.current(),
+        Slot::Ready(d,v) if !v.borrow().current() => {
+            if d.len() > spare { return false; }
+            spare -= d.len();
+            true
+        }
+        _ => true,
+    });
     if this.fixes().images.contains_key(&key) {
         return;
     }
-    this.fixes().images.insert(key.clone(), Slot::Loading);
+    this.fixes().images.insert(key.clone(), Slot::Loading(visit.clone()));
     let client = this.fixes_client();
     let epoch = this.fixes().notes_epoch;
     let at = key.clone();
@@ -329,11 +342,14 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, cx: &mut Context<H>) {
     cx.spawn(async move |weak, cx| {
         let data = task.await.ok().flatten();
         let _ = weak.update(cx, |this, cx| {
+            if !visit.current() {
+                return;
+            }
             if key.starts_with("file:") && epoch != this.fixes().notes_epoch {
                 return;
             }
             let slot = match data {
-                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data)),
+                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data), std::rc::Rc::new(std::cell::RefCell::new(visit))),
                 _ => Slot::Failed,
             };
             this.fixes().images.insert(key, slot);
@@ -656,31 +672,51 @@ fn fixes_note<H: FixesHost>(this: &mut H, item: &FixItem, n: usize, note: &fp::L
 
 /// An image's place: a spinner while it's read, then the picture (a click opens it large), or why not.
 fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Option<String>, id: &str, cx: &mut Context<H>) -> AnyElement {
-    fixes_image(this, key.clone(), cx);
-    let theme = cx.theme().clone();
-    match this.fixes().images.get(&key) {
-        Some(Slot::Ready(data)) => {
-            let data = Arc::clone(data);
-            div()
-                .id(SharedString::from(format!("fix-shot:{id}")))
-                .border_1()
-                .border_color(theme.border)
-                .cursor(gpui_kit::text::PICTURE_CURSOR)
-                .child(gpui::img(crate::picture::source_in(&data, px(360.))).w_full().max_h(px(360.)).object_fit(gpui::ObjectFit::Contain))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.fixes_open_picture(Arc::clone(&data), name.clone(), path.clone(), window, cx);
-                }))
-                .into_any_element()
+    let weak = cx.entity().downgrade();
+    let data = match this.fixes_ref().images.get(&key) {
+        Some(Slot::Ready(data, ticket)) => Some((Arc::clone(data), ticket.clone())),
+        _ => None,
+    };
+    let failed = matches!(this.fixes_ref().images.get(&key), Some(Slot::Failed));
+    let open = data.as_ref().map(|(data, _)| data.clone());
+    let label = name.clone();
+    let size = open.as_ref().and_then(crate::picture::size);
+    let image = gpui_kit::thumbnail::visible(crate::ui::hash(("fix", &key)), move |visit, window, cx| {
+        if failed {
+            return div()
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(say("fixes.image_unreadable", &[]))
+                .into_any_element();
         }
-        Some(Slot::Failed) => div().text_size(px(12.)).text_color(theme.muted_foreground).child(say("fixes.image_unreadable", &[])).into_any_element(),
-        _ => div()
-            .h(px(120.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(gpui_kit::spinner::Spinner::new().color(theme.muted_foreground))
-            .into_any_element(),
-    }
+        if let Some((data, ticket)) = data {
+            ticket.replace(visit);
+            return gpui_kit::thumbnail::image(crate::picture::source_in(&data, px(360.)), &label, gpui::ObjectFit::Contain, px(0.), window, cx);
+        }
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |this, cx| fixes_image(this, key, visit, cx));
+        });
+        crate::picture::loading(cx)()
+    });
+    let thumb = div()
+        .id(SharedString::from(format!("fix-shot:{id}")))
+        .border_1()
+        .border_color(cx.theme().border)
+        // Match img().w_full().max_h(...) on main: the natural height
+        // (capped at 360) determines the box, with the picture contained.
+        .when_some(size, |d,(_,h)| d.h(px(h.min(360) as f32 + 2.)))
+        .when(size.is_none(), |d| d.h(px(120.)))
+        .w_full()
+        .child(image.h_full().when_some(size, |d,(w,h)| {
+            d.w(px(w as f32 * (360. / h.max(1) as f32).min(1.))).max_w(gpui::relative(1.))
+        }).when(size.is_none(), |d| d.w_full()));
+    thumb
+        .when_some(open, |d, data| {
+            d.cursor(gpui_kit::text::PICTURE_CURSOR).on_click(
+                cx.listener(move |this, _, window, cx| this.fixes_open_picture(data.clone(), name.clone(), path.clone(), window, cx)),
+            )
+        })
+        .into_any_element()
 }
 
 /// What can be done with the one selected, by where it stands; none (and no bar) when there's nothing to say or do.

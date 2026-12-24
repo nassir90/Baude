@@ -29,7 +29,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.io.IOException
@@ -259,8 +258,6 @@ abstract class LinkLab(private val theme: String) {
     @Before fun up() {
         dev.baude.android.HomeScroll.reset()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         Mesh.app = activity.applicationContext
         Settings.load(activity)

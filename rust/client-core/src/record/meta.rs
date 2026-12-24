@@ -106,6 +106,203 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
     (std::iter::once(none.clone()).chain(books).collect::<Vec<_>>().join("\n"), none)
 }
 
+/// The words sent to Meta are separate from the compact label in the composer.
+#[derive(Default, Clone, PartialEq)]
+pub struct Passages {
+    pub picks: Vec<String>,
+    pub page: Option<String>,
+    pub limited: bool,
+    truncated: Option<usize>,
+}
+
+impl Passages {
+    /// Shortening a live selection can retire its own quote, never another draft.
+    pub fn update_note(&mut self, page: &str, body: &str, range: std::ops::Range<usize>, previous: Option<&Self>) -> bool {
+        if let Some(next) = Self::note(page, body, range) {
+            *self = next;
+        } else if self.page.as_deref() == Some(page) && previous == Some(self) {
+            *self = Self::default();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn note(page: &str, body: &str, range: std::ops::Range<usize>) -> Option<Self> {
+        let selected = body.get(range.clone())?;
+        if selected.trim().chars().count() <= 2 { return None; }
+        // Keep the fence and line-start context. Display bullets and Markdown
+        // dashes have the same character count but different UTF-8 lengths.
+        let text = if selected.contains(['•', '◦']) {
+            let from = body[..range.start].chars().count();
+            crate::markdown_box::to_markdown(body).chars().skip(from).take(selected.chars().count()).collect()
+        } else {
+            selected.to_owned()
+        };
+        let mut result = Self::default();
+        result.pick(&text, false);
+        result.page = Some(page.to_owned());
+        Some(result)
+    }
+
+    pub fn pick(&mut self, text: &str, add: bool) {
+        if text.trim().chars().count() <= 2 { return; }
+        if !add || self.page.is_some() { *self = Self::default(); }
+        // Identical words at different positions are distinct. The reader resolves overlaps.
+        let left = 6000usize.saturating_sub(self.picks.iter().map(|s| s.chars().count()).sum());
+        let value: String = text.chars().take(left).collect();
+        self.limited = self.truncated.is_some() || value.len() < text.len();
+        if !value.is_empty() && value.len() < text.len() { self.truncated = Some(self.picks.len()); }
+        if !value.is_empty() { self.picks.push(value); }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        self.picks.remove(index);
+        self.truncated = self.truncated.and_then(|i| match i.cmp(&index) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        });
+        self.limited = self.truncated.is_some();
+    }
+
+    fn words(&self) -> String {
+        if self.picks.len() == 1 { return self.picks[0].clone(); }
+        self.picks.iter().enumerate().map(|(i, s)| format!("[{}] {s}", i + 1)).collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn label(&self) -> Option<String> {
+        if self.picks.is_empty() { return None; }
+        let text = self.words().split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(match &self.page {
+            None => text,
+            Some(page) => format!("{} · {text}", super::pages::short_page(page)),
+        })
+    }
+
+    /// Keep a typed Markdown quote untouched. Only a Record selection has this context trailer.
+    pub fn message(&self, question: &str, file: &str, current: bool, names: &[crate::ref_search::RefItem]) -> String {
+        if self.picks.is_empty() { return question.to_owned(); }
+        let question = if question.is_empty() { say("record_meta.explain", &[]) } else { question.to_owned() };
+        let text = self.words();
+        let context = if let Some(page) = &self.page {
+            let why = if self.limited {
+                "Only the beginning of the selection is shown. Read the page before proposing an edit."
+            } else if current {
+                "A change to this selection is a propose_edit with this exact Markdown as old_text."
+            } else {
+                "The page changed after this passage was selected. Check the current page before proposing an edit."
+            };
+            format!("<selection page=\"{}\" file=\"{}\">\n{text}\n</selection>\n{why}", attr(page), attr(file))
+        } else {
+            let mut context = if self.picks.len() > 1 {
+                format!("[passages, numbered as the user sees them]\n{text}\n[/passages]")
+            } else {
+                format!("[passage]\n{text}\n[/passage]")
+            };
+            let found = names.iter().filter(|n| !n.surface.is_empty() && text.contains(&n.surface))
+                .take(30).map(|n| format!("- {}: {} {}", n.surface, n.what, n.summary)).collect::<Vec<_>>();
+            if !found.is_empty() {
+                context.push_str(&format!("\n[project names in it]\n{}\n[/project names]", found.join("\n")));
+            }
+            context
+        };
+        format!("{question}\n\n[Record selection]\n{context}")
+    }
+}
+
+fn display_selection(text: &str) -> String {
+    let Some((question, context)) = text.rsplit_once("\n\n[Record selection]\n") else { return text.into() };
+    let Some((header, rest)) = context.split_once('\n') else { return text.into() };
+    let (page, end) = match header {
+        "[passage]" => (String::new(), "\n[/passage]"),
+        "[passages, numbered as the user sees them]" => (String::new(), "\n[/passages]"),
+        _ => {
+            let Some((name, _)) = header.strip_prefix("<selection page=\"").and_then(|h| h.split_once("\" file=\"")) else { return text.into() };
+            let name = name.replace("&quot;", "\"").replace("&lt;", "<").replace("&amp;", "&");
+            (format!("{} · ", super::pages::short_page(&name)), "\n</selection>")
+        }
+    };
+    let Some((words, _)) = rest.rsplit_once(end) else { return text.into() };
+    let label = format!("{page}{}", words.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut shown: String = label.chars().take(400).collect();
+    if shown.len() < label.len() { shown.push('…'); }
+    format!("> {shown}\n\n{question}")
+}
+
+#[test]
+fn selected_passages_round_trip_as_one_quote() {
+    let mut picks = Passages::default();
+    assert_eq!(said_of("> typed\n\nhello"), "> typed\n\nhello");
+    picks.pick("first", false);
+    picks.pick("first", true);
+    assert_eq!(picks.label().unwrap(), "[1] first [2] first");
+    picks.pick(&"é".repeat(6000), true);
+    picks.remove(0);
+    assert!(picks.limited);
+    picks.remove(1);
+    assert!(!picks.limited);
+    assert_eq!(said_of(&picks.message("", "", true, &[])), "> first\n\nWhat does this mean?");
+    picks.pick("second\nline", true);
+    assert_eq!(picks.label().unwrap(), "[1] first [2] second line");
+    assert_eq!(said_of(&picks.message("Explain", "", true, &[])), "> [1] first [2] second line\n\nExplain");
+    picks.pick(&"é\n".repeat(6100), false);
+    assert!(picks.limited);
+    assert!(!picks.label().unwrap().contains('\n'));
+    assert!(said_of(&picks.message("Why", "", true, &[])).ends_with("…\n\nWhy"));
+}
+
+#[test]
+fn short_note_selection_only_retires_its_own_quote() {
+    let mut staged = Passages::default();
+    staged.pick("saved chat", false);
+    assert!(!staged.update_note("Home", "Journal", 0..1, None));
+    assert_eq!(staged.label().as_deref(), Some("saved chat"));
+    assert!(staged.update_note("Home", "Journal", 0..5, None));
+    let live = staged.clone();
+    assert!(!staged.update_note("Home", "Journal", 0..2, None));
+    assert!(!staged.update_note("Other", "Journal", 0..2, Some(&live)));
+    assert!(staged.update_note("Home", "Journal", 0..2, Some(&live)));
+    assert!(staged.picks.is_empty());
+}
+
+#[test]
+fn selected_notes_send_markdown_without_the_label() {
+    let note = |text: &str| Passages::note("Home", text, 0..text.len());
+    let fenced = "• List\n```\n• literal\n```";
+    let at = fenced.find("• literal").unwrap();
+    let code = Passages::note("Home", fenced, at..at+"• literal".len()).unwrap();
+    assert_eq!(code.picks, ["• literal"]);
+    assert!(note("\n  ").is_none());
+    assert!(note("éé").is_none());
+    let selected = note("• Ship Monday").unwrap();
+    let msg = selected.message("Change", "Home.md", true, &[]);
+    assert!(msg.contains("<selection page=\"Home\" file=\"Home.md\">\n- Ship Monday\n</selection>"));
+    assert!(msg.contains("old_text"));
+    let long = note(&"long ".repeat(1400)).unwrap();
+    assert!(!long.message("Change", "", true, &[]).contains("old_text"));
+    assert_eq!(said_of(&msg), "> Home · - Ship Monday\n\nChange");
+}
+
+/// A window keeps one Meta conversation. Implicit page targets are only valid
+/// while the notebook from the most recent message is still open.
+#[derive(Clone, Default)]
+pub struct NotebookContext(Option<String>);
+
+impl NotebookContext {
+    pub fn changed(&self, current: Option<&str>) -> bool {
+        self.0.as_deref() != current
+    }
+
+    pub fn target(&self, current: Option<&str>) -> Option<&str> {
+        self.0.as_deref().filter(|id| Some(*id) == current)
+    }
+
+    pub fn sent(&mut self, current: Option<String>) {
+        self.0 = current;
+    }
+}
+
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
 pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
     let full = crate::meta::fresh_prompt(settings, said, told);
@@ -431,7 +628,7 @@ pub struct PageEdits {
 pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
     let mut out = PageEdits { tracked: crate::markdown_page::Tracked { kept: text.to_owned(), proposals: Vec::new() }, ..Default::default() };
     for e in edits.iter().filter(|e| e.page == page && e.status == wire::EditStatus::Pending) {
-        let near = e.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok());
+        let near = proposal_offset(e);
         match place_near(text, &e.old, near) {
             Some((start, old)) => {
                 let id = out.ids.len() as u64;
@@ -444,10 +641,31 @@ pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
     out
 }
 
+pub fn proposal_offset(edit: &wire::Edit) -> Option<usize> {
+    edit.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok())
+}
+
+/// A button may outlive its proposal when a revision arrives between press and release.
+pub fn current_proposal(open: Option<&str>, waiting: &[wire::Edit], edit: &wire::Edit) -> bool {
+    open == Some(edit.notebook.as_str()) && edit.status == wire::EditStatus::Pending && waiting.contains(edit)
+}
+
+/// Accept exactly the passage selected by the tracked preview, including its character offset.
+pub fn accepted_text(notebook: &Notebook, edit: &wire::Edit) -> Option<String> {
+    if notebook.id != edit.notebook || edit.gone == Some(true) {
+        return None;
+    }
+    let text = notebook.pages.get(&edit.page)?;
+    let mut shown = page_edits(text, &edit.page, std::slice::from_ref(edit));
+    shown.tracked.placed(0)?;
+    shown.tracked.decide(0, true);
+    Some(shown.tracked.kept)
+}
+
 /// Where an edit's old text is on the page here, as place finds it (as given, else with its spaces either side left
 /// out; empty: the page's end); found more than once, the one nearest near (where the host had it, in characters).
 /// None: it isn't on the page at all.
-fn place_near(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
+pub fn place_near(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
     if let Ok(placed) = place(text, old) {
         return Some(placed);
     }
@@ -494,7 +712,7 @@ pub fn host_elsewhere(args: &serde_json::Value, picked: &[String]) -> Option<Str
 /// What you said, of a message Meta was sent in Record: what it was told of the notebook with the first one taken off.
 pub fn said_of(text: &str) -> String {
     let said = text.split("\n\n<notebook ").next().unwrap_or(text);
-    said.split("\n\n<no-notebook-open ").next().unwrap_or(said).to_owned()
+    display_selection(said.split("\n\n<no-notebook-open ").next().unwrap_or(said))
 }
 
 /// The pages a change left gone (notebook id, page; in the notebooks it changed): deleted, or moved away, by its own
@@ -851,6 +1069,52 @@ mod tests {
     }
 
     #[test]
+    fn make_and_move_without_an_open_notebook() {
+        let mut source = book(&[("Plans", "draft")]);
+        let Ran::Made(mut destination, _) = run(
+            "add_notebook", serde_json::json!({"name":"Archive"}), &mut [&mut source], None, "a1",
+        ).unwrap() else { panic!("expected a new notebook") };
+        let before = destination.pages.clone();
+        let Ran::Pages(change, _) = run(
+            "move_pages",
+            serde_json::json!({"from_notebook":"Work","to_notebook":"Archive","pages":["Plans"]}),
+            &mut [&mut source, &mut destination], None, "a2",
+        ).unwrap() else { panic!("expected a page move") };
+        assert!(!source.pages.contains_key("Plans"));
+        assert_eq!(destination.pages["Plans"], "draft");
+        change.undo(&mut source);
+        change.undo(&mut destination);
+        assert_eq!(source.pages["Plans"], "draft");
+        assert_eq!(destination.pages, before);
+    }
+
+    #[test]
+    fn notebook_switch_requires_fresh_context_before_implicit_edits() {
+        let mut context = NotebookContext::default();
+        context.sent(Some("a".into()));
+        assert_eq!(context.target(Some("a")), Some("a"));
+        let mut next = book(&[("Home", "unchanged")]);
+        next.id = "b".into();
+        assert!(context.changed(Some("b")));
+        let args = serde_json::json!({"page":"Home"});
+        assert!(run("delete_page", args, &mut [&mut next], context.target(Some("b")), "a1").is_err());
+        assert_eq!(next.pages["Home"], "unchanged");
+        let (full, brief) = notebook_said("here", &next, |_| String::new(), Err("no chat"));
+        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        assert!(prompt.contains("unchanged"));
+        assert_eq!(said_of(&prompt), "Continue");
+        context.sent(Some("b".into()));
+        assert!(!context.changed(Some("b")));
+        assert!(context.changed(None));
+        let (full, brief) = none_open_said("here", &[&next]);
+        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        assert!(prompt.contains("<no-notebook-open "));
+        assert_eq!(said_of(&prompt), "Continue");
+        context.sent(None);
+        assert!(!context.changed(None));
+    }
+
+    #[test]
     fn calls_run_on_the_notebooks() {
         let mut a = book(&[("Home", "hi"), ("Plans", "one")]);
         let mut b = book(&[("Home", "")]);
@@ -867,6 +1131,31 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn decisions_follow_the_current_proposal_and_its_preview() {
+        let mut nb = book(&[("Home", "é ab\nab")]);
+        let mut edit = wire::Edit {
+            id: "proposal".into(), notebook: nb.id.clone(), page: "Home".into(),
+            old: "ab".into(), new: "changed".into(), start: Some(5i64.into()),
+            status: wire::EditStatus::Pending, ..Default::default()
+        };
+        let waiting = [edit.clone()];
+        let open = Some(nb.id.as_str());
+        assert!(current_proposal(open, &waiting, &edit));
+        assert_eq!(accepted_text(&nb, &edit).as_deref(), Some("é ab\nchanged"));
+        assert!(!current_proposal(None, &waiting, &edit));
+        assert!(!current_proposal(open, &[], &edit));
+        assert!(!decide(&nb.id, &edit.id, false).accept);
+        assert_eq!(nb.pages["Home"], "é ab\nab");
+        edit.new = "revised".into();
+        assert!(!current_proposal(open, &waiting, &edit));
+        edit.old = "missing".into();
+        assert!(accepted_text(&nb, &edit).is_none());
+        edit.old.clear();
+        nb.pages.clear();
+        assert!(accepted_text(&nb, &edit).is_none());
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! person's editor (links::editor_command), else in its own app. An HTML page (BaudeInternal#695,
 //! client_core::html_links): this machine's opened in the person's browser; on a chat on another host, its HTML pages
 //! linked too, served here through its host and opened in Emission. A file link right-clicked: Copy Path, Open in Your
-//! Browser, Open in Internal Browser (GTK's html_links).
+//! Browser, Open in Internal Browser (GTK's html_links). A folder opens on the Files page; a picture, a video, a sound or
+//! a PDF in the large view; a host's files are linked once it says they're there, and brought here to be opened.
 
 use std::{cell::RefCell, path::PathBuf};
 
@@ -12,11 +13,11 @@ use client_core::copy::say;
 use gpui::{App, Window};
 
 /// What paths in replies are linked against: the open chat's folder on this machine; or, a chat on another host, that
-/// host and chat (and its folder, if known), where only its HTML pages are linked (served through it to be seen here).
+/// host and chat (its folder and that host's home, if known).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Base {
     Here(PathBuf),
-    Remote { host: String, session: String, folder: Option<PathBuf> },
+    Remote { host: String, session: String, folder: Option<PathBuf>, home: Option<PathBuf> },
 }
 
 thread_local! {
@@ -27,6 +28,10 @@ thread_local! {
 /// What paths are linked against (the open chat's).
 pub(super) fn set_base(base: Option<Base>) {
     BASE.with_borrow_mut(|b| *b = base);
+}
+
+pub(super) fn base() -> Option<Base> {
+    BASE.with_borrow(Clone::clone)
 }
 
 /// A file a link names: on this machine (at a line), or on a host (with the chat whose transcript links it).
@@ -50,9 +55,9 @@ impl Linked {
         }
         match BASE.with_borrow(Clone::clone)? {
             Base::Here(folder) => client_core::links::resolve_link(url, &folder).map(|(path, line)| Self::Here { path, line }),
-            Base::Remote { host, session, folder } => {
-                client_core::links::resolve_remote_link(url, folder.as_deref()).map(|path| Self::Remote { host, session, path })
-            }
+            Base::Remote { host, session, folder, home } => client_core::links::resolve_remote_link(url, folder.as_deref())
+                .or_else(|| client_core::links::resolve_on(url, folder.as_deref(), home.as_deref()))
+                .map(|path| Self::Remote { host, session, path }),
         }
     }
 
@@ -124,6 +129,8 @@ fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
 /// The hooks given to gpui-kit's Markdown; editor: settings.json's "editor" command, read as a link's opened.
 pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::WindowId, cx: &mut App) {
     start_checks(cx);
+    start_asks(cx);
+    gpui_kit::text::set_plain_code_fonts(frontend_gpui::fonts::plain_without_ligatures);
     gpui_kit::text::set_code_colours(|code, lang, dark| {
         // (a huge block left plain, as GTK's: coloured whole it held the window up)
         if code.len() > 100_000 {
@@ -178,11 +185,62 @@ type Found = Vec<(std::ops::Range<usize>, String)>;
 type Key = (Option<Base>, String);
 type Job = (Key, Vec<client_core::links::Found>);
 thread_local! {
-    static FOUND: RefCell<std::collections::HashMap<Key, Found>> = RefCell::default();
+    static FOUND: RefCell<Cache> = RefCell::default();
     static CHECKS: RefCell<Option<futures::channel::mpsc::Sender<Job>>> = const { RefCell::new(None) };
+    /// A chat on another host's: its paths asked of that host.
+    static ASKS: RefCell<Option<futures::channel::mpsc::Sender<Job>>> = const { RefCell::new(None) };
     static RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The file links find made: the only ones opened (a reply writing its own baude-file: link opens nothing).
     static MADE: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// How much text's links are kept for. A reply being written is found in again at each word, all of it so far: by a
+/// count of texts alone, one long reply kept hundreds of copies of itself.
+const FOUND_BYTES: usize = 1024 * 1024;
+
+/// What find found, by text and folder, those drawn longest ago let go of first (they're found again as they're drawn).
+#[derive(Default)]
+struct Cache {
+    /// (the links, and when they were last asked for)
+    found: std::collections::HashMap<Key, (Found, u64)>,
+    asks: u64,
+    bytes: usize,
+}
+
+impl Cache {
+    fn get(&mut self, key: &Key) -> Option<Found> {
+        self.asks += 1;
+        let (found, asked) = self.found.get_mut(key)?;
+        *asked = self.asks;
+        Some(found.clone())
+    }
+
+    fn forget(&mut self, key: &Key) {
+        if self.found.remove(key).is_some() {
+            self.bytes -= key.1.len();
+        }
+    }
+
+    fn keep(&mut self, key: Key, found: Found) {
+        self.asks += 1;
+        self.bytes += key.1.len();
+        if self.found.insert(key.clone(), (found, self.asks)).is_some() {
+            self.bytes -= key.1.len();
+        }
+        if self.bytes > FOUND_BYTES {
+            // (down to half: not one let go of at every word)
+            let mut oldest: Vec<(u64, Key)> = self.found.iter().map(|(k, (_, asked))| (*asked, k.clone())).collect();
+            oldest.sort_unstable_by_key(|(asked, _)| *asked);
+            oldest.pop();
+            for (_, key) in oldest {
+                if self.bytes <= FOUND_BYTES / 2 {
+                    break;
+                }
+                self.bytes -= key.1.len();
+                self.found.remove(&key);
+            }
+        }
+    }
 }
 
 fn address(link: &client_core::links::Found) -> (std::ops::Range<usize>, String) {
@@ -212,7 +270,7 @@ fn start_checks(cx: &mut App) {
             let mut changed = RETRY.with(|retry| retry.replace(false));
             FOUND.with_borrow_mut(|cache| {
                 for (key, links) in batch {
-                    if let Some(old) = cache.get_mut(&key) && *old != links {
+                    if let Some((old, _)) = cache.found.get_mut(&key) && *old != links {
                         register(&links);
                         *old = links;
                         changed = true;
@@ -226,6 +284,60 @@ fn start_checks(cx: &mut App) {
     }).detach();
 }
 
+/// The same for chats on other hosts: whether their paths are there asked of each, a text at a time.
+fn start_asks(cx: &mut App) {
+    use futures::StreamExt;
+    if ASKS.with_borrow(|slot| slot.is_some()) {
+        return;
+    }
+    let (tx, mut rx) = futures::channel::mpsc::channel::<Job>(256);
+    ASKS.with_borrow_mut(|slot| *slot = Some(tx));
+    cx.spawn(async move |cx| {
+        while let Some((key, links)) = rx.next().await {
+            // (scrolled past and let go of since, or its host gone: found again as it's next drawn)
+            if !FOUND.with_borrow(|cache| cache.found.contains_key(&key)) {
+                continue;
+            }
+            let Some(Base::Remote { host, session, .. }) = key.0.clone() else { continue };
+            let paths: Vec<PathBuf> = links
+                .iter()
+                .filter_map(|l| if let client_core::links::Target::File { path, .. } = &l.target { Some(path.clone()) } else { None })
+                .collect();
+            let asked = cx.update(|cx| {
+                let shell = SHELLS.with_borrow(|all| all.iter().find_map(|(_, s)| s.upgrade()))?;
+                let shell = shell.read(cx);
+                let client = shell.network.client(&host)?;
+                let on = host.clone();
+                Some(shell.runtime.spawn(async move { client_core::host_files::there(&on, &client, &paths).await }))
+            });
+            let there = match asked {
+                Some(asked) => asked.await.unwrap_or_default(),
+                None => {
+                    FOUND.with_borrow_mut(|cache| cache.forget(&key));
+                    continue;
+                }
+            };
+            let found: Found = links
+                .iter()
+                .filter_map(|l| match &l.target {
+                    client_core::links::Target::File { path, .. } => (there.contains_key(path) || client_core::html_links::is_html(path))
+                        .then(|| (l.start..l.end, client_core::html_links::remote_href(&host, &session, path))),
+                    client_core::links::Target::Web(_) => Some(address(l)),
+                })
+                .collect();
+            let changed = FOUND.with_borrow_mut(|cache| {
+                let (old, _) = cache.found.get_mut(&key).filter(|(old, _)| *old != found)?;
+                *old = found;
+                Some(())
+            });
+            if changed.is_some() {
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
+}
+
 fn register(found: &Found) {
     MADE.with_borrow_mut(|m| m.extend(found.iter().map(|(_, href)| href.clone()).filter(|h| h.starts_with("baude-file:"))));
 }
@@ -233,7 +345,7 @@ fn register(found: &Found) {
 pub(super) fn find(text: &str) -> Found {
     let base = BASE.with_borrow(Clone::clone);
     let key = (base, text.to_owned());
-    if let Some(found) = FOUND.with_borrow(|f| f.get(&key).cloned()) {
+    if let Some(found) = FOUND.with_borrow_mut(|f| f.get(&key)) {
         return found;
     }
     let found: Found = match &key.0 {
@@ -250,8 +362,18 @@ pub(super) fn find(text: &str) -> Found {
             }
             web
         }
-        // (a chat on another host: its HTML pages linked as that host's, to be served through it)
-        Some(Base::Remote { host, session, folder }) => client_core::links::find_remote(text, folder.as_deref())
+        // (a chat on another host: its HTML pages linked as that host's, to be served through it; its other files once
+        // it's said they're there)
+        Some(Base::Remote { host, session, folder, home }) => {
+            let links = client_core::links::candidates_on(text, folder.as_deref(), home.as_deref());
+            if links.iter().any(|l| matches!(&l.target, client_core::links::Target::File { .. })) {
+                // (too many at once: these found again as they're drawn after)
+                let asked = ASKS.with_borrow_mut(|slot| slot.as_mut().is_some_and(|tx| tx.try_send((key.clone(), links)).is_ok()));
+                if !asked {
+                    return client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect();
+                }
+            }
+            client_core::links::find_remote(text, folder.as_deref())
             .into_iter()
             .map(|f| {
                 let href = match &f.target {
@@ -260,16 +382,11 @@ pub(super) fn find(text: &str) -> Found {
                 };
                 (f.start..f.end, href)
             })
-            .collect(),
+            .collect()
+        }
         None => client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect(),
     };
-    FOUND.with_borrow_mut(|f| {
-        // (a long session's texts let go of now and then: they're found again as they're drawn)
-        if f.len() > 4000 {
-            f.clear();
-        }
-        f.insert(key, found.clone());
-    });
+    FOUND.with_borrow_mut(|f| f.keep(key, found.clone()));
     register(&found);
     found
 }
@@ -292,8 +409,12 @@ pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut A
 fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&mut Window>, cx: &mut App) -> bool {
     let target = match Linked::of(url) {
         Some(Linked::Here { path, line }) => Some((path, line)),
-        Some(remote @ Linked::Remote { .. }) => {
+        Some(remote @ Linked::Remote { .. }) if client_core::html_links::is_html(remote.path()) => {
             let _ = shell.update(cx, |this, cx| open_page(this, remote, In::Internal, cx));
+            return true;
+        }
+        Some(Linked::Remote { host, session, path }) => {
+            let _ = shell.update(cx, |this, cx| this.open_there((host, session), path, Vec::new(), cx));
             return true;
         }
         // (one a reply wrote itself: not opened, nor sent on as an address)
@@ -302,9 +423,21 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
     let Some((path, line)) = target.filter(|(p, _)| p.is_absolute() && p.exists()) else {
         return url.starts_with("baude-file:");
     };
+    if path.is_dir() {
+        let _ = shell.update(cx, |this, cx| this.open_in_files(&path, true, cx));
+        return true;
+    }
     if line.is_none() && client_core::html_links::is_html(&path) {
         let linked = Linked::Here { path, line };
         let _ = shell.update(cx, |this, cx| open_page(this, linked, In::Yours, cx));
+        return true;
+    }
+    let mut window = window;
+    if line.is_none()
+        && let Some(window) = window.as_deref_mut()
+        && let Some(file) = super::linked_media::File::here(&path)
+    {
+        let _ = shell.update(cx, |this, cx| this.open_picture(&file.shown(), None, window, cx));
         return true;
     }
     let template = shell.upgrade().and_then(|s| s.read(cx).area.settings.editor.clone());
@@ -327,63 +460,88 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
 }
 
 impl super::Shell {
-    /// A file link's right-click menu (GTK's html_links popup): Copy Path, Open in Your Browser (a host's page served
-    /// through it), Open in Internal Browser (Emission). Taken on the press, gone on a press anywhere else.
+    /// A file link's right-click menu (GTK's html_links popup): what it is opened (a folder in Files, or the file
+    /// manager; a picture, a video, a sound or a PDF large, or in its own app; any other file as a page, in the person's
+    /// browser or Emission, a host's served through it), Open in Files, Copy Path. Taken on the press, gone on a press
+    /// anywhere else.
     pub(super) fn link_menu_view(&self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
-        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
-        use gpui_kit::ActiveTheme;
+        use client_core::linked_media::Kind;
+        use frontend_gpui::ui::{press_item, press_menu};
         let (linked, at) = self.link_menu.clone()?;
-        let theme = cx.theme().clone();
-        let item = |id: &'static str, label: String| {
-            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
+        let path = linked.path().clone();
+        let folder = match &linked {
+            Linked::Here { path, .. } => path.is_dir(),
+            Linked::Remote { host, path, .. } => client_core::host_files::known(host, path).is_some_and(|i| i.dir),
         };
-        let (l1, l2, l3) = (linked.clone(), linked.clone(), linked);
-        Some(
-            gpui::deferred(
-                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .min_w(px(200.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_md()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.link_menu = None;
-                            cx.notify();
-                        }))
-                        .child(item("link-copy-path", say("code_view.copy_path", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                let line = match &l1 {
-                                    Linked::Here { line, .. } => *line,
-                                    Linked::Remote { .. } => None,
-                                };
-                                let text = client_core::links::path_at_line(l1.path(), line);
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                                cx.notify();
-                            }),
-                        ))
-                        .child(item("link-open-yours", say("html_links.open_in_your_browser", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                open_page(this, l2.clone(), In::Yours, cx);
-                            }),
-                        ))
-                        .child(item("link-open-internal", say("html_links.open_in_internal_browser", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.link_menu = None;
-                                open_page(this, l3.clone(), In::Internal, cx);
-                            }),
-                        )),
-                ),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
+        let here = matches!(linked, Linked::Here { .. });
+        let mut items = Vec::new();
+        if let Some(kind) = Kind::of(&path).filter(|_| !folder) {
+            let word = if matches!(kind, Kind::Video | Kind::Audio) { say("linked_media.play", &[]) } else { say("common.view", &[]) };
+            let (l1, l2) = (linked.clone(), linked.clone());
+            items.push(press_item("link-view", word, cx, move |this, _, cx| {
+                this.link_menu = None;
+                this.open_media(l1.clone(), false, cx);
+            }));
+            items.push(press_item("link-outside", say("images.open_with_default_app", &[]), cx, move |this, _, cx| {
+                this.link_menu = None;
+                this.open_media(l2.clone(), true, cx);
+            }));
+        } else if !folder {
+            for (id, word, how) in [
+                ("link-open-yours", "html_links.open_in_your_browser", In::Yours),
+                ("link-open-internal", "html_links.open_in_internal_browser", In::Internal),
+            ] {
+                let linked = linked.clone();
+                items.push(press_item(id, say(word, &[]), cx, move |this, _, cx| {
+                    this.link_menu = None;
+                    open_page(this, linked.clone(), how, cx);
+                }));
+            }
+        }
+        let p = path.clone();
+        items.push(press_item("link-files", say("linked_media.open_in_files", &[]), cx, move |this, _, cx| {
+            this.link_menu = None;
+            this.open_in_files(&p, folder, cx);
+        }));
+        if folder && here {
+            items.push(press_item("link-manager", say("linked_media.open_folder_outside", &[]), cx, move |this, _, cx| {
+                this.link_menu = None;
+                client_core::side_panel::files::launch(&path.to_string_lossy(), true);
+                cx.notify();
+            }));
+        }
+        items.push(press_item("link-copy-path", say("code_view.copy_path", &[]), cx, move |this, _, cx| {
+            this.link_menu = None;
+            let line = match &linked {
+                Linked::Here { line, .. } => *line,
+                Linked::Remote { .. } => None,
+            };
+            let text = client_core::links::path_at_line(linked.path(), line);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.notify();
+        }));
+        Some(press_menu(at, 200., |this| this.link_menu = None, items, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_being_written_leaves_no_pile_of_itself() {
+        let mut cache = Cache::default();
+        let shown: Key = (None, "see https://example.com".into());
+        cache.keep(shown.clone(), vec![(4..23, "https://example.com".into())]);
+        let mut reply = String::new();
+        for _ in 0..3000 {
+            reply.push_str("another word ");
+            cache.keep((None, reply.clone()), Vec::new());
+            // (the row over it's drawn each frame too)
+            assert!(cache.get(&shown).is_some());
+            assert!(cache.get(&(None, reply.clone())).is_some());
+            assert!(cache.bytes <= FOUND_BYTES);
+        }
+        assert_eq!(cache.bytes, cache.found.keys().map(|(_, text)| text.len()).sum::<usize>());
     }
 }

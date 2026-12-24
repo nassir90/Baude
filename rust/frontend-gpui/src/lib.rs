@@ -5,9 +5,13 @@ pub mod assets;
 #[cfg(feature = "gpui")]
 pub mod fonts;
 #[cfg(feature = "gpui")]
+pub mod app_window;
+#[cfg(feature = "gpui")]
 pub mod scene;
 #[cfg(feature = "gpui")]
 pub mod theme;
+#[cfg(feature = "gpui")]
+pub mod accent;
 #[cfg(feature = "gpui")]
 pub mod header;
 #[cfg(feature = "gpui")]
@@ -84,6 +88,11 @@ pub mod host_pages;
 pub mod palette;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+pub mod mac_picture;
+/// Videos, sounds and PDFs shown and played here: a chat's (what its replies link), Files'.
+#[cfg(feature = "gpui")]
+pub mod media;
 #[cfg(feature = "gpui")]
 pub mod looping_video;
 #[cfg(feature = "gpui")]

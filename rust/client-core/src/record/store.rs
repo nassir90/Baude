@@ -343,6 +343,33 @@ pub struct OpenChat {
     pub cwd: String,
 }
 
+impl OpenChat {
+    /// Record references and viewers share the chat's real folder, if still available.
+    pub fn folder(&self) -> Option<String> {
+        if self.cwd.is_empty() || !std::path::Path::new(&self.cwd).is_dir() {
+            return None;
+        }
+        Some(std::fs::canonicalize(&self.cwd)
+            .map_or_else(|_| self.cwd.clone(), |p| p.to_string_lossy().into_owned()))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn record_chat_folder_tracks_the_chat_and_disappears_with_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut chat = OpenChat::default();
+    assert_eq!(chat.folder(), None);
+    for name in ["first", "second"] {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        chat.cwd = path.join("..").join(name).to_string_lossy().into_owned();
+        assert_eq!(chat.folder().unwrap(), path.canonicalize().unwrap().to_string_lossy());
+    }
+    drop(dir);
+    assert_eq!(chat.folder(), None);
+}
+
 #[derive(Default, Deserialize)]
 struct RawStoreFile {
     #[serde(default)]
@@ -353,6 +380,8 @@ struct RawStoreFile {
     full_width: Option<bool>,
     #[serde(default)]
     zoom: Option<f64>,
+    #[serde(default)]
+    zoom_explicit: bool,
     #[serde(default)]
     reading: Option<OpenChat>,
     #[serde(default)]
@@ -383,7 +412,9 @@ struct StoreFileWrite<'a> {
     records: &'a [Notebook],
     notes: &'static str,
     full_width: bool,
-    zoom: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<f64>,
+    zoom_explicit: bool,
     reading: &'a Option<OpenChat>,
     chats: &'a [OpenChat],
     pages_folded: bool,
@@ -414,7 +445,7 @@ pub struct Store {
     pub open: Option<String>,
     pub full_width: bool,
     pub markup: String,
-    pub zoom: f64,
+    zoom: Option<f64>,
     pub chats: Vec<OpenChat>,
     pub reading: Option<OpenChat>,
     pub pages_folded: bool,
@@ -432,6 +463,38 @@ pub struct Store {
 }
 
 impl Store {
+    /// Record follows Global Scale unless the reader has chosen a separate size.
+    pub fn reading_zoom(&self, global: f64) -> f64 {
+        self.zoom.unwrap_or(global)
+    }
+
+    pub fn zoom_by(&mut self, step: Option<f64>, global: f64) {
+        if let Some((_, kept)) = crate::prefs::zoom_step(self.reading_zoom(global), global, step) {
+            self.zoom = kept;
+        }
+    }
+
+
+    /// An absent Bots tab is temporary while the selected host answers.
+    pub fn showing_bots(&self, has_bots: bool) -> bool {
+        has_bots && self.books_tab == "bots"
+    }
+
+    /// Before the first listing the temporary Notebooks view can still
+    /// be replaced by Bots. Do not rely on a mark that may disappear.
+    pub fn drawer_mark_visible(&self, listed: bool, bot: bool) -> bool {
+        !self.books_folded && (listed || self.books_tab != "bots") && (self.books_tab == "bots") == bot
+    }
+
+    pub fn select_books_tab(&mut self, bots: bool) {
+        self.books_tab = if bots { "bots" } else { "notebooks" }.into();
+        self.books_folded = false;
+    }
+
+    pub fn toggle_books(&mut self) {
+        self.books_folded = !self.books_folded;
+    }
+
     /// records.json in Record's folder (data_dir).
     pub fn open() -> Self {
         Self::at(data_dir().join("records.json"))
@@ -499,7 +562,9 @@ impl Store {
             } else {
                 raw.full_width.unwrap_or(false)
             },
-            zoom: raw.zoom.filter(|z| *z > 0.0).unwrap_or(1.0),
+            // Older GPUI builds always wrote 1 even when displaying Global Scale.
+            zoom: raw.zoom.filter(|z| *z > 0.0 && (*z != 1.0 || raw.zoom_explicit))
+                .map(|z| crate::prefs::scale_value(crate::prefs::Scale::Zoom, z)),
             pages_folded: raw.pages_folded,
             books_folded: raw.books_folded,
             books_width: raw.books_width,
@@ -549,6 +614,7 @@ impl Store {
             notes: "markdown",
             full_width: self.full_width,
             zoom: self.zoom,
+            zoom_explicit: self.zoom.is_some(),
             reading: &self.reading,
             chats: &self.chats,
             pages_folded: self.pages_folded,
@@ -575,7 +641,11 @@ impl Store {
             meta_by_id.insert(book.id.clone(), meta);
             books.push(book);
         }
-        baude_notesync::apply_changes(&mut books, changes);
+        // The handover socket answers for the whole batch. Never acknowledge
+        // a skipped notebook, and leave the live store untouched on refusal.
+        if baude_notesync::apply_changes(&mut books, changes).len() != changes.len() {
+            return false;
+        }
         let taken: Vec<Notebook> = books
             .into_iter()
             .map(|b| {
@@ -710,6 +780,73 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reading_zoom_survives_relaunch_and_reset_follows_global_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        assert_eq!(store.reading_zoom(1.2), 1.2);
+        store.zoom_by(Some(crate::prefs::ZOOM_STEP), 1.2);
+        store.save().unwrap();
+        let mut store = Store::at(path.clone());
+        assert_eq!(store.reading_zoom(1.1), 1.3);
+        store.zoom_by(None, 1.1);
+        store.save().unwrap();
+        assert_eq!(Store::at(path.clone()).reading_zoom(1.4), 1.4);
+        std::fs::write(&path, r#"{"zoom":1.0}"#).unwrap();
+        let mut old = Store::at(path.clone());
+        assert_eq!(old.reading_zoom(1.1), 1.1);
+        old.zoom_by(Some(-crate::prefs::ZOOM_STEP), 1.1);
+        old.save().unwrap();
+        assert_eq!(Store::at(path).reading_zoom(1.1), 1.0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn startup_does_not_hide_a_refusal_behind_the_temporary_notebooks_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path().join("records.json"));
+        store.select_books_tab(true);
+        assert!(!store.drawer_mark_visible(false, false));
+        assert!(!store.drawer_mark_visible(false, true));
+        assert!(!store.drawer_mark_visible(true, false));
+        assert!(store.drawer_mark_visible(true, true));
+        store.select_books_tab(false);
+        assert!(store.drawer_mark_visible(false, false));
+        store.toggle_books();
+        assert!(!store.drawer_mark_visible(true, false));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn drawer_remembers_the_tab_and_fold_across_hosts_and_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        store.select_books_tab(true);
+        store.toggle_books();
+        store.save().unwrap();
+        let mut restored = Store::at(path);
+        assert!(restored.books_folded);
+        assert!(!restored.showing_bots(false));
+        assert!(restored.showing_bots(true));
+        restored.select_books_tab(false);
+        assert!(!restored.books_folded);
+        assert!(!restored.showing_bots(true));
+    }
+
+    #[test]
+    fn incomplete_handover_keeps_the_original_notebook() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path().join("records.json"));
+        let id = store.add("Studio");
+        let before = store.notebooks.clone();
+        let edit = |id| crate::record::hosted::pages_change(id, BTreeMap::from([("Home".into(),Some("new".into()))]), BTreeMap::new());
+        assert!(!store.take_changes(&[edit(id),edit("missing".into())]));
+        assert_eq!(store.notebooks,before);
+    }
 
     #[test]
     fn first_launch_width_respects_saved_record_preferences() {

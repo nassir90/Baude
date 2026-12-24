@@ -15,7 +15,7 @@ use client_core::prefs::GeneralSettings as _;
 use client_core::{
     copy::say,
     record::{
-        BACKUP_EVERY_S, HOME, SAVE_MS, backup_zip, book, hosted,
+        BACKUP_EVERY_S, HOME, SAVE_MS, RIGHT_PAGES, TabTarget, backup_zip, book, hosted,
         export::{export_zip, size_text, zip_sizes},
         pages::{LINK_RE, page_target, resolve_page, short_page},
         short_dir,
@@ -25,7 +25,6 @@ use client_core::{
             Reader as Records, Recent, Said, chat_text, citation_link, rename_chat, session_facts,
         },
     },
-    wire::constants,
 };
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
@@ -42,12 +41,12 @@ use frontend_gpui::{
     ui::Metrics,
 };
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
-    Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
-    px, size,
+    App, AppContext, ClickEvent, Context, Entity, Hsla, Render, SharedString,
+    Subscription, Window, WindowOptions, div, prelude::*,
+    px,
 };
 use gpui_kit::{
-    ActiveTheme, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Root, Selectable, Sizable, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -58,7 +57,13 @@ use gpui_kit::{
 use crate::Launch;
 
 mod edits;
+mod proofing;
 mod meta_panel;
+mod pending;
+#[cfg(feature = "snapshot")]
+mod passage_scene;
+#[cfg(feature = "snapshot")]
+mod reading_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -66,7 +71,7 @@ pub fn run(launch: Launch) -> ExitCode {
     let theme_path = launch.theme.clone().or_else(|| {
         client_core::state::Settings::load_default().ok().and_then(|s| client_core::themes::picked_in(&s))
     });
-    let package = match load_theme(theme_path.as_deref()) {
+    let package = match gpui_theme::load(theme_path.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("record: the theme: {error}");
@@ -76,66 +81,39 @@ pub fn run(launch: Launch) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
-            client_core::app_list::show_logo("record");
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
-            let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
+            let light = launch.snapshot.is_some() && launch.scene.iter().any(|s| s == "light");
+            let mode = if light { ThemeMode::Light } else if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
-            let (body, scale) = (frontend_gpui::theme::body_size(&package), frontend_gpui::theme::text_scale(&package));
+            let scale = frontend_gpui::theme::text_scale(&package);
             let package = std::rc::Rc::new(package);
             if let Err(error) = gpui_theme::apply_with_code_font(&package, mode, None, cx) {
                 eprintln!("record: the theme {}: {error}", package.name);
             }
             let dress = frontend_gpui::scene::dress(&package, theme_path.as_deref(), cx);
-            let (w, h) = launch
-                .size
-                .map(|(w, h)| (w as f32, h as f32))
-                .unwrap_or((1320., 860.));
-            let bounds = match launch.size {
-                Some(_) => Bounds {
-                    origin: point(px(0.), px(0.)),
-                    size: size(px(w), px(h)),
-                },
-                None => Bounds::centered(None, size(px(w), px(h)), cx),
-            };
+            let bounds = frontend_gpui::app_window::place(launch.size, (1320., 860.), cx);
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
+            let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitleBar::title_bar_options()),
-                        window_decorations: Some(WindowDecorations::Client),
-                        app_id: Some(crate::APP_ID.into()),
-                        ..Default::default()
-                    },
+                    WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
+                        #[cfg(feature = "snapshot")]
+                        if launch.snapshot.is_some() && std::env::var("RECORD_ACT").as_deref()==Ok("page-check-wrap") {
+                            gpui_kit::text::set_tables_unwrapped(true);
+                        }
                         window.set_window_title("Record");
-                        let follow = (!launch.dark).then(|| package.clone());
+                        if !launch.dark && !light {
+                            gpui_theme::follow_appearance(window);
+                        }
                         let view = cx.new(|cx| {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
-                            me.base_body = body;
                             me.scale = scale;
                             me.apply_sizes();
-                            // (the system's light or dark changed while it's open: the theme's other half drawn)
-                            if let Some(package) = follow {
-                                cx.observe_window_appearance(window, move |_, window, cx| {
-                                    let mode = match window.appearance() {
-                                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
-                                            ThemeMode::Dark
-                                        }
-                                        _ => ThemeMode::Light,
-                                    };
-                                    if cx.theme().mode != mode {
-                                        let _ = gpui_theme::apply_with_code_font(&package, mode, Some(window), cx);
-                                        cx.notify();
-                                    }
-                                })
-                                .detach();
-                            }
                             me
                         });
                         cx.new(|cx| Root::new(view, window, cx))
@@ -162,14 +140,6 @@ pub fn run(launch: Launch) -> ExitCode {
             .detach();
         });
     ExitCode::SUCCESS
-}
-
-fn load_theme(path: Option<&Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 /// The left bar's width (the pages and the notebooks).
@@ -211,6 +181,11 @@ struct Chat {
     records: Records,
 }
 
+enum SignalView {
+    Cluster(frontend_gpui::resources::kube::KubeScene),
+    Diagram(client_core::db_view::Target),
+}
+
 enum Tab {
     Note(Note),
     Chat(Chat),
@@ -232,12 +207,14 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
+    zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
-    /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
-    /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
-    panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
+    project: Reading,
+    catalogue_loading: Option<u64>,
+    /// Recheck the transcript length every couple of seconds while the viewer is open.
+    panel_probe: Option<u64>,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -246,6 +223,7 @@ pub struct Record {
     saving: bool,
     zipping: bool,
     titled: String,
+    proofing: proofing::Proofing,
     _subscriptions: Vec<Subscription>,
     /// ☰ → Terminal (frontend_gpui::term_view, Baude's): terminals run by this machine's host process.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
@@ -258,7 +236,7 @@ pub struct Record {
     scale: f32,
     /// The text's size before Settings' Size group (Text Scale, Global Scale) is taken in, and Baude's settings.json
     /// those are kept in, shared with Baude (B-76).
-    base_body: f32,
+    base_metrics: Metrics,
     settings: Option<client_core::state::SettingsFile>,
     /// Settings open (drawn over the window, as Baude's), and its export rows (all notebooks, title, size once it's
     /// worked out).
@@ -292,7 +270,7 @@ pub struct Record {
     /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
     /// view a name's link asked for, opened as the window's next drawn (it needs the window).
     signal: frontend_gpui::signal_ui::State,
-    signal_view: Option<client_core::main_menu::Action>,
+    signal_view: Option<SignalView>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -300,12 +278,11 @@ pub struct Record {
     /// A name's card, the pointer over its @name in the page (where it points), and which hover it's for (a later one
     /// or a going-off taking it).
     name_card: Option<(client_core::ref_search::RefItem, gpui::Point<gpui::Pixels>)>,
-    /// Settings' shared rows (frontend_gpui::settings_ui, Baude's): the drop-down open, the theme's own accent (System's),
-    /// the themes this machine's host keeps, the accent applied, the theme Record started with.
+    /// Settings' open drop-down, installed themes and the theme Record started with.
     settings_list: Option<String>,
-    theme_primary: Option<gpui::Hsla>,
     themes: Option<client_core::wire::types::ThemesReply>,
-    applied_accent: Option<String>,
+    #[cfg(target_os = "linux")]
+    window_logo: frontend_gpui::accent::WindowLogo,
     started_theme: Option<String>,
     /// Settings → Meta's model palette's search (frontend_gpui::model_palette, Baude's).
     model_search: Entity<InputState>,
@@ -335,11 +312,15 @@ pub struct Record {
     hosted: hosted::Books,
     /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
     parked: Vec<hosted::Books>,
+    pending_writer: pending::Writer,
+    reviewed_draft: Option<(String, String, String, Option<String>)>,
+    flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
-    wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
-    wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
+    wake_writer: tokio::sync::mpsc::UnboundedSender<()>,
+    wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
+    wrote_rx: std::sync::mpsc::Receiver<hosted::Progress>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
-    bot_rows: Vec<hosted::BotRow>,
+    drawer: hosted::Drawer<std::sync::Arc<gpui::RenderImage>>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
@@ -349,9 +330,8 @@ pub struct Record {
     /// A read of the host's notebooks on its way (one at a time).
     reading: bool,
     open_first: bool,
+    pending_notebook: Option<String>,
     want_first: bool,
-    /// Their pictures, by (session, stamp).
-    bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
     /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
@@ -381,10 +361,18 @@ pub struct Record {
     decided: std::collections::HashSet<String>,
 }
 
-/// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
-/// has them).
-const RIGHT_PAGES: [client_core::side_panel::Page; 2] =
-    [client_core::side_panel::Page::Files, client_core::side_panel::Page::Git];
+use client_core::record::reading::{Loaded, Reading};
+
+impl Tab {
+    fn target(&self) -> TabTarget<gpui::EntityId> {
+        match self {
+            Tab::Note(n) => TabTarget::Note(n.text.entity_id()),
+            Tab::Chat(c) => TabTarget::Chat(c.chat.path.clone()),
+            Tab::Code(c) => TabTarget::Code(c.view.entity_id()),
+            Tab::Fixes => TabTarget::Feedback,
+        }
+    }
+}
 
 /// The right panel's width as the window opens (recordwindow: its size request).
 const RIGHT_WIDTH: f32 = 340.;
@@ -433,17 +421,36 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
+        let (mut pending_writer, restored) = pending::Writer::open(Self::pending_path());
+        let (mut parked, unreadable) = match restored {
+            Ok((books, aside)) => (books, aside.map(|p| say("hosts.pending_bad", &[("file", p.display().to_string().into())]))),
+            Err(error) => (vec![], pending_writer.warn_once(Some(error.to_string())).map(|why| say("hosts.pending_failed", &[("why", why.into())]))),
+        };
+        let recovering = !parked.is_empty();
+        let hosted = parked.iter().position(|b| b.key == store.host)
+            .map(|at| parked.remove(at)).unwrap_or_else(|| hosted::Books::new(&store.host));
+        let settings = client_core::state::SettingsFile::open_default().ok();
+        let res_settings = settings.as_ref().map(|f| f.current()).unwrap_or_default();
         let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
             .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
             .collect();
+        let (wake_writer, mut wake) = tokio::sync::mpsc::unbounded_channel();
+        cx.spawn(async move |this, cx| {
+            while wake.recv().await.is_some() {
+                if this.update(cx, |this, cx| this.writes_back(cx)).is_err() { break; }
+            }
+        }).detach();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
         let mut me = Self {
             store,
             current: None,
             tabs: Vec::new(),
             note_scroll: gpui::ScrollHandle::new(),
+            zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
+            project: Reading::default(),
+            catalogue_loading: None,
             panel_probe: None,
             selected: 0,
             side: true,
@@ -453,14 +460,15 @@ impl Record {
             saving: false,
             zipping: false,
             titled: String::new(),
+            proofing: Default::default(),
             _subscriptions: Vec::new(),
             terminal: None,
             reread: false,
             reread_all: false,
             body: 12.,
             scale: 1.,
-            base_body: 12.,
-            settings: client_core::state::SettingsFile::open_default().ok(),
+            base_metrics: Metrics::of(package),
+            settings,
             settings_open: false,
             scene_menu: None,
             menu_open: false,
@@ -482,9 +490,9 @@ impl Record {
             issues_asked: None,
             name_card: None,
             settings_list: None,
-            theme_primary: None,
             themes: None,
-            applied_accent: None,
+            #[cfg(target_os = "linux")]
+            window_logo: Default::default(),
             started_theme: None,
             host_pages: Default::default(),
             settings_ticking: false,
@@ -503,16 +511,20 @@ impl Record {
             feedback: Default::default(),
             fixes: Default::default(),
             res_views: Default::default(),
-            res_settings: client_core::state::SettingsFile::open_default().map(|f| f.current()).unwrap_or_default(),
+            res_settings,
             host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
             export_rows: Vec::new(),
-            hosted: hosted::Books::new(HERE_HOST),
-            parked: Vec::new(),
+            hosted,
+            parked,
+            pending_writer,
+            reviewed_draft: None,
+            flushed: false,
+            wake_writer,
             wrote_tx,
             wrote_rx,
-            bot_rows: Vec::new(),
+            drawer: Default::default(),
             network: {
                 let _inside = bots_runtime().enter();
                 client_core::network::Network::start(client_core::network::NetworkOptions {
@@ -525,8 +537,8 @@ impl Record {
             read_once: false,
             reading: false,
             open_first: false,
+            pending_notebook: None,
             want_first: false,
-            bot_faces: Default::default(),
             hosted_error: None,
             save_failed: Default::default(),
             scene: launch.scene.clone(),
@@ -539,12 +551,7 @@ impl Record {
                 .scene
                 .iter()
                 .find_map(|s| s.strip_prefix("right:"))
-                .and_then(|key| {
-                    if key == "meta" {
-                        return Some(0);
-                    }
-                    RIGHT_PAGES.iter().position(|p| p.key() == key).map(|i| i + 1)
-                })
+                .map(client_core::record::right_index)
                 .unwrap_or(0),
             files: cx.new(|_| FilesPage::new(false).with_code()),
             git: cx.new(|_| GitPage::new(git_link(), None)),
@@ -557,9 +564,8 @@ impl Record {
         me.meta_connect(cx);
         // (settings.json followed, Baude's: the accent applied as it's picked (cross-faded, as Baude's), the theme
         // Record started with kept, for Theme's row to say a new one's from the next start)
-        me.theme_primary = Some(cx.theme().primary);
         me.started_theme = me.res_settings.theme().map(str::to_owned);
-        me.apply_accent(cx);
+        frontend_gpui::accent::apply_with_logo("record", me.res_settings.accent(), cx);
         if let Some(file) = me.settings.as_ref() {
             let mut changes = file.subscribe();
             cx.spawn(async move |this, cx| {
@@ -568,7 +574,8 @@ impl Record {
                     if this
                         .update(cx, |this, cx| {
                             this.res_settings = settings;
-                            this.apply_accent(cx);
+                            this.apply_sizes();
+                            frontend_gpui::accent::apply_with_logo("record", this.res_settings.accent(), cx);
                             cx.notify();
                         })
                         .is_err()
@@ -580,6 +587,53 @@ impl Record {
             .detach();
         }
         me.watch_edits(cx);
+        if let Some(text) = unreadable {
+            window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
+        }
+        if recovering {
+            for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
+                let name = me.host_name(&b.key);
+                let mut marked = false;
+                let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
+                let hidden = b.pending_ids().find_map(|id| {
+                    let why = b.book_refusal(id, &[])?;
+                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
+                        else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
+                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
+                        marked = true;
+                        None
+                    } else { Some(why) }
+                });
+                let text = if let Some(why) = hidden {
+                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
+                } else if marked { continue }
+                else { say("hosts.pending_notes", &[("host", name.into())]) };
+                window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
+            }
+        }
+        cx.on_app_quit(|this, _| {
+            this.finish_saves();
+            async {}
+        }).detach();
+        cx.on_release(|this, _| this.finish_saves()).detach();
+        if let Some(previous) = launch.previous_build.clone() {
+            #[cfg(feature = "snapshot")]
+            let snapshot = launch.snapshot.is_some();
+            let notice = cx.background_executor().spawn(async move {
+                client_core::app_update::build_info(client_core::app_update::this_app()).restarted_notice("Record", &previous)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Some(text) = notice.await {
+                    // Hold the toast until it will still be visible on the snapshot's sixth second.
+                    #[cfg(feature = "snapshot")]
+                    if snapshot {
+                        cx.background_executor().timer(Duration::from_secs(3)).await;
+                    }
+                    let _ = this.update_in(cx, |this, window, cx| this.toast(text, window, cx));
+                }
+            })
+            .detach();
+        }
         // (meta:TEXT: said to Meta once this machine's host is reached)
         // (feedback: Send Feedback… opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "feedback") {
@@ -641,7 +695,7 @@ impl Record {
             let (back, host, why) = (me.wrote_tx.clone(), host.to_owned(), why.to_owned());
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
-                let _ = back.send((host, String::new(), None, Err(why)));
+                let _ = back.send(hosted::Progress::Finished((host, String::new(), None, Err(hosted::Failure::Connection(why)), vec![])));
             })
             .detach();
         }
@@ -762,20 +816,15 @@ impl Record {
             .detach();
         }
         let chats = me.store.chats.clone();
-        let wanted = launch.notebook.as_ref().and_then(|name| {
-            me.store
-                .notebooks
-                .iter()
-                .find(|n| n.full_name().to_lowercase() == name.to_lowercase())
-                .map(|n| n.id.clone())
-        });
         let open = me
             .store
             .open
             .clone()
             .filter(|id| me.store.find(id).is_some());
         let first = me.store.notebooks.first().map(|n| n.id.clone());
-        if let Some(id) = wanted.or(open).or(first).filter(|_| me.here()) {
+        if let Some(name) = launch.notebook.clone() {
+            me.request_notebook(launch.host.as_deref(), name, window, cx);
+        } else if let Some(id) = open.or(first).filter(|_| me.here()) {
             me.show(Some(&id), window, cx);
         }
         for chat in chats {
@@ -786,6 +835,7 @@ impl Record {
         if let Some(chat) = launch.chat.clone() {
             me.open_chat(&chat, true, cx);
         }
+        me.remember_reading(cx);
         // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         match client_core::record::listen::listen(tx) {
@@ -811,6 +861,16 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("proof-") => this.proof_scene(action[6..].into(),window,cx),
+                    #[cfg(feature = "snapshot")]
+                    "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
+                    #[cfg(feature = "snapshot")]
+                    "reading-folders" => this.reading_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
                     // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
                     "group-editor" => {
@@ -898,7 +958,7 @@ impl Record {
         .detach();
         // (this machine's Bots' docs, from its host process: now, and again every so often, as Bots write them)
         // (the host picked's notebooks: as soon as it's reached, and again every 20 s, as its Bots write)
-        me.open_first = !me.here();
+        me.open_first = !me.here() || me.pending_notebook.is_some();
         cx.spawn(async move |this, cx| {
             let mut tick = 0u32;
             loop {
@@ -906,6 +966,9 @@ impl Record {
                 tick += 1;
                 let go = this.update(cx, |this, cx| {
                     this.writes_back(cx);
+                    if tick % 2 == 0 && this.right_open && this.right_page != 0 {
+                        this.check_panel_folder(cx);
+                    }
                     // (what failed sent again; a host out of reach tried again every 5 s, not each second)
                     if tick % 5 == 0 {
                         this.save_hosted();
@@ -1042,8 +1105,9 @@ impl Record {
         if let Some(at) = self.parked.iter().position(|b| b.key == key) {
             self.hosted = self.parked.remove(at);
         }
+        self.want_first = false;
         self.store.host = key;
-        self.bot_rows.clear();
+        self.drawer.switch_host();
         self.read_once = false;
         self.hosted_error = None;
         self.open_first = true;
@@ -1063,7 +1127,7 @@ impl Record {
             cx.notify();
             return;
         };
-        let had: std::collections::BTreeSet<(String, String)> = self.bot_faces.keys().cloned().collect();
+        let (generation, had) = self.drawer.request();
         let picked = self.store.host.clone();
         let stamp = self.hosted.stamp();
         self.reading = true;
@@ -1077,19 +1141,27 @@ impl Record {
         cx.spawn(async move |this, cx| {
             let listed = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                // (another host picked meanwhile: this one's list isn't the one shown)
-                if this.store.host != picked {
-                    return;
-                }
-                match listed {
-                    Ok(listing) => this.took_host(listing, stamp),
-                    Err(why) => this.hosted_error = Some(why),
-                }
-                cx.notify();
+                this.host_listed(&picked, generation, stamp, listed, cx);
             });
         })
         .detach();
+    }
+
+    fn host_listed(
+        &mut self, picked: &str, generation: u64, stamp: u64,
+        listed: Result<hosted::Listing, String>, cx: &mut Context<Self>,
+    ) {
+        self.reading = false;
+        // Switching away and back also invalidates the advertised picture stamps.
+        if self.store.host != picked || !self.drawer.accepts(generation) {
+            self.read_host(cx);
+            return;
+        }
+        match listed {
+            Ok(listing) => self.took_host(listing, stamp),
+            Err(why) => self.hosted_error = Some(why),
+        }
+        cx.notify();
     }
 
     /// The host's notebooks taken in (this machine's: only its Bots'). One with changes here its host hasn't taken
@@ -1100,10 +1172,10 @@ impl Record {
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
             if let Some(face) = frontend_gpui::skin::decode(&png) {
-                self.bot_faces.insert((session, stamp), face);
+                self.drawer.faces.insert((session, stamp), face);
             }
         }
-        self.bot_rows = listing.rows;
+        self.drawer.rows = listing.rows;
         let here = self.here();
         let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
         let keep = self.current.clone();
@@ -1113,7 +1185,7 @@ impl Record {
             return;
         }
         // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
-        for r in &self.bot_rows {
+        for r in &self.drawer.rows {
             let mut n = Notebook::new(&format!("{} (Bot)", r.name));
             n.id = r.book.clone();
             n.fresh = false;
@@ -1134,49 +1206,85 @@ impl Record {
         for b in &mut self.parked {
             all.push((b.key.clone(), b.outgoing()));
         }
+        let mut requests = Vec::new();
         for (key, outgoing) in all {
-            if outgoing.is_empty() {
-                continue;
-            }
-            let Some(client) = self.client_of(&key) else {
-                // (out of reach: each given back, sent again with the next save)
+            if outgoing.is_empty() { continue; }
+            let client = self.client_of(&key);
+            if let Some(b) = self.books_of(&key) {
                 for o in outgoing {
-                    self.books_of(&key).map(|b| b.wrote(&o.id, None, false));
+                    if let Some(client) = &client {
+                        requests.push((client.clone(), key.clone(), o));
+                    } else {
+                        b.wrote(&o.id, None, false);
+                    }
                 }
-                continue;
-            };
-            for o in outgoing {
-                let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
-                bots_runtime().spawn(async move {
-                    let wrote = hosted::write(&client, o.change).await;
-                    let _ = back.send((key, o.id, o.now, wrote));
-                });
             }
         }
+        let wake = self.wake_writer.clone();
+        let back = self.wrote_tx.clone();
+        let pending = self.pending_snapshot();
+        self.pending_writer.submit(pending, move |saved| {
+            for (client, key, o) in requests {
+                if !saved {
+                    let _ = back.send(hosted::Progress::Finished((key, o.id, o.now, Err(hosted::Failure::Local), vec![])));
+                    continue;
+                }
+                let wake = wake.clone();
+                let back = back.clone();
+                bots_runtime().spawn(async move {
+                    let _ = back.send(hosted::Progress::Finished(hosted::send(&client, key, o, &back, &wake).await));
+                });
+            }
+        });
     }
 
     /// The writes come back taken in (each host's copy moved on, or the change to send again); the hosts left with
     /// nothing more to send let go of.
-    fn writes_back(&mut self, cx: &mut App) {
+    fn receipt(&mut self, event: hosted::Progress) -> Option<hosted::Receipt> {
+        match event {
+            hosted::Progress::Prepare(key, id, changes, ack) => {
+                if ack.is_closed() { return None; }
+                let b = self.books_of(&key)?;
+                b.prepare(&id, &changes);
+                self.pending_writer.submit(self.pending_snapshot(), move |saved| { let _ = ack.send(saved); });
+                None
+            }
+            hosted::Progress::Finished(result) => Some(result),
+        }
+    }
+
+    fn writes_back(&mut self, cx: &mut Context<Self>) {
         let mut said = Vec::new();
-        while let Ok((key, id, now, wrote)) = self.wrote_rx.try_recv() {
+        if let Some(error) = self.pending_writer.warn_once(None) {
+            said.push(say("hosts.pending_failed", &[("why", error.into())]));
+        }
+        let mut changed = false;
+        while let Ok(event) = self.wrote_rx.try_recv() {
+            changed = true;
+            let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
             if let Some(b) = self.books_of(&key) {
-                b.wrote(&id, now, wrote.is_ok());
+                if let Err(failure) = &wrote {
+                    b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
+                }
+                b.received(&id, now, wrote.is_ok(), &accepted);
             }
             // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
             match wrote {
                 Ok(()) => {
                     if let Some(ids) = self.save_failed.get_mut(&key) {
-                        ids.remove(&id);
+                        ids.retain(|entry| !entry.starts_with(&format!("{id}/")));
                     }
                 }
-                Err(why) => {
-                    let ids = self.save_failed.entry(key.clone()).or_default();
-                    let first = ids.is_empty();
-                    ids.insert(id);
-                    if first {
-                        let host = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key, |(_, n, _)| n);
-                        said.push(say("hosts.not_saved", &[("host", host.as_str().into()), ("why", why.as_str().into())]));
+                Err(hosted::Failure::Local) => {}
+                Err(failure) => {
+                    let host = self.host_name(&key);
+                    let (message, why) = match failure {
+                        hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
+                        hosted::Failure::Connection(why) => ("hosts.pending_connection", why),
+                        hosted::Failure::Local => unreachable!(),
+                    };
+                    if self.save_failed.entry(key).or_default().insert(format!("{id}/{message}")) {
+                        said.push(say(message, &[("host", host.into()), ("why", why.into())]));
                     }
                 }
             }
@@ -1191,6 +1299,10 @@ impl Record {
             }
         }
         self.parked.retain(|b| b.unsent());
+        if changed {
+            cx.notify();
+            self.keep_pending();
+        }
     }
 
     /// A host's notebooks as held here (the one shown, or one left with writes still to go), by its key.
@@ -1234,6 +1346,29 @@ impl Record {
         .detach();
     }
 
+    fn requested_id(&self, name: &str) -> Option<String> {
+        let local = if self.here() { self.store.notebooks.as_slice() } else { &[] };
+        client_core::record_launch::notebook_id(name, local, &self.hosted.books)
+    }
+
+    fn request_notebook(&mut self, host: Option<&str>, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = host.filter(|h| !h.is_empty()).unwrap_or(HERE_HOST);
+        let local = self.network.read(|app| app.hosts.remotes.get(key).is_some_and(|r| r.mine()));
+        self.pick_host(if local { HERE_HOST } else { key }.to_owned(), window, cx);
+        if let Some(id) = self.requested_id(&name) {
+            let already_open = self.current.as_deref() == Some(id.as_str());
+            self.show(Some(&id), window, cx);
+            if already_open && !matches!(self.tabs.get(self.selected), Some(Tab::Note(_))) {
+                let page = self.notebook().and_then(|n| n.page.clone()).unwrap_or_else(|| HOME.to_owned());
+                self.open_note(&page, true, window, cx);
+            }
+        } else {
+            self.pending_notebook = Some(name);
+            self.open_first = true;
+            self.read_host(cx);
+        }
+    }
+
     /// A request on record.sock: what a later start was for, or another host's changes taken in.
     fn asked(
         &mut self,
@@ -1247,17 +1382,8 @@ impl Record {
                 if let Some(chat) = open.chat.filter(|c| Path::new(c).exists()) {
                     self.open_chat(&chat, true, cx);
                 }
-                let id = open.notebook.and_then(|name| {
-                    self.store
-                        .notebooks
-                        .iter()
-                        .find(|n| {
-                            n.id == name || n.full_name().to_lowercase() == name.to_lowercase()
-                        })
-                        .map(|n| n.id.clone())
-                });
-                if let Some(id) = id {
-                    self.show(Some(&id), window, cx);
+                if let Some(name) = open.notebook {
+                    self.request_notebook(open.host.as_deref(), name, window, cx);
                 }
                 window.activate_window();
             }
@@ -1276,6 +1402,104 @@ impl Record {
                 let _ = taken.send(ok);
             }
         }
+    }
+
+    fn host_name(&self, key: &str) -> String {
+        self.note_hosts().into_iter().find(|(k, ..)| k == key)
+            .map_or_else(|| key.to_owned(), |(_, n, _)| n)
+    }
+
+    fn review_pending(&mut self, key: &str, id: &str, page: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_host(key.to_owned(), window, cx);
+        if self.hosted.has(id) {
+            let text = self.hosted.review_text(id,page).cloned();
+            self.show(Some(id), window, cx);
+            if !page.is_empty() && text.is_some() { self.open_note(page, true, window, cx); }
+            else {
+                let key = if page.is_empty() { "hosts.review_rename" } else { "hosts.review_deletion" };
+                self.toast(say(key, &[("item", text.as_deref().unwrap_or(page).into())]), window, cx);
+            }
+            if self.hosted.refusal(id, page).is_some() {
+                self.reviewed_draft = Some((key.into(), id.into(), page.into(), text));
+            }
+        }
+        cx.notify();
+    }
+
+    fn ask_discard(&mut self, key: String, id: String, page: String, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host_name(&key);
+        let Some(n) = self.hosted.find(&id) else { return };
+        let before = self.hosted.review_text(&id,&page).cloned();
+        let name = n.name.clone();
+        Self::ask_sure(
+            say(if page.is_empty() { "hosts.undo_rename" } else if before.is_none() { "hosts.undo_deletion" } else { "hosts.stop_retry" }, &[("page", page.as_str().into())]),
+            say("hosts.stop_detail", &[("host", host.into()), ("name", name.into())]),
+            say("hosts.discard_retry", &[]), window, cx,
+            move |this, window, cx| {
+                if this.hosted.key != key || this.hosted.review_text(&id,&page) != before.as_ref()
+                    || !this.hosted.discard_page(&id, &page) {
+                    return this.toast(say("hosts.review_again", &[]), window, cx);
+                }
+                this.reviewed_draft = None;
+                if this.current.as_ref() == Some(&id) {
+                    this.tabs.retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
+                    this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
+                    this.remember_reading(cx);
+                }
+                this.read_once = false;
+                this.save_failed.remove(&key);
+                this.keep_pending();
+                cx.notify();
+            },
+        );
+    }
+
+    fn pending_path() -> std::path::PathBuf {
+        client_core::record::data_dir().join("pending-notebooks.json")
+    }
+
+    fn pending_snapshot(&self) -> Vec<hosted::Books> {
+        hosted::Books::pending(std::iter::once(&self.hosted).chain(&self.parked))
+    }
+
+    fn keep_pending(&self) {
+        self.pending_writer.submit(self.pending_snapshot(), |_| {});
+    }
+
+    fn finish_saves(&mut self) {
+        if self.flushed { return; }
+        self.flushed = true;
+        if let Err(e) = self.flush_saves() {
+            eprintln!("Record: could not keep notebook edits: {e}");
+        }
+    }
+
+    // The host connections run on the independent Tokio runtime. Share one deadline across
+    // all hosts and any edits made while an earlier revision was being sent.
+    fn flush_saves(&mut self) -> std::io::Result<()> {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        let network_until = until - Duration::from_millis(150);
+        let local = self.store.save();
+        self.save_hosted();
+        while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
+            let Some(left) = network_until.checked_duration_since(std::time::Instant::now()) else { break };
+            let Ok(event) = self.wrote_rx.recv_timeout(left) else { break };
+            let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
+            if let Some(b) = self.books_of(&key) {
+                if let Err(failure) = &wrote {
+                    b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
+                }
+                b.received(&id, now, wrote.is_ok(), &accepted);
+                if wrote.is_ok() && b.dirty(&id) {
+                    self.save_hosted();
+                }
+            }
+        }
+        self.pending_writer.finish(self.pending_snapshot(), until)?;
+
+        local?;
+        self.flushed = true;
+        Ok(())
     }
 
     fn save_now(&mut self) {
@@ -1318,6 +1542,8 @@ impl Record {
 
     fn show(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.save_now();
+        self.pending_notebook = None;
+        self.open_first = false;
         let was = self.current.clone();
         let changed = was.as_deref() != id;
         if changed
@@ -1334,6 +1560,9 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            if self.meta.passages.page.is_some() {
+                self.meta.passages = Default::default();
+            }
         }
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
         if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
@@ -1359,6 +1588,8 @@ impl Record {
                     self.open_note(&name, false, window, cx);
                 }
                 self.open_note(&shown, true, window, cx);
+            } else {
+                self.remember_reading(cx);
             }
         }
         cx.notify();
@@ -1381,6 +1612,8 @@ impl Record {
     }
 
     fn new_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.select_books_tab(false);
+        self.save_soon(cx);
         if !self.here() {
             // (another host's: made here, sent to it with its first save)
             // (one made and not yet named reused, as this machine's blank one is: nothing's sent till it's named)
@@ -1662,6 +1895,7 @@ impl Record {
         let marks = page_editor::Marks::default();
         let empty = frontend_gpui::markdown_style::EmptyLinks::default();
         let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
+        self.attach_proofing(&body, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -1677,6 +1911,39 @@ impl Record {
             }
         });
         self._subscriptions.push(typed);
+        let mut last = None;
+        let mut staged = None;
+        let observed = cx.observe_in(&body, window, move |this, input, _, cx| {
+            if !this.right_open || this.right_page != 0 { return; }
+            let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { return };
+            if note.text != input { return; }
+            let state = input.read(cx);
+            let range = state.selection_range();
+            let len = state.text().len();
+            if range.is_empty() {
+                let previous = staged.take();
+                if last.take().is_some_and(|(_, old_len)| old_len != len)
+                    && this.meta.passages.update_note(&note.page, "", 0..0, previous.as_ref())
+                {
+                    cx.notify();
+                }
+                return;
+            }
+            if last.as_ref() == Some(&(range.clone(), len)) { return; }
+            let previous = staged.take();
+            let shrinking = last.as_ref().is_some_and(|(old, _): &(std::ops::Range<usize>, _)| {
+                old.start == range.start || old.end == range.end
+            });
+            last = Some((range.clone(), len));
+            if !this.meta.passages.update_note(&note.page, &state.value(), range, previous.as_ref().filter(|_| shrinking)) {
+                return;
+            }
+            staged = this.meta.passages.page.is_some().then(|| this.meta.passages.clone());
+            this.meta.marks.clear();
+            this.meta.restored = false;
+            cx.notify();
+        });
+        self._subscriptions.push(observed);
         let renamed = cx.subscribe_in(
             &title,
             window,
@@ -1804,6 +2071,7 @@ impl Record {
                 this.tabs
                     .retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
                 this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
+                this.remember_reading(cx);
                 if let Some(n) = this.notebook_mut() {
                     n.delete_page(&page);
                 }
@@ -1842,6 +2110,10 @@ impl Record {
     /// A link in a note followed: a [[page]] opens it (made if it isn't yet); a web address in the browser.
     fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::markdown_page::LinkTo;
+        #[cfg(feature="snapshot")]
+        if matches!(std::env::var("RECORD_ACT").as_deref(),Ok("page-check-web" | "page-check-mail" | "page-check-tel" | "page-check-rightlink")) && matches!(&to,LinkTo::Uri(_)) {
+            panic!("table URL reached the editor as well as the cell");
+        }
         let page = match to {
             LinkTo::Page(name) => match self.tabs.get(self.selected) {
                 Some(Tab::Note(n)) => {
@@ -1871,20 +2143,34 @@ impl Record {
     /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
+        if self.store.reading.is_some() {
+            self.project.pending = Some(name.to_owned());
+            if !self.project.loading { self.reload_project(cx); }
+        } else {
+            self.resolve_ref(name, window, cx);
+        }
+    }
+
+    fn resolve_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         use frontend_gpui::palette::PaletteHost;
         let (items, _) = self.palette_space();
         if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
             return self.palette_open(&item, window, cx);
         }
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty());
+        let folder = self.project.folder.clone();
         // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
-        if let (Some((repo, n)), Some(f)) = (name.rsplit_once('#'), folder.as_deref()) {
+        if let (Some((repo, n)), Some(origin)) = (name.rsplit_once('#'), self.project.github.as_deref()) {
             if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
-                if client_core::side_panel::signal::resolve::github_repo(f).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
+                if origin.eq_ignore_ascii_case(repo) {
                     return cx.open_url(&format!("https://github.com/{repo}/issues/{n}"));
                 }
             }
         }
+        self.missing_reference(name, folder.as_deref(), window, cx);
+    }
+
+    fn missing_reference(&self, name: &str, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let said = match folder {
             Some(f) => say("references.not_found_in", &[("name", name.into()), ("folders", short_dir(&f).as_str().into())]),
             None => say("references.not_found_no_folder", &[("name", name.into())]),
@@ -1907,16 +2193,21 @@ impl Record {
     }
 
     fn open_chat(&mut self, path: &str, select: bool, cx: &mut Context<Self>) {
+        if select {
+            self.pending_notebook = None;
+            self.open_first = false;
+            self.want_first = false;
+        }
         let path = std::fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string());
-        if let Some(at) = self
-            .tabs
-            .iter()
-            .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
-        {
-            if select && at != self.selected {
-                self.selected = at;
+        let existing = Reading::existing_tab(self.tabs.iter().map(|t| match t {
+            Tab::Chat(c) => Some(&c.chat),
+            _ => None,
+        }), &path);
+        if let Some(at) = existing {
+            if select {
+                return self.pick_tab(at, cx);
             }
             cx.notify();
             return;
@@ -1934,12 +2225,12 @@ impl Record {
         let mut records = Records::default();
         records.read_on(Path::new(&path));
         self.tabs.push(Tab::Chat(Chat {
-            chat: chat.clone(),
+            chat,
             records,
         }));
         if select {
             self.selected = self.tabs.len() - 1;
-            self.store.reading = Some(chat);
+            self.remember_reading(cx);
         }
         // (followed as it's written)
         let watched = path.clone();
@@ -2126,9 +2417,21 @@ impl Record {
     /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
-        self.save_now();
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        let error = client_core::restart::exec_self(&args);
+        let Some(program) = client_core::app_update::suite_restart("record")
+            .map(|ready| ready.program)
+            .or_else(client_core::restart::program_path) else {
+            return self.toast("no executable", window, cx);
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(std::env::args_os().skip(1));
+        if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
+            command.env(crate::PREVIOUS_BUILD, version);
+        }
+        if let Err(e) = self.flush_saves() {
+            return self.toast(e.to_string(), window, cx);
+        }
+        let error = client_core::restart::exec_command(&mut command);
+        self.flushed = false;
         self.toast(error.to_string(), window, cx);
     }
 
@@ -2240,67 +2543,27 @@ impl Record {
         true
     }
 
-    /// A code tab's page (viewers.CodePage): its bar (the folder it's in; Find, Wrap, Show in Files, Open in your
-    /// editor) over its code.
+    /// A code tab's page (code_view::page, Baude's own).
     fn code_page(&mut self, path: String, view: Entity<frontend_gpui::code_view::CodeView>, cx: &mut Context<Self>) -> gpui::AnyElement {
         use frontend_gpui::resources::ResourcesHost as _;
         use frontend_gpui::signal_ui::SignalHost as _;
-        let theme = cx.theme().clone();
-        let folder = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = std::env::var("HOME").ok().filter(|h| !h.is_empty() && folder.starts_with(h.as_str())).map_or(folder.clone(), |h| format!("~{}", &folder[h.len()..]));
-        let wrap = self.res_settings().code_wrap.unwrap_or(false);
-        let button = |id: &'static str, icon: &'static str, tip: String, on: bool| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
-                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path(icon).size(px(16.)))
-        };
-        let (find_v, wrap_v, editor_path, files_path) = (view.clone(), view.clone(), path.clone(), path.clone());
-        // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
-        let bar = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(10.))
-            .py(px(4.))
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
-            .child(button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), false).on_click(move |_, window, cx| {
-                find_v.update(cx, |v, cx| v.open_find(window, cx));
-            }))
-            .child(button("code-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), wrap).on_click(cx.listener(move |this, _, _, cx| {
-                this.res_save_setting(|s| s.code_wrap = Some(!wrap));
+        let actions = frontend_gpui::code_view::PageActions {
+            wrap: |this: &mut Self, on, cx| {
+                this.res_save_setting(|s| s.code_wrap = Some(on));
                 for tab in &this.tabs {
                     if let Tab::Code(c) = tab {
-                        c.view.update(cx, |v, cx| v.set_wrap(!wrap, cx));
+                        c.view.update(cx, |v, cx| v.set_wrap(on, cx));
                     }
                 }
-                let _ = &wrap_v;
-                cx.notify();
-            })))
-            .child(button("code-files", "adwaita/folder-symbolic.svg", say("code_view.show_in_files", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                this.files.update(cx, |files, _| files.reveal(&files_path));
+            },
+            reveal: |this, path, cx| {
+                this.files.update(cx, |files, _| files.reveal(path));
                 this.signal_show_page(client_core::side_panel::Page::Files, cx);
-            })))
-            .child(button("code-editor", "adwaita/document-edit-symbolic.svg", say("code_view.open_in_editor", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                let line = this.tabs.iter().find_map(|t| match t {
-                    Tab::Code(c) if c.path == editor_path => c.view.read(cx).marked_line(),
-                    _ => None,
-                });
-                let editor = this.res_settings().editor.clone();
-                frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &editor_path, line.and_then(|l| u32::try_from(l).ok()), cx);
-            })));
-        div().id("code-page").size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
+            },
+            editor: |this| this.res_settings().editor.clone(),
+        };
+        let home = std::env::var("HOME").ok();
+        frontend_gpui::code_view::page(path, view, home.as_deref(), actions, cx).size_full().into_any_element()
     }
 
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -2313,6 +2576,7 @@ impl Record {
         } else if at < self.selected {
             self.selected -= 1;
         }
+        self.remember_reading(cx);
         self.keep_open(cx);
     }
 
@@ -2357,7 +2621,16 @@ impl Record {
             return;
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
-        frontend_gpui::ref_list::follow(self, &value, caret, before.as_deref(), None);
+        self.follow_reference(&value, caret, before.as_deref(), cx);
+    }
+
+    fn follow_reference(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
+        let was = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        frontend_gpui::ref_list::follow(self, value, caret, before, None);
+        let now = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        if let Some(request) = self.project.at_open(was, now) {
+            self.load_project(request, cx);
+        }
         if self.at_list.as_ref().is_some_and(|l| l.mark == '#') {
             self.ask_issues(cx);
         }
@@ -2369,7 +2642,7 @@ impl Record {
         use frontend_gpui::ref_list::AtHost;
         let name = {
             let t = text.read(cx);
-            client_core::record::markdown::ref_at(t.value().as_ref(), t.index_for_mouse_position(at))
+            t.page_hit(at).and_then(|byte| client_core::record::markdown::ref_at(t.value().as_ref(), byte))
         };
         match name {
             Some(name) => {
@@ -2407,11 +2680,12 @@ impl Record {
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
         use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
-        let Some(folder) = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty()) else { return };
+        let Some(folder) = self.project.folder.clone() else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
             return;
         }
         let Some(host) = self.res_local() else { return };
+        let selection = self.project.selection;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
         let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
@@ -2421,29 +2695,17 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
+                if this.project.selection != selection || this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {
-                    l.typed = None;
+                    l.refresh = true;
                 }
                 this.at_last = None;
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// The accent Settings picked, applied (cross-faded over 200 ms, as Baude's: settings_ui::fade_accent); System: the
-    /// theme's own.
-    fn apply_accent(&mut self, cx: &mut Context<Self>) {
-        let accent = self.res_settings.accent().map(str::to_owned);
-        if accent == self.applied_accent {
-            return;
-        }
-        let from = cx.theme().primary;
-        let to = frontend_gpui::settings_ui::accent_hsla(accent.as_deref()).unwrap_or(self.theme_primary.unwrap_or(from));
-        self.applied_accent = accent;
-        frontend_gpui::settings_ui::fade_accent(from, to, cx);
     }
 
     /// ☰ → Ongoing Feedback: its tab shown (made if it isn't open), the page read at once and again while it's shown.
@@ -2477,7 +2739,7 @@ impl Record {
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
-            let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
+            let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
             let it = &c.records.items[at];
             // (its words as Python's citation has them: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
@@ -2502,7 +2764,7 @@ impl Record {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let passage = picked.and_then(|(view, passage)| {
-            (0..c.records.items.len()).any(|i| view == said_id(&c.chat.path, i).to_string()).then_some(passage)
+            (0..c.records.items.len()).any(|i| said_view(&view, c, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
             return self.toast("Select a passage to bookmark first", window, cx);
@@ -2656,38 +2918,56 @@ impl Record {
         });
     }
 
-    /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows, each taken at once and kept, as the gtk-rs window's.
-    /// The text's size with Settings' Text Scale and Global Scale taken in (settings.json's, as Baude's), at once.
-    fn apply_sizes(&mut self) {
-        use client_core::prefs::{GeneralSettings, Scale};
-        let (text, zoom) = self
-            .settings
-            .as_ref()
-            .map(|f| { let s = f.current(); (s.scale(Scale::Text), s.zoom_default()) })
-            .unwrap_or((1., 1.));
-        self.body = self.base_body * (text * zoom) as f32;
+    fn reading_shortcuts(&self, window: &Window, cx: &App) -> bool {
+        let meta = self.right_open && self.right_page == 0;
+        match self.tabs.get(self.selected) {
+            Some(Tab::Note(_) | Tab::Chat(_)) => true,
+            Some(Tab::Code(tab)) => meta && !gpui::Focusable::focus_handle(tab.view.read(cx), cx).contains_focused(window, cx),
+            _ => meta,
+        }
     }
 
-    /// A Size row's value moved by step (0.1), kept in settings.json (Baude's windows take it too), applied at once.
-    fn step_size(&mut self, scale: client_core::prefs::Scale, step: f64, cx: &mut Context<Self>) {
-        use client_core::prefs::GeneralSettings;
-        let Some(file) = &self.settings else { return };
-        let now = file.current().scale(scale);
-        if let Err(e) = file.update(|s| scale.set(s, now + step)) {
-            eprintln!("record: couldn't keep the size: {e}");
+    fn reading_zoom(&self) -> f32 {
+        self.store.reading_zoom(self.res_settings.zoom_default()) as f32
+    }
+
+    fn zoom_reading(&mut self, step: Option<f64>, cx: &mut Context<Self>) {
+        self.store.zoom_by(step, self.res_settings.zoom_default());
+        self.save_soon(cx);
+        // Keep a byte inside the first visible line in place across rewrapping.
+        if let Some(Tab::Note(note)) = self.tabs.get(self.selected) {
+            let scroll = self.note_scroll.clone();
+            let input = note.text.clone();
+            let top = scroll.bounds().top();
+            let text = input.read(cx);
+            let at = text.index_for_mouse_position(gpui::point(scroll.bounds().left(), top + px(1.)));
+            if scroll.offset().y < px(0.) && let Some(before) = text.bounds_for_offset(at) {
+                self.zoom_anchor = Some((input, at, before.top(), scroll.offset().y, 3));
+            }
         }
-        self.apply_sizes();
         cx.notify();
+    }
+
+    /// Recompute from the original base on both local and external writes.
+    fn apply_sizes(&mut self) {
+        use client_core::prefs::Scale;
+        let settings = &self.res_settings;
+        self.metrics = self.base_metrics.with_text_scale(settings);
+        self.body = self.metrics.body;
+        gpui_kit::set_display_scale(settings.scale(Scale::Text) as f32, settings.scale(Scale::Icon) as f32);
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
     /// boxed rows, its switch, drop-down and spin rows; owner, 2026-12-16: "same as Baude"), over Record's window;
     /// the exports' sizes worked out meanwhile.
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            use frontend_gpui::host_pages::HostPagesOps as _;
-            self.page_shown(window, cx);
+        use frontend_gpui::host_pages::HostPagesOps as _;
+        if !self.settings_open {
+            self.begin_settings();
         }
+        self.proofing_status(cx);
+        self.settings_open = true;
+        self.page_shown(window, cx);
         // (each second while it's open: Telemetry's reads, Subscriptions' usage again, as Baude's)
         if !self.settings_ticking {
             self.settings_ticking = true;
@@ -2716,7 +2996,7 @@ impl Record {
         {
             use frontend_gpui::resources::ResourcesHost;
             if let Some(here) = self.res_local() {
-                self.res_call_host::<_, client_core::wire::types::ThemesReply>(
+                self.settings_call::<_, client_core::wire::types::ThemesReply>(
                     &here,
                     client_core::host_ask::themes_msg(),
                     cx,
@@ -2731,6 +3011,7 @@ impl Record {
         wanted.push((true, format!("Export All {}…", book(true)), self.store.notebooks.clone()));
         self.export_rows = wanted.iter().map(|(all, title, _)| (*all, title.clone(), None)).collect();
         for (at, (_, _, notebooks)) in wanted.into_iter().enumerate() {
+            let visit = self.host_pages.visit.clone();
             let task = cx.background_executor().spawn(async move { zip_sizes(&notebooks) });
             cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
@@ -2739,6 +3020,7 @@ impl Record {
                     None => format!("{}; with glossary and chats, not known", size_text(alone)),
                 };
                 let _ = this.update(cx, |this, cx| {
+                    if !this.accepts_settings(&visit) { return; }
                     if let Some(row) = this.export_rows.get_mut(at) {
                         row.2 = Some(said);
                     }
@@ -2747,7 +3029,6 @@ impl Record {
             })
             .detach();
         }
-        self.settings_open = true;
         cx.notify();
     }
 
@@ -2755,7 +3036,6 @@ impl Record {
     /// groups of boxed rows: Full-width text; the version and the backup; Size (Text, Icon and
     /// Global Scale, Baude's settings.json's); the exports.
     fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use client_core::prefs::{GeneralSettings, Scale};
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let close = kit::round_button("record-settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
@@ -2783,11 +3063,13 @@ impl Record {
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
             let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 set(this, !on);
+                if id == "spelling" { this.refresh_proofing(cx); }
                 this.save_now();
                 cx.notify();
             }));
             kit::action_row(title, subtitle.map(Into::into), vec![], vec![sw.into_any_element()], look).into_any_element()
         };
+        let check = switch_row("spelling", say("proofing.check", &[]), self.proofing.status.clone(), self.store.spell_check, cx, |r,v| r.store.spell_check=v);
         let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
         // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden:
         // BaudeInternal#674, as Record GTK's since #1507)
@@ -2801,21 +3083,7 @@ impl Record {
             cx,
             |r, v| r.store.backup_all = v,
         );
-        // (Size: Baude's spin rows, a tenth a step, settings.json's: B-76)
-        let now = self.settings.as_ref().map(|f| f.current()).unwrap_or_default();
-        let spin_row = |id: &'static str, title: String, scale: Scale, cx: &mut Context<Self>| {
-            let value = now.scale(scale);
-            let (face, down, up) = kit::spin(id, value, look);
-            let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, -0.1, cx)));
-            let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| this.step_size(scale, 0.1, cx)));
-            kit::action_row(title, None, vec![], vec![face.into_any_element(), minus.into_any_element(), plus.into_any_element()], look)
-                .into_any_element()
-        };
-        let sizes = vec![
-            spin_row("text", say("meta_settings.text_scale", &[]), Scale::Text, cx),
-            spin_row("icon", say("meta_settings.icon_scale", &[]), Scale::Icon, cx),
-            spin_row("global", say("meta_settings.global_scale", &[]), Scale::Zoom, cx),
-        ];
+        let sizes = frontend_gpui::settings_ui::size_rows(self, look, cx);
         // (the exports: rows opening their alert, each its size as it's known)
         let exports: Vec<gpui::AnyElement> = self
             .export_rows
@@ -2882,7 +3150,7 @@ impl Record {
             .py(px(24.))
             .gap(px(24.))
             .child(meta)
-            .child(kit::group(None, None, std::iter::once(full).chain(shared).collect(), look))
+            .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
@@ -2907,14 +3175,14 @@ impl Record {
         };
         let ink = theme.foreground;
         // (a group's heading, as Baude's: its name small, bold and faint; its + at the end)
-        let heading = |label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
+        let heading = |inset: f32, label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(2.))
                 .mt(px(tree::HEADER_TOP + tree::SPACE))
-                .mx(px(tree::MARGIN))
-                .pl(px(tree::PAD_H + tree::HEADER_START))
+                .mr(px(tree::MARGIN))
+                .pl(px(inset))
                 .pr(px(tree::PAD_H))
                 .min_h(px(tree::ROW))
                 .child(label)
@@ -2934,6 +3202,10 @@ impl Record {
         let plus = |id: &'static str, on_click: Box<dyn Fn(&mut Window, &mut App)>| {
             div()
                 .id(id)
+                .when(id == "new-book", |el| el.tooltip(|window, cx| {
+                    let shortcut = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
+                    gpui_kit::tooltip::Tooltip::new(format!("New {} ({shortcut})", book(false))).build(window, cx)
+                }))
                 .size(px(24.))
                 .flex()
                 .items_center()
@@ -2942,7 +3214,7 @@ impl Record {
                 .opacity(0.75)
                 .cursor_pointer()
                 .hover(|s| s.bg(ink.opacity(0.08)))
-                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)).text_color(ink))
+                .child(gpui_kit::Icon::empty().path("adwaita/list-add-symbolic.svg").size(gpui_kit::icon_pixels(16.).min(px(24.))).text_color(ink))
                 .on_click(move |_, window, cx| on_click(window, cx))
                 .into_any_element()
         };
@@ -2968,18 +3240,32 @@ impl Record {
         use frontend_gpui::sidebar_tree::wrap;
         let m = me.clone();
         let pages_head = heading(
+            tree::MARGIN + tree::FOLD_SIZE + 2.,
             title("Pages".into(), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let marker = |kind: &'static str, i: usize, label: &str, reason: &str| {
+            let description = say("hosts.unsent_mark", &[("name",label.into()), ("why",reason.into())]);
+            div().id((kind, i)).role(gpui::Role::Image).aria_label(description.clone())
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(description.clone()).build(window, cx))
+                .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
+                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground))
+        };
+        let book_mark = |id: &str, i: usize, label: &str| {
+            let visible: &[String] = if self.current.as_deref() == Some(id) { &order } else { &[] };
+            self.hosted.book_refusal(id, visible).map(|why| marker("unsent-book",i,label,why))
+        };
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
+            let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
+            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
-            let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.accent.opacity(0.35)));
+            let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
                 .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
@@ -2988,8 +3274,10 @@ impl Record {
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
         // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
-        let has_bots = self.hosted.books.iter().any(|b| b.id != hosted::SHARED_BOOK);
-        let on_bots = has_bots && self.store.books_tab == "bots";
+        let listed = hosted::drawer_bots(&self.hosted.books, &self.drawer.rows);
+        let has_bots = !listed.is_empty();
+        let on_bots = self.store.showing_bots(has_bots);
+        let folded = self.store.books_folded;
         let tab = |id: &'static str, label: String, on: bool| {
             let me = me.clone();
             div()
@@ -2998,7 +3286,11 @@ impl Record {
                 .child(title(label, on))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
-                        this.store.books_tab = if id == "bots-tab" { "bots" } else { "notebooks" }.into();
+                        if has_bots {
+                            this.store.select_books_tab(id == "bots-tab");
+                        } else {
+                            this.store.toggle_books();
+                        }
                         if id == "bots-tab" {
                             this.read_host(cx);
                         }
@@ -3008,23 +3300,70 @@ impl Record {
                 })
         };
         let m = me.clone();
+        let toggle = me.clone();
+        let arrow = tree::fold_button("fold-books", folded, ink)
+            .opacity(0.65)
+            .on_click(move |_, _, cx| toggle.update(cx, |this, cx| {
+                this.store.toggle_books();
+                this.save_soon(cx);
+                cx.notify();
+            }));
         let books_head = heading(
+            tree::MARGIN,
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(tab("books-tab", book(true), !on_bots))
+                .child(div().flex().items_center().gap(px(2.)).child(arrow).child(tab("books-tab", book(true), !on_bots)))
                 .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots)))
                 .into_any_element(),
             (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
         );
+        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
+        // (recordhosts.show_host_state: P211-3))
+        let note = self.host_note().map(|said| {
+            div()
+                .mx(px(tree::MARGIN))
+                .mt(px(tree::SPACE))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(theme.warning.opacity(0.15))
+                .text_size(px(body * 0.85))
+                .child(said)
+        });
+        let sidebar = div()
+            .w(px(SIDE_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(note)
+            .child(pages_head)
+            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head));
+        if folded {
+            return sidebar.into_any_element();
+        }
+        // Match the taller list so the header stays put when switching tabs.
+        let bots_height: f32 = listed.iter().map(|r| {
+            tree::SPACE + if r.depth == 0 { tree::BOT_ROW } else { tree::ROW }
+        }).sum();
+        let mut books: Vec<(String, String)> = if self.here() {
+            self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
+        } else {
+            self.hosted.books.iter().filter(|n| !hosted::is_bot_book(&n.id))
+                .map(|n| (n.id.clone(), n.full_name())).collect()
+        };
+        if let Some(shared) = self.hosted.books.iter().find(|b| b.id == hosted::SHARED_BOOK) {
+            books.push((shared.id.clone(), hosted::bot_name(shared)));
+        }
+        let books_height = books.len() as f32 * (tree::ROW + tree::SPACE);
+        let drawer_height = (bots_height.max(books_height) + 6.).min(240.);
         let current = self.current.clone();
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         if on_bots {
             // (each Bot as Baude's left bar draws it: its picture shaded into the page, a sub-Bot's smaller under the
             // Bot that started it, the tree's lines joining them)
-            let listed: Vec<&hosted::BotRow> =
-                self.bot_rows.iter().filter(|r| self.hosted.books.iter().any(|b| b.id == r.book)).collect();
             let depths: Vec<usize> = listed.iter().map(|r| r.depth).collect();
             let anchor = |i: usize| {
                 tree::MARGIN
@@ -3036,7 +3375,7 @@ impl Record {
                 let top = r.depth == 0;
                 let height = if top { tree::BOT_ROW } else { tree::ROW };
                 let face =
-                    r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
+                    r.picture.as_ref().and_then(|stamp| self.drawer.faces.get(&(r.session.clone(), stamp.clone())).cloned());
                 let picked = current.as_deref() == Some(r.book.as_str());
                 let geometry = tree::Geometry::of_depths(&depths, i, anchor, half);
                 let (id, m) = (r.book.clone(), me.clone());
@@ -3071,29 +3410,17 @@ impl Record {
                     .hover(|el| el.bg(ink.opacity(0.05)))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
-                    .child(line);
+                    .child(line.children(book_mark(&r.book,i,&r.name)));
                 list.push(wrap(inner.into_any_element(), geometry.segments(height, ink.opacity(0.35))));
             }
         } else {
-            // (this machine's: records.json's; another host's: its own, as it lists them)
-            let mut books: Vec<(String, String)> = if self.here() {
-                self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
-            } else {
-                self.hosted
-                    .books
-                    .iter()
-                    .filter(|n| !hosted::is_bot_book(&n.id))
-                    .map(|n| (n.id.clone(), n.full_name()))
-                    .collect()
-            };
-            if let Some(shared) = self.hosted.books.iter().find(|b| b.id == hosted::SHARED_BOOK) {
-                books.push((shared.id.clone(), hosted::bot_name(shared)));
-            }
             let flat = vec![0usize; books.len()];
             for (i, (id, name)) in books.into_iter().enumerate() {
                 let picked = current.as_deref() == Some(id.as_str());
                 let geometry = tree::Geometry::of_depths(&flat, i, |_| 0., |_| 0.);
+                let mark = book_mark(&id,i,&name);
                 let (inner, segments) = row(("book", i).into(), name, 0, picked, false, geometry);
+                let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
                 let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));
@@ -3107,29 +3434,8 @@ impl Record {
                 list.push(wrap(inner, segments));
             }
         }
-        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
-        // (recordhosts.show_host_state: P211-3))
-        let note = self.host_note().map(|said| {
-            div()
-                .mx(px(tree::MARGIN))
-                .mt(px(tree::SPACE))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme.warning.opacity(0.15))
-                .text_size(px(body * 0.85))
-                .child(said)
-        });
-        div()
-            .w(px(SIDE_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(note)
-            .child(pages_head)
-            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
-            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
-            .child(div().id("books").pb(px(6.)).max_h(px(320.)).overflow_y_scroll().children(list))
+        sidebar.child(div().id(if on_bots { "bot-list" } else { "books" })
+                .pb(px(6.)).h(px(drawer_height)).overflow_y_scroll().children(list))
             .into_any_element()
     }
 
@@ -3159,18 +3465,159 @@ impl Record {
                 TabLook { label, icon, tip, closable: true }
             })
             .collect();
-        let chats: Vec<bool> = self.tabs.iter().map(|t| matches!(t, Tab::Chat(_))).collect();
         let me = cx.entity();
-        let menu: std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu> =
-            std::rc::Rc::new(move |m, at| tab_menu(m, me.clone(), at, chats.get(at).copied().unwrap_or(false)));
+        let menu = std::rc::Rc::new(move |m: PopupMenu, at: usize, cx: &App| {
+            let Some(target) = me.read(cx).tabs.get(at).map(Tab::target) else { return m };
+            tab_menu(m, me.clone(), target)
+        });
         let actions = TabActions { pick: Self::pick_tab, close: Self::close_tab, moved: Self::move_tab, menu: Some(menu) };
         frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
+    }
+
+    // A note uses the last chat selected, including an already-open tab.
+    fn remember_reading(&mut self, cx: &mut Context<Self>) {
+        let visible = match self.tabs.get(self.selected) {
+            Some(Tab::Chat(c)) => Some(&c.chat),
+            _ => None,
+        };
+        if !self.project.select(visible, &mut self.store.reading) { return; }
+        self.name_card = None;
+        self.at_last = None;
+        self.at_list = None;
+        self.issues_asked = None;
+        self.issues = None;
+        self.panel_probe = None;
+        self.reload_project(cx);
+    }
+
+    fn reload_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.project.open() {
+            self.load_project(request, cx);
+        }
+    }
+
+    fn load_project(&mut self, request: client_core::record::reading::Load, cx: &mut Context<Self>) {
+        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
+        let load = cx.background_executor().spawn(async move { request.run(&host) });
+        cx.spawn(async move |weak, cx| {
+            let (generation, result) = load.await;
+            let _ = weak.update(cx, |this, cx| this.names_loaded(generation, result, cx));
+        }).detach();
+    }
+
+    fn names_loaded(&mut self, generation: u64, result: Loaded, cx: &mut Context<Self>) {
+        let old = self.project.folder.clone();
+        if !self.project.loaded(generation, result) { return; }
+        self.name_card = None;
+        if old != self.project.folder {
+            self.issues_asked = None;
+            self.issues = None;
+        }
+        self.refresh_pickers(cx);
+        if self.palette.is_none() && !self.at_list.as_ref().is_some_and(|l| l.mark == '@') { return; }
+        if self.catalogue_loading.is_some() { return; }
+        self.load_catalogue(cx);
+    }
+
+    fn load_catalogue(&mut self, cx: &mut Context<Self>) {
+        use frontend_gpui::resources::ResourcesHost;
+        let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
+        let Some(client) = self.network.client(&host) else { return };
+        let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
+        let generation = self.project.generation;
+        self.catalogue_loading = Some(generation);
+        let task = self.res_runtime().spawn_blocking(move || client_core::record::reading::live_names(&folder, place, &host, connection));
+        cx.spawn(async move |weak, cx| {
+            let names = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.catalogue_loading = None;
+                if this.project.generation != generation {
+                    if !this.project.loading && (this.palette.is_some() || this.at_list.as_ref().is_some_and(|l| l.mark == '@')) {
+                        this.load_catalogue(cx);
+                    }
+                    return;
+                }
+                if let Ok(names) = names && names != this.project.names {
+                    this.project.names = names;
+                    this.refresh_pickers(cx);
+                }
+            });
+        }).detach();
+    }
+
+    fn refresh_pickers(&mut self, cx: &mut Context<Self>) {
+        use frontend_gpui::palette::PaletteHost;
+        if self.palette.is_some() {
+            let (items, host) = self.palette_space();
+            if let Some(p) = self.palette.as_mut() { p.replace_items(items, host); }
+        }
+        if let Some(list) = self.at_list.as_mut().filter(|l| matches!(l.mark, '@' | '#')) {
+            list.refresh = true;
+            self.at_last = None;
+        }
+        cx.notify();
+    }
+
+    // Only the visible viewers need a periodic stat. A changed folder invalidates the names too.
+    fn check_panel_folder(&mut self, cx: &mut Context<Self>) {
+        if self.project.loading { return; }
+        let Some(chat) = self.chat_read().cloned() else { return };
+        let generation = self.project.generation;
+        let probe = cx.background_executor().spawn(async move {
+            let len = std::fs::metadata(&chat.path).map_or(0, |m| m.len());
+            (chat.folder(), len)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (folder, len) = probe.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.project.generation != generation { return; }
+                if this.project.folder != folder { this.reload_project(cx); }
+                if this.panel_probe != Some(len) {
+                    this.panel_probe = Some(len);
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
     fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
+        self.remember_reading(cx);
         self.keep_open(cx);
+    }
+
+    /// Observe the text view's own selection. Copy, Cite and Bookmark continue
+    /// to use that live selection even after the composer has kept a passage.
+    fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button != gpui::MouseButton::Left { return; }
+        let Some(start) = self.meta.reading.take() else { return };
+        if !self.right_open || self.right_page != 0 { return; }
+        let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
+        let add = self.meta.adding && self.meta.source_chat == chat.chat.path
+            && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
+        let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
+            .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
+        let marks = &self.meta.marks;
+        let quote = &mut self.meta.passages;
+        if let Some((view, words)) = live.filter(|(_, t)| (start != ev.position || ev.click_count > 1) && t.trim().chars().count() > 2) {
+            let Some(removed) = marks.replace_intersections(&view, add) else { return };
+            if !add {
+                *quote = Default::default();
+                self.meta.restored = false;
+                self.meta.source_chat = chat.chat.path.clone();
+            } else {
+                for index in removed { quote.remove(index); }
+            }
+            let count = quote.picks.len();
+            quote.pick(&words, true);
+            if quote.picks.len() > count { marks.keep(&quote.picks[count]); }
+        } else if add {
+            if let Some(index) = marks.remove_at(ev.position) {
+                quote.remove(index);
+            }
+        }
+        cx.notify();
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3184,8 +3631,13 @@ impl Record {
             self.scene.remove(at);
             frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
         }
-        if let Some(action) = self.signal_view.take() {
-            self.open_resources(action, window, cx);
+        if let Some(view) = self.signal_view.take() {
+            use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
+            let host = self.res_local();
+            match view {
+                SignalView::Cluster(scene) => self.open_kube(host, Some(scene), window, cx),
+                SignalView::Diagram(target) => self.open_diagram(host, false, Some(target), window, cx),
+            }
         }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
@@ -3278,7 +3730,7 @@ impl Record {
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
                 let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
-                let body = page_editor::view("note-text", &text, self.body, move |to, window, cx| {
+                let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
@@ -3368,8 +3820,7 @@ impl Record {
                                     let text = text.clone();
                                     move |_, window, cx| {
                                         text.update(cx, |t, cx| {
-                                            let end = t.value().len();
-                                            t.set_cursor(end, window, cx);
+                                            t.set_cursor(t.text().len(), window, cx);
                                             t.focus(window, cx);
                                         })
                                     }
@@ -3389,7 +3840,11 @@ impl Record {
                 .child(frontend_gpui::fixes_ui::view(self, window, cx))
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
-                let (weak, metrics) = (cx.entity().downgrade(), self.metrics);
+                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
+                let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
+                let quote_style = || gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() };
+                let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
+                self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -3407,22 +3862,22 @@ impl Record {
                                     .rounded(px(14.))
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
-                                        TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                            .selectable(true),
+                                        TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                            .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
                         // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); a reply with
                         // none, or Signal off, Markdown as ever)
                         Said::Assistant { text, .. } => {
-                            let path = c.chat.path.clone();
+                            let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                                TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
-                                    .selectable(true)
+                                TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).style(quote_style()).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3430,8 +3885,9 @@ impl Record {
                             .px(px(2.))
                             .py_1()
                             .child(
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                    .selectable(true),
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                    .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -3474,6 +3930,14 @@ impl Record {
                 }
                 div()
                     .id("chat")
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
+                        this.meta.reading = Some(ev.position);
+                        this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
+                        if !this.meta.adding && !this.meta.restored { this.meta.marks.clear(); }
+                    }))
+                    .capture_any_mouse_up(cx.listener(Self::quote_selected))
+                    .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
+                    .text_size(px(metrics.body))
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat_scroll)
@@ -3483,7 +3947,14 @@ impl Record {
                     .pt(px(16.))
                     .pb(px(32.))
                     .gap(px(14.))
-                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
+                    .children(items.into_iter().map(|item| {
+                        let row = width(div(), 760.).relative().pr(px(20.)).child(item);
+                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
+                        row.pl(px(40.)).child(gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
+                    }))
                     .into_any_element()
             }
             None => div()
@@ -3504,7 +3975,41 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The input records its new line bounds in paint. Defer from this
+        // render rather than guessing when a display callback will run.
+        if let Some((input, at, before, expected, remaining)) = self.zoom_anchor.take() {
+            cx.defer_in(window, move |this, _, cx| {
+                if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
+                    && let Some(after) = input.read(cx).bounds_for_offset(at)
+                {
+                    let mut offset = this.note_scroll.offset();
+                    // Tables can change height after the first layout pass.
+                    // Stop correcting as soon as the reader scrolls independently.
+                    if (offset.y - expected).abs() > px(1.) || this.zoom_anchor.is_some() {
+                        return;
+                    }
+                    let shift = before - after.top();
+                    if shift.abs() > px(0.5) {
+                        offset.y += shift;
+                        this.note_scroll.set_offset(offset);
+                    }
+                    if remaining > 0 {
+                        this.zoom_anchor = Some((input, at, before, offset.y, remaining - 1));
+                    }
+                    if remaining > 0 || shift.abs() > px(0.5) { cx.notify(); }
+                }
+            });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use client_core::prefs::GeneralSettings as _;
+            self.window_logo.sync("record", self.res_settings.accent(), window);
+        }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
+        self.resume_meta_send(window, cx);
+        if !self.project.loading && let Some(name) = self.project.pending.take() {
+            self.resolve_ref(&name, window, cx);
+        }
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)
         if let Some(wanted) = self.files.update(cx, |files, _| files.take_code()) {
@@ -3610,8 +4115,8 @@ impl Render for Record {
                 }
                 Some(("tab", at)) => {
                     let at = at.parse().unwrap_or(0);
-                    let chat = matches!(self.tabs.get(at), Some(Tab::Chat(_)));
-                    PopupMenu::build(window, cx, move |m, _, _| tab_menu(m, me, at, chat))
+                    let target = self.tabs.get(at).map(Tab::target).unwrap_or(TabTarget::Feedback);
+                    PopupMenu::build(window, cx, move |m, _, _| tab_menu(m, me, target))
                 }
                 _ => {
                     let id = self.current.clone().unwrap_or_default();
@@ -3647,7 +4152,12 @@ impl Render for Record {
                 }
             }
         }
-        if std::mem::take(&mut self.want_first) && self.current.is_none() {
+        let ready = std::mem::take(&mut self.want_first);
+        if ready && let Some(name) = self.pending_notebook.take()
+            && let Some(id) = self.requested_id(&name)
+        {
+            self.show(Some(&id), window, cx);
+        } else if ready && self.current.is_none() {
             // (this machine's: the notebook open last, else its first; another host's: its first notebook, else its first
             // Bot's docs)
             let first = if self.here() {
@@ -3757,6 +4267,7 @@ impl Render for Record {
         let host_me = me.clone();
         let host = Button::new("host")
             .ghost()
+            .tooltip(say("hosts.notebook_picker", &[]))
             // (its name, then the arrow, as the gtk-rs window's dropdown)
             .child(
                 div()
@@ -3764,7 +4275,7 @@ impl Render for Record {
                     .items_center()
                     .gap_1()
                     .child(host_name)
-                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(16.))),
+                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(gpui_kit::icon_pixels(16.).min(px(24.)))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
@@ -3847,17 +4358,20 @@ impl Render for Record {
             Some(_) if !open => (gpui::transparent_black(), gpui::transparent_black()),
             Some(glass) => (
                 theme.list.opacity(glass.pane),
-                frontend_gpui::scene::hsla(glass.edge),
+                frontend_gpui::skin::hsla(glass.edge),
             ),
             None => (theme.list, theme.border),
         };
+        let reading_visible = kube.is_none() && databases.is_none() && docker.is_none()
+            && settings.is_none() && app_dialog.is_none() && palette.is_none()
+            && feedback.is_none() && capture_bar.is_none() && main_menu.is_none();
         right_panel::rule_listeners(div().id("record-root"), cx)
             .size_full()
             .relative()
             .track_focus(&self.focus)
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
@@ -3866,6 +4380,12 @@ impl Render for Record {
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift {
                     this.toggle_maximised(cx);
                     cx.stop_propagation();
+                    return;
+                }
+                if right_panel::is_sidebar_key(ev) {
+                    this.side = !this.side;
+                    cx.stop_propagation();
+                    cx.notify();
                     return;
                 }
                 // (Ctrl+Alt+B: the right panel shown or hidden, as Baude's side panel)
@@ -3897,6 +4417,16 @@ impl Render for Record {
                     return;
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
+                    ("=" | "+" | "-" | "_" | "0", _) if reading_visible
+                        && this.reading_shortcuts(window, cx)
+                        && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
+                        let step = match ev.keystroke.key.as_str() {
+                            "0" => None,
+                            "-" | "_" => Some(-client_core::prefs::ZOOM_STEP),
+                            _ => Some(client_core::prefs::ZOOM_STEP),
+                        };
+                        this.zoom_reading(step, cx);
+                    }
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),
@@ -3938,13 +4468,7 @@ impl Render for Record {
             // (Baude's window's font at its size: frontend_gpui::theme::body_size)
             .font_family(theme.font_family.clone())
             .text_size(px(self.body))
-            .children(self.frame.clone().map(|f| {
-                gpui::img(gpui::ImageSource::Render(f))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(self.frame.clone().map(frontend_gpui::scene::behind))
             .child(bar)
             .child(
                 div()
@@ -4025,34 +4549,16 @@ impl Record {
             metrics,
             window,
             cx,
-            |this, index, _| this.right_page = index,
+            |this, index, cx| { frontend_gpui::signal_ui::cancel_pick(this, cx); this.right_page = index; },
         );
-        let chat = self.chat_read().cloned();
-        let (folder, length) = match &chat {
-            Some(c) => {
-                let fresh = self
-                    .panel_probe
-                    .as_ref()
-                    .filter(|(path, at, ..)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2));
-                match fresh {
-                    Some((_, _, folder, len)) => (folder.clone(), *len),
-                    None => {
-                        let folder = Some(c.cwd.clone())
-                            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
-                            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
-                        let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
-                        self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), folder.clone(), len));
-                        (folder, len)
-                    }
-                }
-            }
-            None => (None, 0),
-        };
-        let scene = self.scene.clone();
         if shown == 0 {
             let body = self.meta_view(window, cx);
             return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
         }
+        let chat = self.chat_read().cloned();
+        let folder = self.project.folder.clone();
+        let length = self.panel_probe.unwrap_or_default();
+        let scene = self.scene.clone();
         let body = match RIGHT_PAGES[shown - 1] {
             client_core::side_panel::Page::Git => {
                 let target = folder.clone().map(|folder| client_core::side_panel::git::Target {
@@ -4063,14 +4569,14 @@ impl Record {
                 // (read again as the chat goes on: its transcript grown)
                 let went_on = chat.as_ref().map(|c| frontend_gpui::side_pages::git::went_on((&c.path, length)));
                 let shown = GitChat {
+                    revision: frontend_gpui::signal_ui::take_git_pick(self),
                     target,
                     went_on,
                     autofix: false,
                     desktop: false,
                     home: std::env::var("HOME").ok(),
                 };
-                self.git
-                    .update(cx, |git, cx| git.show(shown, width, &skin, metrics, &scene, cx));
+                self.git.update(cx, |git, cx| git.show(shown, width, &skin, metrics, &scene, cx));
                 self.git.clone().into_any_element()
             }
             _ => {
@@ -4134,8 +4640,15 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 
 /// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
 /// message by: the same place in another chat isn't it).
-fn said_id(chat: &str, i: usize) -> gpui::ElementId {
-    gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
+    let key = said_id(chat, index).to_string();
+    view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+fn said_id(chat: &Chat, i: usize) -> gpui::ElementId {
+    let path = &chat.chat.path;
+    let message = chat.records.items[i].id().unwrap_or_default();
+    gpui::ElementId::NamedInteger(format!("said:{path}:{message}").into(), i as u64)
 }
 
 /// A bookmark source's chat: link's session (client_core::record::bookmarks::Source::session).
@@ -4193,15 +4706,24 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
 
 
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
-fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
-    let (a, b) = (me.clone(), me);
+fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityId>) -> PopupMenu {
+    let copy = me.clone();
+    let copied = target.clone();
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {
-        a.update(cx, |this, cx| this.copy_link(at, window, cx))
+        copy.update(cx, |this, cx| {
+            if let Some(at) = copied.find(this.tabs.iter().map(Tab::target)) {
+                this.copy_link(at, window, cx);
+            }
+        })
     }))
     .item(
         PopupMenuItem::new(say("common.rename", &[]))
-            .disabled(!chat)
-            .on_click(move |_, window, cx| b.update(cx, |this, cx| this.ask_rename_chat(at, window, cx))),
+            .disabled(!target.can_rename())
+            .on_click(move |_, window, cx| me.update(cx, |this, cx| {
+                if let Some(at) = target.find(this.tabs.iter().map(Tab::target)) {
+                    this.ask_rename_chat(at, window, cx);
+                }
+            })),
     )
 }
 
@@ -4271,6 +4793,28 @@ impl Record {
                 ),
             ],
         ];
+        let mut pending = Vec::new();
+        for b in std::iter::once(&self.hosted).chain(&self.parked) {
+            for id in b.pending_ids() {
+                for page in b.review_pages(id) {
+                    let key = b.key.clone();
+                    let Some(n) = b.find(id) else { continue };
+                    let discard = b.menu_discard(id, &page, (&self.hosted.key, self.current.as_ref()), self.reviewed_draft.as_ref());
+                    let item = if page.is_empty() { say("hosts.rename_item",&[]) } else if !n.pages.contains_key(&page) {
+                        say("hosts.delete_item",&[("page",page.as_str().into())])
+                    } else { page.clone() };
+                    let args = [("name", n.name.as_str().into()), ("page", item.into())];
+                    let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
+                    let id = id.clone();
+                    pending.push(menu_ui::item_row(format!("retry-{}", pending.len()), label, None, None, true, look, cx,
+                        move |r: &mut Record, w, cx| {
+                            if discard { r.ask_discard(key.clone(), id.clone(), page.clone(), w, cx); }
+                            else { r.review_pending(&key, &id, &page, w, cx); }
+                        }));
+                }
+            }
+        }
+        sections.insert(0, pending);
         // (no terminals on Windows)
         let views = [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser];
         sections.push(
@@ -4347,7 +4891,7 @@ impl Record {
 
 /// ☰'s app dialog over Record's window.
 enum AppDialog {
-    Changelog { commit: Option<String>, all: bool },
+    Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
 }
 
@@ -4375,10 +4919,10 @@ impl Record {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let (id, title, end, body) = match self.app_dialog.as_ref()? {
-            AppDialog::Changelog { commit, all } => {
-                let (commit, all) = (commit.clone(), *all);
-                let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
-                let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, |r: &mut Record, _| {
+            AppDialog::Changelog { log, all } => {
+                let (log, all) = (log.clone(), *all);
+                let (title, subtitle) = log.title();
+                let body = frontend_gpui::app_dialogs_ui::changelog_body(&log, all, look, cx, |r: &mut Record, _| {
                     if let Some(AppDialog::Changelog { all, .. }) = r.app_dialog.as_mut() {
                         *all = true;
                     }
@@ -4410,7 +4954,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
     }
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
-        self.app_dialog = Some(AppDialog::Changelog { commit: commit.or_else(client_core::prefs::started), all: false });
+        self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
         cx.notify();
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -4662,11 +5206,12 @@ impl frontend_gpui::resources::ResourcesHost for Record {
 
     fn res_save_setting(&mut self, change: impl FnOnce(&mut client_core::state::Settings)) {
         // (Baude's settings.json, as Baude saves it: read again first, so what Baude changed since is kept)
-        if let Ok(file) = client_core::state::SettingsFile::open_default() {
+        if let Some(file) = &self.settings {
             if let Err(error) = file.update(change) {
                 eprintln!("record: settings.json: {error}");
             }
             self.res_settings = file.current();
+            self.apply_sizes();
         }
     }
 
@@ -4715,13 +5260,7 @@ impl frontend_gpui::resources::ResourcesHost for Record {
     }
 
     fn res_list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = placeholder.to_owned();
-        self.host_search.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.set_placeholder(placeholder, window, cx);
-        });
-        let focus = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
-        window.focus(&focus, cx);
+        frontend_gpui::host_list::opened(&self.host_search, placeholder, window, cx);
     }
 
     fn res_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4758,22 +5297,17 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 
     fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.as_deref());
+        let folder = self.project.folder.clone();
         match &self.issues {
-            Some((f, items)) if Some(f.as_str()) == folder => client_core::ref_search::issue_search(items, query),
+            Some((f, items)) if Some(f.as_str()) == folder.as_deref() => client_core::ref_search::issue_search(items, query),
             _ => Vec::new(),
         }
     }
 
     fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone());
-        self.network.read(|app| {
-            let (mut items, host) = client_core::ref_search::space(app, None);
-            if let Some(folder) = folder.filter(|f| !f.is_empty()) {
-                items.extend(client_core::ref_search::name_items(&folder, &host));
-            }
-            (items, host)
-        })
+        let (mut items, host) = self.network.read(|app| client_core::ref_search::space(app, None));
+        items.extend(self.project.names.iter().cloned());
+        (items, host)
     }
 }
 
@@ -4789,15 +5323,21 @@ impl frontend_gpui::palette::PaletteHost for Record {
         self.palette.as_ref()
     }
 
+    fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
+        if open { self.reload_project(cx); }
+    }
+
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        use frontend_gpui::ref_list::AtHost;
-        let (mut items, host) = self.at_space();
+        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
+        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 
     fn palette_open(&mut self, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         use client_core::{record::pages::NoteRef, ref_search::RefTarget};
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         match client_core::record::pages::note_of(item, &books, self.current.as_deref()) {
@@ -4815,7 +5355,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
                 Some(path) => self.open_chat(&path.to_string_lossy(), true, cx),
                 None => self.toast("That chat isn't on this computer", window, cx),
             },
-            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_name(self, &item.surface, cx),
+            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_project_name(self, item, window, cx),
         }
     }
 }
@@ -4836,8 +5376,11 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_cwd(&self) -> Option<String> {
-        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
-        Some(c.chat.cwd.clone()).filter(|cwd| !cwd.is_empty())
+        self.project.folder.clone()
+    }
+
+    fn signal_place(&self) -> Option<client_core::side_panel::signal::glossary::Place> {
+        self.project.place.clone()
     }
 
     fn signal_history_len(&self) -> usize {
@@ -4897,13 +5440,33 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         cx.notify();
     }
 
-    fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
-        self.signal_view = Some(client_core::main_menu::Action::Kubernetes);
+    fn signal_selection(&self) -> u64 { self.project.selection }
+
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<client_core::side_panel::signal::Ref>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail {
+            if r.kind == "file" && r.status == "resolved" && r.locations.len() == 1 {
+                self.toast(say("references.source_gone", &[("name", surface.into())]), window, cx);
+            } else {
+                frontend_gpui::signal_ui::show_definition(self, r, window, cx);
+            }
+        } else {
+            self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
+        }
+    }
+
+    fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
+        let workload = kind.zip(name).map(|(kind, name)| (client_core::kube_view::resource_of(kind), name.to_owned()));
+        self.signal_view = Some(SignalView::Cluster(frontend_gpui::resources::kube::KubeScene::target(
+            Some(context.to_owned()), ns.map(str::to_owned), workload,
+        )));
         true
     }
 
-    fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
-        self.signal_view = Some(client_core::main_menu::Action::Databases);
+    fn signal_open_database(&mut self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
+        self.signal_view = Some(SignalView::Diagram(client_core::db_view::Target {
+            container: container.to_owned(), database: database.to_owned(), schema: schema.to_owned(),
+            table: table.map(str::to_owned), column: column.map(str::to_owned),
+        }));
         true
     }
 
@@ -4923,6 +5486,10 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
         &self.host_pages
     }
 
+    fn hp_open(&self) -> bool {
+        self.settings_open
+    }
+
     fn hp_mut(&mut self) -> &mut frontend_gpui::host_pages::HostPages {
         &mut self.host_pages
     }
@@ -4933,7 +5500,7 @@ impl frontend_gpui::host_pages::HostPagesHost for Record {
 }
 
 /// Record's Settings as the host of Baude's shared rows (frontend_gpui::settings_ui): settings.json (Baude's), its
-/// drop-downs, the theme's own accent, the host's themes, its toasts and restart; a theme taken as it starts.
+/// drop-downs, the host's themes, its toasts and restart; a theme taken as it starts.
 impl frontend_gpui::settings_ui::SettingsHost for Record {
     fn settings_now(&self) -> client_core::state::Settings {
         self.res_settings.clone()
@@ -4954,10 +5521,6 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
 
     fn model_search(&self) -> &Entity<InputState> {
         &self.model_search
-    }
-
-    fn theme_primary(&self) -> Option<gpui::Hsla> {
-        self.theme_primary
     }
 
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {

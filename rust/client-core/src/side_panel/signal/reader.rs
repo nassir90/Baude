@@ -867,14 +867,16 @@ impl Signal {
                     _ => None,
                 })
                 .collect();
+            // (which replies come before which: what a name decided in one is in another)
+            let moved = known.iter().map(|k| &k.1).ne(r.replies.iter().map(|k| &k.1));
             if known.len() < r.replies.len()
                 || known.iter().zip(&r.replies).any(|(a, b)| a.1 != b.1)
             {
-                r.replies = known; // (another chat's, or its start rewritten: read afresh)
-                r.given = 0;
-            } else {
-                r.replies = known;
+                r.given = 0; // (another chat's, or its start rewritten: read afresh)
             }
+            r.replies = known;
+            st.generation += u64::from(moved);
+            let r = &mut st.reader;
             r.events = events.to_vec();
             r.part.is_none() && !r.stopped && r.given < r.replies.len() && r.cost < r.budget
         };

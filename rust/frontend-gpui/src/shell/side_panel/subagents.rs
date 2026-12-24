@@ -118,7 +118,11 @@ pub fn render(
         }
         let folded = fold(rows, &chat.agents_clock, now);
         let detail = chat.agent_shown.clone().map(|id| {
-            let task = chat.work.agent(&id).cloned().unwrap_or_default();
+            let mut task = chat.work.agent(&id).cloned().unwrap_or_default();
+            // (its numbers, where its stream and notes didn't give them: from its own transcript)
+            if !task.told_usage {
+                task.usage = chat.subagents.usage();
+            }
             let status = chat.work.status(&task, listing).to_owned();
             let index = folded.live.iter().position(|r| r.id == id).unwrap_or(0);
             (
@@ -128,7 +132,7 @@ pub fn render(
                     .unwrap_or_else(|| say("side_panel.subagent", &[])),
                 describe(&task, &status),
                 Mark::of(&status),
-                chat.subagents.transcript(&id, Some(&task.task_id)),
+                chat.subagents.blocks().to_vec(),
                 index,
             )
         });
@@ -226,7 +230,7 @@ pub fn render(
             700.,
         );
     }
-    let blocks = lists::transcript(
+    let blocks = lists::transcript_blocks(
         shell,
         &transcript,
         1_000_000,

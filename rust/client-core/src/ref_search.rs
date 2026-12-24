@@ -35,6 +35,62 @@ pub enum RefTarget {
     Name { kind: String },
 }
 
+/// Only the most recent palette choice may open a delayed viewer.
+#[derive(Default)]
+pub struct Picks {
+    generation: u64,
+    pending: bool,
+}
+
+impl Picks {
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = false;
+    }
+
+    pub fn begin(&mut self) -> u64 {
+        self.invalidate();
+        self.pending = true;
+        self.generation
+    }
+
+    pub fn waiting(&self, id: u64) -> bool {
+        self.pending && self.generation == id
+    }
+
+    pub fn finish(&mut self, id: u64) -> bool {
+        if !self.waiting(id) { return false; }
+        self.pending = false;
+        true
+    }
+}
+
+#[test]
+fn late_schema_cannot_replace_the_newer_palette_choice() {
+    let mut picks = Picks::default();
+    let user = picks.begin();
+    let forecast = picks.begin();
+    assert!(!picks.finish(user));
+    assert!(picks.finish(forecast));
+    assert!(!picks.finish(user));
+    let user = picks.begin();
+    picks.invalidate(); // note or chat
+    assert!(!picks.finish(user));
+}
+
+/// A keyboard pick follows its item across an asynchronous refresh. If it
+/// vanished, stay at the same position, bounded by the new list.
+pub fn refreshed_pick(previous: Option<&RefItem>, index: usize, found: &[RefItem]) -> usize {
+    let Some(old) = previous else { return 0 };
+    found.iter().position(|new| match (&old.target, &new.target) {
+        (RefTarget::Chat { item: a, .. }, RefTarget::Chat { item: b, .. }) => a == b,
+        (RefTarget::Name { kind: a }, RefTarget::Name { kind: b }) => {
+            a == b && old.host == new.host && old.surface == new.surface && old.canonical == new.canonical
+        }
+        _ => false,
+    }).unwrap_or_else(|| index.min(found.len().saturating_sub(1)))
+}
+
 /// Rows shown at most: ⌘K's (the @ list shows fewer: its own limit).
 pub const SEARCH_LIMIT: usize = 400;
 
@@ -223,15 +279,21 @@ pub fn chat_items(app: &AppState) -> Vec<RefItem> {
 /// What ⌘K and the @ list search now: every host's chats, then the open chat's folder's names (when its folder is on
 /// this machine); and the host ranked first, the open chat's (else this machine's).
 pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) {
-    let mut items = chat_items(app);
+    let (mut items, host, folder) = initial_space(app, open);
+    if let Some(folder) = folder {
+        items.extend(name_items(&folder, &host));
+    }
+    (items, host)
+}
+
+/// Snapshot chats and the local glossary path without reading the filesystem under the app lock.
+pub fn initial_space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String, Option<String>) {
+    let items = chat_items(app);
     let mine = app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default();
     let host = open.map_or_else(|| mine.clone(), |i| i.host.clone());
     // (the open chat as its host lists it, or as it's attached there: app.session)
     let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| app.session(i)?.cwd.clone().flatten());
-    if let Some(folder) = folder.filter(|f| !f.is_empty()) {
-        items.extend(name_items(&folder, &host));
-    }
-    (items, host)
+    (items, host, folder.filter(|f| !f.is_empty()))
 }
 
 /// The text an item goes in the box as: @name, or @{a name} when it has spaces; a space after.
@@ -266,9 +328,41 @@ pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
     if !glossary.exists() {
         return Vec::new();
     }
-    glossary
-        .load_all()
-        .into_iter()
+    names_from(glossary.load_all(), host)
+}
+
+/// Include the live catalogue even when the folder doesn't have a glossary database.
+pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
+    palette_names_at(crate::side_panel::signal::glossary::place(folder), host)
+}
+
+/// Record also retains the resolved checkout for the Signal reader.
+pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
+    use crate::side_panel::signal::{Signal, glossary};
+    let signal = Signal::cached(&place);
+    let saved = glossary::Glossary::new(place).load_all();
+    let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()
+        .filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
+    if let Some(signal) = signal {
+        for active in signal.palette_refs() {
+            let saved = names.remove(&active.surface);
+            names.insert(active.surface.clone(), preferred_name(saved, active));
+        }
+    }
+    names_from(names.into_values(), host)
+}
+
+/// A running object takes precedence over its saved manifest, but not an unrelated symbol.
+pub(crate) fn preferred_name(
+    saved: Option<crate::side_panel::signal::refs::Ref>,
+    active: crate::side_panel::signal::refs::Ref,
+) -> crate::side_panel::signal::refs::Ref {
+    let running = active.kind == "k8s" && active.data.name.is_some() && active.data.kind.is_some();
+    saved.filter(|r| !running || (r.kind != "k8s" && r.status != "stale")).unwrap_or(active)
+}
+
+fn names_from(names: impl IntoIterator<Item = crate::side_panel::signal::refs::Ref>, host: &str) -> Vec<RefItem> {
+    names.into_iter()
         .filter(|r| r.found())
         .map(|r| RefItem {
             what: crate::side_panel::signal::refs::kind_word(&r.kind),
@@ -459,6 +553,35 @@ mod tests {
     }
 
     #[test]
+    fn at_pick_follows_the_third_name_when_a_name_arrives_above_it() {
+        let mut found = ["Birch", "Elm", "Fir", "Oak"].map(|s| item(s, None, "local")).to_vec();
+        let old = found[2].clone();
+        found.insert(0, item("Ash", None, "local"));
+        let pick = refreshed_pick(Some(&old), 2, &found);
+        assert_eq!(pick, 3);
+        assert_eq!(found[pick].surface, "Fir");
+        found.remove(pick);
+        assert_eq!(refreshed_pick(Some(&old), 2, &found), 2);
+        assert_eq!(refreshed_pick(Some(&old), 2, &found[..2]), 1);
+        assert_eq!(refreshed_pick(Some(&old), 2, &[]), 0);
+    }
+
+    #[test]
+    fn palette_pick_follows_the_third_page_when_a_page_arrives_above_it() {
+        let page = |name| RefItem {
+            target: RefTarget::Name { kind: "page".into() },
+            ..item(name, None, "")
+        };
+        let mut found = ["Brief", "Draft", "Plan", "Review"].map(page).to_vec();
+        let old = found[2].clone();
+        found.insert(0, page("Agenda"));
+        let pick = refreshed_pick(Some(&old), 2, &found);
+        assert_eq!(pick, 3);
+        assert_eq!(found[pick].surface, "Plan");
+        assert_eq!(refreshed_pick(None, 2, &found), 0);
+    }
+
+    #[test]
     fn ranks_as_python_did() {
         let items = vec![item("relay_gen_job", None, "h"), item("job relay", None, "h"), item("prelayed", None, "h"), item("Relay", None, "other")];
         let (shown, n) = search(&items, "relay job", 10, "h");
@@ -488,6 +611,22 @@ pub fn in_code(text: &str, at: usize) -> bool {
 #[cfg(test)]
 mod code_tests {
     use super::*;
+
+    #[test]
+    fn glossary_search_counts_all_matches_and_keeps_the_open_host_first() {
+        let row = |host: &str| RefItem {
+            surface: "Deploy API".into(), canonical: String::new(), icon: None,
+            what: "service".into(), summary: String::new(), place: "sandbox".into(),
+            tip: None, at: None, faint: false, host: host.into(),
+            target: RefTarget::Name { kind: "service".into() },
+        };
+        let items = [row("other"), row("open")];
+        let (shown, count) = search(&items, "api sandbox DEPLOY", 1, "open");
+        assert_eq!(count, 2);
+        assert_eq!(shown, [items[1].clone()]);
+        assert_eq!(search(&items, "API missing", 1, "open").1, 0);
+        assert_eq!(find_spans("Deploy API", &["api", "deploy"], true), [(0, 6), (7, 10)]);
+    }
 
     #[test]
     fn non_ascii_names_dont_panic() {

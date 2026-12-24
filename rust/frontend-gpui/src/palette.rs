@@ -23,6 +23,9 @@ use crate::{
 /// ⌘K open: its search, what it searches, what it shows now.
 pub struct Palette {
     query: Entity<InputState>,
+    loading: Option<std::time::Instant>,
+    refresh: bool,
+    navigated: bool,
     items: Rc<Vec<RefItem>>,
     host: String,
     /// What was searched for last (None: not yet).
@@ -33,6 +36,15 @@ pub struct Palette {
     scroll: UniformListScrollHandle,
 }
 
+impl Palette {
+    /// Replace the project's cached rows, keeping the query and keyboard selection.
+    pub fn replace_items(&mut self, items: Vec<RefItem>, host: String) {
+        self.items = Rc::new(items);
+        self.host = host;
+        self.refresh = true;
+    }
+}
+
 /// The window ⌘K is open over: where it keeps it, what it searches (its @ list's, by default), how a name picked
 /// opens, and the dialogs' stack it's kept in (Baude's).
 pub trait PaletteHost: AtHost {
@@ -41,6 +53,14 @@ pub trait PaletteHost: AtHost {
     /// What ⌘K searches.
     fn palette_space(&self) -> (Vec<RefItem>, String) {
         self.at_space()
+    }
+    /// An optional local glossary is fetched after the in-memory rows appear.
+    fn initial_palette(&self) -> (Vec<RefItem>, String, Option<String>) {
+        let (items, host) = self.palette_space();
+        (items, host, None)
+    }
+    fn palette_progress(&self, _since: std::time::Instant, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
     }
     /// A name picked, opened where it is.
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>);
@@ -58,19 +78,40 @@ pub trait PaletteOps: PaletteHost {
             return;
         }
         *self.at_list() = None;
-        let (items, host) = self.palette_space();
+        let (items, host, folder) = self.initial_palette();
         let input = crate::host_pages::input(&say("common.search", &[]), query, window, cx);
         input.update(cx, |i, cx| i.focus(window, cx));
         *self.palette() = Some(Palette {
-            query: input,
+            query: input.clone(),
+            refresh: false,
+            navigated: false,
+            loading: folder.as_ref().map(|_| std::time::Instant::now()),
             items: Rc::new(items),
-            host,
+            host: host.clone(),
             typed: None,
             shown: Rc::default(),
             matched: 0,
             pick: 0,
             scroll: UniformListScrollHandle::new(),
         });
+        if let Some(folder) = folder {
+            let query = input.entity_id();
+            cx.spawn(async move |weak, cx| {
+                let names = cx.background_executor().spawn(async move {
+                    ref_search::palette_names(&folder, &host)
+                }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    // A close and reopen may have changed the chat or folder.
+                    let Some(p) = this.palette().as_mut().filter(|p| p.query.entity_id() == query) else { return };
+                    p.loading = None;
+                    if !names.is_empty() {
+                        Rc::make_mut(&mut p.items).extend(names);
+                        p.refresh = true;
+                    }
+                    cx.notify();
+                });
+            }).detach();
+        }
         self.palette_shown(true, cx);
         cx.notify();
     }
@@ -79,6 +120,7 @@ pub trait PaletteOps: PaletteHost {
         if let Some(p) = self.palette().as_mut()
             && !p.shown.is_empty()
         {
+            p.navigated = true;
             p.pick = (p.pick as isize + step).clamp(0, p.shown.len() as isize - 1) as usize;
             p.scroll.scroll_to_item(p.pick, ScrollStrategy::Nearest);
             cx.notify();
@@ -97,15 +139,22 @@ pub trait PaletteOps: PaletteHost {
     fn palette_view(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = self.palette_ref() else { return div().into_any_element() };
         let q = p.query.read(cx).value().to_string();
-        if p.typed.as_deref() != Some(q.as_str()) {
+        let changed = p.typed.as_deref() != Some(q.as_str());
+        if changed || p.refresh {
             let (found, matched) = ref_search::search(&p.items, &q, ref_search::SEARCH_LIMIT, &p.host);
+            // Keep a keyboard selection on the same item as folder names arrive.
+            let keep = if p.navigated && !changed { p.shown.get(p.pick) } else { None };
+            let pick = ref_search::refreshed_pick(keep.map(|row| &row.item), p.pick, &found);
+            let navigated = keep.is_some();
             let rows = self.at_rows(found);
             if let Some(p) = self.palette().as_mut() {
                 p.shown = Rc::new(rows);
                 p.matched = matched;
-                p.pick = 0;
+                p.navigated = navigated;
+                p.refresh = false;
+                p.pick = pick;
                 p.typed = Some(q.clone());
-                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                p.scroll.scroll_to_item(pick, ScrollStrategy::Top);
             }
         }
         let Some(p) = self.palette_ref() else { return div().into_any_element() };
@@ -116,11 +165,20 @@ pub trait PaletteOps: PaletteHost {
             range
                 .map(|i| {
                     let s = me.clone();
+                    let item = shown[i].item.clone();
+                    let key = match &item.target {
+                        ref_search::RefTarget::Chat { item, .. } => format!("palette-chat-{}:{}:{}", item.host.len(), item.host, item.id),
+                        ref_search::RefTarget::Name { .. } => format!("palette-name-{i}-{}", item.surface),
+                    };
                     ref_row(&shown[i], &words, i == pick, cx)
-                        .id(("palette-row", i))
+                        .id(gpui::SharedString::from(key))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
-                            let _ = s.update(cx, |this, cx| this.palette_choose(i, window, cx));
+                            let _ = s.update(cx, |this, cx| {
+                                if let Some(at) = this.palette_ref().and_then(|p| p.shown.iter().position(|row| row.item == item)) {
+                                    this.palette_choose(at, window, cx);
+                                }
+                            });
                         })
                 })
                 .collect()
@@ -128,6 +186,7 @@ pub trait PaletteOps: PaletteHost {
         .track_scroll(&p.scroll)
         .flex_1();
         let count = say("glossary.count", &[("matched", (p.matched as i64).into()), ("total", (p.items.len() as i64).into())]);
+        let progress = p.loading.and_then(|since| self.palette_progress(since, cx));
         let body = kit::column()
             .size_full()
             .gap(px(4.))
@@ -164,7 +223,8 @@ pub trait PaletteOps: PaletteHost {
             }))
             .child(Input::new(&p.query))
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
-            .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(look.dim).child(count));
+            .child(div().w_full().flex().text_size(px(12.)).text_color(look.dim)
+                .children(progress).child(div().flex_1()).child(count));
         // (no title over it: the search is its top, as the owner has it)
         kit::dialog("palette", 760., Some(520.), div(), body.into_any_element(), look).into_any_element()
     }

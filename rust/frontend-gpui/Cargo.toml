@@ -14,7 +14,7 @@ formats = ["app"]
 icons = ["../packaging/icons/baude-512@2x.png"]
 
 [features]
-gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:webkit2gtk","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:mp4", "dep:openh264", "dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
+gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:webkit2gtk","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:mp4", "dep:openh264", "dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:objc2-core-video", "dep:rodio", "dep:hayro", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
 # for drawing pages to compare where there's no screen capture. Only for checking builds.
@@ -44,17 +44,28 @@ resvg = { version = "0.45", default-features = false, optional = true }
 include_dir = { version = "0.7", optional = true }
 allsorts = { version = "0.17", default-features = false, features = ["flate2_rust"], optional = true }
 fontdb = { version = "0.23", optional = true }
+# (a linked sound played, and a video's sound where the system has no player of its own: media::sound; 0.21: the one that plays through the
+# same cpal as baude-voice, two of which can't be linked on Linux)
+rodio = { version = "0.21", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"], optional = true }
+# (a PDF's pages drawn, the same on every system: media::pdf)
+hayro = { version = "0.10", optional = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+baude-bundled-themes = { path = "../bundled-themes" }
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL", "NSValue", "NSProcessInfo"] }
 objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
-objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSPasteboard", "NSView", "NSWindow", "NSResponder", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSPasteboard", "NSView", "NSWindow", "NSResponder", "objc2-core-graphics"] }
 # (an ask's video read frame by frame by the system's own decoder: looping_video)
-objc2-av-foundation = { version = "0.3", optional = true, features = ["AVAsset", "AVAssetImageGenerator", "objc2-core-media", "objc2-core-graphics"] }
+objc2-av-foundation = { version = "0.3", optional = true, features = ["AVAsset", "AVAssetImageGenerator", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoComposition", "objc2-core-media", "objc2-core-graphics", "objc2-core-video", "objc2-core-foundation"] }
 objc2-core-media = { version = "0.3", optional = true, features = ["CMTime"] }
-objc2-core-graphics = { version = "0.3", optional = true, features = ["CGImage"] }
+objc2-core-graphics = { version = "0.3", optional = true, features = ["CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
 objc2-core-foundation = { version = "0.3", optional = true, features = ["CFCGTypes"] }
+objc2-core-video = { version = "0.3", optional = true, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 block2 = { version = "0.6", optional = true }
 core-foundation = { version = "0.10", optional = true }
 core-foundation-sys = { version = "0.8", optional = true }

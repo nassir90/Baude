@@ -217,7 +217,6 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-.", ToggleCodeActions, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-f", Search, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-f", Search, Some(CONTEXT)),
     ]);
 
@@ -329,6 +328,8 @@ pub struct InputState {
     _pending_update: bool,
     /// A flag to indicate if we should ignore the next completion event.
     pub(super) silent_replace_text: bool,
+    /// Start of the latest edit and its directly typed character, if any.
+    last_edit: (usize, Option<char>),
 
     /// To remember the horizontal column (x-coordinate) of the cursor position for keep column for move up/down.
     ///
@@ -340,12 +341,36 @@ pub struct InputState {
     pub(super) _context_menu_task: Task<Result<()>>,
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
+    pub(super) menu_prefix: Option<MenuPrefix>,
     pub(super) styler: Option<Styler>,
+    pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
+    format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
 
 /// A text's styles, the app's theme at hand: (bytes, style), in any order, overlapping or not; what none covers is
 /// drawn plain.
+pub type MenuPrefix = std::rc::Rc<dyn Fn(usize, &str, &gpui::App) -> Vec<crate::menu::PopupMenuItem>>;
+
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum PageLine {
+    #[default]
+    Body,
+    Heading(f32),
+    Quote(Pixels),
+}
+
+impl PageLine {
+    pub(super) fn scale(self) -> f32 {
+        if let Self::Heading(scale) = self { scale } else { 1. }
+    }
+
+    pub(super) fn inset(self) -> Pixels {
+        if let Self::Quote(inset) = self { inset } else { px(0.) }
+    }
+}
+
 
 impl EventEmitter<InputEvent> for InputState {}
 
@@ -421,19 +446,46 @@ impl InputState {
             hover_popover: None,
             hover_definition: HoverDefinition::default(),
             silent_replace_text: false,
+            last_edit: (0, None),
             size: Size::default(),
             _subscriptions,
             _context_menu_task: Task::ready(Ok(())),
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
+            menu_prefix: None,
             styler: None,
+            page_changes: None,
+            format_paste: None,
         }
+    }
+
+    /// Layer decorations and contextual actions over an existing styled input.
+    pub fn decorate(&mut self, extra: Styler, menu: MenuPrefix) {
+        let base = self.styler.take();
+        self.styler = Some(std::rc::Rc::new(move |text, cx| {
+            let mut styles = base.as_ref().map(|f| f(text, cx)).unwrap_or_default();
+            styles.extend(extra(text, cx));
+            styles
+        }));
+        self.menu_prefix = Some(menu);
     }
 
     /// The text styled as it's typed, by styler (a message box's Markdown, say): a plain input's, not a code
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Keep a rendered table from covering tracked changes in its source.
+    pub fn page_changes(mut self, ranges: impl Fn(&InputState) -> Vec<Range<usize>> + 'static) -> Self {
+        self.page_changes = Some(Rc::new(ranges));
+        self
+    }
+
+    /// Optional per-paragraph geometry shared by wrapping, shaping and hit testing.
+    pub fn page_layout(mut self, layout: fn(&str, &App) -> Vec<PageLine>) -> Self {
+        self.text_wrapper.page_layout = Some(layout);
         self
     }
 
@@ -1595,21 +1647,36 @@ impl InputState {
         self.replace_text_in_range_silent(None, "", window, cx);
     }
 
-    /// text put in as a paste is (in place of what's selected, its line breaks made ours, no completions asked for,
-    /// the cursor kept in view): a paste whose words were made elsewhere (a copy's HTML as Markdown).
+    /// All edits have a start. Only direct single-character commits have a trigger.
+    pub fn last_edit(&self) -> (usize, Option<char>) {
+        self.last_edit
+    }
+
+    /// Format pasted text before recording it, with the current text and
+    /// selection available for context. The result is one undoable edit.
+    pub fn format_paste(mut self, format: fn(&str, Range<usize>, &str) -> String) -> Self {
+        self.format_paste = Some(format);
+        self
+    }
+
+    /// The clipboard and converted HTML use the same insertion path.
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_text_in_range_silent(None, text, window, cx);
+        let cleaned = clean_line_breaks(text, self.mode.is_single_line());
+        if let Some(format) = self.format_paste {
+            let range = self.ime_marked_range.map(Into::into).unwrap_or_else(|| self.selection_range());
+            let formatted = format(&self.text.to_string(), range, &cleaned);
+            self.history.break_group();
+            self.replace_text_in_range_silent(None, &formatted, window, cx);
+            self.history.break_group();
+        } else {
+            self.replace_text_in_range_silent(None, &cleaned, window, cx);
+        }
         self.scroll_to(self.cursor(), None, cx);
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(clipboard) = cx.read_from_clipboard() {
-            // (other apps' line breaks made ours: Windows' \r\n, old Macs' \r, Word's and Notes' line and paragraph
-            // separators; kept, they ran a paste's lines together)
-            let new_text = clean_line_breaks(&clipboard.text().unwrap_or_default(), self.mode.is_single_line());
-
-            self.replace_text_in_range_silent(None, &new_text, window, cx);
-            self.scroll_to(self.cursor(), None, cx);
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(&text, window, cx);
         }
     }
 
@@ -1663,6 +1730,7 @@ impl InputState {
     }
 
     pub fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        if let Some(Some(offset)) = self.cell_offset(position, true) { return offset; }
         // If the text is empty, always return 0
         if self.text.len() == 0 {
             return 0;
@@ -2167,6 +2235,11 @@ impl EntityInputHandler for InputState {
         self.update_preferred_column();
         self.update_search(cx);
         self.mode.update_auto_grow(&self.text_wrapper);
+        let mut chars = new_text.chars();
+        self.last_edit = (range.start, match (self.silent_replace_text, chars.next(), chars.next()) {
+            (false, Some(ch), None) => Some(ch),
+            _ => None,
+        });
         if !self.silent_replace_text {
             self.handle_completion_trigger(&range, &new_text, window, cx);
         }
@@ -2209,6 +2282,7 @@ impl EntityInputHandler for InputState {
             }
         }
 
+        self.last_edit = (range.start, None);
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
         }
@@ -2328,6 +2402,7 @@ impl Render for InputState {
             self._pending_update = false;
         }
 
+        let tables = self.page_tables(window, cx);
         div()
             .id("input-state")
             .flex_1()
@@ -2335,6 +2410,7 @@ impl Render for InputState {
             .flex_grow(1.)
             .overflow_x_hidden()
             .child(TextElement::new(cx.entity().clone()).placeholder(self.placeholder.clone()))
+            .children(tables)
             .children(self.diagnostic_popover.clone())
             .children(self.context_menu.as_ref().map(|menu| menu.render()))
             .children(self.hover_popover.clone())

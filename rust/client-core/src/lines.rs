@@ -47,6 +47,12 @@ pub struct Asked {
 }
 
 impl Asked {
+    /// At shutdown the executor may not poll another task. Try a nonblocking
+    /// write inline, handing only an unwritten suffix back to Tokio.
+    pub fn interrupt(mut self, error: String) {
+        self.send(&ErrorLine { error }, true);
+    }
+
     /// Parse the incoming request line into a typed serde struct.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         let trimmed = self.raw.trim();
@@ -55,23 +61,29 @@ impl Asked {
 
     /// Answer with a typed serde value (written asynchronously on Tokio).
     pub fn answer_typed<T: Serialize>(mut self, reply: &T) {
+        self.send(reply, false);
+    }
+
+    fn send<T: Serialize>(&mut self, reply: &T, urgent: bool) {
         #[cfg(unix)]
         if let Some(mut stream) = self.stream.take() {
             let Ok(mut bytes) = serde_json::to_vec(reply) else {
                 return;
             };
             bytes.push(b'\n');
+            let sent = if urgent { stream.try_write(&bytes).unwrap_or(0) } else { 0 };
+            if sent == bytes.len() { return; }
             runtime().spawn(async move {
                 use tokio::io::AsyncWriteExt;
                 let _ = tokio::time::timeout(Duration::from_secs(30), async {
-                    let _ = stream.write_all(&bytes).await;
+                    let _ = stream.write_all(&bytes[sent..]).await;
                     let _ = stream.shutdown().await;
                 })
                 .await;
             });
         }
         #[cfg(not(unix))]
-        let _ = reply;
+        let _ = (reply, urgent);
     }
 
     pub fn fail(self, why: impl Into<String>) {
@@ -99,7 +111,16 @@ impl Asked {
     }
 }
 
+#[cfg(unix)]
+fn socket_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 pub struct Server {
+    #[cfg(unix)]
+    identity: (u64, u64),
     path: PathBuf,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -109,7 +130,10 @@ impl Drop for Server {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        let _ = std::fs::remove_file(&self.path);
+        #[cfg(unix)]
+        if socket_id(&self.path).ok() == Some(self.identity) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -133,6 +157,7 @@ impl Server {
         let rt = runtime();
         let _guard = rt.enter();
         let listener = tokio::net::UnixListener::bind(&path)?;
+        let identity = socket_id(&path)?;
         let task = rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -168,6 +193,7 @@ impl Server {
         });
         Ok(Self {
             path,
+            identity,
             task: Some(task),
         })
     }
@@ -224,6 +250,30 @@ mod tests {
     #[derive(Serialize, Deserialize, Debug, PartialEq)]
     struct Pong {
         ok: bool,
+    }
+
+    #[test]
+    fn replacement_listener_survives_and_cancelled_call_gets_an_error() {
+        #[derive(Deserialize)]
+        struct Failure { error: String }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sock");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let old = Server::listen(path.clone(), "old", tx.clone()).unwrap();
+        let current = Server::listen(path.clone(), "new", tx).unwrap();
+        drop(old);
+        assert!(path.exists());
+        let target = path.clone();
+        let caller = std::thread::spawn(move || {
+            ask_typed::<_, Failure>(&target, &Ping { op: "info".into() }, Duration::from_secs(5)).unwrap()
+        });
+        let call = runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()
+        });
+        drop(current);
+        call.interrupt("closed".into());
+        assert_eq!(caller.join().unwrap().error, "closed");
+        assert!(!path.exists());
     }
 
     #[test]

@@ -291,11 +291,6 @@ fn unsaid(text: &str) -> &str {
     }
 }
 
-fn epoch(iso: Option<&str>) -> f64 {
-    iso.and_then(|s| s.replace('Z', "+00:00").parse::<jiff::Timestamp>().ok())
-        .map_or(0.0, |t| t.as_millisecond() as f64 / 1000.0)
-}
-
 /// (id, name) of each member, link and gone member a host knows of.
 fn known(view: &wire::MeshView) -> Vec<(Option<&str>, Option<&str>)> {
     let members = view
@@ -429,7 +424,10 @@ pub(crate) struct Followed {
 impl Mesh {
     /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
     /// chat's turn is over, or (asks) a permission or question it waits on its user for.
-    pub(crate) fn follow(&self, w: &crate::meta::WaitOn, asks: bool, resumed: bool) -> Followed {
+    pub(crate) fn follow(
+        &self, w: &crate::meta::WaitOn, asks: bool, resumed: bool, replaced: bool,
+        watch: Arc<crate::waits::Subscription>,
+    ) -> Followed {
         let place = match self.where_(w.host.as_deref()) {
             Ok(place) => place,
             Err(e) => {
@@ -477,7 +475,10 @@ impl Mesh {
                     title: w.title.clone(),
                     asks,
                     skip_first: w.skip.map(i64::from),
-                    kept: w.notify,
+                    // The host already owns this registration, including
+                    // a synchronous wait resumed after a restart.
+                    recover_finished: replaced || (resumed && !w.notify),
+                    watch: Some(watch),
                     resumed,
                     ..Default::default()
                 },
@@ -863,8 +864,11 @@ impl Mesh {
     }
 
     /// (channel, info), tried every AGAIN_S till end: a host restarting is back in a while.
-    fn again(&self, place: &Where, end: Instant) -> R<(Channel, wire::Info)> {
+    fn again(&self, place: &Where, end: Instant, watch: Option<&crate::waits::Subscription>) -> R<(Channel, wire::Info)> {
         loop {
+            if watch.is_some_and(|w| w.cancelled()) {
+                return Err(Error::value("wait replaced"));
+            }
             match self.channel(place) {
                 Ok(got) => return Ok(got),
                 Err(e) => {
@@ -1159,7 +1163,8 @@ impl Mesh {
             notify,
             asks,
             mut skip_first,
-            kept,
+            watch,
+            recover_finished,
             resumed,
         } = a;
         let host = place.host().map(str::to_owned);
@@ -1205,7 +1210,7 @@ impl Mesh {
         let end = end
             .unwrap_or_else(|| Instant::now() + secs(5f64.max(timeout_s.trunc().min(WAIT_MAX_S))));
         let until = || now() + end.saturating_duration_since(Instant::now()).as_secs_f64();
-        let told = wait && !kept && wait_on(until(), false, false, None, None);
+        let told = wait && watch.is_none() && wait_on(until(), false, false, None, None);
         let again = req.clone();
         let mut ch = ch;
         let mut said: Vec<String> = Vec::new();
@@ -1216,7 +1221,7 @@ impl Mesh {
                         return Ok(sent(true, skip));
                     }
                     let back = end.min(Instant::now() + secs(BACK_S));
-                    let (c, got) = match self.reattach(place, session, back) {
+                    let (c, got) = match self.reattach(place, session, back, watch.as_deref()) {
                         Ok(r) => r,
                         Err(why) => {
                             return Ok(Answered {
@@ -1226,14 +1231,30 @@ impl Mesh {
                             });
                         }
                     };
-                    let c = Arc::new(c);
                     let s = got.session.clone().unwrap_or_default();
                     let stopped = s.cut.flatten().is_some_and(|n| n.as_f64() != Some(0.0));
                     let working = matches!(
                         s.state,
                         Some(wire::SessionState::Working | wire::SessionState::Waiting)
                     ) && !stopped;
-                    let chat = self.chat(place, session, text.as_deref(), offset);
+                    let read = || self.chat(place, session, text.as_deref(), offset);
+                    let mut chat = read();
+                    if recover_finished && !working && !stopped {
+                        // A result may still be reaching the transcript. A
+                        // missing message may also be held or queued, so
+                        // retain the live subscription after these reads.
+                        for delay in [50, 100, 200, 400, 800] {
+                            let pause = Duration::from_millis(delay);
+                            if chat.asked
+                                || Instant::now() + pause >= end
+                                || watch.as_ref().is_some_and(|w| w.cancelled())
+                            {
+                                break;
+                            }
+                            std::thread::sleep(pause);
+                            chat = read();
+                        }
+                    }
                     if chat.asked {
                         req = None;
                         if stopped && !chat.next {
@@ -1252,6 +1273,8 @@ impl Mesh {
                             c.close();
                             return Ok(Answered { superseded: true, ..Answered::of(session) });
                         }
+                        // An idle turn can end with a tool call and no closing
+                        // text. Only a missing turn should await another event.
                         if chat.next || !working {
                             c.close();
                             return Ok(Answered::answer(session, &chat.answer, false));
@@ -1359,9 +1382,10 @@ impl Mesh {
         place: &Where,
         session: &str,
         end: Instant,
-    ) -> Result<(Channel, wire::Attached), String> {
+        watch: Option<&crate::waits::Subscription>,
+    ) -> Result<(Arc<Channel>, wire::Attached), String> {
         loop {
-            let (ch, _info) = match self.again(place, end) {
+            let (ch, _info) = match self.again(place, end, watch) {
                 Ok(got) => got,
                 Err(e) => {
                     return Err(format!(
@@ -1370,14 +1394,17 @@ impl Mesh {
                     ));
                 }
             };
+            let ch = Arc::new(ch);
+            if watch.is_some_and(|w| !w.attach(&ch)) {
+                ch.close();
+                return Err("wait replaced".into());
+            }
             ch.set_timeout(Some(secs(30.0)));
             ch.send_msg(Self::attach(session));
             let got = ch.reply();
             if let Some(got) = got.as_ref().filter(|g| g.is("attached")) {
                 let attached: wire::Attached = got.as_().map_err(|e| e.text)?;
-                let ch = Arc::new(ch);
                 ch.keep_alive();
-                let ch = Arc::try_unwrap(ch).unwrap_or_else(|_| unreachable!("a fresh channel"));
                 return Ok((ch, attached));
             }
             ch.close();
@@ -1486,7 +1513,7 @@ impl Mesh {
             ..Answer::default()
         };
         loop {
-            let (ch, _) = match self.again(&place, end) {
+            let (ch, _) = match self.again(&place, end, None) {
                 Ok(got) => got,
                 Err(e) => {
                     let who = a.host.as_deref().unwrap_or("this host");
@@ -1989,7 +2016,7 @@ impl Mesh {
         }
         let mut hits = std::mem::take(&mut *hits.lock().unwrap());
         hits.sort_by(|x, y| {
-            let at = |h: &Hit| epoch(h.hit.at.clone().flatten().as_deref());
+            let at = |h: &Hit| crate::search::ref_epoch_str(h.hit.at.clone().flatten().as_deref()).unwrap_or(0.0);
             at(y)
                 .partial_cmp(&at(x))
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -2214,7 +2241,8 @@ struct Answer {
     notify: bool,
     asks: bool,
     skip_first: Option<i64>,
-    kept: bool,
+    watch: Option<Arc<crate::waits::Subscription>>,
+    recover_finished: bool,
     /// A wait taken up again as the host started (waits.rs): one whose chat's had a later turn since is superseded.
     resumed: bool,
 }
@@ -2232,7 +2260,8 @@ impl Default for Answer {
             notify: false,
             asks: false,
             skip_first: None,
-            kept: false,
+            watch: None,
+            recover_finished: false,
             resumed: false,
         }
     }

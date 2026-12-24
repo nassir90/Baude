@@ -27,7 +27,7 @@ use crate::{
     access::{self, Access},
     agent,
     mesh::Mesh,
-    outbox::Line,
+    outbox::{Line, Shown},
     sessions,
     state::*,
 };
@@ -133,64 +133,56 @@ fn look(host: &Host) {
             // (compared with the last off the lock; what's sent to whom decided under it, made and sent off it)
             let changed = listing != *last;
             let listing = Arc::new(listing);
-            let publish = host.lock().unwrap().tick_publish(listing.clone(), &last, changed);
+            let publish = host.lock().unwrap().tick_publish(listing, &last, changed);
             if let Some(publish) = publish {
-                publish.send(&listing);
+                publish.send();
             }
         }
     });
 }
 
-/// What the look sends of a listing, decided under the host's lock (tick_publish): this host's Info, and each head
-/// subscribed that's to be told, with the chats it may see.
+/// What the look sends, decided under the host's lock (tick_publish): each head subscribed that's to be told, and what
+/// it's shown.
 struct Publish {
-    info: wire::Info,
     to: Vec<PublishTo>,
 }
 
 struct PublishTo {
     tx: Sender,
-    /// The chats (else only the Info, changed).
-    sessions: bool,
-    archived: bool,
-    /// The chats it may see by id (a member's head's); None: every one.
-    visible: Option<std::collections::HashSet<String>>,
+    how: How,
+    shown: Shown,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// The host's Info alone: that's all that changed.
+    Info,
+    /// Every chat it may see.
+    Whole,
+    /// What it hasn't been told (it subscribed with changes).
+    Changes,
 }
 
 impl Publish {
     /// Each head sent its message, made off the lock: those that see the same, one line written out once.
-    fn send(self, listing: &[wire::Session]) {
+    fn send(self) {
         let mut made: Vec<(bool, Arc<[u8]>)> = Vec::new();
-        for to in self.to {
-            if !to.sessions {
-                let _ = to.tx.send(Outgoing::from(wire::Sessions { server: Some(self.info.clone()), ..Default::default() }).to_json());
-                continue;
-            }
-            let line = if to.visible.is_none()
-                && let Some((_, line)) = made.iter().find(|(archived, _)| *archived == to.archived)
-            {
-                line.clone()
-            } else {
-                let sessions: Vec<wire::Session> = listing
-                    .iter()
-                    .filter(|s| to.visible.as_ref().is_none_or(|v| v.contains(&s.id)))
-                    .filter(|s| to.archived || s.archived != Some(true))
-                    .cloned()
-                    .collect();
-                let line = line_of(
-                    Outgoing::from(wire::Sessions {
-                        sessions: Some(sessions),
-                        server: Some(self.info.clone()),
-                        ..Default::default()
-                    })
-                    .to_json(),
-                );
-                if to.visible.is_none() {
-                    made.push((to.archived, line.clone()));
+        for PublishTo { tx, how, shown } in self.to {
+            let _ = match how {
+                How::Info => {
+                    let server = Some(wire::Info::clone(&shown.info));
+                    tx.send(Outgoing::from(wire::Sessions { server, ..Default::default() }).to_json())
                 }
-                line
+                How::Changes => tx.send_changes(shown),
+                How::Whole => {
+                    let same = made.iter().find(|(archived, _)| shown.visible.is_none() && *archived == shown.archived);
+                    let line = same.map(|(_, line)| line.clone()).unwrap_or_else(|| line_of(Outgoing::from(shown.whole()).to_json()));
+                    if shown.visible.is_none() && same.is_none() {
+                        made.push((shown.archived, line.clone()));
+                    }
+                    tx.send_listing(line)
+                }
             };
-            let _ = to.tx.send_listing(line);
         }
     }
 }
@@ -271,6 +263,8 @@ pub(crate) struct Connection {
     pub tx: Sender,
     pub subscribed: bool,
     pub archived: bool,
+    /// It's told what's changed, not every chat again (its subscribe's changes).
+    pub changes: bool,
     pub origin: Option<Origin>,
     pub head: Option<(String, Option<String>)>,
     /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
@@ -327,7 +321,7 @@ pub(crate) struct Server {
     last_ping: Instant,
     /// The listing last published (shared: the look compares the next with it off the lock).
     last_sessions: Arc<Vec<wire::Session>>,
-    last_info: Option<wire::Info>,
+    last_info: Option<Arc<wire::Info>>,
 }
 
 /// server.json: this host's id, name and group, and what its claude last said of itself (its init's commands and
@@ -516,6 +510,7 @@ impl Server {
             groups: Some(groups.into_iter().map(str::to_owned).collect()),
             version: Some(i64::from(constants::VERSION).into()),
             traces: Some(true),
+            lists_changes: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),
@@ -743,33 +738,40 @@ impl Server {
             return None;
         }
         // (compared with the last as the look took it; a head subscribing since made a newer last: compared with that)
-        self.dirty |= if Arc::ptr_eq(last, &self.last_sessions) { changed } else { *listing != *self.last_sessions };
+        let changed = if Arc::ptr_eq(last, &self.last_sessions) { changed } else { *listing != *self.last_sessions };
+        if changed {
+            self.dirty = true;
+            // (one the same isn't kept: what heads were last told is the last still, not a copy of it each)
+            self.last_sessions = listing;
+        }
         let mut publish = None;
         if self.dirty || self.info_dirty {
-            let info = self.info();
+            let info = Arc::new(self.info());
+            let info_changed = self.last_info.as_ref() != Some(&info);
             let mut to = Vec::new();
             for (&id, conn) in &self.connections {
-                if !conn.subscribed {
+                if !conn.subscribed || !(self.dirty || info_changed) {
                     continue;
                 }
-                if self.dirty {
-                    // (a member's head sees the chats its rules let it read; this machine's, every one)
-                    let visible = conn.origin.is_some().then(|| {
-                        listing
-                            .iter()
-                            .filter(|v| self.allowed(id, "manage_read", self.sessions.get(&v.id)))
-                            .map(|v| v.id.clone())
-                            .collect()
-                    });
-                    to.push(PublishTo { tx: conn.tx.clone(), sessions: true, archived: conn.archived, visible });
-                } else if Some(&info) != self.last_info.as_ref() {
-                    to.push(PublishTo { tx: conn.tx.clone(), sessions: false, archived: conn.archived, visible: None });
-                }
+                let how = match (conn.changes, self.dirty) {
+                    (true, _) => How::Changes,
+                    (false, true) => How::Whole,
+                    (false, false) => How::Info,
+                };
+                // (a member's head sees the chats its rules let it read; this machine's, every one)
+                let visible = (conn.origin.is_some() && how != How::Info).then(|| {
+                    self.last_sessions
+                        .iter()
+                        .filter(|v| self.allowed(id, "manage_read", self.sessions.get(&v.id)))
+                        .map(|v| v.id.clone())
+                        .collect()
+                });
+                let shown = Shown { info: info.clone(), chats: self.last_sessions.clone(), archived: conn.archived, visible };
+                to.push(PublishTo { tx: conn.tx.clone(), how, shown });
             }
-            self.last_info = Some(info.clone());
-            publish = Some(Publish { info, to });
+            self.last_info = Some(info);
+            publish = Some(Publish { to });
         }
-        self.last_sessions = listing;
         self.dirty = false;
         self.info_dirty = false;
         publish
@@ -1179,11 +1181,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         }
         Request::Subscribe(subscribe) => {
             let archived = subscribe.archived == Some(true);
+            let changes = subscribe.changes == Some(true);
             let connection = server.connections.get_mut(&conn).unwrap();
             let first = !connection.subscribed;
             let head_changed = first && connection.head.is_some();
             connection.subscribed = true;
             connection.archived = archived;
+            connection.changes = changes;
             if head_changed {
                 Mesh::publish(&mut server);
             }
@@ -1217,7 +1221,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // (its Info as the look last made it: one newer goes to every app subscribed at the next look anyway. Made
             // again for each subscribe (the mesh, the heads, every model), it was most of subscribe's time under the
             // lock: BaudeInternal#618)
-            let info = server.last_info.clone().unwrap_or_else(|| server.info());
+            let info = server.last_info.clone().unwrap_or_else(|| Arc::new(server.info()));
             let (dir, tx) = (server.dir.clone(), server.connections[&conn].tx.clone());
             let seen = server.last_sessions.clone();
             let made = {
@@ -1228,36 +1232,27 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-                    let reply = |listing: &[wire::Session]| {
-                        let sessions: Vec<wire::Session> = listing
-                            .iter()
-                            .filter(|s| archived || s.archived != Some(true))
-                            .filter(|s| {
-                                visible.as_ref().is_none_or(|(readable, ours, others)| {
-                                    if ours.contains(&s.id) { readable.contains(&s.id) } else { *others }
-                                })
-                            })
-                            .cloned()
-                            .collect();
-                        Outgoing::from(wire::Sessions {
-                            req: req.clone(),
-                            sessions: Some(sessions),
-                            server: Some(info.clone()),
-                            ..Default::default()
-                        })
-                        .to_json()
+                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>| {
+                        let visible = visible.as_ref().map(|(readable, ours, others)| {
+                            let sees = |id: &String| if ours.contains(id) { readable.contains(id) } else { *others };
+                            chats.iter().map(|s| &s.id).filter(|id| sees(id)).cloned().collect()
+                        });
+                        let shown = Shown { info: info.clone(), chats: chats.clone(), archived, visible };
+                        (Outgoing::from(wire::Sessions { req: req.clone(), ..shown.whole() }).to_json(), shown)
                     };
-                    let line = reply(&listing);
+                    let mut listing = Arc::new(listing);
+                    let mut answered = answer(&info, &listing);
                     // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
                     // since (this head among those it told) answered with that, never this older one after it)
                     let mut server = host.lock().unwrap();
                     if Arc::ptr_eq(&server.last_sessions, &seen) {
-                        server.last_sessions = Arc::new(listing);
-                        let _ = tx.send(line);
+                        server.last_sessions = listing;
                     } else {
-                        let newer = server.last_sessions.clone();
-                        let _ = tx.send(reply(&newer));
+                        listing = server.last_sessions.clone();
+                        answered = answer(server.last_info.as_ref().unwrap_or(&info), &listing);
                     }
+                    let (line, shown) = answered;
+                    let _ = if changes { tx.send_whole(line, shown) } else { tx.send(line) };
                 }
             };
             match tokio::runtime::Handle::try_current() {
@@ -1401,7 +1396,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::TaskReport(_) | Request::TaskAsk(_) => {
             crate::tasks::script_op(&mut server, conn, &request)
         }
-        Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o)),
+        Request::TaskOutput(o) => crate::tasks::task_output(&server, conn, o),
         _ if crate::hostops::handles(&request) => {
             crate::hostops::handle(host, &mut server, conn, &request, req_of(&msg))
         }
@@ -1563,6 +1558,7 @@ where
                 tx,
                 subscribed: false,
                 archived: false,
+                changes: false,
                 origin,
                 head: None,
                 acting: None,
@@ -1771,8 +1767,20 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         full.extend_from_slice(args);
         output("git", &full)
     };
-    let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
-    let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
+    // (a release following the site says the commit it was built from: install.json's checkout only gives it Bot
+    // tasks' SDK, and its HEAD is whatever was last pulled there, never what this binary is)
+    let released = crate::install::COMMIT
+        .filter(|_| crate::install::follows_site() && std::env::var_os("BAUDE_CHECKOUT").is_none_or(|c| c.is_empty()))
+        .map(str::to_owned);
+    let commit = released
+        .clone()
+        .or_else(|| git(&["rev-parse", "HEAD"]))
+        .or_else(|| crate::install::COMMIT.map(str::to_owned));
+    let at = released.as_deref().unwrap_or("HEAD");
+    // (the checkout may not hold a release's commit: then when it was made is what its build said)
+    let made = git(&["show", "-s", "--format=%ct", at])
+        .and_then(|s| s.parse().ok())
+        .or_else(|| released.as_ref().and(crate::install::COMMIT_MADE).and_then(|s| s.parse().ok()));
     crate::claude_models::select(&mut identity, &baude_accounts::selected("claude"));
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();

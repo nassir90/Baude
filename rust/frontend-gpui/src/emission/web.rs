@@ -70,7 +70,11 @@ impl WryWeb {
     }
 
     pub fn close(&self) {
-        if let Some(v) = self.view.borrow_mut().take() {
+        let view = self.view.take();
+        self.pending.borrow_mut().clear();
+        if let Some(v) = view {
+            #[cfg(target_os = "macos")]
+            super::asks::hooks::unregister(&v);
             let _ = v.set_visible(false);
         }
     }
@@ -91,6 +95,20 @@ impl WryWeb {
                 "document.open(); document.write({html}); document.close();"
             ));
         }
+    }
+
+    /// A picture of the page for a watcher: no bigger than it asked for, where the engine can draw it so.
+    pub fn frame(&self, within: (u32, u32)) -> Fut<Result<Picture, String>> {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.view() {
+            return snapshot_mac(&v, Some(within));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(v) = self.view() {
+            return capture::picture(&v, Some(within));
+        }
+        let _ = within;
+        self.snapshot()
     }
 
     pub fn progress(&self) -> f64 {
@@ -306,7 +324,11 @@ impl Web for WryWeb {
     fn snapshot(&self) -> Fut<Result<Picture, String>> {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {
-            return snapshot_mac(&v);
+            return snapshot_mac(&v, None);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(v) = self.view() {
+            return capture::picture(&v, None);
         }
         Box::pin(async { Err("this browser can't take a picture of its page".to_string()) })
     }
@@ -366,10 +388,10 @@ impl Web for WryWeb {
 
     fn wheel(&self, x: f64, y: f64, dx: i64, dy: i64) -> Result<(), String> {
         // (a window on screen only: a wheel's event finds its window by where it is on the screen, and a Bot's is
-        // never shown; there the page's scrolled by script)
+        // never shown (in unseen while it's watched: unseen.rs); there the page's scrolled by script)
         #[cfg(target_os = "macos")]
         if let Some(v) = self.ns_view()
-            && v.window().is_some_and(|w| w.isVisible())
+            && v.window().is_some_and(|w| w.isVisible() && w.alphaValue() > 0.0)
         {
             return client_core::mac_input::wheel(&v, x, y, dx, dy);
         }
@@ -387,9 +409,9 @@ impl Web for WryWeb {
 }
 
 #[cfg(target_os = "macos")]
-fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
+fn snapshot_mac(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<Picture, String>> {
     use block2::RcBlock;
-    use objc2_app_kit::{NSBitmapImageRep, NSImage};
+    use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
     use wry::WebViewExtMacOS;
     let (tx, rx) = oneshot::channel();
@@ -402,37 +424,32 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
                 unsafe { (*error).localizedDescription().to_string() }
             })
         } else {
-            let image = unsafe { &*image };
-            image
-                .TIFFRepresentation()
-                .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
-                .and_then(|rep| {
-                    let png = unsafe {
-                        rep.representationUsingType_properties(
-                            objc2_app_kit::NSBitmapImageFileType::PNG,
-                            &objc2_foundation::NSDictionary::new(),
-                        )
-                    }?;
-                    image::load_from_memory(&png.to_vec()).ok()
-                })
-                .map(|img| {
-                    let rgba = img.to_rgba8();
-                    Picture {
-                        width: rgba.width(),
-                        height: rgba.height(),
-                        rgba: rgba.into_raw(),
-                    }
-                })
+            // (what it's read through let go of now: this thread's own pool isn't emptied till the app's next event,
+            // which a window no one's at may not get for seconds, a picture's copies kept for each frame till then)
+            objc2::rc::autoreleasepool(|_| {
+                let image = unsafe { (*image).CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+                let rgba = crate::mac_picture::rgba(&image)?;
+                Some(Picture { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+            })
                 .ok_or_else(|| "the picture couldn't be read".to_string())
         };
         if let Some(tx) = tx.borrow_mut().take() {
             let _ = tx.send(got);
         }
     });
-    unsafe {
-        view.webview()
-            .takeSnapshotWithConfiguration_completionHandler(None, &done)
-    };
+    let page = view.webview();
+    let conf = within.zip(objc2::MainThreadMarker::new()).and_then(|((w, h), mtm)| {
+        let size = page.bounds().size;
+        let dots = page.window().map_or(1.0, |w| w.backingScaleFactor());
+        let fit = (f64::from(w) / (size.width * dots)).min(f64::from(h) / (size.height * dots));
+        // (never made bigger than it is; its width in points)
+        (fit < 1.0).then(|| unsafe {
+            let conf = objc2_web_kit::WKSnapshotConfiguration::new(mtm);
+            conf.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64((size.width * fit).floor())));
+            conf
+        })
+    });
+    unsafe { page.takeSnapshotWithConfiguration_completionHandler(conf.as_deref(), &done) };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
 }
 
@@ -512,3 +529,6 @@ pub fn forget_store(profile: &str, done: impl FnOnce(Option<String>) + 'static) 
     });
     let _: () = unsafe { msg_send![store, removeDataStoreForIdentifier: &*id, completionHandler: &*finished] };
 }
+
+#[cfg(target_os = "linux")]
+mod capture;

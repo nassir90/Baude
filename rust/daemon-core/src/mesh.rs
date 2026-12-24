@@ -8,6 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::text::is_ssh_dest;
 use baude_wire::{LineReader, constants, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -483,7 +484,7 @@ impl Mesh {
             bonjour: cfg!(target_os = "macos")
                 .then(|| output("scutil", &["--get", "LocalHostName"]))
                 .flatten()
-                .filter(|name| valid_dest(name) && !name.contains(['.', '@']))
+                .filter(|name| is_ssh_dest(name) && !name.contains(['.', '@']))
                 .map(|name| format!("{name}.local")),
             pins,
             configured,
@@ -574,10 +575,7 @@ impl Mesh {
     async fn network(host: std::sync::Weak<crate::ownwatch::ServerLock>) {
         const NET_S: u64 = 5;
         let gap = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64())
-                - crate::backoff::uptime()
+            crate::state::now() - crate::backoff::uptime()
         };
         let look = || async {
             tokio::task::spawn_blocking(crate::backoff::local_address)
@@ -826,7 +824,7 @@ impl Mesh {
             );
         let mut seen = BTreeSet::new();
         let by_name = names
-            .filter(|name| valid_dest(name) && !name.contains('@') && seen.insert(*name))
+            .filter(|name| is_ssh_dest(name) && !name.contains('@') && seen.insert(*name))
             .map(|name| Where { via: WhereVia::Ssh, dest: Some(name.to_owned()), strict: Some(true), ..Default::default() })
             .map(Place::At);
         self.straight_to(member).into_iter().chain(by_name).collect()
@@ -1070,6 +1068,54 @@ impl Mesh {
             })
             .map(str::to_owned)
             .unwrap_or_else(|| shorten(member, 8))
+    }
+
+    /// A peer supplies its own display name. Compare what will actually
+    /// be shown, including after shortening and removing direction controls.
+    pub(crate) fn member_label(&self, own: &str, name: &str, id: &str) -> Option<(String, bool)> {
+        use unicode_normalization::UnicodeNormalization;
+
+        fn clean(name: &str) -> String {
+            // Some invisible fillers are themselves Unicode letters.
+            static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                // Keep a letter's vowel signs and accents, never standalone marks.
+                regex::Regex::new(concat!(
+                    r"[\p{L}&&\P{Default_Ignorable_Code_Point}]",
+                    r"[\p{M}&&\P{Default_Ignorable_Code_Point}]*",
+                    r"|[\p{Nd} .,_'’()\-]",
+                )).unwrap()
+            });
+            let normalized: String = name.nfc().collect();
+            let plain: String = DISPLAY.find_iter(&normalized).map(|m| m.as_str()).collect();
+            let mut short = crate::state::tidy(&plain, 33);
+            if short.chars().count() > 32 {
+                short = format!("{}…", shorten(&short, 31).trim_end());
+            }
+            short
+        }
+        let skeleton = |label: &str| {
+            // Fold accents consistently whether NFC composed them or not.
+            let letters: String = label.nfd().filter(|c| {
+                c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(*c)
+            }).collect();
+            unicase::UniCase::new(letters).to_folded_case()
+        };
+        let members = self.records.keys().map(String::as_str)
+            .chain(self.found.iter().map(|m| m.id.as_str()))
+            .chain(self.links.values().map(|l| l.peer.id.as_str()))
+            .chain(std::iter::once(own));
+        if !members.clone().any(|other| other == id) {
+            return None;
+        }
+        let label = clean(&self.name(own, name, id));
+        let folded = skeleton(&label);
+        if folded.is_empty() {
+            return Some((shorten(id, 8), false));
+        }
+        let ambiguous = matches!(folded.as_str(), "you" | "host" | "owner")
+            || members.filter(|other| *other != id)
+                .any(|other| skeleton(&clean(&self.name(own, name, other))) == folded);
+        Some((label, ambiguous))
     }
 
     pub fn view(&self, server: &Server) -> wire::MeshView {
@@ -1926,7 +1972,7 @@ impl Mesh {
                             .flatten()
                             .filter(|n| !n.is_empty()),
                     )
-                    .filter(|name| valid_dest(name) && !name.contains('@'))
+                    .filter(|name| is_ssh_dest(name) && !name.contains('@'))
                     .take(4)
                     .collect::<Vec<_>>();
                 let saved = Found {
@@ -2761,14 +2807,6 @@ fn wrong_key(peer: &wire::HostHello) -> String {
     )
 }
 
-pub(crate) fn valid_dest(dest: &str) -> bool {
-    !dest.is_empty()
-        && !dest.starts_with('-')
-        && dest
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
-}
-
 /// Why an isolated host (Mesh.isolated) links to nothing.
 fn isolated_text(dir: &Path) -> String {
     format!(
@@ -2794,7 +2832,7 @@ fn leftover(link: &KeptLink) -> bool {
 fn dialable(where_: &Where) -> bool {
     match where_.via {
         WhereVia::Unix => where_.path.is_some(),
-        WhereVia::Ssh => where_.dest.as_deref().is_some_and(valid_dest),
+        WhereVia::Ssh => where_.dest.as_deref().is_some_and(is_ssh_dest),
         _ => false,
     }
 }
@@ -2931,7 +2969,7 @@ impl Transport {
         let dest = place
             .dest
             .as_deref()
-            .filter(|dest| valid_dest(dest))
+            .filter(|dest| is_ssh_dest(dest))
             .ok_or_else(|| "nowhere ssh can go".to_owned())?;
         let exe = env::var_os("BAUDE_SSH")
             .filter(|exe| !exe.is_empty())

@@ -55,6 +55,15 @@ pub(crate) fn code_faces(name: &str) -> &'static [&'static [u8]] {
     }
 }
 
+/// The code fonts the app ships whose contextual forms are only ligatures: text with none in it
+/// (gpui_kit::text::without_ligatures) is the same letters in the same places shaped without looking for them. Fira Code,
+/// Cascadia Code and CommitMono shape letters by what's beside them too, and nothing's known of the system's own.
+const ONLY_LIGATURES: [&str; 5] = ["JetBrains Mono", "IBM Plex Mono", "Source Code Pro", "Geist Mono", "Inconsolata"];
+
+pub fn plain_without_ligatures(family: &str) -> bool {
+    ONLY_LIGATURES.contains(&family)
+}
+
 /// Relative sizes measured for these families against the body font
 /// (fontsetup.CODE_FONTS). Keep unknown user fonts at the old ratio.
 pub(crate) fn code_scale(name: &str) -> f32 {
@@ -222,6 +231,53 @@ mod tests {
         }
     }
 
+    /// Every two characters code without_ligatures can have side by side, and a good many threes, shaped by each face of
+    /// each font of ONLY_LIGATURES with contextual forms and without: the same letters, in the same places.
+    #[test]
+    fn code_without_ligatures_is_shaped_alike_without_contextual_forms() {
+        use allsorts::{font::MatchingPresentation, gsub::{FeatureMask, FeatureMaskExt as _}};
+        let chars: Vec<char> = (' '..='~').collect();
+        let mut words: Vec<String> = chars.iter().flat_map(|a| chars.iter().map(move |b| format!("{a}{b}"))).collect();
+        let mut seed = 7usize;
+        words.extend((0..6000).map(|_| {
+            (0..3)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    chars[(seed >> 33) % chars.len()]
+                })
+                .collect()
+        }));
+        words.retain(|w| gpui_kit::text::without_ligatures(w));
+        let text = words.join(" ");
+        assert!(words.len() > 9000 && gpui_kit::text::without_ligatures(&text));
+        let shaped = |bytes: &[u8], text: &str, mask| {
+            let data = ReadScope::new(bytes).read::<FontData<'_>>().unwrap();
+            let mut font = allsorts::Font::new(data.table_provider(0).unwrap()).unwrap();
+            let glyphs = font.map_glyphs(text, tag::LATN, MatchingPresentation::NotRequired);
+            let shaped = font.shape(glyphs, tag::LATN, None, mask, &[], None, true).map_err(|e| e.0).unwrap();
+            shaped.iter().map(|i| (i.glyph.glyph_index, i.kerning, format!("{:?}", i.placement))).collect::<Vec<_>>()
+        };
+        let (mut ligatures, mut unlike) = (0, Vec::new());
+        for name in ONLY_LIGATURES {
+            let mut faces: Vec<&[u8]> = code_faces(name).to_vec();
+            if name == "JetBrains Mono" {
+                faces.push(client_core::fonts::JETBRAINS_MONO);
+            }
+            for face in faces {
+                let (with, without) = (FeatureMask::default_mask(), FeatureMask::default_mask() & !FeatureMask::from(allsorts::gsub::Feature::CALT));
+                let (a, b) = (shaped(face, &text, with), shaped(face, &text, without));
+                let letters: Vec<char> = text.chars().collect();
+                let apart = a.iter().zip(&b).enumerate().filter(|(_, (a, b))| a != b);
+                unlike.extend(apart.take(8).map(|(at, _)| (name, letters[at.saturating_sub(3)..letters.len().min(at + 4)].iter().collect::<String>())));
+                assert_eq!((a.len(), b.len()), (letters.len(), letters.len()), "{name}");
+                ligatures += usize::from(shaped(face, "a -> b != c", with) != shaped(face, "a -> b != c", without));
+            }
+        }
+        assert!(unlike.is_empty(), "{unlike:?}");
+        // (and it's these forms the arrows are made of: were they not looked at above, this would be none)
+        assert!(ligatures >= 2, "{ligatures}");
+    }
+
     #[test]
     fn a_gtk_font_setting_names_its_family() {
         assert_eq!(
@@ -279,7 +335,8 @@ pub fn register_symbols() {
     unsafe extern "C" {
         fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
     }
-    let data = CFData::from_buffer(client_core::fonts::NERD_SYMBOLS);
+    // (the program's own bytes, not a copy of their 2.6 MB)
+    let data = CFData::from_arc(std::sync::Arc::new(client_core::fonts::NERD_SYMBOLS));
     // SAFETY: data is a live CFData for the calls; what's created here is released here; CoreText keeps its own
     // reference to a font it registers.
     unsafe {

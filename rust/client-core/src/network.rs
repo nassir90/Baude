@@ -60,6 +60,8 @@ struct Inner {
     running: HashMap<u64, Task>,
     saved_at: Option<Instant>,
     looked_at: Option<Instant>,
+    /// The chats no window shows any more, their transcripts still held (chat_left).
+    left: crate::left::Left,
 }
 
 struct Shared {
@@ -135,6 +137,7 @@ impl Network {
                 running: HashMap::new(),
                 saved_at: None,
                 looked_at: None,
+                left: Default::default(),
             }),
             revision,
             file,
@@ -257,6 +260,25 @@ impl Network {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
 
+    /// Follow the agent's answer even when its chat is no longer visible.
+    pub async fn change_mode(&self, chat: &crate::state::HostItem, mode: String) -> Result<crate::chat::ModeReply, crate::connection::Error> {
+        use crate::{chat::ControlRequest, connection::Error};
+        let id = uuid::Uuid::new_v4().to_string();
+        let (client, answer) = {
+            let mut inner = self.shared.lock();
+            let remote = inner.state.hosts.remotes.get_mut(&chat.host).ok_or(Error::Closed)?;
+            let client = remote.client.clone().ok_or(Error::Closed)?;
+            (client, remote.mode_requests.watch(&chat.id, &id))
+        };
+        // A delivery timeout leaves the mode undecided. The agent may
+        // still answer, including before the delivery acknowledgement.
+        let request = ControlRequest::SetPermissionMode { mode, save_for_next_launch: Some(true) };
+        match client.send_control(&chat.id, &id, &request).await {
+            Ok(()) | Err(Error::Timeout) => answer.await.map_err(|_| Error::Closed),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Snapshot fixture only. Change the displayed provider without launching a real agent.
     #[cfg(feature = "meta-scenes")]
     pub fn scene_neon(&self, item: &crate::state::HostItem) {
@@ -270,17 +292,42 @@ impl Network {
         }
     }
 
-    /// Seed a local chat's transcript bytes read directly from disk so switching doesn't re-stream megabytes over base64.
-    pub fn seed_transcript(&self, host: &str, session: &str, offset: u64, size: u64, bytes: Vec<u8>) {
+    /// Revalidate and install under one lock so incoming host bytes win.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn seed_transcript(
+        &self,
+        item: &crate::state::HostItem,
+        wanted: &crate::mirror::Source,
+        lifetime: &std::sync::Weak<()>,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> bool {
         let mut inner = self.shared.lock();
-        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            let before = entry.held();
-            entry.seed_bytes(offset, size, bytes);
-            if entry.held() != before {
-                self.shared.changed(&mut inner);
-            }
+        if lifetime.upgrade().is_none() || crate::mirror::source(&inner.state, item).as_ref() != Some(wanted) {
+            return false;
         }
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) else { return false };
+        remote.transcripts.entry(item.id.clone()).or_default().seed_bytes(offset, wanted.size, bytes);
+        self.shared.changed(&mut inner);
+        true
+    }
+
+    /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its
+    /// transcript held on to only while the chats left most lately hold little enough between them (left::MOST).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn chat_left(&self, item: &crate::state::HostItem) {
+        crate::mirror::keep(self, item);
+        let mut inner = self.shared.lock();
+        let Inner { state, left, .. } = &mut *inner;
+        left.leave(item, &mut state.hosts);
+    }
+
+    /// The chat at item opened in a window: held on to again. One let go of since it was left is read as one never
+    /// opened (a page of it that came after put aside: from it on would be read as what's new).
+    pub fn chat_opened(&self, item: &crate::state::HostItem) {
+        let mut inner = self.shared.lock();
+        let Inner { state, left, .. } = &mut *inner;
+        left.open(item, &mut state.hosts);
     }
 
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
@@ -356,21 +403,10 @@ impl Network {
     /// unless a later one's been heard already.
     pub fn queue_now(&self, host: &str, session: &str, queue: baude_wire::types::ChatQueue) {
         let mut inner = self.shared.lock();
-        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let rev = |q: &baude_wire::types::ChatQueue| q.rev.as_i64().unwrap_or(0);
-            let newer = remote
-                .queues
-                .get(session)
-                .and_then(Option::as_ref)
-                .is_none_or(|had| rev(had) <= rev(&queue));
-            if newer {
-                let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
-                if let Some(t) = remote.transcripts.get_mut(session) {
-                    t.unsay(&ids);
-                }
-                remote.queues.insert(session.to_owned(), Some(queue));
-                self.shared.changed(&mut inner);
-            }
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host)
+            && remote.accept_queue(session, queue)
+        {
+            self.shared.changed(&mut inner);
         }
     }
 
@@ -565,7 +601,7 @@ impl Shared {
         remote.toggled = Some(Instant::now());
         let id = remote
             .id()
-            .filter(|id| crate::connection::valid_id(id))
+            .filter(|id| baude_wire::text::is_id(id))
             .map(str::to_owned);
         let r#where = matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
             .then(|| remote.address.clone());

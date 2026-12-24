@@ -1,0 +1,98 @@
+//! The chat a window (a well, a call) shows, its host in reach or not: its transcript's held while anyone shows it, and
+//! only for a while once no one does (Network::chat_left). Apart from the chat being attached at its host (held_attach),
+//! which ends as its host goes out of reach, the chat still on screen.
+
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+use client_core::{mirror, network::Network, state::HostItem};
+
+/// A chat shown.
+#[derive(Clone, Default)]
+struct Shown {
+    /// How many windows, wells and calls show it.
+    count: usize,
+    /// Gone once none does.
+    lifetime: Arc<()>,
+    /// Whether what's held of it is this machine's copy, its host yet to confirm it. Locked while the copy's read.
+    copied: Arc<tokio::sync::Mutex<bool>>,
+}
+
+thread_local! {
+    static SHOWN: RefCell<BTreeMap<HostItem, Shown>> = RefCell::default();
+}
+
+fn count(chat: &HostItem, change: impl FnOnce(usize) -> usize) -> Shown {
+    SHOWN.with_borrow_mut(|all| {
+        let shown = all.entry(chat.clone()).or_default();
+        shown.count = change(shown.count);
+        let now = shown.clone();
+        if now.count == 0 {
+            all.remove(chat);
+        }
+        now
+    })
+}
+
+/// One hold on a chat shown, let go of as it's dropped.
+pub(super) struct Showing {
+    pub chat: HostItem,
+    network: Network,
+    shown: Shown,
+    asked: bool,
+    /// Dropping this pane cancels its callback even if another pane keeps
+    /// the same chat attached. The network request has its own shared hold.
+    pub attaching: Option<gpui::Task<()>>,
+    pub open_error: Option<client_core::chat::ChatOpenError>,
+}
+
+impl Showing {
+    pub fn new(chat: HostItem, network: &Network) -> Self {
+        let shown = count(&chat, |n| n + 1);
+        network.chat_opened(&chat);
+        Self { chat, network: network.clone(), shown, asked: false, attaching: None, open_error: None }
+    }
+
+    /// Its host out of reach and none of it held (let go of since it was left, or not opened since the app started):
+    /// its end shown from this machine's copy. Asked for once.
+    pub fn from_copy(&mut self, runtime: &tokio::runtime::Handle) {
+        if std::mem::replace(&mut self.asked, true) {
+            return;
+        }
+        let (network, chat, copied) = (self.network.clone(), self.chat.clone(), Arc::clone(&self.shown.copied));
+        let lifetime = Arc::downgrade(&self.shown.lifetime);
+        runtime.spawn(async move {
+            let mut copied = copied.lock().await;
+            *copied |= mirror::restore(&network, &chat, &lifetime).await;
+        });
+    }
+
+    /// For its attach to know whether what's held is this machine's copy, for its host to confirm.
+    pub fn copied(&self) -> Arc<tokio::sync::Mutex<bool>> {
+        Arc::clone(&self.shown.copied)
+    }
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        if count(&self.chat, |n| n.saturating_sub(1)).count == 0 {
+            self.network.chat_left(&self.chat);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_two_wells_show_is_left_with_the_last() {
+        let chat = HostItem { host: "studio".into(), id: "a".into() };
+        let first = count(&chat, |n| n + 1);
+        let other = count(&chat, |n| n + 1);
+        assert_eq!((first.count, other.count), (1, 2));
+        assert!(Arc::ptr_eq(&first.copied, &other.copied));
+        assert_eq!(count(&chat, |n| n - 1).count, 1);
+        assert_eq!(count(&chat, |n| n - 1).count, 0);
+        SHOWN.with_borrow(|all| assert!(all.is_empty()));
+    }
+}

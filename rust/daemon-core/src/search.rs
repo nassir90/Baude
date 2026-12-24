@@ -1,11 +1,12 @@
 //! search_chats (Python's ServerRunning.search_chats, with transcripts.search): the messages of this host's chats a
 //! connection may read (Bots' only, if asked) that match a query, the newest first, read on a thread of its own.
 
-use std::{fs, io::BufRead, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use baude_wire::types as wire;
 use serde_json::Value;
 
+use crate::filelines::FileLines;
 use crate::{
     server::{Host, Server},
     wording::say,
@@ -125,6 +126,25 @@ fn head_of(path: &PathBuf) -> Vec<u8> {
 static INDEX: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<Indexed>>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// How long the index is kept with nothing searched: every message's text is tens of MB, and it's read again when
+/// it's searched next.
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// The searches made: the index is let go of if it's the same KEPT_FOR on.
+static SEARCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lets go of the index unless it's searched again within a time.
+fn let_go_after(time: std::time::Duration) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let this = SEARCHES.fetch_add(1, Relaxed) + 1;
+    tokio::spawn(async move {
+        tokio::time::sleep(time).await;
+        if SEARCHES.load(Relaxed) == this {
+            INDEX.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    });
+}
+
 /// path's index, brought up to its end (read again whole if it's shorter than it was: rewritten).
 fn indexed(path: &PathBuf) -> std::sync::Arc<std::sync::Mutex<Indexed>> {
     let entry = std::sync::Arc::clone(INDEX.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_default());
@@ -136,37 +156,26 @@ fn indexed(path: &PathBuf) -> std::sync::Arc<std::sync::Mutex<Indexed>> {
             *index = Indexed::default();
         }
         if len > index.len
-            && let Ok(mut file) = fs::File::open(path)
+            && let Ok(mut lines) = FileLines::open(path, index.len)
         {
-            use std::io::{Seek, SeekFrom};
-            if file.seek(SeekFrom::Start(index.len)).is_ok() {
-                let mut reader = std::io::BufReader::new(file);
-                let (mut raw, mut read) = (Vec::new(), Vec::new());
-                let mut at = index.len;
-                let mut tail = None;
-                loop {
-                    raw.clear();
-                    let Ok(n) = reader.read_until(b'\n', &mut raw) else { break };
-                    if n == 0 {
-                        break;
-                    }
-                    // (a record not ended with a line break yet: searched as it is, read again the next time)
-                    if raw.last() != Some(&b'\n') {
-                        tail = msg_of(&raw, at);
-                        break;
-                    }
-                    if let Some(msg) = msg_of(&raw, at) {
-                        read.push(msg);
-                    }
-                    at += n as u64;
+            let (mut read, mut tail) = (Vec::new(), None);
+            let mut at = index.len;
+            while let Some(raw) = lines.next() {
+                let msg = msg_of(raw, at);
+                // (a record not ended with a line break yet: searched as it is, read again the next time)
+                if raw.ends_with(b"\n") {
+                    read.extend(msg);
+                } else {
+                    tail = msg;
                 }
-                // (what was read put in whole, with where it's read to: never half of it)
-                index.msgs.extend(read);
-                index.len = at;
-                index.tail = tail;
-                if index.head.is_empty() {
-                    index.head = head_of(path);
-                }
+                at = lines.done;
+            }
+            // (what was read put in whole, with where it's read to: never half of it)
+            index.msgs.extend(read);
+            index.len = at;
+            index.tail = tail;
+            if index.head.is_empty() {
+                index.head = head_of(path);
             }
         }
     }
@@ -371,6 +380,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         .and_then(|n| n.as_f64())
         .filter(|s| *s != 0.0);
     let host = host.clone();
+    let_go_after(KEPT_FOR);
     tokio::task::spawn_blocking(move || {
         use rayon::prelude::*;
         let chats: Vec<(String, Option<String>, Option<String>, PathBuf)> = found
@@ -424,6 +434,22 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_index_goes_once_nothings_searched_for_a_while() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        fs::write(&path, "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n").unwrap();
+        assert_eq!(indexed(&path).lock().unwrap().msgs.len(), 1);
+        let kept = || INDEX.lock().unwrap().contains_key(&path);
+        let ms = std::time::Duration::from_millis;
+        let_go_after(ms(20));
+        let_go_after(ms(400));
+        tokio::time::sleep(ms(150)).await;
+        assert!(kept(), "searched again meanwhile");
+        tokio::time::sleep(ms(600)).await;
+        assert!(!kept());
+    }
 
     #[test]
     fn a_transcripts_messages_are_read_for_their_text() {

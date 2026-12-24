@@ -62,12 +62,7 @@ fn run(
     views: Receiver<View>,
     frames: async_mpsc::UnboundedSender<Arc<RenderImage>>,
 ) {
-    let loaded = if path.is_dir() {
-        baude_theme::Theme::load_directory(&path, client_core::wire::constants::VERSION as i64)
-    } else {
-        baude_theme::Theme::load(&path, client_core::wire::constants::VERSION as i64)
-    };
-    let theme = match loaded {
+    let theme = match crate::theme::load(Some(&path)) {
         Ok(theme) => theme,
         Err(error) => return eprintln!("baude: the theme's scene: {error}"),
     };
@@ -113,6 +108,12 @@ fn run(
             std::thread::sleep(rest);
         }
     }
+}
+
+/// A frame drawn behind all a window shows.
+pub fn behind(frame: Arc<RenderImage>) -> gpui::Img {
+    use gpui::{Styled as _, StyledImage as _};
+    gpui::img(gpui::ImageSource::Render(frame)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
 }
 
 /// A frame (RGBA) as GPUI's image (BGRA).
@@ -162,10 +163,4 @@ pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mu
         glass: scene.as_ref().and(theme.look().glass),
         scene,
     }
-}
-
-/// A theme colour as GPUI's.
-pub fn hsla(color: baude_theme::Color) -> gpui::Hsla {
-    let [r, g, b, a] = color.0;
-    gpui::Hsla::from(gpui::Rgba { r: f32::from(r) / 255., g: f32::from(g) / 255., b: f32::from(b) / 255., a: f32::from(a) / 255. })
 }

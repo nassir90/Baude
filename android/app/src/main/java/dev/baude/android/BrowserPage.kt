@@ -1,8 +1,8 @@
 package dev.baude.android
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -40,24 +41,86 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import org.json.JSONObject
-import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
+
+/** A watched browser's frames made pictures: each decoded into one that's been off the screen a while, not into a new
+ * one (megabytes, many a second). */
+internal class Frames {
+    private val spare = ArrayDeque<Bitmap>()
+    private var on: Bitmap? = null
+    private var before: Bitmap? = null // (the last one on the screen: may still be being drawn)
+
+    fun decode(jpeg: ByteArray): Bitmap? {
+        val into = synchronized(this) { spare.removeFirstOrNull() }
+        val how = BitmapFactory.Options().apply { inMutable = true; inBitmap = into }
+        return try {
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, how)
+        } catch (_: IllegalArgumentException) { // (it doesn't fit there: the picture's size changed)
+            how.inBitmap = null
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, how)
+        }
+    }
+
+    /** It's on the screen now, in place of the last. */
+    @Synchronized fun shown(b: Bitmap) {
+        before?.let(::free)
+        before = on
+        on = b
+    }
+
+    /** It's done with (never shown, a newer one come before it was). */
+    @Synchronized fun free(b: Bitmap) {
+        if (spare.size < 2) spare.addLast(b)
+    }
+}
 
 /** A Bot's browser watched, as Baude's Browser page's Stream does from another machine: a connection of its own to
  * the Bot's host (one watch a connection), emission_watch on it, each frame (a JPEG) shown and acknowledged, its
  * state (tabs, the page's size, what's asked) kept; its picture's size told as it changes. */
-class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
-    val frame = mutableStateOf<ImageBitmap?>(null)
+internal class CaptureRetry {
+    private var next = 3000L
+    var pending = false
+        private set
+    var reason: String? = null
+        private set
+
+    fun failed(message: String): Long? {
+        if (pending) return null
+        pending = true
+        reason = reason ?: message
+        return next.also { next = (next * 2).coerceAtMost(60000L) }
+    }
+
+    fun resume() { pending = false }
+    fun clear() { pending = false; reason = null; next = 3000L }
+}
+
+class Watch(
+    private val hostId: String,
+    private val bot: Msg.BotRef?,
+    private val connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection? = Mesh::watch,
+) {
+    val frame = mutableStateOf<ImageBitmap?>(null) // (read as the picture's drawn, not as the page is made: many a second)
+    val shape = mutableStateOf<IntSize?>(null) // (its size; null while there's none)
+    private val frames = Frames()
+    /** A frame come by a connection, and its number there. */
+    private class Came(val picture: Bitmap, val n: Int, val by: Connection)
+    private val come = AtomicReference<Came?>(null) // (the newest, not on the screen yet)
     val state = mutableStateOf<Msg.WatchState?>(null)
     val status = mutableStateOf("connecting") // (connecting, watching, failed, stopped)
     val why = mutableStateOf<String?>(null)
@@ -67,6 +130,29 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     @Volatile var woken = false // (started though it'd be a blank page: an address typed, #484)
     private val later = android.os.Handler(android.os.Looper.getMainLooper())
     private var conn: Connection? = null
+    private val retry = CaptureRetry()
+    // The writer queue exists before hello completes. Only the up callback
+    // starts a watch on a new connection, even if a retry timer fires first.
+    private var ready: Long? = null
+    private fun ready(c: Connection) = conn === c && c.state == "up" && ready == c.handshake
+    private val retryWatch = Runnable {
+        if (retry.pending) conn?.let {
+            if (!ready(it)) return@Runnable
+            retry.resume()
+            ask(it)
+        }
+    }
+
+    private fun retryCapture(reason: String? = retry.reason): Boolean {
+        if (reason == null) return false
+        retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
+        return true
+    }
+
+    private fun resetRetry() {
+        later.removeCallbacks(retryWatch)
+        retry.clear()
+    }
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
     @Volatile private var lazyRefused = false // (a host from before it: watched as it was)
@@ -74,23 +160,34 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     private fun ask(c: Connection) {
         fresh = true
         Mesh.post { if (status.value == "idle") status.value = "connecting" }
-        c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
+        val sent = c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
             maxH = size.height.coerceAtLeast(200)).json().apply { if (bot != null && !woken && !lazyRefused) put("lazy", true) })
+        if (!sent) Mesh.post { if (conn === c) retryCapture() }
     }
 
     /** Started for what's been asked of it (an address typed), and watched as it comes up. */
     fun wake() {
         if (woken) return
         woken = true
-        if (status.value == "idle") conn?.let { c -> later.postDelayed({ if (conn === c) ask(c) }, 500) }
+        if (status.value == "idle") conn?.let { c ->
+            val current = ready
+            later.postDelayed({ if (ready(c) && ready == current && status.value == "idle") ask(c) }, 500)
+        }
     }
 
     fun start() {
-        conn = Mesh.watch(hostId, ::heard) { c ->
+        conn = connect(hostId, ::heard) { c ->
+            if (conn !== c) return@connect
             if (c.state == "up") {
-                status.value = "connecting"
+                if (ready(c)) return@connect
+                ready = c.handshake
+                later.removeCallbacks(retryWatch)
+                retry.resume()
+                if (retry.reason == null) status.value = "connecting"
                 ask(c)
-            } else if (c.state == "down" && status.value == "watching") {
+            } else {
+                ready = null
+                if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
             }
@@ -98,6 +195,8 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     }
 
     fun stop() {
+        ready = null
+        resetRetry()
         conn?.stop()
         conn = null
     }
@@ -114,17 +213,32 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     private fun heard(c: Connection, msg: JSONObject) {
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
-            Op.EMISSION_WATCHING -> Mesh.post { status.value = "watching"; why.value = null }
+            Op.EMISSION_WATCHING -> Mesh.post {
+                if (conn === c && retry.reason == null) { status.value = "watching"; why.value = null }
+            }
             Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
                 lazyRefused = true
                 ask(c)
-            } else Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
+            } else Mesh.post {
+                if (conn === c && !retryCapture()) {
+                    status.value = "failed"
+                    why.value = Msg.Error.from(msg).said.orEmpty()
+                }
+            }
             Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
+                if (conn !== c) return@post
+                resetRetry()
+                why.value = null
                 status.value = "idle"                                                // looked at again in a while)
                 frame.value = null
-                later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
-            } else Mesh.post { status.value = "stopped" }
+                shape.value = null
+                val current = ready
+                later.postDelayed({ if (ready(c) && ready == current && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
+            } else Mesh.post {
+                if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
+            }
             Op.EMISSION_FRAME -> {
+                val jpeg = carried(msg, "jpeg")
                 val f = Msg.EmissionFrame.from(msg)
                 f.state?.let { s ->
                     val first = fresh
@@ -134,25 +248,57 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
                         if (first) round.intValue++
                     }
                 }
-                f.error?.let { e -> Mesh.post { status.value = "failed"; why.value = e } }
-                val jpeg = f.jpeg.orEmpty()
-                if (jpeg.isEmpty()) return
-                val bytes = Base64.getDecoder().decode(jpeg)
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() ?: return
-                val n = f.frame?.toInt() ?: 0
-                Mesh.post {
-                    frame.value = bmp
-                    status.value = "watching"
-                    c.send(Msg.EmissionWatchSay(line = Msg.WatchSay(ack = n)).json())
+                f.error?.let { e ->
+                    Mesh.post {
+                        if (conn === c) {
+                            status.value = "failed"
+                            retryCapture(e)
+                            why.value = retry.reason
+                            shape.value = null
+                            frame.value = null
+                        }
+                    }
+                    return
                 }
+                if (jpeg.isEmpty()) return
+                val bmp = frames.decode(jpeg) ?: return
+                // (one not shown before this came is let go of: this is what the page is now)
+                val late = come.getAndSet(Came(bmp, f.frame?.toInt() ?: 0, c))
+                if (late != null) frames.free(late.picture) else Mesh.post(::show)
             }
         }
+    }
+
+    /** The newest frame put on the screen, and said to be. */
+    private fun show() {
+        val f = come.getAndSet(null) ?: return
+        if (f.by !== conn || retry.pending || (status.value == "failed" && retry.reason == null)) {
+            frames.free(f.picture)
+            return
+        }
+        resetRetry()
+        why.value = null
+        val bmp = f.picture
+        frames.shown(bmp)
+        frame.value = bmp.asImageBitmap()
+        shape.value = IntSize(bmp.width, bmp.height)
+        status.value = "watching"
+        f.by.send(Msg.EmissionWatchSay(line = Msg.WatchSay(ack = f.n)).json())
     }
 
     companion object {
         const val REQ = 1 // (the watch's own: no request of the connection's is numbered so)
         const val IDLE_MS = 5_000L // (a browser not started, as it'd be blank: looked at again this often, #484)
     }
+}
+
+/** c, a scroll where last, a scroll not sent yet, is too: made one with it. (A link slower than a finger had them wait in
+ * line, the page still scrolling after the finger's gone.) */
+internal fun scrolledOn(last: JSONObject?, c: JSONObject): Boolean {
+    if (last == null || last.optString("op") != "scroll" || c.optString("op") != "scroll") return false
+    if (listOf("tab", "x", "y").any { last.opt(it) != c.opt(it) }) return false
+    for (d in listOf("dx", "dy")) last.put(d, last.optInt(d) + c.optInt(d))
+    return true
 }
 
 /** The browser's calls (the emission op's), sent one at a time in turn, each answered before the next (Asks). */
@@ -163,6 +309,7 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (Strin
     private var going = false
 
     fun call(c: JSONObject) {
+        if (scrolledOn(queue.lastOrNull(), c)) return
         queue.addLast(c.put("from_pane", true))
         next()
     }
@@ -333,12 +480,12 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         Box(Modifier.fillMaxSize().padding(start = Gap.inside, end = Gap.inside, bottom = Gap.inside)
             .border(if (acting) 2.dp else 1.dp, if (acting) c.accentBg else c.rule).background(c.inside)
             .padding(1.dp).onSizeChanged { picture = it }) { // (the same size while the Bot acts: its border over the edge)
-            val bmp = watch.frame.value
+            val shape = watch.shape.value
             if (phoned) {
                 StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.onPhone)
                 return@Box
             }
-            if (bmp == null) {
+            if (shape == null) {
                 when (watch.status.value) {
                     "failed" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.couldntOpen, watch.why.value)
                     "stopped" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.stopped, Wording.BotBrowser.restartsOnOpen)
@@ -350,8 +497,16 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
             }
             val latest = androidx.compose.runtime.rememberUpdatedState(state)
             val send = androidx.compose.runtime.rememberUpdatedState<(JSONObject) -> Unit> { call(it) }
-            Image(bmp, now?.let { it.title.orEmpty() }, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
-                .pointerTaps(bmp, picture, { latest.value }, { readOnly }) { send.value(it) })
+            val title = now?.title.orEmpty()
+            Box(Modifier.fillMaxSize().semantics { contentDescription = title; role = Role.Image }
+                .pointerTaps(shape, picture, { latest.value }, { readOnly }) { send.value(it) }
+                .drawBehind {
+                    val bmp = watch.frame.value ?: return@drawBehind
+                    val s = minOf(size.width / bmp.width, size.height / bmp.height)
+                    val at = IntSize((bmp.width * s).roundToInt(), (bmp.height * s).roundToInt())
+                    drawImage(bmp, dstOffset = IntOffset((size.width.roundToInt() - at.width) / 2, (size.height.roundToInt() - at.height) / 2),
+                        dstSize = at)
+                })
             if (watch.status.value == "stopped") Text(Wording.BotBrowser.stoppedAgain(again = Wording.BotBrowser.restartsOnOpen),
                 style = Type.caption, color = c.dim, modifier = Modifier.align(Alignment.BottomCenter)
                     .background(c.inside).padding(start = 8.dp, end = 8.dp, bottom = 4.dp))
@@ -362,9 +517,9 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
 
 /** Where a point on the picture is on the page, in its CSS pixels (as the pane works it out: the frame letterboxed in
  * the picture, then the page's own size over the frame's); null outside the frame. */
-private fun css(p: Offset, bmp: ImageBitmap, picture: IntSize, state: Msg.WatchState?): Pair<Double, Double>? {
-    val fw = bmp.width.toDouble()
-    val fh = bmp.height.toDouble()
+private fun css(p: Offset, frame: IntSize, picture: IntSize, state: Msg.WatchState?): Pair<Double, Double>? {
+    val fw = frame.width.toDouble()
+    val fh = frame.height.toDouble()
     val s = minOf(picture.width / fw, picture.height / fh)
     val ox = (picture.width - fw * s) / 2
     val oy = (picture.height - fh * s) / 2
@@ -377,26 +532,27 @@ private fun css(p: Offset, bmp: ImageBitmap, picture: IntSize, state: Msg.WatchS
     return Math.round(fx * vw / fw * 10) / 10.0 to Math.round(fy * vh / fh * 10) / 10.0
 }
 
-/** A tap clicks (twice, a double click; held, the right button), a drag scrolls the page (sent every 50 ms). */
-private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -> Msg.WatchState?, readOnly: () -> Boolean,
+/** A tap clicks (twice, a double click; held, the right button), a drag scrolls the page (sent as it goes: Calls
+ * makes one of those that have to wait). */
+private fun Modifier.pointerTaps(frame: IntSize, picture: IntSize, state: () -> Msg.WatchState?, readOnly: () -> Boolean,
                                  call: (JSONObject) -> Unit): Modifier = this
-    .pointerInput(bmp.width, bmp.height, picture) {
+    .pointerInput(frame, picture) {
         fun click(p: Offset, press: Int, button: String) {
             if (readOnly()) return
-            val (x, y) = css(p, bmp, picture, state()) ?: return
+            val (x, y) = css(p, frame, picture, state()) ?: return
             call(JSONObject().put("op", "click").put("x", x).put("y", y).put("css", true).put("press", press)
                 .put("button", button))
         }
         detectTapGestures(onTap = { click(it, 1, "left") }, onDoubleTap = { click(it, 2, "left") },
             onLongPress = { click(it, 1, "right") })
     }
-    .pointerInput(bmp.width, bmp.height, picture) {
+    .pointerInput(frame, picture) {
         var at: Pair<Double, Double>? = null
         var dx = 0.0
         var dy = 0.0
         var last = 0L
         var k = 1.0
-        val fw = bmp.width.toDouble()
+        val fw = frame.width.toDouble()
         fun flush() {
             val p = at ?: return
             if (dx == 0.0 && dy == 0.0) return
@@ -407,16 +563,16 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             last = System.currentTimeMillis()
         }
         detectDragGestures(onDragStart = {
-            at = if (readOnly()) null else css(it, bmp, picture, state())
+            at = if (readOnly()) null else css(it, frame, picture, state())
             val view = state()?.view // (the page's pixels a picture's pixel is)
             k = (view?.getOrNull(0)?.toDouble()?.takeIf { w -> w > 0 } ?: fw) / fw /
-                minOf(picture.width / fw, picture.height / bmp.height.toDouble())
+                minOf(picture.width / fw, picture.height / frame.height.toDouble())
         },
             onDragEnd = { flush(); at = null }, onDragCancel = { at = null }) { change, d ->
             change.consume()
             dx -= d.x * k
             dy -= d.y * k
-            if (System.currentTimeMillis() - last >= 50) flush()
+            if (System.currentTimeMillis() - last >= 16) flush()
         }
     }
 

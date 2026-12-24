@@ -106,6 +106,7 @@ impl Shell {
 
     /// The panel shown on page.
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         self.set_panel(true, cx);
         self.side.page = page;
         cx.notify();
@@ -165,10 +166,21 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        cx.notify();
+    }
+
     /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle). (Ctrl+Shift+Enter,
     /// Maximise, is the main menu's key binding: main_menu.rs.)
     pub(super) fn panel_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if frame::is_toggle_key(event) {
+        if self.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
+            return false;
+        }
+        if frame::is_sidebar_key(event) {
+            self.toggle_sidebar(cx);
+            true
+        } else if frame::is_toggle_key(event) {
             self.toggle_panel(cx);
             true
         } else {
@@ -251,7 +263,11 @@ impl Shell {
         let key = item.as_ref().map(|i| format!("{}\u{0}{}", i.host, i.id));
         let scene = self.side.scene.clone();
         if page == Page::Files {
-            self.side.files.update(cx, |files, _| files.show(key, folder, panel_width, metrics, &scene));
+            let elsewhere = item.filter(|i| !i.host.is_empty() && self.frame.local.as_deref() != Some(i.host.as_str())).map(|i| self.files_there(&i, cx));
+            self.side.files.update(cx, |files, _| {
+                files.elsewhere(elsewhere);
+                files.show(key, folder, panel_width, metrics, &scene);
+            });
             return;
         }
         let target = item.map(|item| client_core::side_panel::git::Target {
@@ -264,6 +280,7 @@ impl Shell {
                 .read(|app| app.hosts.remotes.get(&t.host)?.info.as_ref()?.home.clone())
         });
         let shown = git::GitChat {
+            revision: frontend_gpui::signal_ui::take_git_pick(self),
             target,
             went_on: chat.as_ref().map(|chat| {
                 git::went_on((
@@ -314,7 +331,7 @@ impl Shell {
             metrics,
             window,
             cx,
-            move |this, index, _| this.side.page = pages[index],
+            move |this, index, cx| this.show_page(pages[index], cx),
         );
         browser::visible(self, shown == Page::Browser, cx);
         let body = match shown {

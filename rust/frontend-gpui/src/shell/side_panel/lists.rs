@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -29,7 +30,7 @@ use gpui_kit::{ActiveTheme, Theme, input::InputState};
 pub use frontend_gpui::ui::{inside, mark};
 use super::super::{
     Shell,
-    view::{Metrics, column, icon, row},
+    view::{Metrics, column, flat, icon, row},
 };
 
 /// One chat's background work and what its pages keep for it.
@@ -50,6 +51,19 @@ pub struct ChatWork {
     pub scened: HashSet<String>,
     /// Each side question's own box.
     pub inputs: HashMap<u64, Entity<InputState>>,
+}
+
+impl ChatWork {
+    /// What's read again as its pages are next shown, let go of: its transcript was, this chat left a while ago. What
+    /// you did there stays (its side questions and drafts, what's open, when what finished did). Not while its
+    /// subagents are being asked for: what comes is only what's new since those held.
+    fn let_go(&mut self) {
+        if !self.fetching {
+            self.work = Work::default();
+            self.subagents = Subagents::default();
+            self.outputs = HashMap::new();
+        }
+    }
 }
 
 /// A row opening into its page, or its page closing back into it (panels.ExpandStack): which page, from which row
@@ -126,54 +140,53 @@ pub fn with<R>(
             .and_then(|r| r.transcripts.get(&item.id))
             && chat.work.update(transcript)
         {
-            let files = std::mem::take(&mut chat.subagents);
-            chat.work.take_subagents(&files);
-            chat.subagents = files;
+            chat.work.take_subagents(&chat.subagents);
         }
     });
-    let stamp = listing
-        .as_ref()
-        .and_then(|l| l.subagents.as_ref())
-        .map(|n| n.to_string());
-    if stamp.is_some()
-        && stamp.as_deref() != Some("0")
-        && stamp != chat.subagents.stamp
-        && !chat.fetching
-    {
-        chat.fetching = true;
-        chat.subagents.stamp = stamp;
-        let have = chat.subagents.have();
-        fetch_subagents(shell, item.clone(), have, cx);
-    }
+    // (the transcript of the one subagent whose page is open: let go as it's shut, or another chat's opened)
+    let shown = chat.agent_shown.as_deref();
+    let task = shown.and_then(|id| chat.work.agent(id)).map(|t| t.task_id.as_str());
+    chat.subagents.show(shown.map(|id| (id, task)));
+    network.read(|app| {
+        for (other, chat) in shell.side.lists.chats.iter_mut().filter(|(other, _)| **other != item) {
+            chat.subagents.show(None);
+            let transcript = app.hosts.remotes.get(&other.host).and_then(|r| r.transcripts.get(&other.id));
+            if transcript.is_none_or(|t| t.held().is_none()) {
+                chat.let_go();
+            }
+        }
+    });
+    fetch_subagents(shell, &item, listing.as_ref(), cx);
     let chat = shell.side.lists.chats.get_mut(&item)?;
     Some(f(chat, listing.as_ref(), &item))
 }
 
-fn fetch_subagents(
-    shell: &Shell,
-    item: HostItem,
-    have: work::SubagentsHave,
-    cx: &mut Context<Shell>,
-) {
+/// What's new of the chat's subagents' files asked for, if anything is and it's not being asked already (its answer
+/// draws the window, which asks for what's next).
+fn fetch_subagents(shell: &mut Shell, item: &HostItem, listing: Option<&Session>, cx: &mut Context<Shell>) {
     let Some(client) = shell.network.client(&item.host) else {
         return;
     };
-    let id = item.id.clone();
+    let Some(chat) = shell.side.lists.chats.get_mut(item).filter(|chat| !chat.fetching) else {
+        return;
+    };
+    let stamp = listing.and_then(|l| l.subagents.as_ref()).map(|n| n.to_string());
+    let Some(ask) = chat.subagents.ask(stamp.as_deref()) else {
+        return;
+    };
+    chat.fetching = true;
+    let (item, id) = (item.clone(), item.id.clone());
     let task = shell
         .runtime
-        .spawn(async move { work::fetch_subagents(&client, &id, have).await });
+        .spawn(async move { work::fetch_subagents(&client, &id, ask).await });
     cx.spawn(async move |weak, cx| {
         let result = task.await;
         let _ = weak.update(cx, |this, cx| {
             if let Some(chat) = this.side.lists.chats.get_mut(&item) {
                 chat.fetching = false;
-                if let Ok(Ok(replies)) = result {
-                    for reply in &replies {
-                        chat.subagents.take(reply);
-                    }
-                    let files = std::mem::take(&mut chat.subagents);
-                    chat.work.take_subagents(&files);
-                    chat.subagents = files;
+                if let Ok(Ok(got)) = result {
+                    chat.subagents.take(got);
+                    chat.work.take_subagents(&chat.subagents);
                 }
             }
             cx.notify();
@@ -466,11 +479,7 @@ pub fn icon_button(
     tip: String,
     theme: &Theme,
 ) -> gpui_kit::button::Button {
-    use gpui_kit::Sizable;
-    use gpui_kit::button::{Button, ButtonVariants};
-    Button::new(id)
-        .ghost()
-        .small()
+    flat(id)
         .tooltip(tip)
         .child(icon(path).text_color(theme.foreground))
 }
@@ -488,10 +497,23 @@ pub fn transcript(
     cx: &mut Context<Shell>,
 ) -> Vec<AnyElement> {
     let history = ChatHistory::read(transcript);
-    let blocks: Vec<std::sync::Arc<ChatBlock>> = history.blocks.into_iter().map(std::sync::Arc::new).collect();
+    let blocks: Vec<Arc<ChatBlock>> = history.blocks.into_iter().map(Arc::new).collect();
+    transcript_blocks(shell, &client_core::history::grouped(&blocks, &[]), base, width, metrics, window, cx)
+}
+
+/// As transcript, of blocks read (and grouped) already.
+pub fn transcript_blocks(
+    shell: &Shell,
+    blocks: &[Arc<ChatBlock>],
+    base: usize,
+    width: f32,
+    metrics: Metrics,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Vec<AnyElement> {
     let entity = cx.entity().downgrade();
     let dark = cx.theme().mode.is_dark();
-    client_core::history::grouped(&blocks, &[])
+    blocks
         .iter()
         .enumerate()
         .map(|(i, block)| {
@@ -578,4 +600,39 @@ pub fn moving(
                 .child(header),
         );
     layer.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worked() -> ChatWork {
+        let mut chat = ChatWork::default();
+        chat.work.take(
+            &serde_json::json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "description": "Build"}),
+            true,
+        );
+        chat.outputs.insert("b1".into(), "Compiling".into());
+        chat.questions.draft = "and what about".into();
+        chat.procs_open.insert("b1".into());
+        assert_eq!(chat.work.tasks.len(), 1);
+        chat
+    }
+
+    #[test]
+    fn a_chat_let_go_of_keeps_what_you_did_there() {
+        let mut chat = worked();
+        chat.let_go();
+        assert!(chat.work.tasks.is_empty() && chat.outputs.is_empty());
+        assert_eq!(chat.questions.draft, "and what about");
+        assert!(chat.procs_open.contains("b1"));
+    }
+
+    #[test]
+    fn a_chat_whose_subagents_are_being_asked_for_isnt_let_go_of() {
+        let mut chat = worked();
+        chat.fetching = true;
+        chat.let_go();
+        assert_eq!(chat.work.tasks.len(), 1);
+    }
 }

@@ -41,7 +41,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -63,8 +62,6 @@ abstract class Screens(private val theme: String) {
     @Before fun up() {
         dev.baude.android.HomeScroll.reset()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         Mesh.app = activity.applicationContext
         Settings.load(activity)
@@ -1795,7 +1792,7 @@ abstract class Screens(private val theme: String) {
 
     /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
     private fun posterFor(clip: ByteArray) {
-        val path = dev.baude.android.askVideoFile(activity.cacheDir, clip).path
+        val path = dev.baude.android.mediaFile(activity.cacheDir, clip).path
         val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(b)
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -2588,6 +2585,41 @@ Which one leads the listing?
     }
 
     @Test fun chat() = chatAt("10-chat", "chat")
+
+    @Test fun refusedLiveMode() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "bypassPermissions")
+                .put("next_permission_mode", "plan")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        val pick = dev.baude.android.ModePick("plan", "bypassPermissions", "claude")
+        chat.chrome.modePick = pick
+        pick.finish(chat.chrome, Mesh.session("h1", "a"), dev.baude.android.Wording.ChatHeader.agentDeclined)
+        render("10-permission-refused") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
+    @Test fun deliveryOnHold() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "bypassPermissions")
+                .put("delivery_hold", "Inbox replies from “Build machine in the second flo…” and “Review machine in the downstair…” on hold. The senders need different permissions")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        render("10-delivery-hold") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
+    @Test fun savedPermissionWithError() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "default")
+                .put("next_permission_mode", "bypassPermissions")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        chat.said.value = dev.baude.android.Wording.ChatTurns.couldntRevert(why = dev.baude.android.Wording.HostStatus.noAnswer)
+        render("10-permission-saved") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
     /** The chat with the phone's text at a size whose line is taller than the box's buttons. */
     @Test fun chatLargerText() {
         Settings.textScale.value = 2.0f
@@ -2642,9 +2674,9 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
-        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m1")
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", "", said = org.json.JSONObject().put("id", "m1")
             .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
-                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false)).toString()))
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false))))
         chat.calls.byId.getValue("m1").result("{\"sent\": true}", false, emptyList())
         chat.lines.add(Line("you", "Can you re-run the nightly build with profiling on and send me the slowest five steps? ".repeat(10), "u1"))
         chat.senders["u1"] = Msg.StoredSender(kind = "bot", name = "Juniper", host = "h1", session = other)
@@ -2657,9 +2689,9 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
-        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m2")
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", "", said = org.json.JSONObject().put("id", "m2")
             .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
-                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?")).toString()))
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?"))))
         chat.calls.byId.getValue("m2").result("lost the connection to the host before it answered", true, emptyList())
         render("10i-chat-agent-message-failed") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
     }
@@ -2672,7 +2704,7 @@ Which one leads the listing?
         settle()
         chat.lines.clear()
         fun call(id: String, name: String, input: org.json.JSONObject) = dev.baude.android.took(chat.calls, chat.lines,
-            Line("call", org.json.JSONObject().put("id", id).put("name", name).put("input", input).toString()))
+            Line("call", "", said = org.json.JSONObject().put("id", id).put("name", name).put("input", input)))
         chat.lines.add(Line("you", "Which of my tasks ran today? Post it to the team channel."))
         call("ts", "ToolSearch", org.json.JSONObject().put("query", "select:mcp__mesh__tasks,mcp__mesh__task_run").put("max_results", 2))
         call("mt", "mcp__mesh__tasks", org.json.JSONObject().put("bot", "a1b2c3"))
@@ -3148,6 +3180,21 @@ Which one leads the listing?
         activity.window.decorView.captureRoboImage("$shots/41-chat-queued-tapped$suffix.png")
     }
 
+    /** A chat opened again whose draft's pictures can't be read any more: said, and what was queued with them waiting. */
+    @Test fun chatQueuePictureLost() {
+        val chat = Mesh.openChat("h1", "a")
+        chat.lines.addAll(listOf(Line("you", "Tidy the release notes for 0.9.", uuid = "u1"),
+            Line("bot", "Here's a tidier draft, grouped by area. Want me to write it to `CHANGELOG.md`?")))
+        chat.loaded.value = true
+        val why = dev.baude.android.unreadable("Screenshot 1.png")
+        chat.said.value = why
+        chat.queued.add(dev.baude.android.Queued("", emptyList(), "q1", offline = true, failed = why))
+        chat.queued.add(dev.baude.android.Queued("Is this the page you mean?", emptyList(), "q2", offline = true, failed = why))
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}) }
+        repeat(20) { frame() }
+        activity.window.decorView.captureRoboImage("$shots/52-chat-queue-picture-lost.png")
+    }
+
     /** A chat at a turn with two messages queued under it, another chat opened, then the first again: its queue as it
      * was left. */
     @Test fun chatQueueKept() {
@@ -3351,6 +3398,40 @@ Which one leads the listing?
         activity.window.decorView.captureRoboImage("$shots/47d-chat-earlier-read.png")
     }
 
+    /** The long chat flung back through as what's before its lines is put above them: what's in view stays where it
+     * was, and the fling goes on. */
+    @Test fun chatFlungAsEarlierComes() {
+        Mesh.closeAll()
+        dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true)
+        val chat = Mesh.openChat("h1", "b")
+        chat.lines.addAll(longChat())
+        chat.loaded.value = true
+        show { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}) }
+        repeat(60) { frame() }
+        val hook = chat.prepended!!
+        val list = hook.javaClass.declaredFields.onEach { it.isAccessible = true }.firstNotNullOf { it.get(hook) as? androidx.compose.foundation.lazy.LazyListState }
+        val root = activity.window.decorView
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val t = android.os.SystemClock.uptimeMillis()
+        fun touch(what: Int, y: Float) = root.dispatchTouchEvent(android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), what,
+            root.width / 2f, root.height * y, 0))
+        touch(android.view.MotionEvent.ACTION_DOWN, 0.3f)
+        for (k in 1..5) { looper.idleFor(java.time.Duration.ofMillis(16)); touch(android.view.MotionEvent.ACTION_MOVE, 0.3f + 0.04f * k) }
+        touch(android.view.MotionEvent.ACTION_UP, 0.5f)
+        repeat(4) { frame() }
+        check(list.isScrollInProgress && list.firstVisibleItemIndex > 1) { "not flung: at ${list.firstVisibleItemIndex}" }
+        val was = list.firstVisibleItemIndex
+        val n = 30
+        chat.lines.addAll(0, (1..n).map { Line("bot", "Earlier answer $it.") })
+        hook(n, false)
+        frame()
+        check(list.firstVisibleItemIndex in was + n - 3..was + n) { "moved from $was to ${list.firstVisibleItemIndex}" }
+        repeat(3) { frame() }
+        check(list.isScrollInProgress) { "the fling was cut short" }
+        repeat(60) { frame() }
+        check(list.firstVisibleItemIndex < was + n - 1) { "no further than ${list.firstVisibleItemIndex}" }
+    }
+
     /** A code block scrolled by a finger, then what you send: the end comes into view. */
     @Test fun chatCodeScrolledThenSend() {
         Mesh.closeAll()
@@ -3435,7 +3516,7 @@ Which one leads the listing?
         Line("bot", "Step $i done. Configuration took most of the time: the plugins resolve their dependencies on " +
             "every run. Caching the configuration would save about a third of it."),
     ) } + Line("you", "Here's the profile from my machine.", uuid = "pic",
-        files = listOf(dev.baude.android.Sent("image", "profile.png", "image/png", picture()))) +
+        files = listOf(dev.baude.android.Sent("image", "profile.png", "image/png", dev.baude.android.HeldPicture(picture())))) +
         Line("bot", "Thanks: the same three plugins stand out there too.")
 
     /** A frame as a phone draws one: its time passed, then what changed laid out and drawn (the rig lays out only

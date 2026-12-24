@@ -2,7 +2,9 @@
 //! while a turn's agent is really at it, one amber dot while it waits on you, three grey ones while the turn's open
 //! and nothing's coming, none between turns.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 /// Since the agent last said anything, past which a turn with nothing running isn't "working" (ACTIVE_S).
 pub const ACTIVE: Duration = Duration::from_secs(15);
@@ -58,6 +60,7 @@ impl Dots {
 /// A chat's dots over time: when the agent last said something (a live frame came), and when they began moving.
 #[derive(Clone, Debug, Default)]
 pub struct DotsClock {
+    host: Option<String>,
     chat: Option<String>,
     frames: usize,
     activity: Option<Instant>,
@@ -85,7 +88,13 @@ impl DotsClock {
         &mut self,
         app: &crate::state::AppState,
         item: Option<&crate::state::HostItem>,
+        call_running: bool,
     ) -> Dots {
+        // Session IDs can occur on more than one host after a copy.
+        let host = item.map(|item| item.host.as_str());
+        if self.host.as_deref() != host {
+            *self = Self { host: host.map(str::to_owned), ..Self::default() };
+        }
         use crate::wire::types::SessionState;
         let chat = item.and_then(|item| app.session(item));
         let frames = item
@@ -95,7 +104,7 @@ impl DotsClock {
             matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
         });
         let asking = chat.is_some_and(|c| c.state == Some(SessionState::Waiting));
-        let running = chat.is_some_and(|c| {
+        let running = call_running || chat.is_some_and(|c| {
             c.commands.as_ref().is_some_and(|c| !c.is_empty())
                 || c.running_tasks.as_ref().is_some_and(|t| !t.is_empty())
         });
@@ -106,6 +115,17 @@ impl DotsClock {
             frames,
             running,
         )
+    }
+
+    /// The first frame of another turn after a long pause, before
+    /// any new transcript frames have arrived.
+    #[cfg(feature = "meta-scenes")]
+    pub fn next_turn_scene() -> Dots {
+        let mut clock = Self::default();
+        let start = Instant::now();
+        clock.at(start, Some("chat"), true, false, 1, false);
+        clock.at(start + STEP, Some("chat"), false, false, 1, false);
+        clock.at(start + ACTIVE + STEP, Some("chat"), true, false, 1, false)
     }
 
     fn at(
@@ -119,17 +139,20 @@ impl DotsClock {
     ) -> Dots {
         if self.chat.as_deref() != chat {
             *self = Self {
+                host: self.host.take(),
                 chat: chat.map(str::to_owned),
                 frames,
                 activity: busy.then_some(now),
                 began: None,
             };
         }
-        if frames != self.frames {
-            self.frames = frames;
+        // Dropping queued or settled frames is not the agent speaking.
+        if frames > self.frames {
             self.activity = Some(now);
         }
+        self.frames = frames;
         if !busy {
+            self.activity = None;
             self.began = None;
             return Dots::None;
         }
@@ -151,6 +174,20 @@ impl DotsClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_turns_ignore_removed_frames_and_restart_the_clock_on_a_new_turn() {
+        let mut clock = DotsClock::default();
+        let start = Instant::now();
+        let later = start + ACTIVE;
+        let chat = Some("c");
+        assert!(clock.at(start, chat, true, false, 4, false).moving());
+        assert_eq!(clock.at(later, chat, true, false, 3, false), Dots::Quiet(15));
+        assert!(clock.at(later, chat, true, false, 3, true).moving());
+        assert_eq!(clock.at(later, chat, true, true, 3, true), Dots::Asking);
+        assert_eq!(clock.at(later, chat, false, false, 3, false), Dots::None);
+        assert_eq!(clock.at(later + ACTIVE, chat, true, false, 3, false), Dots::Working(1));
+    }
 
     #[test]
     fn the_dots_follow_the_turn() {

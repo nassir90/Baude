@@ -2,6 +2,7 @@
 //! quiet line, where a conversation was compacted; their titles and folders; the last ones used (Open a Chat…); a
 //! link to a passage of one (a citation, found again by its words as a browser's link to a highlight is).
 
+use baude_wire::text::{strip_reminders, unescape};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -61,19 +62,8 @@ impl Said {
     }
 }
 
-static REMINDERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)\A(?:\s*<system-reminder>.*?</system-reminder>)+\s*").unwrap()
-});
 static TASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A\s*<task-notification>(.*?)</task-notification>").unwrap());
-
-fn strip_reminders(text: &str) -> &str {
-    if text.trim_start().starts_with("<system-reminder>") {
-        REMINDERS.find(text).map_or(text, |m| &text[m.end()..])
-    } else {
-        text
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -233,15 +223,6 @@ fn tag<'a>(body: &'a str, name: &str) -> &'a str {
                 .map(|b| body[a + open.len()..a + open.len() + b].trim())
         })
         .unwrap_or("")
-}
-
-fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
 }
 
 /// A background task's ending as one quiet line, as Baude's chat says it (chatparts.task_note_line): (its words,
@@ -692,13 +673,9 @@ pub fn chat_transcripts() -> Vec<PathBuf> {
 
 fn replaced_transcripts() -> HashSet<String> {
     let base = if cfg!(target_os = "macos") {
-        crate::terminal::pty::home().join("Library/Application Support/Claude")
+        crate::folders::home().join("Library/Application Support/Claude")
     } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::terminal::pty::home().join(".config"))
-            .join("Claude")
+        crate::folders::config().join("Claude")
     };
     let mut out = HashSet::new();
     let mut stack = vec![base.join("claude-code-sessions")];
@@ -1014,6 +991,31 @@ mod tests {
         );
         r.take([r#"{"type":"last-prompt","rewound":true,"leafUuid":"a3"}"#].into_iter());
         assert_eq!(r.items.len(), 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn task_endings_are_notes_but_never_copied_as_speech() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"one","message":{"content":"Run both checks"}}"#,
+            r#"{"type":"user","uuid":"two","message":{"content":"<task-notification><status>completed</status><summary>Background command \"build\" completed (exit code 0)</summary></task-notification>"}}"#,
+            r#"{"type":"user","uuid":"three","message":{"content":"<task-notification><status>failed</status><summary>Background command \"lint\nsecond line\" failed (exit code 2)</summary></task-notification>"}}"#,
+            r#"{"type":"assistant","uuid":"four","message":{"id":"m","content":[{"type":"text","text":"One passed."}]}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let items = read_chat(&path);
+        assert_eq!(items.len(), 4);
+        for (item, name, failure) in [(&items[1], "build", false), (&items[2], "lint", true)] {
+            let Said::Note { text, failed, .. } = item else { panic!("expected a task note") };
+            assert_eq!(*failed, failure);
+            assert!(text.contains(name));
+            assert_eq!(text.lines().count(), 1);
+            assert!(!text.contains('<'));
+        }
+        let copied = chat_text(&path, "Checks", "/sample");
+        assert_eq!(copied, "# Checks\n\n/sample\n\n**You:**\n\nRun both checks\n\n**Claude:**\n\nOne passed.");
     }
 
     #[test]

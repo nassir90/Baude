@@ -198,15 +198,29 @@ fn look(r: &Ref) -> (Look, String, Option<&'static str>, String) {
     )
 }
 
-/// The names linked in a reply (markdownview._inline's Signal part): code spans as a whole, and in its prose the
-/// shapes rarely ordinary words and the "X tool"s; fenced code, links and addresses left alone.
-pub fn links(state: &State, md: &str) -> Vec<Link> {
-    let message = message_key(md);
-    let mut out = Vec::new();
+/// What a reply's text has by itself, whatever Signal knows: its hash, its code spans and its prose, and in the prose
+/// where names may be. Finding these is most of the work of its links, and is done once for a text.
+pub struct Scan {
+    message: String,
+    parts: Vec<Part>,
+}
+
+/// A stretch of a reply outside fenced code: where it is in the text (a code span's backticks in it), and for prose what's
+/// left alone in it and the names' shapes, from its start.
+struct Part {
+    start: usize,
+    end: usize,
+    code: bool,
+    skip: Vec<(usize, usize)>,
+    shapes: Vec<(usize, usize)>,
+}
+
+pub fn scan(md: &str) -> Scan {
+    let mut parts = Vec::new();
     let mut at = 0;
     let mut in_fence = false;
     for line in md.split_inclusive('\n') {
-        let start = at;
+        let mut start = at;
         at += line.len();
         let t = line.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
@@ -216,94 +230,134 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
         if in_fence {
             continue;
         }
-        let mut pos = 0;
         for (part, code) in names::code_split(line) {
-            let here = start + pos;
-            let len = if code { part.len() + 2 } else { part.len() };
-            if code {
-                if let Some((look, title, icon, surface)) =
-                    link_in(state, &part, true, Some(&message))
-                {
-                    out.push(Link {
-                        start: here,
-                        end: here + len,
-                        code: true,
-                        href: href(&surface, &message),
-                        surface,
-                        title,
-                        look,
-                        icon,
-                    });
-                }
-            } else {
-                let skip = skipped(&part);
-                let mut taken: Vec<(usize, usize)> = Vec::new();
-                let tool = &*TOOL_WORD;
-                let mut found: Vec<(usize, usize, String)> = tool
-                    .find_iter(&part)
-                    .map(|m| (m.start(), m.end(), m.as_str().to_owned()))
-                    .collect();
-                found.extend(names::plain_spans(&part));
-                for k in state
-                    .refs
-                    .keys()
-                    .filter(|k| k.contains(' ') || names::catalogue_shaped(k))
-                {
-                    for (i, _) in part.match_indices(k.as_str()) {
-                        found.push((i, i + k.len(), k.clone()));
-                    }
-                }
-                // (and the names the reader linked in this reply's prose: "the job runner")
-                let decided: std::collections::BTreeSet<&String> = state
-                    .reader
-                    .decisions
-                    .values()
-                    .map(|d| &d.surface)
-                    .collect();
-                for k in decided {
-                    if k.len() >= 3
-                        && state
-                            .reader
-                            .decision(&message, k)
-                            .is_some_and(|d| d.verdict != "plain")
-                    {
-                        for (i, _) in part.match_indices(k.as_str()) {
-                            found.push((i, i + k.len(), k.clone()));
-                        }
-                    }
-                }
-                found.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
-                for (s, e, name) in found {
-                    if skip.iter().any(|(a, b)| s < *b && e > *a)
-                        || taken.iter().any(|(a, b)| s < *b && e > *a)
-                    {
-                        continue;
-                    }
-                    if !word_edges(&part, s, e) {
-                        continue;
-                    }
-                    if let Some((look, title, icon, surface)) =
-                        link_in(state, &name, false, Some(&message))
-                    {
-                        taken.push((s, e));
-                        out.push(Link {
-                            start: here + s,
-                            end: here + e,
-                            code: false,
-                            href: href(&surface, &message),
-                            surface,
-                            title,
-                            look,
-                            icon,
-                        });
-                    }
-                }
+            let end = start + if code { part.len() + 2 } else { part.len() };
+            let (mut skip, mut shapes) = (Vec::new(), Vec::new());
+            if !code {
+                skip = skipped(&part);
+                shapes.extend(TOOL_WORD.find_iter(&part).map(|m| (m.start(), m.end())));
+                shapes.extend(names::plain_spans(&part).into_iter().map(|(s, e, _)| (s, e)));
             }
-            pos += len;
+            parts.push(Part { start, end, code, skip, shapes });
+            start = end;
+        }
+    }
+    Scan { message: message_key(md), parts }
+}
+
+/// The names linked in a reply (markdownview._inline's Signal part): code spans as a whole, and in its prose the
+/// shapes rarely ordinary words and the "X tool"s; fenced code, links and addresses left alone.
+pub fn links(state: &State, md: &str) -> Vec<Link> {
+    links_in(state, md, &scan(md))
+}
+
+/// links, the text scanned already.
+pub fn links_in(state: &State, md: &str, scan: &Scan) -> Vec<Link> {
+    let message = &scan.message;
+    let mut out = Vec::new();
+    // (the names known that aren't one of the shapes, and those the reader linked in this reply's prose ("the job
+    // runner"): only those the reply writes)
+    let mut written: Vec<&str> = state
+        .refs
+        .keys()
+        .filter(|k| md.contains(k.as_str()) && (k.contains(' ') || names::catalogue_shaped(k)))
+        .map(String::as_str)
+        .collect();
+    let decided: std::collections::BTreeSet<&str> =
+        state.reader.decisions.values().map(|d| d.surface.as_str()).collect();
+    written.extend(decided.into_iter().filter(|k| {
+        k.len() >= 3
+            && md.contains(k)
+            && state.reader.decision(message, k).is_some_and(|d| d.verdict != "plain")
+    }));
+    for part in &scan.parts {
+        let text = &md[part.start..part.end];
+        if part.code {
+            if let Some((look, title, icon, surface)) =
+                link_in(state, &text[1..text.len() - 1], true, Some(message))
+            {
+                out.push(Link {
+                    start: part.start,
+                    end: part.end,
+                    code: true,
+                    href: href(&surface, message),
+                    surface,
+                    title,
+                    look,
+                    icon,
+                });
+            }
+            continue;
+        }
+        let mut found = part.shapes.clone();
+        for k in &written {
+            found.extend(text.match_indices(k).map(|(i, _)| (i, i + k.len())));
+        }
+        found.sort_by_key(|(s, e)| (*s, std::cmp::Reverse(*e)));
+        let mut taken: Vec<(usize, usize)> = Vec::new();
+        for (s, e) in found {
+            if part.skip.iter().chain(&taken).any(|(a, b)| s < *b && e > *a) || !word_edges(text, s, e) {
+                continue;
+            }
+            if let Some((look, title, icon, surface)) =
+                link_in(state, &text[s..e], false, Some(message))
+            {
+                taken.push((s, e));
+                out.push(Link {
+                    start: part.start + s,
+                    end: part.start + e,
+                    code: false,
+                    href: href(&surface, message),
+                    surface,
+                    title,
+                    look,
+                    icon,
+                });
+            }
         }
     }
     out.sort_by_key(|l| l.start);
     out
+}
+
+/// Replies' links as last found, for a frontend that asks at every draw: a text is scanned once, and its links looked
+/// for again only once what Signal knows changed.
+#[derive(Default)]
+pub struct Kept(std::collections::HashMap<String, KeptReply>);
+
+struct KeptReply {
+    scan: Scan,
+    /// What Signal knew (State::generation) when links was found.
+    at: u64,
+    links: std::rc::Rc<Vec<Link>>,
+}
+
+impl Kept {
+    /// How many replies' links are kept: far more than a window shows.
+    const MOST: usize = 256;
+
+    /// The links in md (message: its message_key), by what's known now.
+    pub fn links(&mut self, state: &State, md: &str, message: &str) -> std::rc::Rc<Vec<Link>> {
+        if let Some(kept) = self.0.get_mut(message) {
+            if kept.at != state.generation {
+                kept.links = std::rc::Rc::new(links_in(state, md, &kept.scan));
+                kept.at = state.generation;
+            }
+            return kept.links.clone();
+        }
+        if self.0.len() >= Self::MOST {
+            self.0.clear();
+        }
+        let scan = scan(md);
+        let links = std::rc::Rc::new(links_in(state, md, &scan));
+        self.0.insert(message.to_owned(), KeptReply { scan, at: state.generation, links: links.clone() });
+        links
+    }
+
+    /// Forgotten: another chat, or another folder's Signal.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Whether a name stands alone in text (no word character either side, nor a path's / or a - after it).
@@ -386,6 +440,27 @@ mod tests {
         assert_eq!(&md[found[0].start..found[0].end], "`STALE_AFTER`");
         let out = linked_markdown(md, &found);
         assert!(out.starts_with("Waits [`STALE_AFTER`](baude-ref:STALE_AFTER#"));
+    }
+
+    #[test]
+    fn kept_links_are_found_again_when_what_is_known_changes() {
+        let mut st = state();
+        let md = "Waits `STALE_AFTER`. See https://x.test/STALE_AFTER and the Bash tool, then SVC_RUNNER_KEY é `STALE_AFTER`\n";
+        let mut kept = Kept::default();
+        let message = message_key(md);
+        let first = kept.links(&st, md, &message);
+        assert_eq!(*first, links(&st, md));
+        assert_eq!(first.len(), 2);
+        assert!(std::rc::Rc::ptr_eq(&first, &kept.links(&st, md, &message)));
+        // (found since: linked in the prose too, the same as a text never seen)
+        let mut key = Ref::new("SVC_RUNNER_KEY", "env", "resolved");
+        key.locations.push(super::super::Loc::new("defined", "env.py", Some(3)));
+        st.refs.insert("SVC_RUNNER_KEY".into(), key);
+        st.generation += 1;
+        let second = kept.links(&st, md, &message);
+        assert_eq!(*second, links(&st, md));
+        assert_eq!(second.len(), 3);
+        assert_eq!(&md[second[1].start..second[1].end], "SVC_RUNNER_KEY");
     }
 
     #[test]

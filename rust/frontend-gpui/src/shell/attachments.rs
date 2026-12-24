@@ -9,7 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 use client_core::{attach::Picked, copy::say, inboxask::Attachment, state::HostItem};
 use gpui::{
     AnyElement, ClipboardEntry, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, img, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_kit::ActiveTheme;
 
@@ -44,7 +44,7 @@ impl Held {
     }
 
     fn shown(&self) -> Shown {
-        Shown { data: self.data.clone(), name: self.name.clone(), path: None, url: None }
+        Shown { data: self.data.clone(), name: self.name.clone(), path: None, url: None, media: None }
     }
 
     fn picture(&self) -> bool {
@@ -297,7 +297,7 @@ impl Shell {
                     .h(px(h_ * scale))
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .child(img(frontend_gpui::picture::source_in(&me.data, px(THUMB))).size_full().rounded(px(6.)));
+                    .child(frontend_gpui::picture::rounded_thumbnail(&me.data, px(THUMB), gpui::ObjectFit::Contain, px(6.)).size_full());
                 let key = format!("attach:{ids}:{at}");
                 chip.child(super::lightbox::interactive_among(thumb, key, me, Some(pictures.clone()), shell.clone()))
                     .child(remove)

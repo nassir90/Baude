@@ -12,7 +12,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
-import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.baude.android.Ask
 import dev.baude.android.AppVersion
 import dev.baude.android.BaudeTheme
@@ -56,7 +55,6 @@ import org.robolectric.Robolectric
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -67,7 +65,8 @@ import java.time.Duration
  * tests/parity/out/phone/<scene>.json, in the shape tests/parity/dump.py writes for Baude (the text, buttons, inputs,
  * switches and images a user sees, top to bottom; read from Compose's semantics). A scene the phone has no screen for
  * is written {"missing": …}. A menu or dialog in a window of its own is in the dump but not in the picture (Roborazzi's
- * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig, not a test: nothing's checked. In android/:
+ * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig: a scene that can't be
+ * drawn fails (those known not to be, NOT_DRAWN, are skipped), but what's drawn isn't checked. In android/:
  *     ./gradlew --offline testDebugUnitTest --tests '*Parity*' */
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
@@ -102,8 +101,6 @@ abstract class Parity(private val theme: String, private val scene: String) {
         SignalLinks.open.value = null
         SignalNames.forget()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         if (scenes().first { it.getString("name") == scene }.optBoolean("landscape")) // (turned on its side: 891 x 411)
             org.robolectric.RuntimeEnvironment.setQualifiers("+w891dp-h411dp")
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
@@ -243,7 +240,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
             val at = roots.map { if (rel.isEmpty()) it else File(it, rel) }
             return at.firstOrNull { it.exists() } ?: at.last()
         }
-        if (op == "kube" || op == "databases" || op == "docker") return hostAnswer(msg)
+        if (op in listOf("kube", "docker", "databases", "fixes")) return hostAnswer(msg)
         when (op) {
             "accounts" -> { // (the host's Claude subscriptions: Work the current one, its usage, as hostaccounts says them)
                 val now = System.currentTimeMillis() / 1000
@@ -312,28 +309,20 @@ abstract class Parity(private val theme: String, private val scene: String) {
             "git" -> return gitAnswer(msg) { more -> reply(*more) }
             "signal_names" -> return reply("glossary" to "$home/garden/.baude", "root" to "$home/garden",
                 "refs" to (signal ?: JSONArray()))
-            // (what Baude answers with its own functions: tests/parity/host.py, a throwaway process for each request)
-            "fixes" -> {
-                val p = ProcessBuilder("python3", "-I", File(root, "host.py").path).start()
-                p.outputStream.use { it.write(msg.toString().toByteArray()) }
-                val out = p.inputStream.readBytes().toString(Charsets.UTF_8)
-                p.waitFor()
-                return JSONObject(out)
-            }
             "catalogue" -> return reply("cwd" to msg.optString("cwd"), "items" to JSONArray(), "busy" to false)
         }
         return null
     }
 
-    /** What the fixture host answers for kube and databases: tests/parity/host.py's, which reads the fixtures with the
-     * host's own code (hostkube.py, hostdb.py), one process a request. */
-    private fun hostAnswer(msg: JSONObject): JSONObject {
-        val p = ProcessBuilder("python3", "-I", File(root, "host.py").path).start()
-        p.outputStream.use { it.write(msg.toString().toByteArray()) }
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        return JSONObject(out)
+    /** What the fixture host answers for a cluster, Docker, a database and the issues sent as feedback, as it was
+     * recorded (fixtures/host-answers.json, by its request). One that wasn't is kept in unanswered: the scene fails. */
+    private fun hostAnswer(msg: JSONObject): JSONObject? {
+        val key = asked(msg)
+        val a = hostAnswers.optJSONObject(key) ?: return null.also { unanswered.add(key) }
+        return JSONObject(a.toString()).put("op", msg.optString("op")).put("req", msg.opt("req"))
     }
+
+    private val unanswered = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @After fun down() {
         dev.baude.android.PhoneHost.id = ""
@@ -366,31 +355,31 @@ abstract class Parity(private val theme: String, private val scene: String) {
 
     @Test fun draw() {
         val sc = scenes().first { it.getString("name") == scene }
-        val made = runCatching { draw(sc) }
-        if (made.isFailure) {
-            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
-                .put("missing", "failed: ${made.exceptionOrNull()}"))
-            return
+        val made = runCatching { draw(sc).also { check(unanswered.isEmpty()) { "not in host-answers.json: ${unanswered.distinct()}" } } }
+        val known = NOT_DRAWN[scene]
+        made.exceptionOrNull()?.let { e ->
+            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone").put("missing", "failed: $e"))
+            org.junit.Assume.assumeTrue("not drawn: $known", known == null) // (skipped, saying why; any other fails)
+            throw e
         }
+        if (known != null) org.junit.Assert.fail("$scene is drawn again: take it out of NOT_DRAWN ($known)")
         if (made.getOrNull() == false) {
             if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
                 .put("missing", "no phone screen"))
             return
         }
-        if (scene.startsWith("pop-")) {
-            repeat(2) { laidOut() }
-            val ws = windows().let { w -> w.drop(maxOf(0, w.indexOf(activity.window.decorView))) }
-            val popDir = File(root, "out/popups")
-            val places = Measure.composite(activity.window.decorView, ws, File(popDir, "$theme/$scene.png"))
-            if (theme == "light") File(popDir, "$scene.json").apply { parentFile.mkdirs() }.writeText(JSONObject()
-                .put("scene", scene).put("what", sc.optString("what")).put("measure", sc.opt("measure") ?: JSONObject.NULL)
-                .put("deviceDensity", activity.resources.displayMetrics.density.toDouble())
-                .put("windows", Measure.dump(activity.window.decorView, ws, places)).toString(1))
-            return
-        }
-        File(out, theme).mkdirs()
-        captureScreenRoboImage(File(out, "$theme/$scene.png").path)
-        if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
+        val pop = scene.startsWith("pop-")
+        if (pop) repeat(2) { laidOut() }
+        // (drawn from its windows, not by a picture of the screen: see drawn)
+        val ws = windows().let { w -> w.drop(maxOf(0, w.indexOf(activity.window.decorView))) }
+        val dir = if (pop) File(root, "out/popups") else out
+        val places = Measure.composite(activity.window.decorView, ws, File(dir, "$theme/$scene.png"))
+        if (theme != "light") return
+        if (pop) File(dir, "$scene.json").apply { parentFile.mkdirs() }.writeText(JSONObject()
+            .put("scene", scene).put("what", sc.optString("what")).put("measure", sc.opt("measure") ?: JSONObject.NULL)
+            .put("deviceDensity", activity.resources.displayMetrics.density.toDouble())
+            .put("windows", Measure.dump(activity.window.decorView, ws, places)).toString(1))
+        else write(scene, JSONObject().put("scene", scene).put("app", "phone")
             .put("size", JSONArray(listOf(411, 891))).put("items", items()))
     }
 
@@ -477,7 +466,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
                     tap(Wording.CodeView.showGallery)
                     repeat(3) { flush(true) } // (the pictures are read and drawn)
                 }
-                if (sc.has("hold")) hold(sc.getString("hold"))
+                if (sc.has("hold")) { hold(sc.getString("hold")); repeat(2) { laidOut() } } // (its menu placed, then drawn)
                 if (name == "menu") tap(Wording.ChatHeader.menu)
                 if (sc.has("typed")) type(sc.getString("typed"))
                 if (sc.optBoolean("lightbox")) {
@@ -522,7 +511,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
             name == "bot-settings" -> show {
                 BotSettings(Item(host.getString("id"), Mesh.sessions.getValue(host.getString("id")).first(), 0)) {}
             }
-            name == "feedback-ongoing" -> show { FixesScreen({}, {}, show = "12") }
+            name == "feedback-ongoing" -> { show { FixesScreen({}, {}, show = "12") }; repeat(3) { flush(true) } } // (its pictures read)
             name == "feedback-ongoing-list" -> show { FixesScreen({}, {}) }
             name == "feedback" -> show { FeedbackScreen(listOf("Chat: Fix the flaky upload"), back = {}) }
             name == "settings" -> show { SettingsScreen({}, {}) }
@@ -554,7 +543,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
             }
             name == "kubernetes-home" -> {
                 show { KubeScreen(host.getString("id"), {}) }
-                repeat(10) { if (find("shop") == null) flush(true) } // (contexts, connect, then the summary: a host.py each)
+                repeat(10) { if (find("shop") == null) flush(true) } // (contexts, connect, then the summary)
             }
             name == "kubernetes-home-prod" -> {
                 show { KubeScreen(host.getString("id"), {}, context = "prod") }
@@ -905,12 +894,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
 
     /** What the host answered is told to the composition, and drawn. */
     private fun flush(frame: Boolean = false) {
-        if (frame) { // (a picture taken draws a frame, which is what lays out a list's rows)
-            val scratch = File(out, "scratch.png")
-            out.mkdirs()
-            captureScreenRoboImage(scratch.path)
-            scratch.delete()
-        }
+        if (frame) drawn() // (what lays out a list's rows)
         repeat(3) {
             Thread.sleep(100) // (the fixture host answers on a thread of its own)
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -990,12 +974,18 @@ abstract class Parity(private val theme: String, private val scene: String) {
         settle()
     }
 
+    /** A frame of each window, popups' too. (Not by a picture taken of the screen, thrown away: Roborazzi's waits on
+     * Espresso, which in some scenes waits on this thread for good, and no scene after it is drawn.) */
+    private fun drawn() {
+        for (v in windows()) if (v.width > 0 && v.height > 0)
+            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+    }
+
     /** Each window drawn (what lays it out here), and what that changed composed again. */
     private fun laidOut() = repeat(3) {
         val screen = activity.window.decorView
         for (v in windows()) if (v !== screen) Measure.dialogWidth(v)
-        for (v in windows()) if (v.width > 0 && v.height > 0)
-            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+        drawn()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         settle()
         pinDialogs()
@@ -1207,6 +1197,18 @@ abstract class Parity(private val theme: String, private val scene: String) {
         File(out, "$name.json").writeText(o.toString(1))
     }
 }
+
+/** fixtures/host-answers.json's answers, each by its request as asked says it. */
+private val hostAnswers by lazy { JSONObject(File("../../tests/parity/fixtures/host-answers.json").readText()).getJSONObject("answers") }
+
+/** A request as host-answers.json has it: op and what, then what's asked of, by name. (Not since and fresh, which ask
+ * for less of the same answer or a newer one.) */
+private fun asked(msg: JSONObject): String = "${msg.optString("op")} ${msg.optString("what")}" +
+    msg.keys().asSequence().filter { it !in setOf("op", "what", "req", "since", "fresh") && !msg.isNull(it) }.sorted()
+        .joinToString("") { " $it=${msg.get(it)}" }
+
+/** The scenes that can't be drawn now, and why (BaudeInternal#713): skipped. One that's drawn again fails till it's taken out. */
+private val NOT_DRAWN: Map<String, String> = emptyMap()
 
 /** tests/parity/scenes.json's scenes, then popups.json's (every popup, menu and dialog opened: "pop-…"). */
 private val sceneFiles = listOf("scenes.json", "popups.json").map { File("../../tests/parity/$it") }

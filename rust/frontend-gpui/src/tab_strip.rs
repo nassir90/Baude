@@ -29,14 +29,33 @@ pub struct TabDrag {
 
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().foreground)
-            .child(self.label.clone())
+        dragged(self.label.clone(), cx)
     }
+}
+
+/// The × at a tab's end (libadwaita's tab bar's), in ink: closing it, not picking it.
+pub fn close_button(id: impl Into<gpui::ElementId>, ink: gpui::Hsla, close: impl Fn(&mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .right(px(6.))
+        .size(px(20.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |el| el.bg(ink.opacity(0.1)))
+        .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)).text_color(ink))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            close(cx);
+        })
+}
+
+/// What's drawn under the pointer as a tab's dragged: its name.
+pub fn dragged(label: String, cx: &gpui::App) -> gpui::Div {
+    div().px(px(12.)).py(px(6.)).rounded(px(6.)).bg(cx.theme().popover).text_color(cx.theme().foreground).child(label)
 }
 
 /// What the bar asks of its window: a tab picked, closed, or moved (from, to); a tab's right-click menu, if its
@@ -45,7 +64,7 @@ pub struct TabActions<H: 'static> {
     pub pick: fn(&mut H, usize, &mut Context<H>),
     pub close: fn(&mut H, usize, &mut Context<H>),
     pub moved: fn(&mut H, usize, usize, &mut Context<H>),
-    pub menu: Option<std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu>>,
+    pub menu: Option<std::rc::Rc<dyn Fn(PopupMenu, usize, &gpui::App) -> PopupMenu>>,
 }
 
 /// The bar: tabs in order, selected the one in front; me the window's entity its actions go to.
@@ -76,24 +95,7 @@ pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, act
                 .child(gpui_kit::Icon::empty().path(icon).size(px(14.)))
                 .child(div().truncate().child(label))
                 .when(picked && closable, |el| {
-                    el.child(
-                        div()
-                            .id(("main-tab-close", i))
-                            .absolute()
-                            .right(px(6.))
-                            .size(px(20.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|el| el.bg(ink.opacity(0.1)))
-                            .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)))
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                on_close.update(cx, |this, cx| close(this, i, cx));
-                            }),
-                    )
+                    el.child(close_button(("main-tab-close", i), ink, move |cx| on_close.update(cx, |this, cx| close(this, i, cx))))
                 })
                 .on_click(move |_, _, cx| on_pick.update(cx, |this, cx| pick(this, i, cx)))
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -108,7 +110,7 @@ pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, act
                 });
         // (its right-click menu, where its window has one)
         strip = match menu.clone() {
-            Some(menu) => strip.child(tab.context_menu(move |m, _, _| menu(m, i))),
+            Some(menu) => strip.child(tab.context_menu(move |m, _, cx| menu(m, i, cx))),
             None => strip.child(tab),
         };
     }

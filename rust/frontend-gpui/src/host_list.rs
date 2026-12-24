@@ -15,6 +15,17 @@ use gpui_kit::{
 /// Its text, wherever it's opened (GTK's .host-list: 0.82rem).
 const TEXT: f32 = 13.;
 
+/// A list opened: its search emptied, saying placeholder, and typed into.
+pub fn opened(search: &Entity<InputState>, placeholder: &str, window: &mut Window, cx: &mut App) {
+    let placeholder = placeholder.to_owned();
+    search.update(cx, |s, cx| {
+        s.set_value("", window, cx);
+        s.set_placeholder(placeholder, window, cx);
+    });
+    let focus = search.read(cx).focus_handle(cx);
+    window.focus(&focus, cx);
+}
+
 /// One host (or a filter's item): its key, its name, its icon's path.
 #[derive(Clone)]
 pub struct Item {

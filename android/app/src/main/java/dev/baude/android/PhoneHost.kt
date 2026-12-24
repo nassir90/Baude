@@ -1135,25 +1135,30 @@ object PhoneHost {
     }
 
     /** Whole lines of a file from offset, as a host serves a transcript: {offset, next, size, data}. */
-    private fun lines(f: File, offset: Long, limit: Int): Array<Pair<String, Any?>> {
+    internal fun lines(f: File, offset: Long, limit: Int): Array<Pair<String, Any?>> {
         if (!f.exists()) return arrayOf("offset" to 0, "next" to 0, "size" to 0, "data" to "")
         RandomAccessFile(f, "r").use { r ->
             val size = r.length()
             val at = if (offset > size || offset < 0) 0 else offset
             val room = (if (limit > 0) limit else 1 shl 20).coerceIn(4096, 16 shl 20)
             r.seek(at)
-            val buf = java.io.ByteArrayOutputStream()
-            val chunk = ByteArray(room)
-            while (true) {
-                val n = r.read(chunk)
-                if (n <= 0) break
-                buf.write(chunk, 0, n)
-                if ((0 until n).any { chunk[it] == NL } || buf.size() > (64 shl 20)) break
+            var data = ByteArray(minOf(room.toLong(), size - at).toInt()) // (what's there to read, not the most asked for)
+            var n = 0
+            var end = 0
+            while (n < data.size) {
+                val got = r.read(data, n, data.size - n)
+                if (got <= 0) break
+                val had = n
+                n += got
+                for (i in n - 1 downTo had) if (data[i] == NL) {
+                    end = i + 1
+                    break
+                }
+                if (end == 0 && n == data.size && n <= LONGEST) // (a line longer than asked for: read on to its end)
+                    data = data.copyOf(minOf(n.toLong() + room, size - at).toInt())
             }
-            val data = buf.toByteArray()
-            val end = data.lastIndexOf(NL) + 1
             return arrayOf("offset" to at, "next" to at + end, "size" to size,
-                "data" to Base64.getEncoder().encodeToString(data.copyOf(end)))
+                "data" to Base64.getEncoder().encodeToString(if (end == data.size) data else data.copyOf(end)))
         }
     }
 
@@ -1397,7 +1402,7 @@ object PhoneHost {
             .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
         val entries = JSONArray(all.take(DIR_LIMIT).map { f ->
             JSONObject().put("name", f.name).put("dir", f.isDirectory).put("ignored", false)
-                .apply { if (!f.isDirectory) put("size", f.length()) }
+                .apply { if (!f.isDirectory) put("size", f.length()).put("modified", f.lastModified() / 1000.0) }
         })
         return arrayOf("path" to path, "entries" to entries, "more" to (all.size > DIR_LIMIT))
     }
@@ -1480,6 +1485,7 @@ object PhoneHost {
     private fun now() = System.currentTimeMillis() / 1000.0
 
     private const val NL: Byte = 10 // (a newline)
+    private const val LONGEST = 64 shl 20 // (of one line, read whole)
     private const val FILE_LIMIT = 4 shl 20 // (serverstate.FILE_LIMIT)
     private const val TAKEN = 64 // (serverstate.TAKEN)
     private const val CATALOGUE_LIMIT = 5000

@@ -14,6 +14,10 @@
     "seconds": "{$seconds}s",
     "days": "{$n}d",
     "hours": "{$n}h",
-    "minutes": "{$n}m"
+    "minutes": "{$n}m",
+    "weeks": "{$n}w",
+    "months": "{$n}mo",
+    "years": "{$n}y",
+    "now": "now"
   }
 }

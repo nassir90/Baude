@@ -250,6 +250,16 @@ impl Dictation {
             "hold-dictate" => 400,
             "hold-call" => 1100,
             "hold-settings" => 1800,
+            // (listening with nothing to hear: the floating card's own window, to check over other applications)
+            "listening" => {
+                let mut gesture = Self::hands_free("");
+                let (words, events) = mpsc::unbounded_channel();
+                std::mem::forget(words);
+                gesture.events = Some(events);
+                gesture.release = Some(channel::channel().0);
+                gesture.released = Some(Tier::Dictate);
+                return Some(gesture);
+            }
             _ => return None,
         };
         let mut gesture = Self::press(picker::Input::Streaming);
@@ -335,6 +345,17 @@ impl Dictation {
         }
         self.sending = self.recording();
         self.release();
+    }
+
+    /// Stop capturing and send only after the recognizer drains the last phrase.
+    /// Use the same stopped-recording path as Enter, including draft-only editors.
+    pub fn finish_and_send(&mut self) {
+        if self.listening() {
+            self.pressed = SendKey::default();
+            self.now = false;
+            self.sending = !self.input_only;
+            self.release();
+        }
     }
 
     /// A send asked for while listening, once no phrase is mid-way: what's in the box, if anything.
@@ -1207,6 +1228,47 @@ fn a_lost_key_up_never_leaves_space_swallowed() {
     assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
     assert_eq!(d.label, "");
     assert!(!d.pending_hold());
+}
+
+#[test]
+fn finish_and_send_drains_once_without_jumping_the_queue() {
+    let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    tx.send(Event::SpeechStarted).unwrap();
+    tx.send(Event::Partial("fir".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed"), None);
+    d.now = true;
+    d.send();
+    d.finish_and_send();
+    assert!(d.finishing() && !d.listening());
+    tx.send(Event::Said("first".into())).unwrap();
+    assert_eq!(d.poll_editor(&d.rendered.clone()), None);
+    d.finish_and_send();
+    tx.send(Event::Said("last".into())).unwrap();
+    drop(tx);
+    assert_eq!(d.poll_editor(&d.rendered.clone()), Some(Ok(SpaceAction::Send("Typed first last".into()))));
+    assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
+}
+
+#[test]
+fn finish_and_send_respects_pause_empty_and_draft_only_inputs() {
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    tx.send(Event::Said("ready".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.toggle_mute();
+    d.finish_and_send();
+    drop(tx);
+    assert_eq!(d.poll_editor("ready"), Some(Ok(SpaceAction::Send("ready".into()))));
+
+    for draft in ["", "feedback"] {
+        let (mut d, tx) = recording(if draft.is_empty() {
+            Dictation::gesture("")
+        } else {
+            Dictation::input_only(draft, true)
+        });
+        d.finish_and_send();
+        drop(tx);
+        assert_eq!(d.poll_editor(draft), Some(Ok(SpaceAction::Draft(draft.into()))));
+    }
 }
 
 #[test]

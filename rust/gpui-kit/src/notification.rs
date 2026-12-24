@@ -134,6 +134,10 @@ impl Notification {
         }
     }
 
+    pub fn message_text(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
     /// Set the message of the notification, default is None.
     pub fn message(mut self, message: impl Into<SharedString>) -> Self {
         self.message = Some(message.into());

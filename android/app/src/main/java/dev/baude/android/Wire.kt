@@ -211,7 +211,14 @@ open class Connection(
 ) {
     val id: String get() = place.id
     val host: Host? get() = (place as? Place.Direct)?.host
+    // A queued callback can observe a later handshake on the same Connection.
+    @Volatile internal var handshake = 0L
+        private set
     @Volatile var state = "connecting" // (connecting, up, down, key: the host's key waits to be trusted)
+        set(value) {
+            if (value == "up" && field != "up") handshake++
+            field = value
+        }
     @Volatile var why: String? = null
     @Volatile var info: Msg.Info? = null
     @Volatile private var lastTrace: String? = null // (the trace id of the last request sent: a drop's row has it)
@@ -227,14 +234,16 @@ open class Connection(
 
     companion object {
         const val NOT_CONNECTED = "not connected"  // (a request's error: never written)
+        private val END = JSONObject()             // (in writes: nothing more to send)
         const val WENT = "the connection went"     // (a request's error: written, and maybe had)
         private val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "conn-timer").apply { isDaemon = true } // (held requests' and probes' time up)
         }
     }
     private val nextReq = AtomicInteger(100)
-    @Volatile private var writes: LinkedBlockingQueue<ByteArray>? = null // (sent on a thread of its own: Android
-    // allows no network from its main thread)
+    @Volatile private var writes: LinkedBlockingQueue<JSONObject>? = null // (made text and sent on a thread of its own:
+    // Android allows no network from its main thread, and a picture's megabytes held it up. A message is its connection's
+    // once it's sent: not changed after)
 
     open fun start() {
         running = true
@@ -446,6 +455,8 @@ open class Connection(
             s.setConfig("kex", KEX)
             s.setConfig("server_host_key", HOST_KEYS)
             s.setConfig("PubkeyAcceptedAlgorithms", "ecdsa-sha2-nistp256")
+            for (way in listOf("compression.s2c", "compression.c2s")) s.setConfig(way, "zlib@openssh.com,none") // (what's
+            s.setConfig("zlib@openssh.com", "com.jcraft.jsch.juz.Compression") // said is JSON and base64; by Android's own zlib)
             s.setServerAliveInterval(15_000)
             s.setServerAliveCountMax(3)
             val socket = Sockets { byteAt = SystemClock.elapsedRealtime() }
@@ -491,13 +502,13 @@ open class Connection(
             } catch (_: Exception) {
             }
         }
-        val queue = LinkedBlockingQueue<ByteArray>()
+        val queue = LinkedBlockingQueue<JSONObject>()
         val writer = thread(name = "write-$id", isDaemon = true) {
             try {
                 while (true) {
                     val line = queue.take()
-                    if (line.isEmpty()) break
-                    stream.write(line)
+                    if (line === END) break
+                    stream.write(JsonBytes.line(line))
                     if (queue.isEmpty()) stream.flush()
                 }
             } catch (e: Exception) {
@@ -524,7 +535,7 @@ open class Connection(
                         cameUp()
                         set("up")
                         if (subscribes) // (archived ones too: the home screen lists them, folded)
-                            send(Msg.Subscribe(archived = true).json())
+                            send(Msg.Subscribe(archived = true, changes = true.takeIf { server?.listsChanges == true }).json())
                         flush() // (what was asked while it was being made)
                     }
                 }
@@ -566,22 +577,15 @@ open class Connection(
             }
         }
         try {
-            BufferedReader(InputStreamReader(input, Charsets.UTF_8), 1 shl 16).use { r ->
+            input.use {
+                val lines = Lines(input)
+                val listing = Listing()
                 while (!stopped) {
-                    val line = r.readLine()
-                    if (line == null) {
+                    if (!lines.next()) {
                         seen = seen.copy(eof = true)
                         break
                     }
-                    val msg = try {
-                        JSONObject(line)
-                    } catch (_: Exception) {
-                        continue // (not a line of the host process's: a shell's greeting, say)
-                    }
-                    WireStrict.check("read", msg)
-                    val req = (msg.opt("req") as? Number)?.toInt() ?: -1 // (any line's: every op's may have one)
-                    val call = if (req >= 0) calls.remove(req) else null
-                    if (call != null) call(msg) else heard(this, msg)
+                    took(lines, listing)
                 }
             }
         } catch (e: java.io.IOException) { // (a member's channel let go of: closed under the reader)
@@ -591,7 +595,7 @@ open class Connection(
             if (!stopped && state == "up") going() // (down before it's let go of: what's asked meanwhile held, not
             pinger.interrupt()                     // refused as not connected)
             writes = null
-            queue.put(ByteArray(0))
+            queue.put(END)
             writer.join(1_000)
             for (i in 0 until 10) if (!ch.closed) Thread.sleep(50) // (its exit status comes after its end: a moment)
             stderr.join(500)
@@ -600,6 +604,17 @@ open class Connection(
             if (place is Place.Direct && (ch.exit == 127 || "No such file or directory" in said || "not found" in said))
                 said = Wording.Hosts.noCommands(host = host?.label ?: id)
         }
+    }
+
+    /** A line heard: its request's answer, or what the host says. (One of its own: what's made of a line isn't held
+     * while the next is waited for.) */
+    private fun took(lines: Lines, listing: Listing) {
+        val msg = (if (lines.op() == Op.SESSIONS) listing.read(lines) else null)
+            ?: lines.json() ?: return // (not a line of the host process's: a shell's greeting, say)
+        if (WireStrict.on) WireStrict.check("read", if (msg is Listed) lines.json() ?: msg else msg)
+        val req = (msg.opt("req") as? Number)?.toInt() ?: -1 // (any line's: every op's may have one)
+        val call = if (req >= 0) calls.remove(req) else null
+        if (call != null) call(msg) else heard(this, msg)
     }
 
     private fun heard() {
@@ -621,8 +636,7 @@ open class Connection(
         // (traced only once it's up on this try: info's from the last one till its hello's answered, and a member's
         // relay goes to its via-host, which may not take traces)
         Traces.onto(msg, state == "up" && info?.traces == true).optJSONObject("trace")?.let { lastTrace = it.optString("id") }
-        val line = checked(msg) ?: return true
-        q.put((line.toString() + "\n").toByteArray(Charsets.UTF_8))
+        q.put(checked(msg) ?: return true)
         return true
     }
 

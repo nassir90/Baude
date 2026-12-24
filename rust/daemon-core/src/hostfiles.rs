@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use baude_wire::{Integer, types as wire};
@@ -163,15 +163,18 @@ pub(crate) fn list_dir(asked: &wire::ListDir) -> Result<wire::Dir, Failure> {
     let mut out = Vec::new();
     for (name, p) in &entries {
         let dir = p.is_dir();
-        let size = if dir {
-            None
+        let (size, modified) = if dir {
+            (None, None)
         } else {
             match fs::metadata(p) {
-                Ok(m) => Some(Integer::from(m.len() as i64)),
+                Ok(m) => (
+                    Some(Integer::from(m.len() as i64)),
+                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| serde_json::Number::from_f64(d.as_secs_f64())),
+                ),
                 Err(_) => continue,
             }
         };
-        out.push(wire::DirEntry { name: Some(name.clone()), dir: Some(dir), size, ignored: Some(ignored.contains(name)) });
+        out.push(wire::DirEntry { name: Some(name.clone()), dir: Some(dir), size, modified, ignored: Some(ignored.contains(name)) });
     }
     Ok(wire::Dir { path, entries: Some(out), more: Some(entries.len() == DIR_LIMIT), ..Default::default() })
 }
@@ -229,9 +232,7 @@ fn pulls(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
     let cwd = inside(host, g.cwd.as_deref(), false)?;
     let mut repo = g.repo.as_deref().filter(|r| repo_re().is_match(r)).map(str::to_owned);
     if repo.is_none() {
-        repo = git_text(&cwd, &["rev-parse", "--show-toplevel"])
-            .filter(|t| !t.is_empty())
-            .and_then(|top| gitread::github_repo(str::trim(&top)));
+        repo = gitread::top_of(&cwd).and_then(|top| gitread::github_repo(&top));
     }
     let Some(repo) = repo else {
         return Ok(Said { repo: Some(None), prs: Some(None), gh: Some(false), ..said("pulls") });
@@ -249,21 +250,8 @@ fn pulls(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
         let signed = signed_in(fresh);
         reply.signed_in = Some(signed);
         if signed && let Some(head) = head {
-            let found: Option<Vec<gitread::GhPull>> = gitread::gh_json(&[
-                "pr", "list", "--repo", &repo, "--head", head, "--state", "all", "--limit", "1", "--json",
-                "number,title,state,url",
-            ]);
-            if let Some(p) = found.and_then(|l| l.into_iter().next())
-                && let Some(number) = p.number
-            {
-                reply.pr = Some(Some(wire::PullInfo {
-                    number: Some(number.into()),
-                    title: Some(p.title.unwrap_or_default()),
-                    state: Some(p.state.unwrap_or_default().to_lowercase()),
-                    url: Some(p.url.unwrap_or_default()),
-                    head: Some(None),
-                }));
-            }
+            let prs = reply.prs.as_ref().and_then(|p| p.as_deref());
+            reply.pr = gitread::pull_from(&repo, head, prs, fresh).map(Some);
         }
         if signed && people {
             reply.avatars = Some(gitread::avatar_list(&repo));
@@ -281,9 +269,10 @@ fn page(host: &Host, g: &wire::Git, cwd: &str) -> Result<Said, Failure> {
     let asked = g.limit.as_ref().and_then(Integer::as_i64).unwrap_or(PAGE_STEP);
     let limit = ((asked.clamp(1, PAGE_LIMIT) + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP) as usize;
     let follow = g.follow != Some(false);
+    let (chat, links) = transcript.as_deref().map(gitread::chat_read).unwrap_or_default();
     let Some(res) = gitread::gather(
         cwd,
-        transcript.as_deref(),
+        &chat,
         gitread::valid_revs(g.revs.as_ref()).unwrap_or_default(),
         follow,
         g.every == Some(true),
@@ -293,14 +282,11 @@ fn page(host: &Host, g: &wire::Git, cwd: &str) -> Result<Said, Failure> {
     ) else {
         return Ok(Said { folder: Some(cwd.to_owned()), error: Some(say("host_errors.not_a_repo")), ..said("page") });
     };
-    let events = &res.chat.events;
+    let events = &chat.events;
     let mut heads: Vec<String> = res.mine.iter().cloned().collect();
-    for ev in events {
-        if matches!(ev.kind, "commit" | "push")
-            && let Some(branch) = ev.branch.as_ref().filter(|b| !b.is_empty())
-            && !heads.contains(branch)
-        {
-            heads.push(branch.clone());
+    for branch in chat.branches() {
+        if !heads.iter().any(|h| h == branch) {
+            heads.push(branch.to_owned());
         }
     }
     let mut opened: Vec<i64> = Vec::new();
@@ -329,10 +315,7 @@ fn page(host: &Host, g: &wire::Git, cwd: &str) -> Result<Said, Failure> {
             branch: Some(e.branch.clone()),
         })
         .collect();
-    let links = transcript
-        .as_deref()
-        .map(gitread::chat_pr_links)
-        .unwrap_or_default()
+    let links = links
         .into_iter()
         .map(|(r, n)| wire::PullLink { repo: Some(r), number: Some(n.into()) })
         .collect();
@@ -447,9 +430,13 @@ fn card(top: &str, sha: &str) -> Result<Said, Failure> {
         ct: Some(d.ct.into()),
         committer: Some(d.committer),
         message: Some(d.message),
-        // (the wire's rows: [path, added, removed], any JSON in the schema)
+        // (the wire's rows: [path, added, removed, its old name], any JSON in the schema)
         files: Some(
-            d.files.into_iter().take(FILES_LIMIT).map(|(path, a, r)| vec![json!(path), json!(a), json!(r)]).collect(),
+            d.files
+                .into_iter()
+                .take(FILES_LIMIT)
+                .map(|f| vec![json!(f.path), json!(f.added), json!(f.removed), json!(f.was)])
+                .collect(),
         ),
         more_files: Some(more_files),
         login: Some(d.login),
@@ -469,17 +456,16 @@ pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
         return pulls(host, g);
     }
     let cwd = inside(host, g.cwd.as_deref(), what == W::Log)?;
-    if let Some(missing) = crate::deps::missing("git") {
+    if let Some(missing) = crate::deps::missing_seen("git") {
         let folder = (what == W::Page).then(|| cwd.clone());
         return Ok(Said { folder, missing: Some(missing), ..said(&name) });
     }
     if what == W::Page {
         return page(host, g, &cwd);
     }
-    let Ok(top) = host_git(&cwd, &["rev-parse", "--show-toplevel"], 20, OUT_LIMIT) else {
+    let Some(top) = gitread::top_of(&cwd) else {
         return Ok(Said { error: Some(say("host_errors.not_a_repo")), ..said(&name) });
     };
-    let top = str::trim(&top).to_owned();
     let int = |n: &Option<Integer>, default: i64| n.as_ref().and_then(Integer::as_i64).filter(|n| *n != 0).unwrap_or(default);
     if what == W::Log {
         let limit = int(&g.limit, 50).clamp(1, LOG_LIMIT);
@@ -541,9 +527,15 @@ pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
         return if g.github == Some(true) { card_github(&top, sha) } else { card(&top, sha) };
     }
     let path = g.path.clone();
-    let mut args = vec!["show", "--format=", sha, "--"];
-    args.extend(path.as_deref().filter(|p| !p.is_empty()));
-    let diff = match host_git(&cwd, &args, 20, DIFF_LIMIT + 1) {
+    // (a merge's against its first parent, as its card counts it)
+    // (names as they are, never patterns or in escapes; one renamed by its old name too, else it's all new)
+    let mut args =
+        vec!["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=", "-M", "-m", "--first-parent", sha, "--"];
+    let one = path.as_deref().filter(|p| !p.is_empty());
+    let was = one.and_then(|p| gitread::renamed_from(&top, sha, p));
+    args.extend(was.as_deref());
+    args.extend(one);
+    let diff = match host_git(&top, &args, 20, DIFF_LIMIT + 1) {
         Ok(diff) => diff,
         Err(err) => return Ok(Said { error: Some(err), ..said(&name) }),
     };
@@ -766,4 +758,22 @@ pub(crate) fn signal_names(host: &Host, asked: &wire::SignalNames) -> Result<wir
         Ok(refs) => answer(refs, None),
         Err(e) => answer(Vec::new(), Some(e)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file says when it was changed, as its size: a head that keeps it fetches one written again.
+    #[test]
+    fn a_file_says_when_it_was_changed() {
+        let at = tempfile::tempdir().unwrap();
+        fs::create_dir(at.path().join("plans")).unwrap();
+        let file = fs::File::create(at.path().join("bed.png")).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_millis(1_766_000_000_500)).unwrap();
+        let asked = wire::ListDir { path: Some(at.path().to_string_lossy().into_owned()), ..Default::default() };
+        let got = list_dir(&asked).unwrap_or_default().entries.unwrap();
+        let said: Vec<_> = got.iter().map(|e| (e.name.as_deref().unwrap(), e.dir.unwrap(), e.modified.clone())).collect();
+        assert_eq!(said, [("plans", true, None), ("bed.png", false, serde_json::Number::from_f64(1_766_000_000.5))]);
+    }
 }

@@ -1,12 +1,15 @@
-//! The Git page (schema/ui/Git.panel.json, gitview.GitPage): the open chat's branches' history as a log with lanes and
-//! authors' pictures, the branch picker, what the branch tracks and came from, Auto-fix, the pull requests the chat
-//! touches, a commit's card and its diff. What it reads and says is client_core::side_panel::git's (GitView). A view of
-//! its own (GitPage), given the chat it's for and a way to its host: Baude's side panel's open chat over the network,
+//! The Git page (schema/ui/Git.panel.json): the open chat's branches' history as a dense log with lanes, and under it a
+//! dock with a commit's files as diffs and what it says; the branches and the pull requests the chat touches over the
+//! log, or beside it once the panel's wide. What it reads and says is client_core::side_panel::git's (GitView). A view
+//! of its own (GitPage), given the chat it's for and a way to its host: Baude's side panel's open chat over the network,
 //! Record's right panel's chat read beside the notes, on this machine's host.
 
+mod branches;
+mod dock;
+mod log;
+
 use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
+    hash::Hash,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -14,46 +17,71 @@ use std::{
 
 use client_core::{
     copy::say,
-    side_panel::{
-        BackTo,
-        git::{
-            self as core, Ask, GitRef, GitView, LogRow, Pull, Shown, Target,
-            lanes::{self, LaneRow},
-            text::{self, ChipKind, Piece},
-        },
+    side_panel::git::{
+        self as core, Ask, GitRef, GitView, Pull, Shown, Target, lanes,
+        text::{self, Tone},
     },
 };
 use futures::future::BoxFuture;
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, Hsla, InteractiveElement, InteractiveText,
-    IntoElement, ParentElement, PathBuilder, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, TextLayout, Window, anchored, canvas, deferred,
-    div, point, prelude::FluentBuilder, px, size,
+    AnyElement, App, Context, Div, DragMoveEvent, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use gpui_kit::{
-    ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip,
-};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip};
 
 use super::widgets;
 use crate::{
+    faces::{self, hex},
     skin::Skin,
     ui::{Metrics, column, flat, icon, row},
 };
 
+/// From this wide the branches and pull requests have a column of their own.
+const WIDE: f32 = 720.;
+/// From this wide all the header says is on its one line.
+const ROOMY: f32 = 560.;
+
+/// The list open over the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Branches,
+    /// The files of the commit in the dock.
+    Files,
+}
+
 /// What the page keeps while another is shown.
-#[derive(Default)]
 struct State {
     view: GitView,
-    /// The branch list open, and what's chosen in it.
-    menu: Option<Vec<String>>,
-    log: ScrollHandle,
+    menu: Option<Menu>,
+    /// The log's rows as last drawn, and their list (only those in sight are drawn).
+    log: Arc<core::Log>,
+    rows: Option<ListState>,
     pulls: ScrollHandle,
+    /// How much of the page the dock has.
+    share: f32,
+    diff: dock::DiffView,
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
-    /// The panel's width, as last drawn.
-    width: f32,
     /// Authors' pictures' files.
     pictures: std::collections::HashMap<String, Arc<[u8]>>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            view: GitView::default(),
+            menu: None,
+            log: Arc::default(),
+            rows: None,
+            pulls: ScrollHandle::new(),
+            share: 0.42,
+            diff: dock::DiffView::default(),
+            toasts: Vec::new(),
+            scene: None,
+            pictures: Default::default(),
+        }
+    }
 }
 
 /// How the page's requests reach a host: the request sent to the host named, its reply as a future (run on the
@@ -64,6 +92,7 @@ pub type Link = Rc<dyn Fn(String, core::GitRequest) -> BoxFuture<'static, core::
 /// history read again then), whether Auto-fix is on for it, whether it's a Claude Desktop chat, its host's home folder.
 #[derive(Clone, Default)]
 pub struct GitChat {
+    pub revision: Option<core::Revision>,
     pub target: Option<Target>,
     pub went_on: Option<u64>,
     pub autofix: bool,
@@ -101,7 +130,7 @@ impl GitPage {
     /// for a chat it wasn't showing or that's gone on.
     pub fn show(
         &mut self,
-        chat: GitChat,
+        mut chat: GitChat,
         width: f32,
         skin: &Rc<Skin>,
         metrics: Metrics,
@@ -111,14 +140,7 @@ impl GitPage {
         if self.state.scene.is_none() {
             self.state.scene = Some(scene.iter().filter(|a| a.starts_with("git-")).cloned().collect());
         }
-        let mut asks = if self.state.view.target() != chat.target.as_ref() {
-            self.state.view.show(chat.target.clone())
-        } else {
-            Vec::new()
-        };
-        if let Some(on) = chat.went_on {
-            asks.extend(self.state.view.went_on(on));
-        }
+        let asks = self.state.view.show_requested(chat.target.as_ref(), chat.went_on, chat.revision.take());
         self.chat = chat;
         self.width = width;
         self.skin = Some(skin.clone());
@@ -134,20 +156,6 @@ impl GitPage {
             cx.notify();
         }
     }
-
-    /// Signal's links and Show in Git: a branch (rev), or a commit (sha) in the history of a branch that has it,
-    /// highlighted; folder: another repository's.
-    pub fn focus(
-        &mut self,
-        rev: Option<String>,
-        sha: Option<String>,
-        folder: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let asks = self.state.view.focus(rev, sha, folder);
-        send(self, asks, cx);
-        cx.notify();
-    }
 }
 
 impl Render for GitPage {
@@ -161,19 +169,7 @@ impl Render for GitPage {
 
 /// The count GitChat.went_on wants, from what changes as a chat goes on.
 pub fn went_on(what: impl Hash) -> u64 {
-    hash(what)
-}
-
-fn hex(c: &str) -> Hsla {
-    gpui::Rgba::try_from(c)
-        .map(Into::into)
-        .unwrap_or(gpui::black())
-}
-
-fn hash(what: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    what.hash(&mut h);
-    h.finish()
+    crate::ui::hash(what)
 }
 
 /// A request's reply, from the network's runtime, taken in by the view on the window's thread.
@@ -194,8 +190,9 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
     }
 }
 
-/// The scenes' asks (--scene git-open:SHA, git-merge:SHA, git-diff:SHA[:PATH], git-every, git-pick:A,B,
-/// git-branches), one at a time once what the one before read is in.
+/// The scenes' asks, one at a time once what the one before read is in: --scene git-open:SHA (a commit in the dock,
+/// what it says), git-diff:SHA[:PATH] (its diff), git-close, git-files (all its files listed), git-merge:SHA,
+/// git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
 fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
         let state = &mut page.state;
@@ -212,25 +209,29 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
         };
         let (what, arg) = next.split_once(':').unwrap_or((&next, ""));
         let asks = match what {
-            "git-open" => state.view.open_card(arg),
+            "git-open" | "git-diff" => {
+                let (sha, path) = arg.split_once(':').map_or((arg, None), |(sha, path)| (sha, Some(path)));
+                let mut asks = state.view.open_card(sha);
+                let tab = path.map(|p| core::Tab::File(p.to_owned())).or((what == "git-open").then_some(core::Tab::Commit));
+                asks.extend(tab.into_iter().flat_map(|tab| state.view.open_tab(tab)));
+                asks
+            }
+            "git-close" => {
+                state.view.close_dock();
+                Vec::new()
+            }
             "git-merge" => state.view.toggle_merge(arg),
-            "git-diff" => {
-                let (sha, path) = arg
-                    .split_once(':')
-                    .map_or((arg, None), |(s, p)| (s, Some(p)));
-                state.view.open_diff(sha, path)
+            "git-more" => {
+                let left = arg.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                if left > 0 && let Some(scene) = state.scene.as_mut() {
+                    scene.insert(0, format!("git-more:{left}"));
+                }
+                state.view.show_more()
             }
             "git-every" => state.view.set_every(true),
             "git-pick" => state.view.pick(arg.split(',').map(str::to_owned).collect()),
-            "git-branches" => {
-                state.menu = Some(
-                    state
-                        .view
-                        .page
-                        .as_ref()
-                        .map(|p| p.picked.clone())
-                        .unwrap_or_default(),
-                );
+            "git-branches" | "git-files" => {
+                state.menu = Some(if what == "git-files" { Menu::Files } else { Menu::Branches });
                 Vec::new()
             }
             _ => Vec::new(),
@@ -243,345 +244,324 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     }
 }
 
-fn render(
-    page: &mut GitPage,
-    skin: &Rc<Skin>,
+/// What the page's parts are drawn with.
+struct Look {
+    theme: Theme,
+    skin: Rc<Skin>,
     metrics: Metrics,
-    window: &mut Window,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
+    /// A row's height, in every list here.
+    line: f32,
+    /// In from the panel's end (widgets::inset_end).
+    end: f32,
+    wide: bool,
+    roomy: bool,
+    accent: Hsla,
+    added: Hsla,
+    removed: Hsla,
+    chat: Hsla,
+}
+
+impl Look {
+    fn new(skin: &Rc<Skin>, metrics: Metrics, width: f32, cx: &App) -> Self {
+        let theme = cx.theme();
+        let seen = |c| crate::theme::seen_on(c, theme.background, theme.foreground);
+        let token = |path, fallback| seen(crate::theme::token_or(path, hex(fallback), cx));
+        let chat = hex(lanes::chat());
+        Self {
+            theme: cx.theme().clone(),
+            skin: Rc::clone(skin),
+            metrics,
+            line: (metrics.body * 1.85).round(),
+            end: widgets::inset_end(cx),
+            wide: width >= WIDE,
+            roomy: width >= ROOMY,
+            accent: seen(crate::theme::accent_text(cx)),
+            added: token("diff.added", "#26a269"),
+            removed: token("diff.removed", "#c01c28"),
+            // (lighter in dark, for its words)
+            chat: seen(if theme.mode.is_dark() { crate::theme::accent_ink(chat, true) } else { chat }),
+        }
+    }
+
+    /// A colour the same in light and dark, as words can be read in it on either.
+    fn ink(&self, color: &str) -> Hsla {
+        let c = crate::theme::accent_ink(hex(color), self.theme.mode.is_dark());
+        crate::theme::seen_on(c, self.theme.background, self.theme.foreground)
+    }
+
+    fn tone(&self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Added => self.added,
+            Tone::Removed => self.removed,
+        }
+    }
+
+    /// A row picked, and one under the pointer.
+    fn picked(&self) -> Hsla {
+        self.theme.primary.opacity(0.18)
+    }
+
+    fn hovered(&self) -> Hsla {
+        self.theme.foreground.opacity(0.06)
+    }
+
+    /// A row of a list: its words cut short, never wrapped.
+    fn row(&self, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+        row().id(id).w_full().h(px(self.line)).flex_none().px(px(8.)).gap(px(8.)).rounded(px(6.)).whitespace_nowrap()
+    }
+
+    /// A small rounded mark: a pull request's number, a branch, a tag.
+    fn chip(&self) -> Div {
+        row()
+            .flex_none()
+            .h(px((self.line * 0.74).round()))
+            .px(px(7.))
+            .gap(px(3.))
+            .rounded_full()
+            .text_size(px(self.metrics.caption))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+    }
+
+    /// A pull request's number in the colour of where it stands; a click opens it.
+    fn pull(&self, id: impl Into<gpui::ElementId>, pull: &Pull, tip: String) -> Stateful<Div> {
+        let color = text::pr_color(pull.state.as_deref()).map_or(self.theme.foreground, |c| self.ink(c));
+        let closed = pull.state.as_deref() == Some("closed");
+        let url = pull.url.clone();
+        self.chip()
+            .id(id)
+            .bg(color.opacity(if closed || pull.state.is_none() { 0.09 } else { 0.16 }))
+            .text_color(color)
+            .child(icon("links/merge.svg").size(px(self.metrics.caption)).text_color(color))
+            .child(div().when(closed, |el| el.line_through()).child(pull.number.to_string()))
+            .tooltip(tip_of(tip))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            })
+    }
+
+    /// A line of the dock's, its links clicked open.
+    fn words(&self, id: impl Into<gpui::ElementId>, line: &[text::Text]) -> AnyElement {
+        let (mut said, mut styles, mut links) = (String::new(), Vec::new(), Vec::new());
+        for t in line {
+            let span = said.len()..said.len() + t.text.len();
+            said.push_str(&t.text);
+            let color = t.tone.map(|tone| self.tone(tone)).or(t.link.is_some().then_some(self.accent));
+            let style = gpui::HighlightStyle {
+                color: color.or(t.faint.then_some(self.theme.muted_foreground)),
+                font_weight: t.bold.then_some(FontWeight::BOLD),
+                ..Default::default()
+            };
+            styles.push((span.clone(), style));
+            links.extend(t.link.clone().map(|url| (span, url)));
+        }
+        let (spans, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        InteractiveText::new(id, StyledText::new(said).with_highlights(styles))
+            .on_click(spans, move |n, _, cx| cx.open_url(&urls[n]))
+            .into_any_element()
+    }
+
+    /// Lines added and removed, each in its colour.
+    fn delta(&self, added: u64, removed: u64) -> Div {
+        let part = |t: text::Text| {
+            let color = t.tone.map_or(self.theme.foreground, |tone| self.tone(tone));
+            div().text_color(color).child(t.text)
+        };
+        row().flex_none().children(text::delta(added, removed).into_iter().map(part))
+    }
+}
+
+fn tip_of(tip: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let tip = tip.into();
+    move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+}
+
+/// Something done to the view, and what it asks for sent.
+fn act(cx: &mut Context<GitPage>, does: impl Fn(&mut GitView) -> Vec<Ask> + 'static) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |page, _, _, cx| {
+        let asks = does(&mut page.state.view);
+        send(page, asks, cx);
+        cx.notify();
+    })
+}
+
+/// A list open over the page, from a place in the window; a click anywhere else closes it.
+fn popover(at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, look: &Look, window: &Window, cx: &mut Context<GitPage>) -> [AnyElement; 2] {
+    let all = window.viewport_size();
+    let close = cx.listener(|page, _: &gpui::ClickEvent, _, cx| {
+        page.state.menu = None;
+        cx.notify();
+    });
+    let behind = div().id("git-menu-behind").w(all.width).h(all.height).occlude().on_click(close);
+    let list = div().p(px(6.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().occlude().child(list);
+    [
+        deferred(anchored().position(point(px(0.), px(0.))).child(behind)).with_priority(1).into_any_element(),
+        deferred(anchored().anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
+    ]
+}
+
+fn render(page: &mut GitPage, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+    let look = Look::new(skin, metrics, page.width, cx);
     read_pictures(page, cx);
-    let home = page.chat.home.clone();
-    let on = page.chat.autofix;
-    let desktop = page.chat.desktop;
+    let state = &mut page.state;
     // (toasts: a few seconds each)
-    let toasts = std::mem::take(&mut page.state.view.toasts);
+    let shown_for = Duration::from_secs(4);
+    let toasts = std::mem::take(&mut state.view.toasts);
     if !toasts.is_empty() {
         let now = Instant::now();
-        page.state
-            .toasts
-            .extend(toasts.into_iter().map(|t| (t, now)));
+        state.toasts.extend(toasts.into_iter().map(|t| (t, now)));
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
+            cx.background_executor().timer(shown_for).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
-    page.state
-        .toasts
-        .retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
-    let width = page.width;
-    let state = &mut page.state;
-    state.width = width;
-    state.view.scroll = -f32::from(state.log.offset().y) as f64;
+    state.toasts.retain(|(_, at)| at.elapsed() < shown_for);
+    let toast = state.toasts.last().map(|(t, _)| t.clone());
+    if let Some(rows) = &state.rows {
+        let top = rows.logical_scroll_top();
+        state.view.scroll = core::ScrolledTo { row: top.item_ix, into: f32::from(top.offset_in_item) };
+    }
     let body = match state.view.shown {
-        Shown::List => list_page(
-            state,
-            skin,
-            metrics,
-            home.as_deref(),
-            on,
-            desktop,
-            window,
-            &theme,
-            cx,
-        ),
-        Shown::Card => card_page(state, skin, metrics, &theme, cx),
-        Shown::Diff => diff_page(state, metrics, &theme, cx),
-        Shown::Missing => missing_page(state, &theme, cx),
+        Shown::List => workbench(page, &look, window, cx),
+        Shown::Missing => missing_page(state, &look.theme, cx),
     };
-    let toast = page.state.toasts.last().map(|(t, _)| t.clone());
-    div()
-        .relative()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(body)
-        .when_some(toast, |el, t| {
-            el.child(
-                div()
-                    .absolute()
-                    .bottom(px(16.))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .py(px(8.))
-                            .rounded(px(18.))
-                            .bg(theme.popover)
-                            .border_1()
-                            .border_color(theme.border)
-                            .shadow_lg()
-                            .text_color(theme.popover_foreground)
-                            .child(t),
-                    ),
-            )
-        })
+    let theme = &look.theme;
+    let toast = toast.map(|t| {
+        let said = div()
+            .px(px(14.))
+            .py(px(8.))
+            .rounded(px(18.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_color(theme.popover_foreground)
+            .child(t);
+        div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(said)
+    });
+    div().relative().size_full().flex().flex_col().child(body).children(toast).into_any_element()
+}
+
+/// The page: its header, the log, the dock under it; the branches and pull requests over the log, or in a column of
+/// their own.
+fn workbench(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+    let lists = page.state.view.lists();
+    let repo = page.state.view.is_repo();
+    let folder = page.state.view.where_said(page.chat.home.as_deref());
+    let mut main = column().relative().flex_1().min_w_0().h_full().child(header(page, look, window, cx));
+    // (narrow, what the header hasn't room for: where the branch stands and Auto-fix on a line, or it and the pull
+    // requests)
+    let mut before = None;
+    if !look.roomy {
+        let stands = stands(&page.state.view, look);
+        match autofix(page, cx) {
+            Some(autofix) => {
+                let line = row().flex_none().gap(px(8.)).pl(px(12.)).pr(px(look.end)).pb(px(6.));
+                main = main.child(line.child(div().flex_1().min_w_0().children(stands)).child(autofix));
+            }
+            None => before = stands,
+        }
+    }
+    if repo && !folder.is_empty() {
+        let line = div().px(px(12.)).pb(px(4.)).truncate().text_size(px(look.metrics.caption)).text_color(look.theme.muted_foreground);
+        main = main.child(line.child(folder.clone()));
+    }
+    if !look.wide {
+        main = main.children(branches::pills(&mut page.state, &lists, before, look));
+    }
+    let said = page.state.view.not_a_repo().or((!repo && page.state.view.page.is_none()).then_some(folder));
+    main = match said {
+        Some(said) => main.child(widgets::empty(said, &look.theme)),
+        None => main.child(log::log(page, look, cx)).children(dock::dock(page, look, window, cx)),
+    };
+    let main = main.on_drag_move(cx.listener(|page, e: &DragMoveEvent<dock::EdgeDrag>, _, cx| {
+        let from_bottom = (e.bounds.bottom() - e.event.position.y) / e.bounds.size.height;
+        page.state.share = from_bottom.clamp(0.2, 0.8);
+        cx.notify();
+    }));
+    let side = (look.wide && repo).then(|| branches::side(&mut page.state, &lists, look, cx));
+    div().size_full().flex().children(side).child(main).into_any_element()
+}
+
+/// Where the branch shown stands beside the one it came from, and what it tracks where they differ.
+fn stands(view: &GitView, look: &Look) -> Option<AnyElement> {
+    let muted = look.theme.muted_foreground;
+    let one = |s: core::Standing| {
+        let ahead = (s.ahead > 0 && !s.gone).then(|| div().text_color(look.added).font_weight(FontWeight::MEDIUM).child(format!("↑{}", s.ahead)));
+        let behind = (s.behind > 0 && !s.gone).then(|| format!("↓{}", s.behind));
+        let of = div().min_w_0().truncate().when(s.gone, |el| el.line_through()).child(s.of);
+        row().min_w_0().gap(px(4.)).children(ahead).children(behind).child(of)
+    };
+    let all = view.standing();
+    (!all.is_empty()).then(|| {
+        let line = row().id("git-stands").min_w_0().gap(px(10.)).overflow_hidden().whitespace_nowrap().text_color(muted);
+        line.when(!look.roomy, |el| el.text_size(px(look.metrics.caption)))
+            .tooltip(tip_of(view.info()))
+            // (the first's name is the last to be cut)
+            .children(all.into_iter().enumerate().map(|(n, s)| one(s).when(n == 0, |el| el.flex_none().max_w(gpui::relative(0.6)))))
+            .into_any_element()
+    })
+}
+
+/// The branch shown, where it stands, Auto-fix, every branch or not, and the refresh.
+fn header(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+    let autofix = look.roomy.then(|| autofix(page, cx)).flatten();
+    let state = &mut page.state;
+    let (every, fetching) = (state.view.every, state.view.fetching);
+    let stands = look.roomy.then(|| stands(&state.view, look)).flatten();
+    let every_button = flat("git-every")
+        .icon(gpui_kit::Icon::empty().path("adwaita/view-list-bullet-symbolic.svg"))
+        .selected(every)
+        .tooltip(say("git.show_every_branch", &[]))
+        .on_click(act(cx, move |view| view.set_every(!every)));
+    let refresh = flat("git-refresh")
+        .when(!fetching, |b| b.icon(gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg")))
+        .when(fetching, |b| b.loading(true))
+        .tooltip(say("git.fetch_tip", &[]))
+        .on_click(act(cx, GitView::refresh));
+    let picker = (!look.wide && state.view.is_repo()).then(|| branches::picker(state, page.width, look, window, cx));
+    let every_ground = look.theme.foreground.opacity(0.1);
+    row()
+        .flex_none()
+        .gap(px(8.))
+        .pl(px(10.))
+        .pr(px(look.end))
+        .py(px(7.))
+        .children(picker)
+        .child(div().flex_1().min_w_0().children(stands))
+        .children(autofix)
+        .child(div().rounded(px(6.)).when(every, |el| el.bg(every_ground)).child(every_button))
+        .child(refresh)
         .into_any_element()
 }
 
-// ------------------------------------------------------------------------------------------- lines as text --
-
-/// A line's pieces as one wrapping text: its words, the chips' and pills' places (bytes, for their patches) and its
-/// links (bytes, url).
-struct Rich {
-    text: String,
-    highlights: Vec<(Range<usize>, gpui::HighlightStyle)>,
-    patches: Vec<(Range<usize>, Patch)>,
-    links: Vec<(Range<usize>, String)>,
-}
-
-#[derive(Clone)]
-enum Patch {
-    Chip(ChipKind),
-    Pill(Option<String>),
-}
-
-fn chip_color(kind: ChipKind, theme: &Theme) -> Hsla {
-    match kind {
-        ChipKind::Tag => hex("#c88800"),
-        ChipKind::Chat => hex("#7f77dd"),
-        ChipKind::Remote => theme.foreground.opacity(0.7),
-        ChipKind::Local | ChipKind::Head => theme.link,
-    }
-}
-
-fn rich(line: &[Piece], theme: &Theme) -> Rich {
-    let mut out = Rich {
-        text: String::new(),
-        highlights: Vec::new(),
-        patches: Vec::new(),
-        links: Vec::new(),
+/// Auto-fix's switch, where there's a pull request for it to watch.
+fn autofix(page: &mut GitPage, cx: &mut Context<GitPage>) -> Option<AnyElement> {
+    let (view, on) = (&page.state.view, page.chat.autofix);
+    let asking = view.autofix_asking;
+    let switch = || {
+        Switch::new("git-autofix").checked(on).disabled(asking).tooltip(say("autofix.tip", &[])).on_click(cx.listener(
+            |page, checked: &bool, _, cx| {
+                let asks = page.state.view.set_autofix(*checked);
+                send(page, asks, cx);
+                cx.notify();
+            },
+        ))
     };
-    for piece in line {
-        let start = out.text.len();
-        match piece {
-            Piece::Text(t) => {
-                out.text.push_str(&t.text);
-                let r = start..out.text.len();
-                let mut style = gpui::HighlightStyle::default();
-                if t.bold {
-                    style.font_weight = Some(FontWeight::BOLD);
-                }
-                if let Some(c) = t.color {
-                    style.color = Some(hex(c));
-                }
-                if t.faint {
-                    style.fade_out = Some(0.3);
-                }
-                if let Some(link) = &t.link {
-                    style.color = Some(theme.link);
-                    out.links.push((r.clone(), link.clone()));
-                }
-                if style != gpui::HighlightStyle::default() && !r.is_empty() {
-                    out.highlights.push((r, style));
-                }
-            }
-            Piece::Chip { text, kind } => {
-                // (thin spaces: the patch's margins)
-                out.text.push_str(&format!("\u{2009}{text}\u{2009}"));
-                let r = start..out.text.len();
-                out.highlights.push((
-                    r.clone(),
-                    gpui::HighlightStyle {
-                        color: Some(chip_color(*kind, theme)),
-                        font_weight: (*kind == ChipKind::Head).then_some(FontWeight::BOLD),
-                        ..Default::default()
-                    },
-                ));
-                out.patches.push((r, Patch::Chip(*kind)));
-            }
-            Piece::Pill(p) => {
-                // (the logo's place, then the number)
-                out.text
-                    .push_str(&format!("\u{2003}\u{2009}{}\u{2009}", p.number));
-                let r = start..out.text.len();
-                let color = text::pr_color(p.state.as_deref()).map(hex);
-                out.highlights.push((
-                    r.clone(),
-                    gpui::HighlightStyle {
-                        color,
-                        strikethrough: (p.state.as_deref() == Some("closed")).then(|| {
-                            gpui::StrikethroughStyle {
-                                thickness: px(1.),
-                                color,
-                            }
-                        }),
-                        ..Default::default()
-                    },
-                ));
-                out.patches.push((r.clone(), Patch::Pill(p.state.clone())));
-                out.links.push((r, p.url.clone()));
-            }
-        }
-    }
-    out
-}
-
-/// A line drawn: its text (links clickable), its chips' and pills' patches behind it (refkinds.LinkLabel).
-fn rich_text(id: SharedString, line: &[Piece], lines: Option<usize>, theme: &Theme) -> AnyElement {
-    let r = rich(line, theme);
-    let styled = StyledText::new(r.text.clone()).with_highlights(r.highlights.clone());
-    let layout = styled.layout().clone();
-    let urls: Vec<String> = r.links.iter().map(|(_, u)| u.clone()).collect();
-    let ranges: Vec<Range<usize>> = r.links.iter().map(|(r, _)| r.clone()).collect();
-    let mut text = InteractiveText::new(id, styled);
-    if !ranges.is_empty() {
-        text = text.on_click(ranges, move |ix, _, cx| {
-            if let Some(url) = urls.get(ix) {
-                cx.open_url(url);
-            }
-        });
-    }
-    let fg = theme.foreground;
-    let primary = theme.primary;
-    let patches = r.patches;
-    let mut wrap = div().relative().w_full().min_w_0();
-    if let Some(n) = lines {
-        wrap = wrap.line_clamp(n).text_ellipsis();
-    }
-    if patches.is_empty() {
-        return wrap.child(text).into_any_element();
-    }
-    wrap.child(
-        canvas(
-            |_, _, _| (),
-            move |_, _, window, cx| paint_patches(&layout, &patches, fg, primary, window, cx),
-        )
-        .absolute()
-        .size_full(),
-    )
-    .child(text)
-    .into_any_element()
-}
-
-fn paint_patches(
-    layout: &TextLayout,
-    patches: &[(Range<usize>, Patch)],
-    fg: Hsla,
-    primary: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let line_h = layout.line_height();
-    for (r, patch) in patches {
-        let (Some(a), Some(b)) = (
-            layout.position_for_index(r.start),
-            layout.position_for_index(r.end),
-        ) else {
-            continue;
-        };
-        // (on one line: a chip never breaks; one cut off by the second line's end isn't drawn)
-        if (a.y - b.y).abs() > px(1.) || b.x <= a.x {
-            continue;
-        }
-        let h = line_h * 0.82;
-        let top = a.y + (line_h - h) / 2.;
-        let (color, alpha) = match patch {
-            Patch::Chip(ChipKind::Tag) => (hex("#c88800"), 0.16),
-            Patch::Chip(ChipKind::Chat) => (hex("#7f77dd"), 0.18),
-            Patch::Chip(ChipKind::Remote) => (fg, 0.08),
-            Patch::Chip(_) => (primary, 0.14),
-            Patch::Pill(state) => (
-                text::pr_color(state.as_deref()).map_or(crate::theme::accent_text(cx), hex),
-                if matches!(state.as_deref(), None | Some("closed")) {
-                    0.09
-                } else {
-                    0.16
-                },
-            ),
-        };
-        let bounds = Bounds::new(point(a.x, top), size(b.x - a.x, h));
-        window.paint_quad(gpui::fill(bounds, color.opacity(alpha)).corner_radii(px(4.)));
-        if let Patch::Pill(state) = patch {
-            let s = h * 0.72;
-            let logo = Bounds::new(point(a.x + px(4.), top + (h - s) / 2.), size(s, s));
-            let c = text::pr_color(state.as_deref()).map_or(crate::theme::accent_text(cx), hex);
-            let _ = window.paint_svg(
-                logo,
-                "links/merge.svg".into(),
-                None,
-                gpui::TransformationMatrix::unit(),
-                c,
-                cx,
-            );
-        }
-    }
-}
-
-// ------------------------------------------------------------------------------------------------- the log --
-
-/// A row's slice of the commit graph (GitLane): its lanes, a dot level with its picture's middle.
-fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElement {
-    let lane = lane.clone();
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let alpha = if dim { 0.45 } else { 1. };
-            let o = bounds.origin;
-            let h = f32::from(bounds.size.height);
-            let mid = mid.min(h);
-            let p = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
-            let x = lanes::x;
-            let xc = x(lane.col);
-            let stroke = |window: &mut Window, x1: f32, y1: f32, x2: f32, y2: f32, id: usize| {
-                let mut b = PathBuilder::stroke(px(1.6));
-                b.move_to(p(x1, y1));
-                if (x1 - x2).abs() < 0.1 {
-                    b.line_to(p(x2, y2));
-                } else {
-                    let m = (y1 + y2) / 2.;
-                    b.cubic_bezier_to(p(x2, y2), p(x1, m), p(x2, m));
-                }
-                if let Ok(path) = b.build() {
-                    window.paint_path(path, hex(lanes::color(id)).opacity(alpha));
-                }
-            };
-            for &(c, id) in &lane.through {
-                stroke(window, x(c), 0., x(c), h, id);
-            }
-            for &(c, id) in &lane.into {
-                stroke(window, x(c), 0., xc, mid, id);
-            }
-            for &(c, id) in &lane.out {
-                stroke(window, xc, mid, x(c), h, id);
-            }
-            let dot = if chat {
-                hex(lanes::chat())
-            } else {
-                hex(lanes::color(lane.id))
-            };
-            let b = Bounds::new(p(xc - 4., mid - 4.), size(px(8.), px(8.)));
-            window.paint_quad(gpui::fill(b, dot.opacity(alpha)).corner_radii(px(4.)));
-        },
-    )
-    .w(px(lanes::width(cols)))
-    .flex_none()
-    .h_full()
-    .into_any_element()
+    view.autofix_shown(on, page.chat.desktop)
+        .then(|| row().flex_none().gap(px(8.)).child(say("autofix.title", &[])).child(switch()).into_any_element())
 }
 
 /// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
 pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElement {
     match picture {
-        Some(picture) => shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
-        None => initials(name, size_px),
+        Some(picture) => faces::shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
+        None => faces::initials(name, size_px),
     }
-}
-
-/// Someone's or a Bot's initials on their colour, in the round, set into the page (frontend_gpui::faces).
-pub fn initials(name: &str, size_px: f32) -> AnyElement {
-    crate::faces::initials(name, size_px)
-}
-
-/// A picture (or initials) in the round, set into the page (frontend_gpui::faces).
-pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
-    crate::faces::shaded(inside, size_px)
 }
 
 /// Someone's picture's file, if it's been read.
@@ -613,843 +593,6 @@ fn read_pictures(page: &mut GitPage, cx: &mut Context<GitPage>) {
         }
     })
     .detach();
-}
-
-/// A pull request's pill on its own (the list at the top's): git's merge logo and its number, in its colour.
-fn pull_pill(p: &Pull, metrics: Metrics, theme: &Theme) -> AnyElement {
-    let color = text::pr_color(p.state.as_deref()).map_or(theme.foreground, hex);
-    let closed = p.state.as_deref() == Some("closed");
-    row()
-        .flex_none()
-        .gap(px(3.))
-        .pl(px(4.))
-        .pr(px(5.))
-        .rounded(px(4.))
-        .bg(color.opacity(if closed || p.state.is_none() {
-            0.09
-        } else {
-            0.16
-        }))
-        .text_color(color)
-        .text_size(px(metrics.body * 0.78))
-        .child(
-            icon("links/merge.svg")
-                .size(px(metrics.body * 0.78 * 0.9))
-                .text_color(color),
-        )
-        .child(
-            div()
-                .when(closed, |el| el.line_through())
-                .child(p.number.to_string()),
-        )
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn list_page(
-    state: &mut State,
-    skin: &Rc<Skin>,
-    metrics: Metrics,
-    home: Option<&str>,
-    on: bool,
-    desktop: bool,
-    window: &mut Window,
-    theme: &Theme,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    let view = &state.view;
-    let repo = view.is_repo();
-    let fetching = view.fetching;
-    let every = view.every;
-    // (in from the panel's sides as every page's cards are: widgets::inset)
-    let end = widgets::inset_end(cx);
-    let head = row()
-        .gap(px(6.))
-        .pl(px(10.))
-        .pr(px(end))
-        .pt(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_color(theme.muted_foreground)
-                .child(view.where_said(home)),
-        )
-        .child(
-            div()
-                .rounded(px(6.))
-                .when(every, |el| el.bg(theme.foreground.opacity(0.1)))
-                .child(
-                    flat("git-every")
-                        .icon(
-                            gpui_kit::Icon::empty()
-                                .path("adwaita/view-list-bullet-symbolic.svg"),
-                        )
-                        .selected(every)
-                        .tooltip(say("git.show_every_branch", &[]))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            let asks = page.state.view.set_every(!every);
-                            send(page, asks, cx);
-                            cx.notify();
-                        })),
-                ),
-        )
-        .child(
-            flat("git-refresh")
-                .when(!fetching, |b| {
-                    b.icon(gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg"))
-                })
-                .when(fetching, |b| b.loading(true))
-                .tooltip(say("git.fetch_tip", &[]))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    let asks = page.state.view.refresh();
-                    send(page, asks, cx);
-                    cx.notify();
-                })),
-        );
-    let mut page = column().size_full().gap(px(6.)).child(head);
-    if repo {
-        page = page.child(picker(state, metrics, window, theme, cx));
-    }
-    let view = &state.view;
-    let info = view.info();
-    if !info.is_empty() {
-        let mut lines = column().pl(px(12.)).pr(px(end));
-        for (i, l) in info.iter().enumerate() {
-            lines = lines.child(rich_text(format!("git-info-{i}").into(), l, None, theme));
-        }
-        page = page.child(lines);
-    }
-    if view.autofix_shown(on, desktop) {
-        let asking = view.autofix_asking;
-        page = page.child(
-            row()
-                .pl(px(12.))
-                .pr(px(end))
-                .gap(px(6.))
-                .child(div().flex_1().child(say("autofix.title", &[])))
-                .child(
-                    Switch::new("git-autofix")
-                        .checked(on)
-                        .disabled(asking)
-                        .tooltip(say("autofix.tip", &[]))
-                        .on_click(cx.listener(|page, checked: &bool, _, cx| {
-                            let asks = page.state.view.set_autofix(*checked);
-                            send(page, asks, cx);
-                            cx.notify();
-                        })),
-                ),
-        );
-    }
-    let (rows, cols) = view.rows();
-    let pulls = view.shown_pulls();
-    let gutter = GitView::gutter(cols);
-    if !pulls.is_empty() {
-        if state.view.pulls_top {
-            state.view.pulls_top = false;
-            state.pulls.set_offset(point(px(0.), px(0.)));
-        }
-        let repo_name = state.view.page.as_ref().and_then(|p| p.repo.clone());
-        // (as tall as its rows, up to PULLS_SHOWN; with more, half the last of those shows)
-        // (each row one line or two, as its title wraps in the text's width, about)
-        let line_h = f32::from(window.line_height());
-        let font = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
-        let width = (state.width - 16. - gutter - core::ROW_GAP - 2. - end).max(80.);
-        let row_h = |p: &Pull| {
-            let lines = if p.title.chars().count() as f32 * font * 0.5 > width {
-                2.
-            } else {
-                1.
-            };
-            lines * line_h + 4.
-        };
-        let tall = (pulls.len() > core::PULLS_SHOWN).then(|| {
-            pulls[..core::PULLS_SHOWN - 1]
-                .iter()
-                .map(row_h)
-                .sum::<f32>()
-                + row_h(&pulls[core::PULLS_SHOWN - 1]) / 2.
-        });
-        let mut list = column()
-            .id("git-pulls")
-            .track_scroll(&state.pulls)
-            .overflow_y_scroll()
-            .when_some(tall, |el, t| el.max_h(px(t)));
-        for (i, p) in pulls.iter().enumerate() {
-            let url = p.url.clone();
-            let tip = format!("{}\n{}", text::pr_title(p, repo_name.as_deref()), p.url);
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("git-pull-{i}")))
-                    .flex()
-                    .items_start()
-                    .gap(px(core::ROW_GAP))
-                    .pl(px(2.))
-                    .pr(px(end))
-                    .py(px(2.))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.foreground.opacity(0.05)))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(
-                        div()
-                            .w(px(gutter))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .pt(px(f32::from(window.line_height()) * 0.12))
-                            .child(pull_pill(p, metrics, theme)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(p.title.clone()),
-                    ),
-            );
-        }
-        page = page.child(list);
-    }
-    if repo || state.view.page.is_some() {
-        page = page.child(log(state, rows, cols, skin, metrics, window, theme, cx));
-    }
-    page.into_any_element()
-}
-
-fn picker(
-    state: &mut State,
-    metrics: Metrics,
-    window: &mut Window,
-    theme: &Theme,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    let (name, more, tip) = state.view.picker();
-    let button = div()
-        .id("git-picker")
-        .ml(px(10.))
-        .mr(px(widgets::inset_end(cx)))
-        .px(px(10.))
-        .h(px(34.))
-        .rounded(px(6.))
-        .bg(theme.foreground.opacity(0.08))
-        .hover(|el| el.bg(theme.foreground.opacity(0.12)))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(middle_cut(&name, 40)),
-        )
-        .children(more.map(|m| {
-            div()
-                .flex_none()
-                .text_color(theme.muted_foreground)
-                .child(m)
-        }))
-        .child(div().flex_1())
-        .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground))
-        .on_click(cx.listener(|page, _, _, cx| {
-            let state = &mut page.state;
-            if state.menu.is_some() {
-                close_menu(page, cx);
-            } else {
-                state.menu = Some(
-                    state
-                        .view
-                        .page
-                        .as_ref()
-                        .map(|p| p.picked.clone())
-                        .unwrap_or_default(),
-                );
-            }
-            cx.notify();
-        }));
-    let mut el = div().relative().child(button);
-    if let Some(chosen) = state.menu.clone() {
-        let viewport = window.viewport_size();
-        let mut list = column()
-            .id("git-branch-list")
-            .p(px(6.))
-            .max_h(px(420.))
-            .overflow_y_scroll()
-            .rounded(px(10.))
-            .bg(theme.popover)
-            .shadow_lg()
-            .occlude();
-        for (i, b) in state
-            .view
-            .branch_rows(Some(&chosen))
-            .into_iter()
-            .enumerate()
-        {
-            if b.rule_before {
-                list = list.child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(theme.border));
-            }
-            let rev = b.rev.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("git-branch-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(b.picked, |el| el.bg(theme.primary.opacity(0.14)))
-                    .hover(|el| el.bg(theme.foreground.opacity(0.08)))
-                    .child(div().flex_1().whitespace_nowrap().child(b.label.clone()))
-                    .child(
-                        icon("adwaita/object-select-symbolic.svg")
-                            .text_color(theme.foreground)
-                            .when(!b.picked, |el| el.opacity(0.)),
-                    )
-                    .on_click(cx.listener(move |page, ev: &gpui::ClickEvent, _, cx| {
-                        let m = ev.modifiers();
-                        let add = m.shift || m.control || m.platform;
-                        let state = &mut page.state;
-                        if let Some(chosen) = state.menu.as_mut() {
-                            if add {
-                                if let Some(at) = chosen.iter().position(|r| *r == rev) {
-                                    chosen.remove(at);
-                                } else {
-                                    chosen.push(rev.clone());
-                                }
-                            } else {
-                                *chosen = vec![rev.clone()];
-                            }
-                        }
-                        if ev.click_count() > 1 {
-                            close_menu(page, cx);
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        let _ = metrics;
-        el = el.child(
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .id("git-branch-backdrop")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .cursor_pointer().on_click(cx.listener(|page, _, _, cx| {
-                            close_menu(page, cx);
-                            cx.notify();
-                        })),
-                ),
-            )
-            .with_priority(1),
-        );
-        el = el.child(
-            deferred(anchored().offset(point(px(10.), px(36.))).child(list)).with_priority(2),
-        );
-    }
-    el.into_any_element()
-}
-
-/// The branch list closed: the branches chosen in it shown, if they're others (none chosen: those shown stay).
-fn close_menu(page: &mut GitPage, cx: &mut Context<GitPage>) {
-    let Some(chosen) = page.state.menu.take() else {
-        return;
-    };
-    let asks = page.state.view.pick(chosen);
-    send(page, asks, cx);
-}
-
-/// A name cut in the middle with … past most characters (the picker's: never widening the panel).
-fn middle_cut(name: &str, most: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= most {
-        return name.to_owned();
-    }
-    let head = most / 2;
-    let tail = most - head - 1;
-    format!(
-        "{}…{}",
-        chars[..head].iter().collect::<String>(),
-        chars[chars.len() - tail..].iter().collect::<String>()
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn log(
-    state: &mut State,
-    rows: Vec<LogRow>,
-    cols: usize,
-    _skin: &Rc<Skin>,
-    metrics: Metrics,
-    window: &mut Window,
-    theme: &Theme,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    if let Some(at) = state.view.scroll_wanted.take() {
-        state.log.set_offset(point(px(0.), px(-(at as f32))));
-    }
-    if state.view.scroll_found {
-        state.view.scroll_found = false;
-        if let Some(ix) = state
-            .view
-            .found
-            .as_ref()
-            .and_then(|f| rows.iter().position(|r| &r.commit.sha == f))
-        {
-            state.log.scroll_to_item(ix);
-        }
-    }
-    let line_h = f32::from(window.line_height());
-    let font = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
-    // (the first line's ink top: what the picture's top is level with, the dot at its middle)
-    let ink_top = core::ROW_PAD + ((line_h - font * 0.74) / 2.).max(0.);
-    let mid = ink_top + core::AVATAR / 2.;
-    let mut list = column()
-        .id("git-log")
-        .flex_1()
-        .min_h_0()
-        .track_scroll(&state.log)
-        .overflow_y_scroll();
-    if rows.is_empty() && !state.view.reading && state.view.is_repo() {
-        list = list.child(widgets::empty(say("git.no_commits", &[]), theme));
-    }
-    let hover = state.view.hover.clone();
-    let found = state.view.found.clone();
-    for (i, r) in rows.iter().enumerate() {
-        let sha = r.commit.sha.clone();
-        let lit = hover.as_deref() == Some(sha.as_str());
-        let is_found = found.as_deref() == Some(sha.as_str());
-        let tip = r.tip.clone();
-        let who = r.who.clone();
-        let when = text::full_time(r.commit.at);
-        let text_col = column()
-            .flex_1()
-            .min_w_0()
-            .py(px(core::ROW_PAD))
-            .when(r.dim, |el| el.opacity(0.55))
-            .child(
-                div()
-                    .when(r.own, |el| el.font_weight(FontWeight::MEDIUM))
-                    .child(rich_text(
-                        format!("git-line-{i}").into(),
-                        &r.line,
-                        Some(2),
-                        theme,
-                    )),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("git-meta-{i}")))
-                    .text_size(px(metrics.caption))
-                    .opacity(0.75)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .tooltip(move |window, cx| Tooltip::new(when.clone()).build(window, cx))
-                    .child(rich_text(
-                        format!("git-meta-t-{i}").into(),
-                        &r.meta,
-                        Some(1),
-                        theme,
-                    )),
-            );
-        let mut line = div()
-            .id(SharedString::from(format!("git-row-{i}")))
-            .flex()
-            .flex_row()
-            .gap(px(core::ROW_GAP))
-            .pl(px(2.))
-            .pr(px(widgets::inset_end(cx)))
-            .cursor_pointer()
-            .when(lit, |el| el.bg(theme.primary.opacity(0.14)))
-            .when(is_found, |el| {
-                el.bg(theme.primary.opacity(0.2))
-                    .border_l(px(3.))
-                    .border_color(theme.primary)
-            })
-            .hover(|el| el.bg(theme.foreground.opacity(0.05)))
-            .tooltip(move |window, cx| Tooltip::new(format!("{tip}\n{who}")).build(window, cx))
-            .child(lane(&r.lane, cols, r.made.is_some(), r.dim, mid))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(core::AVATAR))
-                    .pt(px(ink_top))
-                    .when(r.dim, |el| el.opacity(0.55))
-                    .child(avatar(
-                        &r.commit.author,
-                        picture(state, &r.commit.email),
-                        core::AVATAR,
-                    )),
-            )
-            .child(text_col)
-            .on_click(cx.listener(move |page, _, _, cx| {
-                let asks = page.state.view.open_card(&sha);
-                send(page, asks, cx);
-                cx.notify();
-            }));
-        if r.merge {
-            let sha = r.commit.sha.clone();
-            let (path, tip) = if r.opened {
-                ("adwaita/pan-down-symbolic.svg", say("git.hide_merged", &[]))
-            } else {
-                ("adwaita/pan-end-symbolic.svg", say("git.show_merged", &[]))
-            };
-            line = line.child(
-                div().flex().items_center().child(
-                    flat(SharedString::from(format!("git-merge-{i}")))
-                        .icon(gpui_kit::Icon::empty().path(path))
-                        .tooltip(tip)
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            cx.stop_propagation();
-                            let asks = page.state.view.toggle_merge(&sha);
-                            send(page, asks, cx);
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        list = list.child(line);
-    }
-    if state.view.more && state.view.is_repo() {
-        list = list.child(
-            div().flex().justify_center().pt(px(6.)).pb(px(10.)).child(
-                flat("git-more")
-                    .label(say("git.show_more", &[]))
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        let asks = page.state.view.show_more();
-                        send(page, asks, cx);
-                        cx.notify();
-                    })),
-            ),
-        );
-    }
-    list.into_any_element()
-}
-
-// ------------------------------------------------------------------------------------------- a commit's card --
-
-fn back(cx: &mut Context<GitPage>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
-    let this = cx.entity().downgrade();
-    move |_, _, cx| {
-        let _ = this.update(cx, |page, cx| {
-            page.state.view.back();
-            cx.notify();
-        });
-    }
-}
-
-fn card_page(
-    state: &mut State,
-    skin: &Rc<Skin>,
-    metrics: Metrics,
-    theme: &Theme,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    let Some(view) = state.view.card.clone() else {
-        return div().into_any_element();
-    };
-    let made = state.view.made_of(&view.sha);
-    let header = widgets::detail_header(
-        "git-card-back",
-        BackTo::Log,
-        None,
-        view.sha[..view.sha.len().min(9)].to_owned(),
-        None,
-        metrics,
-        theme,
-        back(cx),
-    );
-    let mut body = column()
-        .id("git-card")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .gap(px(8.))
-        .px(px(12.))
-        .pb(px(12.));
-    match (&view.error, &view.card) {
-        (Some(e), _) => body = body.child(widgets::empty(e.clone(), theme)),
-        (None, None) => body = body.child(widgets::empty(say("git.reading_commit", &[]), theme)),
-        (None, Some(card)) => {
-            let (title, rest) = GitView::card_title(card);
-            body = body.child(div().font_weight(FontWeight::BOLD).child(title));
-            let mut when = column().text_size(px(metrics.caption));
-            for (i, l) in GitView::card_when(card).iter().enumerate() {
-                when = when.child(rich_text(format!("git-when-{i}").into(), l, None, theme));
-            }
-            body = body.child(when);
-            if let Some(made) = made {
-                let id = made.tool_use_id.clone();
-                body = body.child(
-                    div().flex().child(
-                        div()
-                            .id("git-made")
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(6.))
-                            .bg(hex(lanes::chat()).opacity(0.18))
-                            .text_color(hex(lanes::chat()))
-                            .cursor_pointer()
-                            .tooltip({
-                                let s = made.subject.clone();
-                                move |window, cx| Tooltip::new(s.clone()).build(window, cx)
-                            })
-                            .child(say("git.made_by_chat_show", &[]))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                let jump = page.jump.clone();
-                                if !id.as_deref().zip(jump).is_some_and(|(id, jump)| jump(id, cx)) {
-                                    page
-                                        .state
-                                        .view
-                                        .toasts
-                                        .push(say("git.chat_further_up", &[]));
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            body = body.child(rich_text(
-                "git-total".into(),
-                &GitView::card_total(card),
-                None,
-                theme,
-            ));
-            if !card.files.is_empty() {
-                let biggest = card
-                    .files
-                    .iter()
-                    .map(|f| f.1.unwrap_or(0) + f.2.unwrap_or(0))
-                    .max()
-                    .unwrap_or(1)
-                    .max(1);
-                let mut files = widgets::boxed_list(skin, metrics, theme);
-                for (i, (path, a, r)) in card.files.iter().enumerate() {
-                    let sha = card.sha.clone();
-                    let p = path.clone();
-                    let tip = say("git.file_diff_tip", &[("path", path.as_str().into())]);
-                    let count: AnyElement = match a {
-                        None => div().child(say("git.binary", &[])).into_any_element(),
-                        Some(a) => rich_text(
-                            format!("git-file-n-{i}").into(),
-                            &text::delta(*a, r.unwrap_or(0)),
-                            None,
-                            theme,
-                        ),
-                    };
-                    let (a, r) = (a.unwrap_or(0), r.unwrap_or(0));
-                    files = files.child(
-                        div()
-                            .id(SharedString::from(format!("git-file-{i}")))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .cursor_pointer()
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(start_cut(path, 44)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(metrics.caption))
-                                    .child(count),
-                            )
-                            .child(delta_bar(a, r, biggest, theme))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                let asks = page.state.view.open_diff(&sha, Some(&p));
-                                send(page, asks, cx);
-                                cx.notify();
-                            })),
-                    );
-                }
-                body = body.child(files);
-            }
-            if !rest.is_empty() {
-                body = body.child(div().text_size(px(metrics.caption)).child(rest));
-            }
-            body = body.child(
-                div()
-                    .text_size(px(metrics.caption))
-                    .opacity(0.7)
-                    .child(GitView::card_on(card)),
-            );
-            for (i, l) in GitView::card_prs(card).iter().enumerate() {
-                body = body.child(rich_text(format!("git-card-pr-{i}").into(), l, None, theme));
-            }
-            let sha = card.sha.clone();
-            let mut actions = row().gap(px(6.)).child(
-                grey_button(
-                    "git-open-diff",
-                    say("git.open_diff", &[]),
-                    say("git.open_diff_tip", &[]),
-                    theme,
-                )
-                .cursor_pointer().on_click(cx.listener(move |page, _, _, cx| {
-                    let asks = page.state.view.open_diff(&sha, None);
-                    send(page, asks, cx);
-                    cx.notify();
-                })),
-            );
-            if let Some(url) = card.url.clone() {
-                let tip = url.clone();
-                actions = actions.child(
-                    grey_button("git-github", say("git.github_link", &[]), tip, theme)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                );
-            }
-            body = body.child(actions);
-        }
-    }
-    column()
-        .size_full()
-        .child(header)
-        .child(body)
-        .into_any_element()
-}
-
-/// A button as libadwaita's are: its words bold on a faint grey.
-fn grey_button(
-    id: &'static str,
-    label: String,
-    tip: String,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px(px(16.))
-        .py(px(6.))
-        .rounded(px(8.))
-        .bg(theme.foreground.opacity(0.1))
-        .hover(|el| el.bg(theme.foreground.opacity(0.15)))
-        .font_weight(FontWeight::BOLD)
-        .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(label)
-}
-
-/// A path cut at its start with … past most characters (its end, the file's name, what tells it apart).
-fn start_cut(path: &str, most: usize) -> String {
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= most {
-        return path.to_owned();
-    }
-    format!(
-        "…{}",
-        chars[chars.len() - most + 1..].iter().collect::<String>()
-    )
-}
-
-/// A file's lines added (green) and removed (red), as a bar scaled to the commit's biggest file (GitDelta).
-fn delta_bar(added: u64, removed: u64, biggest: u64, theme: &Theme) -> AnyElement {
-    let w = 48.;
-    let a = w * added as f32 / biggest as f32;
-    let r = w * removed as f32 / biggest as f32;
-    div()
-        .flex_none()
-        .w(px(w))
-        .h(px(6.))
-        .flex()
-        .bg(theme.foreground.opacity(0.12))
-        .child(div().w(px(a)).h_full().bg(hex(text::ADDED)))
-        .child(div().w(px(r)).h_full().bg(hex(text::REMOVED)))
-        .into_any_element()
-}
-
-fn diff_page(
-    state: &mut State,
-    metrics: Metrics,
-    theme: &Theme,
-    cx: &mut Context<GitPage>,
-) -> AnyElement {
-    let Some(diff) = state.view.diff.clone() else {
-        return div().into_any_element();
-    };
-    let header = widgets::detail_header(
-        "git-diff-back",
-        BackTo::Log,
-        None,
-        diff.title.clone(),
-        None,
-        metrics,
-        theme,
-        back(cx),
-    );
-    let body: AnyElement = match &diff.text {
-        None => widgets::empty(say("git.reading_commit", &[]), theme).into_any_element(),
-        Some(t) => {
-            let mut highlights = Vec::new();
-            let mut at = 0;
-            for l in t.split_inclusive('\n') {
-                let r = at..at + l.trim_end_matches('\n').len();
-                let color = if l.starts_with('+') && !l.starts_with("+++") {
-                    Some(hex(text::ADDED))
-                } else if l.starts_with('-') && !l.starts_with("---") {
-                    Some(hex(text::REMOVED))
-                } else if l.starts_with("@@") {
-                    Some(theme.muted_foreground)
-                } else {
-                    None
-                };
-                if let Some(c) = color
-                    && !r.is_empty()
-                {
-                    highlights.push((
-                        r,
-                        gpui::HighlightStyle {
-                            color: Some(c),
-                            ..Default::default()
-                        },
-                    ));
-                }
-                at += l.len();
-            }
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(metrics.mono * 0.9))
-                .whitespace_nowrap()
-                .child(StyledText::new(t.clone()).with_highlights(highlights))
-                .into_any_element()
-        }
-    };
-    column()
-        .size_full()
-        .child(header)
-        .child(
-            div()
-                .px(px(12.))
-                .text_size(px(metrics.caption))
-                .text_color(theme.muted_foreground)
-                .child(diff.note.clone()),
-        )
-        .child(
-            div()
-                .id("git-diff")
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .px(px(12.))
-                .pt(px(6.))
-                .pb(px(12.))
-                .child(body),
-        )
-        .into_any_element()
 }
 
 fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<GitPage>) -> AnyElement {

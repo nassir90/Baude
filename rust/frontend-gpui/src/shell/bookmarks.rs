@@ -5,10 +5,11 @@
 use client_core::{copy::say, record::bookmarks::Source, state::HostItem};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
-use gpui_kit::{ActiveTheme, input::{Input, InputState}};
+use gpui_kit::input::{Input, InputState};
 
+use frontend_gpui::ui::{press_item, press_menu};
 use super::{
     Shell,
     area::Overlay,
@@ -57,48 +58,18 @@ impl Shell {
     /// The selection's menu: Copy; Bookmark… where the chat's a Bot's (taken on the press, gone on one elsewhere).
     pub(super) fn sel_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.sel_menu?;
-        let theme = cx.theme().clone();
-        let item = |id: &'static str, label: String| {
-            div().id(id).px(px(10.)).py(px(5.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(label)
-        };
-        let bookmarkable = target(self).is_some();
-        Some(
-            gpui::deferred(
-                gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .min_w(px(180.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_md()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.sel_menu = None;
-                            cx.notify();
-                        }))
-                        .child(item("sel-copy", say("common.copy", &[])).on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.sel_menu = None;
-                                this.chat_sel_copy(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .when(bookmarkable, |el| {
-                            el.child(item("sel-bookmark", say("bookmarks.bookmark", &[])).on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.sel_menu = None;
-                                    this.ask_bookmark(window, cx);
-                                }),
-                            ))
-                        }),
-                ),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
+        let mut items = vec![press_item("sel-copy", say("common.copy", &[]), cx, |this, _, cx| {
+            this.sel_menu = None;
+            this.chat_sel_copy(cx);
+            cx.notify();
+        })];
+        if target(self).is_some() {
+            items.push(press_item("sel-bookmark", say("bookmarks.bookmark", &[]), cx, |this, window, cx| {
+                this.sel_menu = None;
+                this.ask_bookmark(window, cx);
+            }));
+        }
+        Some(press_menu(at, 180., |this| this.sel_menu = None, items, cx))
     }
 
     /// Bookmark…: the selected passage in a box with a note to write, for the chat's Bot.

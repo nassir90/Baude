@@ -559,8 +559,12 @@ mod tests {
         let got = std::panic::catch_unwind(|| {
             let hook = std::panic::take_hook();
             let (tx, rx) = std::sync::mpsc::channel();
+            // (this test's own panic: another test's, failing meanwhile, comes to the same hook)
+            let own = std::thread::current().id();
             std::panic::set_hook(Box::new(move |info| {
-                let _ = tx.send(panic_error(info));
+                if std::thread::current().id() == own {
+                    let _ = tx.send(panic_error(info));
+                }
             }));
             let _ = std::panic::catch_unwind(|| panic!("boom 42"));
             std::panic::set_hook(hook);

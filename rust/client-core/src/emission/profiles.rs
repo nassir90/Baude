@@ -29,11 +29,7 @@ pub const DEFAULT: &str = "Default";
 const PROFILE_SPACE: Uuid = Uuid::from_u128(0x6b1f0d3e_3c4e_4f51_9b0e_7a1e5e6d2c11);
 
 pub fn data_home() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::terminal::pty::home().join(".local/share"));
-    base.join("baude").join("emission")
+    crate::folders::data().join("baude/emission")
 }
 
 fn named_id(name: &str) -> String {
@@ -229,7 +225,7 @@ pub fn unlock_profile(pid: &str) {
     }
 }
 
-/// The tabs a profile's browser had (urls, the one in front, why it closed: "idle", "moved"), written as they
+/// The tabs a profile's browser had (urls, the one in front, why it closed: "idle", "moved", "window_closed"), written as they
 /// change so the next browser on the profile opens them again.
 pub fn open_pages(pid: &str) -> (Vec<String>, usize, Option<String>) {
     let path = data_home().join("profiles").join(format!("{pid}.open"));
@@ -266,8 +262,61 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
+/// Shell windows in opening order. The first eligible window hosts each Bot. The listener and
+/// its tasks live until the last shell closes, independently of other app windows.
+pub struct HostWindows<W, S> {
+    shells: Vec<W>,
+    service: Option<S>,
+}
+
+impl<W, S> HostWindows<W, S> {
+    pub const fn new() -> Self {
+        Self { shells: Vec::new(), service: None }
+    }
+
+    pub fn eligible(&self, accepts: impl Fn(&W) -> bool) -> Option<&W> {
+        self.service.as_ref()?;
+        self.shells.iter().find(|w| accepts(w))
+    }
+
+    pub fn register(&mut self, window: W, serve: impl FnOnce() -> Option<S>) {
+        if self.service.is_none() {
+            self.service = serve();
+        }
+        // A later successful bind serves all windows still open.
+        self.shells.push(window);
+    }
+
+    /// True when the native views must be released, including on a handoff.
+    pub fn close(&mut self, closed: impl Fn(&W) -> bool) -> bool {
+        let Some(i) = self.shells.iter().position(closed) else { return false };
+        self.shells.remove(i);
+        if self.shells.is_empty() {
+            self.service = None;
+        }
+        true
+    }
+}
+
+/// A native host can take over only an idle, unwatched agent browser.
+pub fn can_host(info: &super::protocol::InfoReply) -> Result<(), &'static str> {
+    if !info.agent {
+        return Err("someone's own Emission has the Bot's profile");
+    }
+    if info.hosted {
+        return Err("another app hosts the Bot's browser");
+    }
+    if info.watchers > 0 {
+        return Err("someone's watching the Bot's browser");
+    }
+    if !info.idle_s.is_finite() || info.idle_s < 5.0 {
+        return Err("the Bot's browser is busy");
+    }
+    Ok(())
+}
+
 /// What a Bot's told of its browser opened again (its tabs restored from their addresses), by why its last one went
-/// (keep_pages' why: "idle", "moved", else a restart); None if it had no pages or its owner closed it.
+/// (keep_pages' why: "idle", "moved", "window_closed", else a restart); None if it had no pages or its owner closed it.
 pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
     (!urls.is_empty() && why != Some("owner")).then(|| {
         let first: Vec<&str> = urls.iter().take(10).map(String::as_str).collect();
@@ -276,6 +325,7 @@ pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
              history, is gone): {}",
             match why {
                 Some("idle") => "This browser was closed after going unused for a while",
+                Some("window_closed") => "The Baude window hosting this browser closed",
                 Some("moved") => "This browser moved into Baude",
                 _ => "This browser was restarted (Baude or its host restarted)",
             },
@@ -367,6 +417,75 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_socket_bind_keeps_the_first_window_for_a_later_listener() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("missing");
+        let path = folder.join("home");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let bind = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).ok();
+        let mut hosts = HostWindows::new();
+        hosts.register(1, bind);
+        assert!(hosts.eligible(|_| true).is_none());
+        std::fs::create_dir(&folder).unwrap();
+        hosts.register(2, bind);
+        assert_eq!(hosts.eligible(|_| true), Some(&1));
+        assert!(hosts.close(|w| *w == 2));
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(hosts.close(|_| true));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn native_host_hands_off_and_releases_the_last_listener() {
+        let listener = std::rc::Rc::new(());
+        let mut hosts = HostWindows::new();
+        hosts.register(1, || None);
+        assert_eq!(hosts.eligible(|_| true), None);
+        hosts.register(2, || Some(listener.clone()));
+        assert_eq!(hosts.eligible(|_| true), Some(&1));
+        assert!(hosts.close(|w| *w == 1));
+        assert_eq!(hosts.eligible(|_| true), Some(&2));
+        hosts.register(3, || panic!("duplicate listener"));
+        hosts.register(4, || panic!("duplicate listener"));
+        assert_eq!(hosts.eligible(|w| *w > 2), Some(&3));
+        assert!(hosts.close(|w| *w == 4));
+        assert!(hosts.close(|w| *w == 2));
+        assert_eq!(hosts.eligible(|_| true), Some(&3));
+        assert_eq!(std::rc::Rc::strong_count(&listener), 2);
+        assert!(hosts.close(|w| *w == 3));
+        assert_eq!(std::rc::Rc::strong_count(&listener), 1);
+        hosts.register(5, || Some(listener.clone()));
+        assert!(!hosts.close(|w| *w == 2));
+        assert_eq!(hosts.eligible(|_| true), Some(&5));
+    }
+
+    #[test]
+    fn native_hosting_respects_active_browsers_and_reports_window_loss() {
+        let mut info = super::super::protocol::InfoReply {
+            agent: true, hosted: false, profile: "Example".into(), pid: 1,
+            tabs: 2, idle_s: 5., watchers: 0, commit: None,
+        };
+        assert!(can_host(&info).is_ok());
+        info.watchers = 1;
+        assert!(can_host(&info).is_err());
+        info.watchers = 0;
+        info.idle_s = 4.9;
+        assert!(can_host(&info).is_err());
+        info.idle_s = 60.;
+        info.hosted = true;
+        assert!(can_host(&info).is_err());
+        info.hosted = false;
+        info.agent = false;
+        assert!(can_host(&info).is_err());
+        let urls = ["https://example.invalid/".to_owned()];
+        let note = reopened_note(&urls, Some("window_closed")).unwrap();
+        assert!(note.contains("window") && note.contains(&urls[0]));
+        assert_ne!(Some(note), reopened_note(&urls, Some("idle")));
+        assert!(reopened_note(&urls, Some("owner")).is_none());
+    }
 
     #[test]
     fn ids_as_python_makes_them() {

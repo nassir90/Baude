@@ -310,21 +310,19 @@ pub struct Tile {
     pub thumbnailed: bool,
 }
 
-/// A file's shape (width over height) for the gallery: a picture's from its header (0.25 to 4), 1 for anything else.
-pub fn shape(path: &str) -> f32 {
-    if !thumbs::wanted(path) {
-        return 1.;
-    }
+/// Only the worker for a requested thumbnail may read the original header.
+pub fn shape(path: &str) -> Option<f32> {
     match imagesize::size(path) {
-        Ok(size) if size.width > 0 && size.height > 0 => {
-            (size.width as f32 / size.height as f32).clamp(0.25, 4.)
-        }
-        _ => 1.,
+        Ok(s) if s.width > 0 && s.height > 0 => Some((s.width as f32 / s.height as f32).clamp(0.25, 4.)),
+        // Native thumbnailers can hang on a malformed image. Only reject
+        // formats with a required header known to the dimensions reader.
+        _ if matches!(thumbs::mime_of(path).as_str(), "image/png" | "image/jpeg" | "image/gif") => None,
+        _ => Some(1.),
     }
 }
 
-/// A folder's gallery, read (shapes from the pictures' headers: call off the main loop): its folders, then its
-/// thumbnailed files, then the rest, each by name.
+/// Keep the original grouping. Unknown dimensions are square until the
+/// worker reports them, without opening files while listing the folder.
 pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
     let entries = children(folder);
     let folders = entries.iter().filter(|e| e.is_dir).cloned().collect();
@@ -333,7 +331,7 @@ pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
         .filter(|e| !e.is_dir)
         .map(|e| {
             let wanted = thumbs::wanted(&e.path);
-            let s = shape(&e.path);
+            let s = 1.;
             (e, s, wanted)
         })
         .collect();
@@ -442,11 +440,17 @@ pub fn is_picture(path: &str) -> bool {
     thumbs::mime_of(path).starts_with("image/")
 }
 
-/// The pictures in path's folder, by name as listed, to go through in the large view (FilesPage.view_pictures).
+/// Whether the large view shows it: a picture, a video, a sound or a PDF.
+pub fn is_shown_large(path: &str) -> bool {
+    is_picture(path) || crate::linked_media::Kind::of(path).is_some()
+}
+
+/// The pictures (and videos, sounds and PDFs) in path's folder, by name as listed, to go through in the large view
+/// (FilesPage.view_pictures).
 pub fn pictures_beside(path: &str) -> (Vec<String>, usize) {
     let mut paths: Vec<String> = children(&parent(path))
         .into_iter()
-        .filter(|e| !e.is_dir && is_picture(&e.path))
+        .filter(|e| !e.is_dir && is_shown_large(&e.path))
         .map(|e| e.path)
         .collect();
     if !paths.iter().any(|p| p == path) {
@@ -564,6 +568,27 @@ mod tests {
         sort(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["a", "Zed", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn corrupt_png_never_reaches_the_native_thumbnailer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.png");
+        std::fs::write(&path, "not a picture").unwrap();
+        assert_eq!(shape(path.to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn gallery_settles_from_square_placeholders_to_justified_shapes() {
+        let mut files = vec![(e("wide.png",false),1.,true), (e("tall.png",false),1.,true)];
+        let GalleryRow::Tiles(before) = &justify(&[], &files, 280.)[0] else { panic!() };
+        assert_eq!(before[0].width, before[1].width);
+        files[0].1 = 2.;
+        files[1].1 = 0.5;
+        let GalleryRow::Tiles(after) = &justify(&[], &files, 280.)[0] else { panic!() };
+        assert_eq!(after[0].height, after[1].height);
+        assert_eq!(after[0].width, 4. * after[1].width);
+        assert!((after[0].width + after[1].width + GAP - 280.).abs() < 0.01);
     }
 
     #[test]

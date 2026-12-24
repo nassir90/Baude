@@ -21,6 +21,7 @@ use crate::{
         Delta, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
     },
     jsonfields::{Loose, Said, Truthy, present},
+    state::now,
     wording::say,
 };
 
@@ -71,12 +72,6 @@ fn rstrip(s: &str) -> &str {
 
 fn strip(s: &str) -> &str {
     str::trim(s)
-}
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 // ---- reading what Codex sends: its fields as they're used
@@ -3789,6 +3784,34 @@ mod tests {
     }
 
     // (each expected value is codex.py's own answer for the same input)
+    #[test]
+    fn restricted_denial_declines_the_codex_request() {
+        let mut adapter = wire(start("codex/default", None));
+        let mut io = Io::default();
+        let params = serde_json::from_value(json!({"command":"ls", "itemId":"c1"})).unwrap();
+        adapter.approval(&mut io, "item/commandExecution/requestApproval", RpcId::Num(51), params);
+        assert_eq!(io.emit.last().unwrap()["request_id"], 51);
+        adapter.input(crate::sessions::member_denial(&json!(51)), &mut io);
+        assert!(!serde_json::to_string(&io.write).unwrap().contains("member supplied text"));
+        assert_eq!(io.write, vec![json!({"id":51,"result":{"decision":"decline"}})]);
+        assert!(adapter.asks.is_empty());
+    }
+
+    #[test]
+    fn settings_controls_at_the_agent_boundary() {
+        let mut adapter = wire(start("codex/default", None));
+        for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+            let mut io = Io::default();
+            let request = json!({"type":"control_request","request_id":"settings","request":{
+                "subtype":kind,"settings":{"effortLevel":"low"}}});
+            adapter.input(request, &mut io);
+            let result = if kind == "apply_flag_settings" { "success" } else { "error" };
+            assert_eq!(io.emit[0]["response"]["subtype"], result, "{kind}: {:?}", io.emit);
+            assert!(io.write.is_empty());
+            assert_eq!(adapter.effort.as_deref(), Some("low"));
+        }
+    }
+
     #[test]
     fn says_codex_as_codex_py_does() {
         let long = "x".repeat(400);

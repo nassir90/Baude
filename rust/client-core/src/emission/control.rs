@@ -47,6 +47,7 @@ const LOAD_S: f64 = 30.0;
 /// A script's end waited for this long at most.
 const JS_S: u64 = 120;
 const PDF_S: u64 = 60;
+const SNAPSHOT_S: u64 = 10;
 /// read_page: what's shown, and this many screens above and below it.
 const NEAR: i64 = 1;
 const CAME_LINES: i64 = 30;
@@ -91,6 +92,16 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// A webview can disappear without completing its native capture callback.
+/// Stop waiting for that request without affecting later captures on this tab.
+async fn wait_for_snapshot(shot: Fut<Result<Picture, String>>, deadline: Fut<()>) -> Result<Picture, String> {
+    use futures_util::future::{Either, select};
+    match select(shot, deadline).await {
+        Either::Left((result, _)) => result.map_err(|why| format!("no screenshot: {why}")),
+        Either::Right(_) => Err(format!("no screenshot after {SNAPSHOT_S} s")),
+    }
 }
 
 /// A tab's page, as the engine has it.
@@ -204,6 +215,38 @@ struct Kept {
     pointer_seq: u64,
 }
 
+impl Kept {
+    fn forget_tab(&mut self, id: &str) {
+        self.reads.remove(id);
+        self.scales.remove(id);
+        if self.acted.as_deref() == Some(id) {
+            self.acted = None;
+        }
+    }
+}
+
+/// A cancelled future must also release its place, even while waiting to run.
+struct InputTicket<'a> {
+    kept: &'a RefCell<Kept>,
+    id: u64,
+}
+
+impl<'a> InputTicket<'a> {
+    fn new(kept: &'a RefCell<Kept>) -> Self {
+        Self { kept, id: kept.borrow_mut().queue.ticket() }
+    }
+
+    fn turn(&self) -> bool {
+        self.kept.borrow_mut().queue.turn(self.id)
+    }
+}
+
+impl Drop for InputTicket<'_> {
+    fn drop(&mut self) {
+        self.kept.borrow_mut().queue.done(self.id);
+    }
+}
+
 /// The Bot's pointer's moves kept for watchers.
 const POINTER_KEPT: usize = 8;
 
@@ -227,7 +270,7 @@ impl InputQueue {
 
     /// Whether it's t's turn (it's first in line): t is then the one being done.
     fn turn(&mut self, t: u64) -> bool {
-        let first = self.waiting.front() == Some(&t);
+        let first = self.doing.is_none() && self.waiting.front() == Some(&t);
         if first {
             self.doing = Some(t);
         }
@@ -413,27 +456,32 @@ pub fn jpeg_of(
     ph: u32,
     quality: u8,
 ) -> Result<String, String> {
-    let src = image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba.clone())
+    use image::GenericImageView;
+    let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(pic.width, pic.height, &pic.rgba)
         .ok_or("a picture of no size")?;
-    let crop = image::imageops::crop_imm(
+    let part = image::imageops::crop_imm(
         &src,
         x.max(0.0) as u32,
         y.max(0.0) as u32,
         (w as u32).max(1).min(pic.width),
         (h as u32).max(1).min(pic.height),
-    )
-    .to_image();
-    let scaled = image::imageops::resize(
-        &crop,
-        pw.max(1),
-        ph.max(1),
-        image::imageops::FilterType::Triangle,
     );
-    let mut flat = image::RgbImage::new(scaled.width(), scaled.height());
-    for (p, q) in scaled.pixels().zip(flat.pixels_mut()) {
-        let a = f32::from(p[3]) / 255.0;
-        let mix = |c: u8| (f32::from(c) * a + 255.0 * (1.0 - a)).round() as u8;
-        *q = image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]);
+    let on_white = |p: image::Rgba<u8>| {
+        let a = u32::from(p[3]);
+        let mix = |c: u8| if a == 255 { c } else { ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8 };
+        image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])])
+    };
+    let (pw, ph) = (pw.max(1), ph.max(1));
+    let mut flat = image::RgbImage::new(pw, ph);
+    if part.dimensions() == (pw, ph) {
+        for ((_, _, p), q) in part.pixels().zip(flat.pixels_mut()) {
+            *q = on_white(p);
+        }
+    } else {
+        let scaled = image::imageops::resize(&*part, pw, ph, image::imageops::FilterType::Triangle);
+        for (p, q) in scaled.pixels().zip(flat.pixels_mut()) {
+            *q = on_white(*p);
+        }
     }
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
@@ -453,6 +501,11 @@ impl<B: Browser + 'static> Control<B> {
     /// The tab a Bot's tools last acted in (its tab glows, as pre-Sayonara's tab-agent-glow, BaudeInternal#483).
     pub fn acted(&self) -> Option<String> {
         self.kept.borrow().acted.clone()
+    }
+
+    /// Also used when the person closes a tab outside the control protocol.
+    pub fn forget_tab(&self, id: &str) {
+        self.kept.borrow_mut().forget_tab(id);
     }
 
     fn tab(&self, msg: &ControlRequest) -> Result<(String, Rc<B::Web>), String> {
@@ -540,9 +593,9 @@ impl<B: Browser + 'static> Control<B> {
         Box::pin(async move {
             let op = msg.op.clone();
             let input = INPUT.contains(&op.as_str());
-            let ticket = input.then(|| me.kept.borrow_mut().queue.ticket());
-            if let Some(t) = ticket {
-                while !me.kept.borrow_mut().queue.turn(t) {
+            let ticket = input.then(|| InputTicket::new(&me.kept));
+            if let Some(t) = &ticket {
+                while !t.turn() {
                     me.win.sleep(Duration::from_millis(5)).await;
                 }
             }
@@ -551,9 +604,7 @@ impl<B: Browser + 'static> Control<B> {
             } else {
                 me.op(&op, &msg).await
             };
-            if let Some(t) = ticket {
-                me.kept.borrow_mut().queue.done(t);
-            }
+            drop(ticket);
             match result {
                 Ok(v) => v,
                 Err(why) => ControlReply::Error(ErrorReply {
@@ -797,10 +848,7 @@ impl<B: Browser + 'static> Control<B> {
                     self.win.open("about:blank");
                 }
                 self.win.close(&id);
-                let mut kept = self.kept.borrow_mut();
-                kept.reads.remove(&id);
-                kept.scales.remove(&id);
-                drop(kept);
+                self.forget_tab(&id);
                 let tabs: Vec<TabInfo> = self
                     .win
                     .tabs()
@@ -1001,6 +1049,10 @@ impl<B: Browser + 'static> Control<B> {
                     .js::<ViewportWh>(&t, "return {w: innerWidth, h: innerHeight}", None, false)
                     .await?;
                 self.win.resize(w, h, (now.w as i64, now.h as i64));
+                if msg.from_pane {
+                    // (what's done in the page next isn't held for it: its frames show its size)
+                    return Ok(ControlReply::Tab(Box::new(self.tab_reply(&id, &t))));
+                }
                 self.win.sleep(Duration::from_millis(500)).await;
                 let (size, _) = self
                     .js::<SizeReply>(
@@ -1116,10 +1168,7 @@ impl<B: Browser + 'static> Control<B> {
             .js::<ViewportWh>(t, "return {w: innerWidth, h: innerHeight}", None, false)
             .await?;
         self.win.sleep(Duration::from_millis(120)).await;
-        let pic = t
-            .snapshot()
-            .await
-            .map_err(|why| format!("no screenshot: {why}"))?;
+        let pic = wait_for_snapshot(t.snapshot(), self.win.sleep(Duration::from_secs(SNAPSHOT_S))).await?;
         Ok((pic, (view.w.max(1.0), view.h.max(1.0))))
     }
 
@@ -1144,7 +1193,7 @@ impl<B: Browser + 'static> Control<B> {
             ph,
             SHOT_QUALITY as u8,
         )?;
-        self.kept.borrow_mut().scales.insert(id.clone(), scale);
+        if t.alive() { self.kept.borrow_mut().scales.insert(id.clone(), scale); }
         let mut reply = self.tab_reply(&id, &t);
         reply.image = Some(image);
         reply.mime = Some("image/jpeg".into());
@@ -1316,7 +1365,7 @@ impl<B: Browser + 'static> Control<B> {
             );
             return Ok(ControlReply::Tab(Box::new(reply)));
         }
-        kept.reads.insert(id.clone(), seen);
+        if t.alive() { kept.reads.insert(id.clone(), seen); }
         drop(kept);
         let mut reply = self.tab_reply(&id, &t);
         reply.page = Some(text);
@@ -1715,6 +1764,114 @@ fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::InputQueue;
+
+    #[test]
+    fn picture_recovers_on_the_same_tab_after_a_missing_reply() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        #[derive(Default)]
+        struct Tab(std::cell::Cell<bool>);
+        struct Window;
+
+        impl Web for Tab {
+            fn run_js(&self, code: String, _: bool) -> Fut<Result<String, String>> {
+                assert!(code.contains("innerWidth"));
+                Box::pin(ready(Ok(r#"{"w":320,"h":200}"#.into())))
+            }
+            fn snapshot(&self) -> Fut<Result<Picture, String>> {
+                if !self.0.replace(true) {
+                    return Box::pin(pending());
+                }
+                Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })))
+            }
+            fn alive(&self) -> bool { true }
+            fn state(&self) -> PageState { unreachable!() }
+            fn load(&self, _: &str) { unreachable!() }
+            fn back(&self) { unreachable!() }
+            fn forward(&self) { unreachable!() }
+            fn reload(&self) { unreachable!() }
+            fn pdf(&self, _: PathBuf) -> Fut<Result<(), String>> { unreachable!() }
+            fn move_to(&self, _: f64, _: f64) { unreachable!() }
+            fn click(&self, _: f64, _: f64, _: &str, _: u32, _: &[String], _: Option<u64>) { unreachable!() }
+            fn drag(&self, _: &[(f64, f64)]) { unreachable!() }
+            fn key(&self, _: &str, _: &[String]) -> Result<(), String> { unreachable!() }
+            fn type_char(&self, _: char) -> bool { unreachable!() }
+            fn wheel(&self, _: f64, _: f64, _: i64, _: i64) -> Result<(), String> { unreachable!() }
+        }
+        impl Browser for Window {
+            type Web = Tab;
+            fn sleep(&self, d: Duration) -> Fut<()> {
+                // Advance the settle timer and the capture deadline without sleeping.
+                match d.as_millis() {
+                    120 | 10_000 => Box::pin(ready(())),
+                    120_000 => Box::pin(pending()),
+                    _ => panic!("unexpected timer {d:?}"),
+                }
+            }
+            fn tabs(&self) -> Vec<(String, Rc<Self::Web>)> { unreachable!() }
+            fn selected(&self) -> Option<String> { unreachable!() }
+            fn select(&self, _: &str) { unreachable!() }
+            fn open(&self, _: &str) -> (String, Rc<Self::Web>) { unreachable!() }
+            fn close(&self, _: &str) { unreachable!() }
+            fn profile(&self) -> String { unreachable!() }
+        }
+
+        let control = Control::new(Rc::new(Window));
+        let tab = Rc::new(Tab::default());
+        let first = control.picture(&tab).now_or_never().expect("capture must time out");
+        assert_eq!(first.err().as_deref(), Some("no screenshot after 10 s"));
+        let (image, size) = control.picture(&tab).now_or_never().unwrap().unwrap();
+        assert_eq!(size, (320., 200.));
+        assert_eq!(image.rgba, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn missing_snapshot_callback_does_not_hold_up_the_next_capture() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        let (reply, receive) = tokio::sync::oneshot::channel::<Picture>();
+        let stalled = Box::pin(async move { receive.await.map_err(|err| err.to_string()) });
+        let result = wait_for_snapshot(stalled, Box::pin(ready(()))).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot after 10 s"));
+        assert!(reply.is_closed());
+
+        let failed = Box::pin(ready(Err("tab closed".to_string())));
+        let result = wait_for_snapshot(failed, Box::pin(pending())).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot: tab closed"));
+
+        let shot = Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })));
+        let picture = wait_for_snapshot(shot, Box::pin(pending())).now_or_never().unwrap().unwrap();
+        assert_eq!(picture.rgba, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn cancelled_input_releases_its_turn_and_closed_tabs_release_state() {
+        let kept = RefCell::new(Kept::default());
+        let first = InputTicket::new(&kept);
+        let cancelled = InputTicket::new(&kept);
+        let last = InputTicket::new(&kept);
+        assert!(first.turn());
+        assert!(!first.turn());
+        assert!(!cancelled.turn());
+        drop(cancelled);
+        assert!(!last.turn());
+        drop(first);
+        assert!(last.turn());
+        drop(last);
+        let mut state = kept.borrow_mut();
+        assert!(state.queue.waiting.is_empty() && state.queue.doing.is_none());
+        for id in ["closed", "live"] {
+            state.scales.insert(id.into(), 2.);
+            state.reads.insert(id.into(), ("read".into(), "hash".into()));
+        }
+        state.acted = Some("closed".into());
+        state.forget_tab("closed");
+        assert!(state.acted.is_none());
+        assert!(!state.scales.contains_key("closed") && !state.reads.contains_key("closed"));
+        assert!(state.scales.contains_key("live") && state.reads.contains_key("live"));
+    }
 
     #[test]
     fn input_goes_in_turn_and_a_page_loading_doesnt_hold_up_the_next() {

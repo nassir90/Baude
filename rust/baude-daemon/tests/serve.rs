@@ -35,12 +35,24 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .env("XDG_STATE_HOME", home.path().join("state-home"))
         .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
         .env("BAUDE_SSH", "false")
+        // (run from a Claude Code chat, its folder's: that user's own chats would be listed)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(unix)]
     cmd.env("PATH", "/usr/bin:/bin");
+    #[cfg(unix)]
+    if home.path().join("tools/gh").exists() {
+        cmd.env("BAUDE_GH", home.path().join("tools/gh"))
+            .env("PATH", format!("{}/tools:/usr/bin:/bin", home.path().display()));
+    }
+    if home.path().join("codex").exists() {
+        cmd.env("BAUDE_CODEX", home.path().join("codex"));
+    }
     if home.path().join("claude").exists() {
-        cmd.env("BAUDE_CLAUDE", home.path().join("claude"));
+        cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
+            .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)
+            .env("FAKE_CLAUDE_LOG", home.path().join("agent.log"));
     }
     let mut child = cmd.spawn().unwrap();
     let mut banner = String::new();
@@ -256,4 +268,49 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
         let request: Value = serde_json::from_str(line).unwrap();
         assert_eq!(request["request"]["subtype"], "initialize");
     }
+}
+
+#[cfg(unix)]
+#[path = "serve/permission_mode.rs"]
+mod permission_mode;
+
+/// One that subscribed with changes is sent all the chats once, then only the one renamed and the id of one deleted.
+#[cfg(unix)]
+#[test]
+fn a_head_that_takes_changes_is_sent_only_what_changed() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    for n in 1..=3 {
+        let meta = json!({"id": id(n), "cwd": home.path(), "title": format!("Chat {n}"), "created": n});
+        std::fs::write(sessions.join(format!("{}.json", id(n))), meta.to_string()).unwrap();
+    }
+    let _daemon = serve(home, &socket);
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let hello = ask(&mut stream, &mut reader, r#"{"op":"hello","client":"test","req":1}"#);
+    assert_eq!(hello["server"]["lists_changes"], true);
+    let answer = ask(&mut stream, &mut reader, r#"{"op":"subscribe","archived":true,"changes":true,"req":2}"#);
+    assert_eq!(answer["sessions"].as_array().unwrap().len(), 3);
+    // (what it's told until one says what's looked for: never every chat again)
+    let mut told = |line: Value, is: &dyn Fn(&Value) -> bool| {
+        stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let said: Value = serde_json::from_str(&line).unwrap();
+            assert!(said["op"] != "sessions" || said.get("sessions").is_none(), "every chat again: {line}");
+            if said["op"] == "sessions" && is(&said) {
+                return said;
+            }
+        }
+    };
+    let renamed = told(json!({"op": "rename", "session": id(2), "title": "Renamed", "req": 3}), &|said| said.get("changed").is_some());
+    let changed = renamed["changed"].as_array().unwrap();
+    assert_eq!((changed.len(), &changed[0]["id"], &changed[0]["title"]), (1, &json!(id(2)), &json!("Renamed")));
+    let deleted = told(json!({"op": "delete", "session": id(3), "req": 4}), &|said| said.get("gone").is_some());
+    assert_eq!(deleted["gone"], json!([id(3)]));
 }

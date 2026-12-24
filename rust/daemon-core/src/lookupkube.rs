@@ -20,18 +20,11 @@ use serde_json::{Value, json};
 use crate::{
     hostkube::kubeconfig::{KubeContext, kube_contexts},
     lookupgit::output,
+    patterns::re,
     wording::say,
 };
 
 pub(crate) const KUBE_NAME: &str = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?";
-
-fn re(pattern: &'static str) -> &'static Regex {
-    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static Regex>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache
-        .entry(pattern)
-        .or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
-}
 
 /// re.fullmatch(KUBE_NAME, s)
 pub(crate) fn is_kube_name(s: &str) -> bool {
@@ -594,11 +587,10 @@ const MADE_BY: &[(&str, &str, &str)] = &[
 
 /// docker's output, or Err with what it said.
 pub(crate) fn docker(args: &[&str], timeout: u64) -> Result<String, String> {
-    if std::env::var("BAUDE_HIDE_DEPS").is_ok_and(|h| h.split(',').any(|d| d.trim() == "docker")) {
+    if crate::deps::hidden_has("docker") {
         return Err("docker: not found".into());
     }
-    let program = crate::deps::program("docker")
-        .map_or_else(|| "docker".to_owned(), |p| p.display().to_string());
+    let program = crate::deps::docker();
     let Some((code, out, err)) = output(Command::new(&program).args(args), timeout) else {
         return Err("docker: could not run it".into());
     };
@@ -1248,8 +1240,7 @@ const ARANGO_SH: &str = "exec arangosh --quiet --console.history false --server.
 fn arango_eval(server: &DbServer, js: &str) -> Result<Value, String> {
     let prefix = server.exec.clone().unwrap_or_else(|| {
         vec![
-            crate::deps::program("docker")
-                .map_or_else(|| "docker".to_owned(), |p| p.display().to_string()),
+            crate::deps::docker(),
             "exec".into(),
             "-i".into(),
             server.container.clone(),

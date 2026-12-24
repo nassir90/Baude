@@ -5,6 +5,22 @@ use std::collections::BTreeMap;
 use gpui::{App, Global, Hsla, Rgba, Window};
 use gpui_kit::{Theme, ThemeMode, ThemeSet};
 
+/// A theme's package read, a folder or a file; none given, the look without one.
+pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_theme::Error> {
+    let version = client_core::wire::constants::VERSION as i64;
+    match path {
+        Some(path) if path.is_dir() => baude_theme::Theme::load_directory(path, version),
+        Some(path) => baude_theme::Theme::load(path, version),
+        None => baude_theme::Theme::from_files("Default", None, None),
+    }
+}
+
+/// A length the tokens give in px (gap.inside), whatever the theme's; 0 if it's none.
+pub fn px(path: &str) -> f32 {
+    let css = baude_theme::css_template(&format!("{{{path}}}")).ok();
+    css.and_then(|v| v.strip_suffix("px")?.parse().ok()).unwrap_or(0.)
+}
+
 /// Install the package fonts and both palettes so system appearance can switch between them.
 /// Call after gpui-component initialization, whenever the selected package changes.
 pub fn apply(
@@ -92,15 +108,17 @@ fn apply_inner(
             .filter(|font| !font.families.is_empty())
             .map(|font| Cow::Owned(font.bytes.to_vec()))
             .collect();
-        // (and a variable one's weights as static faces: crate::fonts)
-        let weights: Vec<_> = fonts
-            .iter()
-            .flat_map(|font| crate::fonts::instances(font))
-            .map(Cow::Owned)
-            .collect();
-        fonts.extend(weights);
-        // (each on its own: one the text system can't read (a variable font's weight made static, as Core Text can't
-        // read some) left out and said, not the whole theme lost to it: Claude's Figtree and Source Serif 4 were)
+        // Core Text draws the original variable weights and rejects synthetic
+        // static faces from Claude's Figtree and Source Serif 4.
+        if !cfg!(target_os = "macos") {
+            let weights: Vec<_> = fonts
+                .iter()
+                .flat_map(|font| crate::fonts::instances(font))
+                .map(Cow::Owned)
+                .collect();
+            fonts.extend(weights);
+        }
+        // Register each face independently so one bad font cannot drop a family.
         let text = cx.text_system().clone();
         for (n, error) in add_each(fonts, |font| text.add_fonts(vec![font]).map_err(|e| e.to_string())) {
             eprintln!("baude: the theme {}'s font {n}: {error}", package.name);
@@ -111,8 +129,16 @@ fn apply_inner(
         light: package.palette(baude_theme::Mode::Light).colors.clone(),
         dark: package.palette(baude_theme::Mode::Dark).colors.clone(),
         tree: package.palette(baude_theme::Mode::Light).tokens.clone(),
+        asked: mode,
+        shown: [ThemeMode::Light, ThemeMode::Dark].map(|asked| shown_mode(package, asked)),
     });
+    let rule = number_or("markdown.quote-rule", 3., cx);
+    let opacity = number_or("markdown.quote-rule-opacity", 0.25, cx);
+    let pad = number_or("markdown.quote-pad", 10., cx);
     let theme = Theme::global_mut(cx);
+    theme.quote_width = rule;
+    theme.quote_rule_opacity = opacity;
+    theme.quote_padding = pad;
     for config in themes.themes {
         let config = Rc::new(config);
         if config.mode.is_dark() {
@@ -128,8 +154,49 @@ fn apply_inner(
         .and_then(|skin| skin.properties.get("scrollbars"))
         .and_then(|value| value.as_str())
         == Some("classic");
-    Theme::change(mode, window, cx);
+    Theme::change(shown_mode(package, mode), window, cx);
+    crate::accent::theme_loaded(cx);
     Ok(())
+}
+
+/// The mode the theme is drawn in when asked for this one (baude_theme's Theme::shown_mode).
+fn shown_mode(package: &baude_theme::Theme, asked: ThemeMode) -> ThemeMode {
+    let mode = if asked.is_dark() { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+    match package.shown_mode(mode) {
+        baude_theme::Mode::Light => ThemeMode::Light,
+        baude_theme::Mode::Dark => ThemeMode::Dark,
+    }
+}
+
+/// Light or dark as the system (or the command line) asked for it, whatever the theme in use is drawn in: what
+/// another theme is put on with.
+pub fn asked_mode(cx: &App) -> ThemeMode {
+    cx.try_global::<Tokens>().map_or_else(|| Theme::global(cx).mode, |tokens| tokens.asked)
+}
+
+/// The package already installed both palettes. Reuse them without loading its
+/// fonts or artwork again when the system switches between light and dark.
+pub fn follow_appearance(window: &Window) {
+    window.observe_window_appearance(|window, cx| {
+        appearance_changed(window.appearance(), window, cx);
+    }).detach();
+}
+
+fn appearance_changed(appearance: gpui::WindowAppearance, window: &mut Window, cx: &mut App) {
+    let asked = ThemeMode::from(appearance);
+    let mode = match cx.has_global::<Tokens>() {
+        true => {
+            let tokens = cx.global_mut::<Tokens>();
+            tokens.asked = asked;
+            tokens.shown[usize::from(asked.is_dark())]
+        }
+        false => asked,
+    };
+    if Theme::global(cx).mode != mode {
+        gpui_kit::text::forget_parses();
+        Theme::change(mode, Some(window), cx);
+        crate::accent::theme_loaded(cx);
+    }
 }
 
 /// The desktop's own font on Linux, as libadwaita's windows draw in: GNOME's font-name where there's a session to
@@ -229,6 +296,9 @@ struct Tokens {
     /// The token tree, for the groups that are the same in light and dark (accent.*, git.*, signal.*, color.*: GTK's
     /// CSS names them by their hex), which the resolved colours leave out.
     tree: serde_json::Value,
+    /// The mode asked for, and the one drawn for each (light, dark): the same but for a theme light or dark in both.
+    asked: ThemeMode,
+    shown: [ThemeMode; 2],
 }
 
 impl Global for Tokens {}
@@ -289,14 +359,24 @@ pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
 /// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
 /// (theme.primary), darker on light, lighter on dark, so it reads on either.
 pub fn accent_text(cx: &App) -> Hsla {
-    accent_text_of(gpui_kit::ActiveTheme::theme(cx))
+    crate::accent::text(cx)
 }
 
 /// accent_text, of a theme in hand.
 pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
-    let mut c = theme.primary;
-    c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
+    accent_ink(theme.primary, theme.mode.is_dark())
+}
+
+pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
+    c.l = if dark { c.l.max(0.7) } else { c.l.min(0.48) };
     c
+}
+
+/// A colour that means something (added, removed, a pull request's state) as it reads on this ground: itself on the
+/// near-white and near-black ones it's picked for, moved toward the theme's ink on one between (IceWM's grey).
+pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+    use crate::accent::color;
+    crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }
 
 /// Each font added on its own (add), so one that can't be read doesn't keep the others out: those that couldn't be
@@ -308,6 +388,48 @@ fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> V
 #[cfg(test)]
 mod tests {
     use super::add_each;
+
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn appearance_changes_survive_a_light_only_theme(cx: &mut gpui::TestAppContext) {
+        use super::{Theme, ThemeMode, appearance_changed, apply, asked_mode, load};
+        use gpui::WindowAppearance;
+
+        let root = tempfile::tempdir().unwrap();
+        let package = |name| {
+            let path = baude_bundled_themes::package(root.path(), name).unwrap();
+            load(Some(&path)).unwrap()
+        };
+        let xp = package("XP");
+        let ice = package("IceWM");
+        cx.update(|cx| {
+            gpui_kit::theme::init(cx);
+            apply(&xp, ThemeMode::Light, None, cx).unwrap();
+        });
+        let handle = cx.add_window(|_, _| gpui::EmptyView);
+        handle.update(cx, |_, window, cx| {
+            appearance_changed(WindowAppearance::Dark, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_eq!(asked_mode(cx), ThemeMode::Dark);
+            // Settings uses the requested mode even when XP could only show light.
+            apply(&ice, asked_mode(cx), Some(window), cx).unwrap();
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+
+            // Baude and standalone Emission use the same appearance handler.
+            let dark = Theme::global(cx).background;
+            appearance_changed(WindowAppearance::Light, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_ne!(Theme::global(cx).background, dark);
+            appearance_changed(WindowAppearance::Dark, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+            assert_eq!(Theme::global(cx).background, dark);
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_length_is_read_from_the_tokens() {
+        assert_eq!((super::px("gap.inside"), super::px("no.such")), (6., 0.));
+    }
 
     #[test]
     fn a_font_that_cant_be_read_leaves_the_others_in() {

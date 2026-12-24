@@ -1,127 +1,529 @@
 {
-  "description": "The side panel's Git page: the history of the branch(es) the chat works in, as a graph of commits with authors' pictures, what the branch tracks and came from, the pull requests the chat touches, and a card for each commit with its files, branches and pull requests. Each chat keeps its own state of the page.",
-  "apps": ["baude"],
+  "description": "The side panel's Git page: the history of the branch(es) the chat works in, a line a commit on a graph, where the branch stands beside the one it came from, the pull requests the chat touches, and under the log a dock with the commit picked: its files' diffs and what it says. Each chat keeps its own state of the page.",
+  "apps": [
+    "baude",
+    "record"
+  ],
   "opens": [
     "Side panel page button \"Git\"",
-    "A commit or branch link in a reply (Signal link: shows the branch's history, or the commit highlighted in the history of a branch that has it, the merge it came in by opened)",
+    "A commit or branch link in a reply (Signal link: shows the branch's history, or the commit picked in the history of a branch that has it, the merge it came in by opened)",
     "Signal page: a resolved commit or branch name's \"Show in Git\" button",
     "⌘K / Ctrl+K: a branch from the glossary"
   ],
-  "code": ["gitview.py:GitPage", "gitview.py:GitPage.show_autofix", "baudelib/autofix.py", "baudelib/chattools.py", "gitview.py:git_checkouts", "gitview.py:git_branch_list", "gitview.py:git_lanes", "gitview.py:git_commit_card", "gitview.py:gh_state", "gitview.py:GitAvatars", "windowsignal.py:WindowSignal.show_git"],
-  "copy": ["git", "autofix", "host_errors.not_a_repo"],
+  "code": [
+    "gitview.py:GitPage",
+    "gitview.py:GitPage.show_autofix",
+    "baudelib/autofix.py",
+    "baudelib/chattools.py",
+    "gitview.py:git_checkouts",
+    "gitview.py:git_branch_list",
+    "gitview.py:git_lanes",
+    "gitview.py:git_commit_card",
+    "gitview.py:gh_state",
+    "gitview.py:GitAvatars",
+    "windowsignal.py:WindowSignal.show_git"
+  ],
+  "copy": [
+    "git",
+    "autofix",
+    "host_errors.not_a_repo"
+  ],
   "parts": [
     {
-      "name": "top bar",
-      "shows": "One line: the repository's folder only when it isn't the chat's own (dim, start-ellipsised, with ~; while reading: \"Reading the history…\"), then a toggle button (list icon) and a refresh button.",
-      "copy": ["git.reading_history", "git.show_every_branch", "git.fetch_tip"],
-      "actions": [
-        {"by": "click the list toggle (tooltip \"Show every branch\")", "does": "when on, shows every branch, remote branch and tag in one log (merge commits shown as ordinary rows)"},
-        {"by": "click refresh (tooltip \"Fetch, and read the history again (and ask GitHub)\")", "does": "git fetch, then re-reads the history, branch list and pull request states from GitHub; the icon turns while reading. If the fetch failed: toast \"Couldn't fetch: the remotes' branches are as last fetched\""}
+      "name": "header",
+      "shows": "One line: the branch picker (not from 720 px, where the branches have a column), where the branch stands, Auto-fix, a toggle (list icon, shaded while on) and a refresh button. Under 560 px where it stands and Auto-fix go on a line of their own (where it stands before the pull requests' pills if there's no Auto-fix). Under it, only when it isn't the chat's own, the repository's folder (dim, ellipsised, with ~).",
+      "copy": [
+        "git.show_every_branch",
+        "git.fetch_tip"
       ],
-      "decisions": [{"said": "Refresh in the Git pane should run a git fetch so the origin references update (paraphrased)", "rule": "Every app's Git refresh fetches (never asking for a password) before reading the history again, so remote branches and the tracking line are current.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#19"}]}]
+      "actions": [
+        {
+          "by": "click the list toggle (tooltip \"Show every branch\")",
+          "does": "when on, shows every branch, remote branch and tag in one log (merge commits shown as ordinary rows)"
+        },
+        {
+          "by": "click refresh (tooltip \"Fetch, and read the history again (and ask GitHub)\")",
+          "does": "git fetch, then re-reads the history, branch list and pull request states from GitHub; the icon turns while reading. If the fetch failed: toast \"Couldn't fetch: the remotes' branches are as last fetched\""
+        }
+      ],
+      "decisions": [
+        {
+          "said": "Refresh in the Git pane should run a git fetch so the origin references update (paraphrased)",
+          "rule": "Every app's Git refresh fetches (never asking for a password) before reading the history again, so remote branches and the tracking line are current.",
+          "decided": "2026-11-12",
+          "source": [
+            {
+              "issue": "BaudeInternal#19"
+            }
+          ]
+        },
+        {
+          "said": "C: Workbench",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits a line each, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and pills over it. This takes the place of the commit card and code tabs, and of titles and pull requests' names on two lines",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "session": "78a442ad-58f9-44c9-8dda-5249e34611a1"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "branch picker",
-      "shows": "A full-width button with the name of the branch shown (middle-ellipsised so a long name never widens the panel), and when several are picked, \" + N more\" dimmed after it; a dropdown arrow. Tooltip: \"The branches shown: this chat's first, then the rest. Shift or Ctrl (⌘) and a click picks more\", or, with several picked, the list of their names.",
-      "copy": ["git.branches_tip", "git.more_branches"],
+      "shows": "A button with a branch icon and the name of the branch shown (ellipsised, so a long name never widens the panel), \"+N\" dimmed after it when several are shown, \"Every branch\" while every one is; a dropdown arrow at its end. As wide as the line has room for beside the two buttons, 240 px from 560 px. Tooltip: \"The branches shown. Shift or Ctrl (⌘) and a click picks more\", or, with several picked, the list of their names. From 720 px there's no picker: its list is a column at the page's start, always open, the pull requests under it.",
+      "copy": [
+        "git.branches_tip",
+        "git.every"
+      ],
       "parts": [
         {
-          "name": "branch list (popover)",
-          "shows": "A scrolling list (up to 420px tall) of branches, each row its label and a tick on the right if shown. Order: the branches this chat touched first (its checkout's branch, then those its commands committed on or pushed to, latest first; each with the branch it came from before the branches made from it, and a branch's own remote copy right after it), then a thin rule, then every other worktree checkout, local branch (most recently changed first) and remote branch (up to 300). Label: the branch name; a worktree's \"name — folder\"; a detached worktree \"detached at <sha7> — <folder>\"; the chat's own branch \"<branch>  (this chat)\".",
-          "copy": ["git.detached_at", "git.this_chat_branch"],
+          "name": "branch list (popover, or the column)",
+          "shows": "A scrolling list (up to 420 px tall as a popover, as wide as the picker) of branches, each row a branch icon, its label, a violet ✦ on the chat's own, ↑ and ↓ with how many commits it is ahead of and behind what it tracks; the rows shown are shaded, none while every branch is shown. Order: \"This chat\" over the branches this chat touched (its checkout's branch, then those its commands committed on or pushed to, latest first; each with the branch it came from before the branches made from it, and a branch's own remote copy right after it), then a thin rule, then \"Other branches\": every other worktree checkout, local branch (most recently changed first) and remote branch (up to 300). No headings if the chat touched none. Label: the branch name; a worktree's \"name — folder\"; a detached worktree \"detached at <sha7> — <folder>\". Tooltip: the whole name, what it tracks and where it stands.",
+          "copy": [
+            "panes.this_chat",
+            "git.other_branches",
+            "git.detached_at"
+          ],
           "actions": [
-            {"by": "click a row", "does": "picks that branch alone"},
-            {"by": "Shift+click or Ctrl/⌘+click a row", "does": "adds it to, or takes it out of, the shown set; several branches' histories show together"},
-            {"by": "arrow keys, Shift+arrows, Ctrl+Space", "does": "move and pick like a file manager"},
-            {"by": "Enter, double-click, Esc, click outside", "does": "close the list; the branches chosen are shown (none chosen: unchanged)"}
+            {
+              "by": "click a row",
+              "does": "shows that branch alone (every branch no longer), and closes the popover"
+            },
+            {
+              "by": "Shift+click or Ctrl/⌘+click a row",
+              "does": "adds it to, or takes it out of, the shown set, the popover staying open; several branches' histories show together"
+            },
+            {
+              "by": "click outside the popover",
+              "does": "closes it"
+            }
           ],
           "decisions": [
-            {"said": "The branch dropdown should start with the branches the chat touched (e.g. origin/main, then branches made off them), then a rule, then every other branch (paraphrased)", "rule": "Every app's Git branch list starts with the branches this chat touched, each base before the branches made from it, then a rule, then every other branch.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#12"}]},
-            {"said": "File-like picking in the branch list: a click picks one, more can be added; Shift and Ctrl should both do what Ctrl does (paraphrased)", "rule": "In every app's Git branch list a click picks that branch alone, and Shift+click or Ctrl/⌘+click adds it to the branches shown or takes it out; Escape closes the list and shows them.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#12"}, {"issue": "BaudeInternal#23"}]},
-            {"said": "Git branch dropdown caret on mobile is not right aligned and the dropdown that comes down itself should be the same width as the pill above it, right now it is not aligned in any meanignful sense and is of odd width.", "rule": "Every app puts the branch picker's dropdown arrow at the picker's end, and opens the branch list exactly as wide as the picker, its edges under the picker's", "decided": "2026-11-22", "source": [{"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "a638b09c-3bf9-41e8-8a27-ade2faa9d9e1"}]}
+            {
+              "said": "The branch dropdown should start with the branches the chat touched (e.g. origin/main, then branches made off them), then a rule, then every other branch (paraphrased)",
+              "rule": "Every app's Git branch list starts with the branches this chat touched, each base before the branches made from it, then a rule, then every other branch.",
+              "decided": "2026-11-12",
+              "source": [
+                {
+                  "issue": "BaudeInternal#12"
+                }
+              ]
+            },
+            {
+              "said": "File-like picking in the branch list: a click picks one, more can be added; Shift and Ctrl should both do what Ctrl does (paraphrased)",
+              "rule": "In every app's Git branch list a click picks that branch alone, and Shift+click or Ctrl/⌘+click adds it to the branches shown or takes it out.",
+              "decided": "2026-11-12",
+              "source": [
+                {
+                  "issue": "BaudeInternal#12"
+                },
+                {
+                  "issue": "BaudeInternal#23"
+                }
+              ]
+            },
+            {
+              "said": "Git branch dropdown caret on mobile is not right aligned and the dropdown that comes down itself should be the same width as the pill above it, right now it is not aligned in any meanignful sense and is of odd width.",
+              "rule": "Every app puts the branch picker's dropdown arrow at the picker's end, and opens the branch list exactly as wide as the picker, its edges under the picker's",
+              "decided": "2026-11-22",
+              "source": [
+                {
+                  "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
+                  "message": "a638b09c-3bf9-41e8-8a27-ade2faa9d9e1"
+                }
+              ]
+            }
           ]
         }
       ],
-      "decisions": [{"said": "Opening the Git pane for the first time forces a massively wide right bar; it came down to the branch name's width (paraphrased)", "rule": "Every app's Git branch picker cuts a long branch name in the middle with … so it never widens the panel.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#10"}, {"issue": "BaudeInternal#12"}]}]
+      "decisions": [
+        {
+          "said": "Opening the Git pane for the first time forces a massively wide right bar; it came down to the branch name's width (paraphrased)",
+          "rule": "Every app's Git branch picker cuts a long branch name in the middle with … so it never widens the panel.",
+          "decided": "2026-11-12",
+          "source": [
+            {
+              "issue": "BaudeInternal#10"
+            },
+            {
+              "issue": "BaudeInternal#12"
+            }
+          ]
+        }
+      ]
     },
     {
-      "name": "branch info",
-      "shows": "Up to four lines of text under the picker (hidden when none): (1) \"Every branch, remote branch and tag\" when the toggle is on; (2) \"Tracks <upstream>: <track>\" where track is \"up to date\", \"N commit(s) ahead\", \"N commit(s) behind\" (joined by comma) or \"gone from the remote\"; (3) \"From <parent branch> at <sha7>: <track>\" (the branch it came from, by a guess or what -b said); (4) with gh signed in only: \"Pull request #12 <title up to 60 chars> (<state>)\" where #12 is a link. With gh signed out or missing, the pull request line isn't shown and nothing says to sign in. Branch names in bold, shas in monospace.",
-      "copy": ["git.every_branch", "git.tracks", "git.from_branch", "git.pull_request", "git.up_to_date", "git.gone_from_remote", "git.ahead", "git.behind"],
-      "actions": [{"by": "click the #12 link", "does": "opens the pull request in the browser"}]
+      "name": "where the branch stands",
+      "shows": "\"↑4 ↓9 main\": the commits it has that the branch it came from hasn't (green), those that one has that it hasn't, that one's name; and the same beside what it tracks, only where they differ (its name struck through if it's gone from the remote). With several of the chat's branches shown, its own branch's. Nothing for every branch. Tooltip, in full: \"Every branch, remote branch and tag\" while every one is shown; \"Tracks <upstream>: <track>\"; \"From <parent branch> at <sha7>: <track>\"; with gh signed in, \"#12 <title> (<state>)\".",
+      "copy": [
+        "git.every_branch",
+        "git.tracks",
+        "git.from_branch",
+        "git.up_to_date",
+        "git.gone_from_remote",
+        "git.ahead",
+        "git.behind"
+      ]
     },
     {
       "name": "Auto-fix",
-      "shows": "Under the branch info, for a chat on a host that isn't Claude Desktop's (not another folder's history opened from a link), while Auto-fix is on for it or while the branch shown is the chat's own and its pull request (the info's line) is open: one row, \"Auto-fix\" at its start and a switch at its end, on while the chat's host lists Auto-fix on (Session's autofix), whoever turned it on. Nothing else in the row: no line saying why a read didn't work. Tooltip: \"Follow this pull request: a failing check, a merge conflict or a new comment is sent to this chat\". It goes off by itself once the pull request is merged or closed. The chat's agent turns the same switch with its tool mcp__chat__autofix (on), which every chat's agent has; a Claude Desktop chat's host refuses it.",
-      "copy": ["autofix.title", "autofix.tip", "autofix.couldnt", "autofix.couldnt_off", "autofix.stopped", "autofix.signed_out"],
-      "actions": [
-        {"by": "switch it on", "does": "the chat's host finds the open pull request of the branch checked out in the chat's folder, from the repository's own owner (not a fork's branch of the same name) (the autofix request), and follows it: at once, then every 5 minutes (after a read that didn't work, rate limited or offline, again in a minute, then twice as long each time, up to an hour, saying nothing; after 3 reads in a row with gh signed out, Auto-fix turns off and the chat gets the note (SystemNote) \"Auto-fix stopped: gh isn't signed in\"), it reads the pull request's checks, whether it conflicts with its base, and its comments, reviews and review comments. A check failing that wasn't failing at the same head commit, a new conflict, or a comment made since is sent to the chat as a message from Auto-fix (SenderTurn) saying what needs fixing, between the chat's turns, one at a time, what's found while one waits added to it. Not sent: a comment by the host's gh login made during one of the chat's turns (the one going on too), its agent's through gh; everyone else's is, whenever it was made. A comment's words are sent only when its author is the repository's owner, a member or a collaborator; anyone else's is sent as \"<login> commented\" only. Refused (no open pull request, not a GitHub repository, gh missing or signed out, a Claude Desktop chat): toast \"Couldn't turn on Auto-fix: <why>\" and the switch goes back"},
-        {"by": "switch it off", "does": "the host stops following the pull request; refused: toast \"Couldn't turn off Auto-fix: <why>\" and the switch goes back"}
+      "shows": "In the header, for a chat on a host that isn't Claude Desktop's (not another folder's history opened from a link), while Auto-fix is on for it or while the branch shown is the chat's own and its pull request is open: \"Auto-fix\" and a switch, on while the chat's host lists Auto-fix on (Session's autofix), whoever turned it on. Nothing else beside it: no line saying why a read didn't work. Tooltip: \"Follow this pull request: a failing check, a merge conflict or a new comment is sent to this chat\". It goes off by itself once the pull request is merged or closed. The chat's agent turns the same switch with its tool mcp__chat__autofix (on), which every chat's agent has; a Claude Desktop chat's host refuses it.",
+      "copy": [
+        "autofix.title",
+        "autofix.tip",
+        "autofix.couldnt",
+        "autofix.couldnt_off",
+        "autofix.stopped",
+        "autofix.signed_out"
       ],
-      "decisions": [{"said": "Add an auto-fix to Baude, tried out on a failing pull request, and give Baude's agents a tool to turn it on and off (paraphrased)", "rule": "Every app's Git page has an Auto-fix switch for the chat's own branch's open pull request, and every chat's agent has a tool (mcp__chat__autofix) that turns the same switch; following the pull request, reading it and sending the chat what needs fixing are the chat's host's, through the wire (the autofix request, Session's autofix), so every app and every agent shows and controls one thing, with nobody's app open", "decided": "2026-11-25", "source": [{"issue": "BaudeInternal#211"}]}, {"said": "Auto-fix sends the chat what others write on its pull request, and anyone on GitHub can comment on a public repository's (paraphrased)", "rule": "Only comments and reviews by the repository's owner, members and collaborators (authorAssociation OWNER, MEMBER, COLLABORATOR) are sent to the chat with their words; anyone else's are sent as \"<login> commented\" with no text and nothing asking the agent to act on it; the pull request followed is one whose head is in the repository's own owner's (headRepositoryOwner), never a fork's branch of the same name", "decided": "2026-11-25", "source": [{"issue": "BaudeInternal#211"}]}, {"said": "no subtitles/captions/secondary lines unless 100% necessary", "rule": "Auto-fix's row has no line saying why a read failed; a read that fails for a while is waited out silently, and gh signed out (for the user to fix) turns Auto-fix off with one chat note, \"Auto-fix stopped: gh isn't signed in\"", "decided": "2026-11-25", "source": [{"issue": "BaudeInternal#211"}]}]
-    },
-    {
-      "name": "pull requests list",
-      "shows": "Only when there are any, no gap otherwise: a boxed list of the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), at most 8 rows tall then scrolling. Each row: a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged), aligned with the log's text column, then the title (two lines, ellipsised). Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
       "actions": [
-        {"by": "click a row", "does": "opens the pull request in the browser"},
-        {"by": "hover a row (tooltip)", "does": "the pull request's title with its repository and number, and its URL"}
+        {
+          "by": "switch it on",
+          "does": "the chat's host finds the open pull request of the branch checked out in the chat's folder, from the repository's own owner (not a fork's branch of the same name) (the autofix request), and follows it: at once, then every 5 minutes (after a read that didn't work, rate limited or offline, again in a minute, then twice as long each time, up to an hour, saying nothing; after 3 reads in a row with gh signed out, Auto-fix turns off and the chat gets the note (SystemNote) \"Auto-fix stopped: gh isn't signed in\"), it reads the pull request's checks, whether it conflicts with its base, and its comments, reviews and review comments. A check failing that wasn't failing at the same head commit, a new conflict, or a comment made since is sent to the chat as a message from Auto-fix (SenderTurn) saying what needs fixing, between the chat's turns, one at a time, what's found while one waits added to it. Not sent: a comment by the host's gh login made during one of the chat's turns (the one going on too), its agent's through gh; everyone else's is, whenever it was made. A comment's words are sent only when its author is the repository's owner, a member or a collaborator; anyone else's is sent as \"<login> commented\" only. Refused (no open pull request, not a GitHub repository, gh missing or signed out, a Claude Desktop chat): toast \"Couldn't turn on Auto-fix: <why>\" and the switch goes back"
+        },
+        {
+          "by": "switch it off",
+          "does": "the host stops following the pull request; refused: toast \"Couldn't turn off Auto-fix: <why>\" and the switch goes back"
+        }
       ],
       "decisions": [
-        {"said": "Replace the graph with a list of the chat's PRs as links, coloured by state (grey draft, green open, red blocking feedback); merged PRs showed orange instead of purple (paraphrased)", "rule": "Every app's Git page lists the pull requests the chat touches as clickable rows, each with a pill coloured by state: green open, grey draft or closed, red changes requested, purple merged.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#21"}, {"issue": "BaudeInternal#32"}]},
-        {"said": "PR names should be able to spill onto a second line, like commits (paraphrased)", "rule": "Every app's Git page shows a pull request's title on up to two lines, then ….", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#30"}]},
-        {"said": "In the right pane the PR pill isn't centred with the text after it (paraphrased)", "rule": "Every app's Git pull request list centres each pill on the first line of its title.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#33"}]},
-        {"said": "The right pane's open pull requests should scroll; it just said '11 more'", "rule": "Every app lists all of a chat's pull requests in a list that scrolls past 8 rows, never cut to a count of the rest.", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#126"}]}
+        {
+          "said": "Add an auto-fix to Baude, tried out on a failing pull request, and give Baude's agents a tool to turn it on and off (paraphrased)",
+          "rule": "Every app's Git page has an Auto-fix switch for the chat's own branch's open pull request, and every chat's agent has a tool (mcp__chat__autofix) that turns the same switch; following the pull request, reading it and sending the chat what needs fixing are the chat's host's, through the wire (the autofix request, Session's autofix), so every app and every agent shows and controls one thing, with nobody's app open",
+          "decided": "2026-11-25",
+          "source": [
+            {
+              "issue": "BaudeInternal#211"
+            }
+          ]
+        },
+        {
+          "said": "Auto-fix sends the chat what others write on its pull request, and anyone on GitHub can comment on a public repository's (paraphrased)",
+          "rule": "Only comments and reviews by the repository's owner, members and collaborators (authorAssociation OWNER, MEMBER, COLLABORATOR) are sent to the chat with their words; anyone else's are sent as \"<login> commented\" with no text and nothing asking the agent to act on it; the pull request followed is one whose head is in the repository's own owner's (headRepositoryOwner), never a fork's branch of the same name",
+          "decided": "2026-11-25",
+          "source": [
+            {
+              "issue": "BaudeInternal#211"
+            }
+          ]
+        },
+        {
+          "said": "no subtitles/captions/secondary lines unless 100% necessary",
+          "rule": "Auto-fix has no line saying why a read failed; a read that fails for a while is waited out silently, and gh signed out (for the user to fix) turns Auto-fix off with one chat note, \"Auto-fix stopped: gh isn't signed in\"",
+          "decided": "2026-11-25",
+          "source": [
+            {
+              "issue": "BaudeInternal#211"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pull requests",
+      "shows": "Only when there are any, no gap otherwise: the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), each a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged). From 720 px, under the branches: \"Pull requests\" over a row each, its pill then its title (one line, ellipsised), at most 8 rows tall then scrolling. Narrower, a line of pills over the log, wrapping onto a second line, then scrolling. Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
+      "actions": [
+        {
+          "by": "click a pill or a row",
+          "does": "opens the pull request in the browser"
+        },
+        {
+          "by": "hover one (tooltip)",
+          "does": "the pull request's title with its repository and number, and its URL"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "Replace the graph with a list of the chat's PRs as links, coloured by state (grey draft, green open, red blocking feedback); merged PRs showed orange instead of purple (paraphrased)",
+          "rule": "Every app's Git page lists the pull requests the chat touches as clickable rows, each with a pill coloured by state: green open, grey draft or closed, red changes requested, purple merged.",
+          "decided": "2026-11-12",
+          "source": [
+            {
+              "issue": "BaudeInternal#21"
+            },
+            {
+              "issue": "BaudeInternal#32"
+            }
+          ]
+        },
+        {
+          "said": "The right pane's open pull requests should scroll; it just said '11 more'",
+          "rule": "Every app lets all of a chat's pull requests be scrolled to, never cut to a count of the rest.",
+          "decided": "2026-11-16",
+          "source": [
+            {
+              "issue": "BaudeInternal#126"
+            }
+          ]
+        }
+      ],
+      "copy": [
+        "lookup.pull_requests"
       ]
     },
     {
       "name": "log",
-      "decisions": [{"said": "The picture's top sits slightly above the text's real top; fix it across fonts", "rule": "Every app puts an author's picture top on the top of what's drawn on the subject's first line: the higher of its letters' inked tops and the tops of its chips', pills' and logos' drawn patches, measured from the text's layout, not the font's ascent or a chip's place; the dot stays at the picture's centre", "decided": "2026-11-22", "source": [{"issue": "BaudeInternal#193"}]}, {"said": "Commit and PR subjects can run over two lines and then end in an ellipsis in the Git view (paraphrased)", "rule": "Every app's Git log shows a commit's subject (its ref chips and pills leading the same text) on up to two lines, then …, without widening the panel.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#20"}]}, {"said": "Give profiles should be aligend with the first text line of the MR / commit name, right now it's center aligned and looks odd. Git dots need not be equidistant, e..g a one line PR / commit interspersed with two-lines ones will result in non-equidistancy.", "rule": "Every app puts an author's picture's top level with the top of the subject's first line (not centred on the row) and the graph's dot level with the picture's centre, so the dots follow the rows' first lines rather than being evenly spaced", "decided": "2026-11-22", "source": [{"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "a638b09c-3bf9-41e8-8a27-ade2faa9d9e1"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message": "7bf46905-fdba-4fa2-954b-93becb9413a1"}]}, {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's side panel a list row says its state by its icon (spinner, ✓, ✕, ?, ⚠) and gives no second line for what the icon, the title or the page it opens already say: a subagent's or process's row shows only what it's doing while it runs (or failed / killed), its type and numbers on its page; an artifact only its version once there's more than one; Signal's summary only its counts (the glossary's folder in a tooltip), its off and empty lines just \"Not running\" and \"No names yet\", its status no \"Idle\"; a Git log row only its time and +/− (author and file count in a tooltip), a commit card no sha (its header's), the repository's folder only when it isn't the chat's; a task run's line no status word or run id.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}],
-      "shows": "The commits, newest first, 50 at a time. Each row: a graph slice (coloured lanes with a dot; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself), the author's round picture (GitHub avatar, else initials on a colour; either set into the page: see README's A picture is set into the page), and two lines of text. The picture's top is level with the top of what's drawn on the subject's first line (the higher of its letters' inked tops and its chips', pills' and logos' drawn tops, not the font's ascent), not centred on the row, and the graph's dot is level with the picture's centre, so the dots are as far apart as the rows' first lines (not evenly spaced where some subjects take one line and some two); the lanes still run dot to dot. The text: first the subject (up to two lines, ellipsised) preceded by chips for the refs at that commit (HEAD, local branch, remote branch, tag, each a small coloured chip, names over 24 characters cut in the middle with …), a pull request pill before its branch's chip, and a \"this chat\" chip for commits the chat made; second a caption: relative time, then \" · +12 −3\" (additions green, deletions red; left out for a commit that changed nothing); the author and \"in 2 files\" in its tooltip. When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and the commits it inherited from the parent are dimmed (about 55%, graph lanes lighter too). A merge commit in a branch's own history (first parent only) has a ▸ button at the end of its row.",
-      "copy": ["git.this_chat", "git.added", "git.removed", "git.in_files", "git.hide_merged", "git.show_merged", "git.made_by_chat"],
+      "decisions": [
+        {
+          "said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts",
+          "rule": "In every app's side panel a list row says its state by its icon (spinner, ✓, ✕, ?, ⚠) and gives no second line for what the icon, the title or the page it opens already say: a subagent's or process's row shows only what it's doing while it runs (or failed / killed), its type and numbers on its page; an artifact only its version once there's more than one; Signal's summary only its counts (the glossary's folder in a tooltip), its off and empty lines just \"Not running\" and \"No names yet\", its status no \"Idle\"; a Git log row only a small bar of its +/−, its author's picture or initials and its time (their name and the counts in a tooltip), the repository's folder only when it isn't the chat's; a task run's line no status word or run id.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "session": "f26ac109-8d52-42f9-9b61-d79283e9898d",
+              "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"
+            }
+          ]
+        }
+      ],
+      "shows": "The commits, newest first, 50 at a time, a line each and all as tall, so the graph's dots are evenly spaced. Each row: a graph slice (coloured lanes with a dot, a ring for a merge; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself); what names it (a pull request's pill before its branch's chip; HEAD's branch filled and bold, another local branch filled, a remote branch outlined, a tag in the tags' colour; \"origin\" alone where the remote copy is at the same commit), up to 4, or in a panel under 720 px one, its name cut in the middle with … under 560 px; a merge's pull request number, dimmed; the subject (one line, ellipsised). At the row's end: a violet ✦ for a commit this chat made, the merge's ▸, a small bar of how much it changed (green added, red removed, longer for more), the author's round picture (GitHub avatar, else their initials) and how long ago (\"15m\", \"1d\"). When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and those it inherited are dimmed. The commit in the dock is shaded. What's read stays in place as new commits arrive above it.",
+      "copy": [
+        "git.added",
+        "git.removed",
+        "git.in_files",
+        "git.hide_merged",
+        "git.show_merged",
+        "git.made_by_chat"
+      ],
       "actions": [
-        {"by": "click a row", "does": "opens that commit's card"},
-        {"by": "click the ▸ on a merge row (tooltip \"Show the commits it merged\")", "does": "shows the merge's own commits under it (up to 200, indented in the graph); the arrow turns ▾ with tooltip \"Hide the commits it merged\""},
-        {"by": "hover a row (tooltip)", "does": "<sha9> · <subject>; for a pull request's merge, its name then its own subject; and \"Made by this chat: <subject>\" for the chat's commits"},
-        {"by": "click a pull request pill in a row", "does": "opens it in the browser"},
-        {"by": "hover a commit or branch link in the chat", "does": "lights its row here (if in view); nothing scrolls"}
+        {
+          "by": "click a row",
+          "does": "shows that commit in the dock"
+        },
+        {
+          "by": "click the ▸ on a merge row (tooltip \"Show the commits it merged\")",
+          "does": "shows the merge's own commits under it (up to 200, indented in the graph); the arrow turns ▾ with tooltip \"Hide the commits it merged\""
+        },
+        {
+          "by": "hover a row (tooltip)",
+          "does": "<sha9> · <subject>; for a pull request's merge, its name then its own subject; \"Made by this chat: <subject>\" for the chat's commits; the author, +12 −3 in how many files; when, in full; every ref at it"
+        },
+        {
+          "by": "click a pull request pill in a row",
+          "does": "opens it in the browser"
+        },
+        {
+          "by": "hover a commit or branch link in the chat",
+          "does": "lights its row here (if in view); nothing scrolls"
+        }
       ]
     },
     {
       "name": "Show more",
-      "shows": "A flat centred button \"Show more\" under the log, visible while the log is full (50 or more commits read).",
-      "copy": ["git.show_more"],
-      "actions": [{"by": "click", "does": "reads and appends the next 50 commits"}]
+      "shows": "A flat centred button \"Show more\" after the log's last row, while there are more to read.",
+      "copy": [
+        "git.show_more"
+      ],
+      "actions": [
+        {
+          "by": "click",
+          "does": "reads and appends the next 50 commits"
+        }
+      ]
     },
     {
-      "name": "commit card (detail)",
-      "shows": "Header: back button ‹ (tooltip \"The log\") and the commit's 9-character sha as a heading. Body, scrolling: (1) the title as a heading (selectable; a pull request's name for its merge, with the full message below); (2) a caption line \"<author> · <full date>\" where the author links to their GitHub profile once known and the date links to the commit on GitHub if pushed (the sha is the header); a second dim line \"Committed by <committer> · <when>\" when the committer differs; (3) for a commit this chat made, a button \"Made by this chat: show the command\"; (4) a summary \"N files\" in bold then +added −removed, and for a merge \"against first parent <sha7>\"; (5) a boxed list of changed files, each row: path in monospace (start-ellipsised), +a −r (or \"binary\"), a small bar scaled to the biggest file (green share, red share); (6) the rest of the message in a small selectable caption; (7) refs: \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\") and, with gh signed in, a link line per pull request \"#12 <title> (<state>)\"; (8) buttons \"Open diff\" and, if pushed, \"GitHub ↗\".",
-      "copy": ["git.the_log", "git.made_by_chat_show", "git.files", "git.against_parent", "git.binary", "git.file_diff_tip", "git.committed_by", "git.on_reading", "git.on_branches", "git.on_branches_more", "git.on_no_branch", "git.open_diff", "git.open_diff_tip"],
-      "text": ["GitHub ↗"],
+      "name": "dock",
+      "shows": "Under the log, level with its rows, 42% of the page's height (20 to 80% once its edge is dragged): the commit picked, the branch's latest until one is. (1) Its title (a pull request's name for its merge), \"<author> · 15m ago\" dimmed, its sha7 from 720 px, a button to its page on GitHub if pushed, ×. (2) Tabs: each changed file's name with +a −r (a side with none left out; \"binary\"), its folder too where two have the same name, as many as there's room for, \"+N\" for the rest; at the end \"Commit\". The first file's shown first. (3) The tab's page.",
+      "copy": [
+        "git.reading_commit",
+        "git.binary",
+        "git.github_link",
+        "lookup.commit",
+        "common.close"
+      ],
+      "parts": [
+        {
+          "name": "a file's diff",
+          "shows": "Its lines in the code font, coloured as code, on green and red ground with + and −, numbered (before and after from 720 px, else one number); each hunk under a thin line with the function it's in and \"11,17 → 11,24\". It scrolls down and, for long lines, sideways; a tab is 4 spaces; a line of more than 2,000 characters ends in …. Said instead where there are no lines: \"A binary file: it has no lines to show\", \"Renamed from <path>, nothing else changed\", \"No lines changed\". A diff too long to send ends \"The diff goes on, but it's too long to show here\", and a file past where it was cut is read by itself.",
+          "copy": [
+            "git.binary_file",
+            "git.only_renamed",
+            "git.no_lines",
+            "git.cut_short"
+          ]
+        },
+        {
+          "name": "Commit",
+          "shows": "Scrolling: its title whole if the dock's own line cuts it; the rest of its message; \"<author> · <full date>\", the author linked to their GitHub profile once known, the date to the commit if pushed; \"Committed by <committer> · <when>\" when that's someone else; for a commit this chat made, a button \"Made by this chat: show the command\"; \"N files\" in bold then +added −removed, and for a merge \"against first parent <sha7>\"; \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\"); with gh signed in, its pull requests, a pill and title each; its whole sha.",
+          "copy": [
+            "git.made_by_chat_show",
+            "git.files",
+            "git.more_files",
+            "git.against_parent",
+            "git.committed_by",
+            "git.on_reading",
+            "git.on_branches",
+            "git.on_branches_more",
+            "git.on_no_branch"
+          ]
+        }
+      ],
       "actions": [
-        {"by": "click back", "does": "back to the log, scrolled where it was"},
-        {"by": "click a file row (tooltip \"<path>: the diff in this commit\")", "does": "opens that file's diff of the commit in a code tab named <sha9>-<file>.diff, note \"<path> in <sha9>\""},
-        {"by": "click Open diff (tooltip \"The whole commit on the Code page\")", "does": "opens the whole commit (git show) as a diff in a code tab, note \"Commit <sha9>\""},
-        {"by": "click \"Made by this chat: show the command\"", "does": "the chat scrolls to the tool call that made the commit; if that's above what's loaded, toast \"That command is further up the chat than what's shown: scroll up to load it\"", "copy": ["git.chat_further_up"]},
-        {"by": "click GitHub ↗ (tooltip: the URL)", "does": "opens the commit on GitHub"},
-        {"by": "click an author or #12 link", "does": "opens it in the browser"}
+        {
+          "by": "click a file's tab",
+          "does": "shows its diff (tooltip: its whole path; a renamed one's old name, an arrow and the new)"
+        },
+        {
+          "by": "click +N",
+          "does": "lists every file by its whole path (cut at its start) with +a −r; a click on one shows it"
+        },
+        {
+          "by": "drag the dock's top edge",
+          "does": "makes it taller or shorter"
+        },
+        {
+          "by": "click ×",
+          "does": "closes it; the log has the whole page until a commit is clicked. Kept per chat"
+        },
+        {
+          "by": "click \"Made by this chat: show the command\"",
+          "does": "the chat scrolls to the tool call that made the commit; if that's above what's loaded, toast \"That command is further up the chat than what's shown: scroll up to load it\"",
+          "copy": [
+            "git.chat_further_up"
+          ]
+        },
+        {
+          "by": "click the GitHub button (tooltip: the URL)",
+          "does": "opens the commit on GitHub"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "C: Workbench",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits a line each, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and pills over it. This takes the place of the commit card and code tabs, and of titles and pull requests' names on two lines",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "session": "78a442ad-58f9-44c9-8dda-5249e34611a1"
+            }
+          ]
+        }
       ]
     }
   ],
   "states": [
-    {"name": "git missing", "shows": "git isn't on the host (on macOS, only the Command Line Tools' /usr/bin/git stub without them): the page is the missing-dependency state: a package icon, \"Git isn't installed\", the install command with Copy (xcode-select --install on macOS), and Try Again, which reads the page again. Never \"Not in a git repository\" for want of git.", "copy": ["deps.not_installed", "common.try_again", "kube.copied_try_again"], "decisions": [{"said": "Think about guidance for installing what Baude depends on (claude, codex, vte3, kubectl, docker) and how Baude behaves when they aren't there (paraphrased)", "rule": "Every app's Git page on a host without git shows the missing-dependency state, not that the folder isn't a repository", "decided": "2026-11-25", "source": [{"issue": "BaudeInternal#184"}]}]},
-    {"name": "reading", "shows": "Top line \"Reading the history…\"; refresh icon turning if asked for"},
-    {"name": "empty log", "shows": "\"No commits\" in the list", "copy": ["git.no_commits"]},
-    {"name": "not a repository", "shows": "Top line is the folder; the info line says \"Not in a git repository.\"; no picker, no log, no pull requests, no Show more", "copy": ["host_errors.not_a_repo"]},
-    {"name": "commit being read", "shows": "Card header with the sha, body \"Reading the commit…\"", "copy": ["git.reading_commit"]},
-    {"name": "commit not found", "shows": "\"No commit <sha> here\"", "copy": ["git.no_commit"]},
-    {"name": "gh signed in", "shows": "The branch's pull request line in the info, pull requests listed with their states, commit cards add the author's GitHub profile link and the pull requests that contain the commit, authors' pictures are looked up"},
-    {"name": "gh signed out or missing", "shows": "No pull request line, no pull requests on commit cards, no profile links; commits' remote links still work for pushed commits; nothing offers sign-in"},
-    {"name": "several branches picked", "shows": "Picker says first name + \" + N more\"; their histories merged into one log"},
-    {"name": "every branch", "shows": "All refs in one log; merge commits not folded"},
-    {"name": "another chat", "shows": "Switching chats brings back that chat's branches, merges opened, commit card and log scroll; a new chat starts on the branches it touched at the top of the log", "decisions": [{"said": "In Git the default selection should be the branches the current chat touched, those above the rule (paraphrased)", "rule": "Every app's Git page, on a chat seen for the first time, shows every branch above the rule (the ones this chat touched) picked.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#37"}]}, {"said": "The Git pane is about one chat, so it shouldn't carry over as I go from chat to chat; keep it per chat (paraphrased)", "rule": "Every app keeps each chat's Git page (branches shown, merges opened, commit card, scroll) and brings it back when that chat is shown again.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#38"}]}]},
-    {"name": "stale", "shows": "Reads again about 0.8 s after the chat goes on (new commits, pushes) while the page is shown; on show if it changed while hidden"}
+    {
+      "name": "git missing",
+      "shows": "git isn't on the host (on macOS, only the Command Line Tools' /usr/bin/git stub without them): the page is the missing-dependency state: a package icon, \"Git isn't installed\", the install command with Copy (xcode-select --install on macOS), and Try Again, which reads the page again. Never \"Not in a git repository\" for want of git.",
+      "copy": [
+        "deps.not_installed",
+        "common.try_again",
+        "kube.copied_try_again"
+      ],
+      "decisions": [
+        {
+          "said": "Think about guidance for installing what Baude depends on (claude, codex, vte3, kubectl, docker) and how Baude behaves when they aren't there (paraphrased)",
+          "rule": "Every app's Git page on a host without git shows the missing-dependency state, not that the folder isn't a repository",
+          "decided": "2026-11-25",
+          "source": [
+            {
+              "issue": "BaudeInternal#184"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reading",
+      "shows": "\"Reading the history…\" until there's something to show; the refresh button turning if asked for"
+    },
+    {
+      "name": "empty log",
+      "shows": "\"No commits\" in the list",
+      "copy": [
+        "git.no_commits"
+      ]
+    },
+    {
+      "name": "not a repository",
+      "shows": "\"Not in a git repository.\"; no picker, no log, no pull requests, no dock",
+      "copy": [
+        "host_errors.not_a_repo"
+      ]
+    },
+    {
+      "name": "commit being read",
+      "shows": "The dock with \"Reading the commit…\"",
+      "copy": [
+        "git.reading_commit"
+      ]
+    },
+    {
+      "name": "commit not found",
+      "shows": "\"No commit <sha> here\" in the dock",
+      "copy": [
+        "git.no_commit"
+      ]
+    },
+    {
+      "name": "gh signed in",
+      "shows": "The branch's pull request in where it stands' tooltip, pull requests with their states, the Commit tab adds the author's GitHub profile link and the pull requests that contain the commit, authors' pictures are looked up"
+    },
+    {
+      "name": "gh signed out or missing",
+      "shows": "No pull requests, no profile links; commits' remote links still work for pushed commits; nothing offers sign-in"
+    },
+    {
+      "name": "several branches picked",
+      "shows": "The picker says the chat's own branch's name (else the first's) + \" +N\"; their histories merged into one log"
+    },
+    {
+      "name": "every branch",
+      "shows": "All refs in one log; merge commits not folded"
+    },
+    {
+      "name": "another chat",
+      "shows": "Switching chats brings back that chat's branches, merges opened, the commit in the dock (or the dock closed) and log scroll; a new chat starts on the branches it touched at the top of the log",
+      "decisions": [
+        {
+          "said": "In Git the default selection should be the branches the current chat touched, those above the rule (paraphrased)",
+          "rule": "Every app's Git page, on a chat seen for the first time, shows every branch above the rule (the ones this chat touched) picked.",
+          "decided": "2026-11-12",
+          "source": [
+            {
+              "issue": "BaudeInternal#37"
+            }
+          ]
+        },
+        {
+          "said": "The Git pane is about one chat, so it shouldn't carry over as I go from chat to chat; keep it per chat (paraphrased)",
+          "rule": "Every app keeps each chat's Git page (branches shown, merges opened, commit in the dock, scroll) and brings it back when that chat is shown again.",
+          "decided": "2026-11-12",
+          "source": [
+            {
+              "issue": "BaudeInternal#38"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stale",
+      "shows": "Reads again about 0.8 s after the chat goes on (new commits, pushes) while the page is shown; on show if it changed while hidden"
+    }
   ],
-  "removed": [{"name": "Commit frequency chart at the top of the Git page", "apps": ["baude", "record"], "why": "The owner asked to drop the git frequency graph and put the list of pull requests the chat touches in its place (paraphrased).", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#21"}]}],
-  "scenes": ["38f-git", "38g-git-commit", "38h-git-signed-in", "38i-git-signed-out", "38j-git-autofix"]
+  "removed": [
+    {
+      "name": "Commit frequency chart at the top of the Git page",
+      "apps": [
+        "baude",
+        "record"
+      ],
+      "why": "The owner asked to drop the git frequency graph and put the list of pull requests the chat touches in its place (paraphrased).",
+      "decided": "2026-11-12",
+      "source": [
+        {
+          "issue": "BaudeInternal#21"
+        }
+      ]
+    }
+  ],
+  "scenes": [
+    "38f-git",
+    "38g-git-commit",
+    "38h-git-signed-in",
+    "38i-git-signed-out",
+    "38j-git-autofix"
+  ]
 }

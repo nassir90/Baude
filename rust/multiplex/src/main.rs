@@ -4,9 +4,8 @@
 //!
 //!     multiplex [--cwd DIR] [--title TITLE] [--empty] [-- COMMAND ...]
 
+use client_core::{app_list::LauncherCommand, startup::{VirtualDisplay, window_size}};
 use std::{path::PathBuf, process::ExitCode};
-
-use client_core::copy::say;
 
 #[cfg(feature = "gpui")]
 mod gpui;
@@ -15,6 +14,7 @@ pub const APP_ID: &str = "dev.baude.Multiplex";
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
+    launcher: Option<LauncherCommand>,
     pub command: Vec<String>,
     pub cwd: PathBuf,
     pub title: Option<String>,
@@ -24,8 +24,6 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
-    /// --install (true) or --uninstall: done, and nothing else.
-    pub install: Option<bool>,
 }
 
 impl Launch {
@@ -35,6 +33,7 @@ impl Launch {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
+                flag if LauncherCommand::consume(flag, &mut launch.launcher)? => {}
                 "--cwd" => {
                     let cwd = value()?;
                     let cwd = match cwd.strip_prefix("~") {
@@ -53,23 +52,7 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--install" | "--uninstall" => {
-                    let adding = arg == "--install";
-                    if launch.install.is_some_and(|had| had != adding) {
-                        return Err("Use --install or --uninstall, not both".into());
-                    }
-                    launch.install = Some(adding);
-                }
-                "--size" => {
-                    let size = value()?;
-                    launch.size = size
-                        .split_once('x')
-                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                        .filter(|(w, h): &(i32, i32)| *w > 0 && *h > 0);
-                    if launch.size.is_none() {
-                        return Err("Use --size WIDTHxHEIGHT".into());
-                    }
-                }
+                "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
                 }
@@ -77,13 +60,10 @@ impl Launch {
                     launch.command.extend(args.by_ref());
                 }
                 "-h" | "--help" => {
-                    let where_ = install_place();
                     println!(
                         "Multiplex, Baude's terminal\n\nmultiplex [--cwd DIR] [--title TITLE] [--empty] [--theme PKG] \
-                         [--dark] [-- COMMAND ...]\n       multiplex --install | --uninstall\n\n  \
-                         --install    {}\n  --uninstall  {}",
-                        say("install.install_help", &[("where", where_.as_str().into())]),
-                        say("install.uninstall_help", &[("where", where_.as_str().into())]),
+                         [--dark] [-- COMMAND ...]\n       multiplex --install | --uninstall\n\n{}",
+                        LauncherCommand::help(),
                     );
                     std::process::exit(0);
                 }
@@ -101,61 +81,6 @@ impl Launch {
     }
 }
 
-/// Where --install puts the four apps, as the command line says it.
-fn install_place() -> String {
-    say(if cfg!(target_os = "macos") { "install.applications" } else { "install.application_menu" }, &[])
-}
-
-/// --install (true) or --uninstall: Baude, Record, Emission and Multiplex in the platform's list of apps, for this
-/// user, together, or taken out (multiplex.py's); what was written or removed said. The exit code.
-fn install(adding: bool) -> i32 {
-    use client_core::{app_list, prefs::GeneralSettings};
-    let done = if adding {
-        let accent = client_core::state::Settings::load_default().ok().and_then(|s| s.accent().map(str::to_owned));
-        app_list::install_all(accent.as_deref())
-    } else {
-        app_list::uninstall_all()
-    };
-    match done {
-        Ok(paths) if paths.is_empty() && !adding => println!("{}", say("install.not_installed", &[])),
-        Ok(paths) => {
-            let key = if adding { "install.installed" } else { "install.removed" };
-            for path in paths {
-                println!("{}", say(key, &[("path", path.display().to_string().as_str().into())]));
-            }
-        }
-        Err(error) => {
-            eprintln!("multiplex: {error}");
-            return 1;
-        }
-    }
-    0
-}
-
-/// On Linux with no display, this run again under a virtual one of its own (xvfb-run), or why it can't be.
-#[cfg(target_os = "linux")]
-fn with_display() -> Option<String> {
-    use std::os::unix::process::CommandExt;
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if set("MULTIPLEX_VIRTUAL_DISPLAY") || set("DISPLAY") || set("WAYLAND_DISPLAY") {
-        return None;
-    }
-    let Ok(me) = std::env::current_exe() else { return Some("Multiplex: no display".into()) };
-    let error = std::process::Command::new("xvfb-run")
-        .args(["--auto-servernum", "--server-args=-screen 0 1280x800x24"])
-        .arg(me)
-        .args(std::env::args_os().skip(1))
-        .env("MULTIPLEX_VIRTUAL_DISPLAY", "1")
-        .env("GDK_BACKEND", "x11")
-        .exec();
-    Some(format!("Multiplex needs a display, or xvfb-run to make one: {error}"))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn with_display() -> Option<String> {
-    None
-}
-
 fn main() -> ExitCode {
     let launch = match Launch::parse() {
         Ok(launch) => launch,
@@ -164,10 +89,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(adding) = launch.install {
-        return ExitCode::from(install(adding) as u8);
+    if let Some(command) = launch.launcher {
+        return command.exit_code("multiplex");
     }
-    if let Some(why) = with_display() {
+    let display = VirtualDisplay { app: "Multiplex", mark: "MULTIPLEX_VIRTUAL_DISPLAY", screen: (1280, 800), always: false };
+    if let Some(why) = display.start() {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }

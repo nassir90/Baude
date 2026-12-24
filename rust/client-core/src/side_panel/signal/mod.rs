@@ -18,7 +18,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{Arc, LazyLock, Mutex, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 // Free-form settings.json user preferences (signal_chats and toggles).
@@ -28,29 +27,7 @@ pub use refs::{Loc, Ref};
 
 use crate::{copy::say, side_panel::files, state::ChatSwitches};
 
-pub fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0., |d| d.as_secs_f64())
-}
-
-/// How long ago a time was, in short: just now, 5m ago, 3h ago… (widgets.time_ago).
-pub fn ago(at: f64) -> String {
-    let secs = (now() - at).max(0.) as i64;
-    for (n, key) in [
-        (365 * 86400, "time.years_ago"),
-        (30 * 86400, "time.months_ago"),
-        (7 * 86400, "time.weeks_ago"),
-        (86400, "time.days_ago"),
-        (3600, "time.hours_ago"),
-        (60, "time.minutes_ago"),
-    ] {
-        if secs >= n {
-            return say(key, &[("n", (secs / n).into())]);
-        }
-    }
-    say("time.just_now", &[])
-}
+pub use crate::when::{now, time_ago as ago};
 
 // ------------------------------------------------------------------------------------------ each chat's switches --
 
@@ -157,16 +134,29 @@ pub struct Signal {
 static SIGNALS: LazyLock<Mutex<HashMap<String, Arc<Signal>>>> = LazyLock::new(Default::default);
 
 impl Signal {
-    /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
-    /// what's known drawn) if it's new and halted.
-    pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
-        let place = glossary::place(folder);
-        let key = format!(
+    fn place_key(place: &glossary::Place) -> String {
+        format!(
             "{}\u{1}{}\u{1}{}",
             place.store.display(),
             place.checkout,
             place.scope
-        );
+        )
+    }
+
+    /// The already loaded catalogue, without starting Signal or asking the host.
+    pub(crate) fn cached(place: &glossary::Place) -> Option<Arc<Self>> {
+        SIGNALS.lock().unwrap().get(&Self::place_key(place)).cloned()
+    }
+
+
+    /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
+    /// what's known drawn) if it's new and halted.
+    pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
+        Self::for_place(folder, glossary::place(folder), halted)
+    }
+
+    pub fn for_place(folder: &str, place: glossary::Place, halted: bool) -> Arc<Signal> {
+        let key = Self::place_key(&place);
         let mut all = SIGNALS.lock().unwrap();
         if let Some(found) = all.get(&key) {
             return found.clone();
@@ -265,7 +255,8 @@ impl Signal {
             cands.entry(s).or_insert(c);
         }
         cands.retain(|s, _| !names::cloud_provider(s));
-        self.update(|st| remember_shown(&mut st.shown_texts, text));
+        // (nothing drawn is of these, so nobody's told: a redraw for each reply scrolled into sight otherwise)
+        remember_shown(&mut self.state.lock().unwrap().shown_texts, text);
         if self
             .live
             .lock()
@@ -313,7 +304,7 @@ impl Signal {
             }
         });
         if !todo.is_empty() || (look && !halted) {
-            self.update(|st| st.looked.extend(todo.iter().map(|(s, _, _)| s.clone())));
+            self.state.lock().unwrap().looked.extend(todo.iter().map(|(s, _, _)| s.clone()));
             self.post(Job::Resolve {
                 names: todo,
                 mention: Some(mention),

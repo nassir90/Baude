@@ -6,18 +6,18 @@
  * converts the scenes listed below to WebP in both themes (full size, and a smaller one for the grid),
  * makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
  * app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
- * itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), and the theme index
- * (themes.json, and the theme packages beside it in themes/: publishThemes) the apps look at for their themes, and the
- * Rust daemon's feed (baude-daemon.json, and its tarballs beside it: publishDaemon) an installed daemon updates itself
- * from. `node build_shots.ts --daemon rust-v0.1.N` picks the daemon published: stageDaemon.
+ * itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), the theme index
+ * (themes.json, and the theme packages beside it in themes/: publishThemes) the apps look at for their themes, the
+ * desktop apps' feed (baude-apps.json: publishApps), and the Rust daemon's feed (baude-daemon.json: publishDaemon) an
+ * installed daemon updates itself from. Daemon tarballs and desktop app packages stay on GitHub Releases (over the
+ * site's 25 MiB static asset limit), with the feeds pointing at them. `node build_shots.ts --daemon rust-v0.1.N`
+ * stages both feeds: stageDaemon, stageApps.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { unzipSync } from "fflate";
 import sharp from "sharp";
@@ -29,12 +29,15 @@ export const MATRIX = path.join(HERE, "..", "screenshots");
 export const APK = path.join(HERE, "..", "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
 export const OUT = path.join(HERE, "public", "apps", "baude");
 export const FEED = "https://mpts.ie/apps/baude/baude-android.json"; // what the app looks at, as it's live: publishApk's
+// the certificate every published Android app is signed with, its SHA-256 (the deploying Mac's ~/.android/debug.keystore):
+// a phone takes an update only from the one it has. The one place it's kept
+export const APK_CERT = "63218ead53300c3c9205524d6cd2c4bf5121c2f7b8c69dbf35f7018ae0a07328";
 // the theme packages published: kept off the repo, in this folder (BAUDE_SITE_THEMES names another), each a .baudetheme
 export const THEMES_DIR = process.env.BAUDE_SITE_THEMES || path.join(os.homedir(), "projects", "baude-site-themes");
-// the Rust daemon published: the release stageDaemon took, kept off the repo here (BAUDE_SITE_DAEMON names another)
+// the Rust daemon published: the release stageDaemon took, kept off the repo here (BAUDE_SITE_DAEMON names another);
+// its tarballs stay on GitHub's release (over the site's 25 MiB static asset limit), the feed pointing at them
 export const DAEMON_DIR = process.env.BAUDE_SITE_DAEMON || path.join(os.homedir(), "projects", "baude-site-daemon");
 export const DAEMON_FEED = "https://mpts.ie/apps/baude/baude-daemon.json"; // what installed daemons look at, as it's live
-export const RELEASES = "https://github.com/nassir90/Baude/releases/download";
 // the desktop apps published (baude-apps.json: client-core app_update.rs reads it), staged here by --daemon; their
 // packages stay on GitHub's release (each over the site's 25 MiB file limit), the feed pointing at them
 export const APPS_DIR = process.env.BAUDE_SITE_APPS || path.join(os.homedir(), "projects", "baude-site-apps");
@@ -54,6 +57,7 @@ export const GRID_WIDTH = 760; // the grid's image width: two columns on a 1040p
 
 const THEME_PACKAGE_MAX = 64 * 1024 * 1024;
 const THEME_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 // [scene in the matrix, caption], in the order they appear on the page
 export const SHOTS: ReadonlyArray<readonly [string, string]> = [
@@ -230,7 +234,27 @@ export async function readLive(live: string, what: string): Promise<unknown | nu
   }
 }
 
-export async function publishApk(builtApk: string, out: string, live: string | null = FEED): Promise<void> {
+/** The SHA-256 of the certificate an APK is signed with, as the Android SDK's apksigner has it. */
+export function certificateOf(apk: string): string {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), "Library", "Android", "sdk");
+  const tools = path.join(sdk, "build-tools");
+  const versions = fs.existsSync(tools) ? fs.readdirSync(tools).filter((v) => fs.existsSync(path.join(tools, v, "apksigner"))) : [];
+  const newest = versions.sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
+  if (!newest) die(`not publishing the Android app: no apksigner in ${tools} to check what it's signed with (ANDROID_HOME?)`);
+  const ran = spawnSync(path.join(tools, newest, "apksigner"), ["verify", "--print-certs", apk], { encoding: "utf8" });
+  const found = [...(ran.stdout ?? "").matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/g)].map((m) => m[1]);
+  if (ran.status !== 0 || found.length !== 1) {
+    die(`not publishing the Android app: couldn't read what it's signed with: ${ran.error ?? (ran.stderr || ran.stdout)}`);
+  }
+  return found[0];
+}
+
+export async function publishApk(
+  builtApk: string,
+  out: string,
+  live: string | null = FEED,
+  signedWith: (apk: string) => string = certificateOf,
+): Promise<void> {
   const metaPath = path.join(path.dirname(builtApk), "output-metadata.json");
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
     elements: Array<{ versionCode: number; versionName: string }>;
@@ -242,6 +266,13 @@ export async function publishApk(builtApk: string, out: string, live: string | n
     die(
       `not publishing the Android app built as ${name}: build it from a clean checkout ` +
         "(android/ and schema/ committed)",
+    );
+  }
+  const cert = signedWith(builtApk);
+  if (cert !== APK_CERT) {
+    die(
+      `not publishing the Android app: it's signed with ${cert}, not ${APK_CERT}: no phone that has it could update ` +
+        "(built on another machine than the one that deploys?)",
     );
   }
   if (live) {
@@ -295,11 +326,54 @@ async function liveDaemonCode(live: string | null, what: string): Promise<number
   return best;
 }
 
+interface ReleaseAsset {
+  name: string;
+  size: number;
+  browser_download_url: string;
+}
+
+interface ReleaseInfo {
+  assets: ReleaseAsset[];
+  published_at?: string;
+  html_url?: string;
+  body?: string;
+}
+
+async function fetchRelease(tag: string, api: string, what: string): Promise<ReleaseInfo> {
+  try {
+    const res = await fetch(`${api}/${tag}`, {
+      headers: { "User-Agent": "baude-site-build" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    const release = (await res.json()) as Partial<ReleaseInfo>;
+    if (!Array.isArray(release.assets)) throw new Error("missing assets list");
+    return release as ReleaseInfo;
+  } catch (e) {
+    die(`not publishing ${what}: couldn't list its packages: ${e}`);
+  }
+}
+
+async function fetchSha256(url: string, label: string, what: string): Promise<string> {
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "baude-site-build" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    const sha256 = ((await res.text()).trim().split(/\s+/)[0] ?? "").toLowerCase();
+    if (!SHA256_RE.test(sha256)) throw new Error("not a sha256");
+    return sha256;
+  } catch (e) {
+    die(`not publishing ${what}: ${label}.sha256: ${e}`);
+  }
+}
+
 export interface StageDaemonOptions {
   folder?: string;
   live?: string | null;
   repo?: string;
-  releases?: string;
+  api?: string;
   built?: string | null;
 }
 
@@ -307,7 +381,7 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   const folder = options.folder ?? DAEMON_DIR;
   const live = options.live !== undefined ? options.live : DAEMON_FEED;
   const repo = options.repo ?? path.join(HERE, "..");
-  const releases = options.releases ?? RELEASES;
+  const api = options.api ?? RELEASES_API;
   const built = options.built ?? null;
 
   const what = `the Rust daemon of ${tag}`;
@@ -362,8 +436,8 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   let targetCount = 0;
   try {
     const daemons: DaemonEntry[] = [];
-    for (const target of DAEMON_TARGETS) {
-      if (built) {
+    if (built) {
+      for (const target of DAEMON_TARGETS) {
         const files = fs
           .readdirSync(built)
           .filter((f) => f.startsWith("baude-daemon-") && f.endsWith(`-${target}.tar.gz`))
@@ -380,51 +454,40 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
           size: fs.statSync(destPath).size,
           sha256: sha256Of(destPath),
         });
-        continue;
       }
-      const file = `baude-daemon-${version}-${target}.tar.gz`;
-      const destPath = path.join(staged, file);
-      let want: string;
-      try {
-        // (no time limit on the download itself: a large tarball on a slow link takes as long as it takes)
-        const tarRes = await fetch(`${releases}/${tag}/${file}`);
-        if (!tarRes.ok || !tarRes.body) {
-          throw new Error(`HTTP ${tarRes.status} ${tarRes.statusText}`);
+      if (daemons.length === 0) {
+        die(`not publishing ${what}: no baude-daemon-*-<target>.tar.gz in ${built}`);
+      }
+    } else {
+      const release = await fetchRelease(tag, api, what);
+      const named = new Map(release.assets.map((a) => [a.name, a]));
+      for (const target of DAEMON_TARGETS) {
+        const file = `baude-daemon-${version}-${target}.tar.gz`;
+        const asset = named.get(file);
+        const sums = named.get(`${file}.sha256`);
+        if (!asset) {
+          die(`not publishing ${what}: missing ${file} in release ${tag}`);
         }
-        await pipeline(
-          Readable.fromWeb(tarRes.body as Parameters<typeof Readable.fromWeb>[0]),
-          fs.createWriteStream(destPath),
-        );
-        const shaRes = await fetch(`${releases}/${tag}/${file}.sha256`, { signal: AbortSignal.timeout(30_000) });
-        if (!shaRes.ok) {
-          throw new Error(`HTTP ${shaRes.status} ${shaRes.statusText}`);
+        if (!sums) {
+          die(`not publishing ${what}: missing ${file}.sha256 in release ${tag}`);
         }
-        const shaText = (await shaRes.text()).trim();
-        const first = shaText.split(/\s+/)[0];
-        if (!first) throw new Error("empty .sha256 file");
-        want = first.toLowerCase();
-      } catch (e) {
-        die(`not publishing ${what}: couldn't download ${file} (and its .sha256): ${e}`);
+        if (!asset.browser_download_url.startsWith("https://") || !isInt(asset.size) || asset.size <= 0) {
+          die(`not publishing ${what}: ${file} has invalid release metadata`);
+        }
+        const sha256 = await fetchSha256(sums.browser_download_url, file, what);
+        daemons.push({
+          target,
+          versionCode: code,
+          versionName: name,
+          file: asset.browser_download_url,
+          size: asset.size,
+          sha256,
+        });
       }
-      const got = sha256Of(destPath);
-      if (got !== want) {
-        die(`not publishing ${what}: ${file} isn't what its .sha256 says (sha256 ${got})`);
-      }
-      daemons.push({
-        target,
-        versionCode: code,
-        versionName: name,
-        file,
-        size: fs.statSync(destPath).size,
-        sha256: got,
-      });
-    }
-    if (daemons.length === 0) {
-      die(`not publishing ${what}: no baude-daemon-*-<target>.tar.gz in ${built}`);
     }
     targetCount = daemons.length;
     fs.writeFileSync(path.join(staged, "baude-daemon.json"), `${JSON.stringify({ daemons }, null, 1)}\n`, "utf8");
-    if (fs.existsSync(absFolder) && fs.statSync(absFolder).isDirectory()) {
+    if (fs.existsSync(absFolder)) {
       fs.rmSync(absFolder, { recursive: true, force: true });
     }
     fs.renameSync(staged, absFolder);
@@ -504,16 +567,9 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
   if (!m) die(`not publishing the apps of ${tag}: give a release of main's, rust-v0.1.N`);
   const version = `${m[1]}.${m[2]}.${m[3]}`;
   const versionCode = Number(m[1]) * 1_000_000 + Number(m[2]) * 1_000 + Number(m[3]);
-  let assets: { name: string; size: number; browser_download_url: string }[];
-  let release: { published_at?: string; html_url?: string; body?: string } = {};
-  try {
-    const res = await fetch(`${api}/${tag}`, { signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    release = (await res.json()) as typeof release & { assets: typeof assets };
-    assets = (release as { assets: typeof assets }).assets;
-  } catch (e) {
-    die(`not publishing the apps of ${tag}: couldn't list its packages: ${e}`);
-  }
+  const what = `the apps of ${tag}`;
+  const release = await fetchRelease(tag, api, what);
+  const assets = release.assets;
   const named = new Map(assets.map((a) => [a.name, a]));
   // (what's said of the release, the same for each of its packages: what an app shows as it offers it)
   const said: Pick<AppEntry, "commit" | "publishedAt" | "releaseUrl" | "notes"> = {};
@@ -529,15 +585,10 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
     const found = pattern.exec(a.name);
     const sums = named.get(`${a.name}.sha256`);
     if (!found || !sums) continue;
-    let sha256: string;
-    try {
-      const res = await fetch(sums.browser_download_url, { signal: AbortSignal.timeout(30_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-      sha256 = ((await res.text()).trim().split(/\s+/)[0] ?? "").toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("not a sha256");
-    } catch (e) {
-      die(`not publishing the apps of ${tag}: ${a.name}.sha256: ${e}`);
+    if (!a.browser_download_url.startsWith("https://") || !isInt(a.size) || a.size <= 0) {
+      die(`not publishing ${what}: ${a.name} has invalid release metadata`);
     }
+    const sha256 = await fetchSha256(sums.browser_download_url, a.name, what);
     apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256, ...said });
   }
   // (a release without the apps' checksums (before they were written): the feed left as it was, not emptied)
@@ -564,6 +615,7 @@ export function publishApps(folder: string, out: string): number {
   return apps.length;
 }
 
+/** The staged daemon's feed onto the site (release tarballs stay on GitHub; local --built tarballs are copied beside it). */
 export async function publishDaemon(
   folder: string,
   out: string,
@@ -582,13 +634,37 @@ export async function publishDaemon(
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     die(`not publishing the Rust daemon: ${feedPath}: ${e}`);
   }
-  let feed: DaemonFeed;
+  let parsed: unknown;
   try {
-    feed = JSON.parse(raw) as DaemonFeed;
+    parsed = JSON.parse(raw);
   } catch (e) {
     die(`not publishing the Rust daemon: ${feedPath}: ${e}`);
   }
   const what = "the Rust daemon";
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.daemons) || parsed.daemons.length === 0) {
+    die(`not publishing ${what}: ${feedPath} has no daemon entries`);
+  }
+  const daemons: DaemonEntry[] = [];
+  for (const d of parsed.daemons) {
+    if (
+      !isPlainObject(d) ||
+      typeof d.target !== "string" ||
+      !d.target ||
+      !isInt(d.versionCode) ||
+      d.versionCode < 0 ||
+      typeof d.versionName !== "string" ||
+      typeof d.file !== "string" ||
+      !d.file ||
+      !isInt(d.size) ||
+      d.size <= 0 ||
+      typeof d.sha256 !== "string" ||
+      !SHA256_RE.test(d.sha256)
+    ) {
+      die(`not publishing ${what}: ${feedPath} has an invalid daemon entry`);
+    }
+    daemons.push(d as unknown as DaemonEntry);
+  }
+  const feed: DaemonFeed = { daemons };
   const code = Math.max(...feed.daemons.map((d) => d.versionCode));
   const was = await liveDaemonCode(live, what);
   if (code < was) {
@@ -598,7 +674,17 @@ export async function publishDaemon(
     );
   }
   for (const d of feed.daemons) {
+    if (d.file.startsWith("https://")) {
+      // (release tarball stays on GitHub Releases; never copied into public/apps/baude/)
+      continue;
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(d.file)) {
+      die(`not publishing ${what}: ${d.file} must use https://`);
+    }
     const base = path.basename(d.file);
+    if (base !== d.file) {
+      die(`not publishing ${what}: ${d.file} must be a filename or https:// URL`);
+    }
     const src = path.join(folder, base);
     if (!fs.existsSync(src) || !fs.statSync(src).isFile() || fs.statSync(src).size !== d.size || sha256Of(src) !== d.sha256) {
       die(`not publishing ${what}: ${src} isn't the size and sha256 baude-daemon.json says`);

@@ -1,0 +1,31 @@
+{
+  "description": "Which files Baude shows itself, by their names' endings: a reply's links to them (LinkedMedia), a folded run's reads (ToolGroup), Files. Every app reads its kinds from here.",
+  "image": [
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp"
+  ],
+  "video": [
+    "mp4",
+    "m4v",
+    "mov",
+    "webm",
+    "mkv"
+  ],
+  "audio": [
+    "mp3",
+    "wav",
+    "m4a",
+    "aac",
+    "ogg",
+    "oga",
+    "opus",
+    "flac"
+  ],
+  "pdf": [
+    "pdf"
+  ]
+}

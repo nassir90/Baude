@@ -3,12 +3,12 @@
 //! and the artifacts named on the way (artifacts.rs). Read from what the host relays of the chat: its transcript's
 //! pages (a task told of there, from_file, which no live event ends) and its agent's live stream (system task_*
 //! messages), and settled against its listing (running_tasks): one its agent no longer runs is interrupted, not
-//! running for ever. A subagent's own transcript comes from the host's subagents op (Subagents).
+//! running for ever. What each subagent is comes from its meta.json, and the transcript of
+//! the one whose page is open from its own file, both by the host's subagents op (Subagents).
 
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, HashMap},
-    rc::Rc,
+    sync::Arc,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -32,6 +32,7 @@ use crate::{
     chat::fmt_tokens,
     connection::{Client, Error},
     copy::say,
+    history::{ChatBlock, ChatHistory, grouped},
     state::{Transcript, TranscriptChunk},
 };
 
@@ -63,7 +64,8 @@ pub struct Task {
     pub summary: Option<String>,
     /// Told of by the transcript, which no live event will end.
     pub from_file: bool,
-    /// Its usage as its agent told it (task_progress, task_notification, its note), not worked out from its file.
+    /// Its usage is as its agent told it (task_progress, task_notification, its note). Else it's worked out from its
+    /// file while its page is open (Subagents::usage).
     pub told_usage: bool,
 }
 
@@ -104,7 +106,7 @@ struct TaskFields {
     usage: Option<RawUsage>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct CallFields {
     description: Option<String>,
     command: Option<String>,
@@ -112,10 +114,17 @@ struct CallFields {
     prompt: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+/// What a subagent's meta.json says of it (Claude Code keeps one beside each one's transcript).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SubagentMeta {
-    #[serde(rename = "toolUseId")]
+    /// The Agent call it's of.
     tool_use_id: Option<String>,
+    /// The subagent it was started in, if it was one.
+    parent_agent_id: Option<String>,
+    agent_type: Option<String>,
+    description: Option<String>,
+    finished: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -152,7 +161,6 @@ struct BlockFields {
     text: Option<String>,
     tool_use_id: Option<String>,
     content: Option<Box<MessageContent>>,
-    is_error: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -248,22 +256,35 @@ impl Task {
     }
 }
 
-/// A tool call the chat made, as far as the side panel needs it: its name and input.
+/// A tool call the chat made, as far as the side panel needs it: its name and what's read of its input (not all of
+/// it: a chat's calls hold every file it's written).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Call {
-    pub name: String,
-    /// Raw tool-call JSON input (arbitrary JSON per tool).
-    pub input: Value,
+struct Call {
+    name: String,
+    fields: CallFields,
+    /// An Artifact call's whole input, any JSON (Artifacts::published reads it); null for the rest.
+    artifact: Value,
 }
 
 impl Call {
+    fn new(name: String, input: Value) -> Self {
+        let mut call = Self { name, ..Self::default() };
+        if call.base() == "Artifact" {
+            call.artifact = input;
+        } else {
+            call.fields = CallFields::deserialize(input).unwrap_or_default();
+        }
+        call
+    }
+
     /// Its tool's name without its server (mcp__x__Artifact: Artifact).
-    pub fn base(&self) -> &str {
+    fn base(&self) -> &str {
         self.name.rsplit("__").next().unwrap_or(&self.name)
     }
 
-    fn fields(&self) -> CallFields {
-        serde_json::from_value(self.input.clone()).unwrap_or_default()
+    /// Whether it starts a subagent.
+    fn starts_agent(&self) -> bool {
+        matches!(self.base(), "Agent" | "Task")
     }
 }
 
@@ -274,7 +295,7 @@ pub struct Work {
     pub tasks: Vec<Task>,
     index: HashMap<String, usize>,
     /// Its tool calls by tool_use_id.
-    pub calls: HashMap<String, Call>,
+    calls: HashMap<String, Call>,
     /// The call each call was made in (a subagent's own calls: the Agent call's id).
     pub parents: HashMap<String, String>,
     pub artifacts: Artifacts,
@@ -397,7 +418,9 @@ impl Work {
             self.pages.insert(chunk.offset, chunk.next);
         }
         for frame in &transcript.live[self.live..] {
-            self.take(frame, false);
+            if let Some(frame) = frame.read() {
+                self.take_frame(frame, false);
+            }
         }
         self.live = transcript.live.len();
         true
@@ -429,10 +452,7 @@ impl Work {
                                         };
                                         self.calls.insert(
                                             id.clone(),
-                                            Call {
-                                                name: block.name.unwrap_or_default(),
-                                                input: block.input,
-                                            },
+                                            Call::new(block.name.unwrap_or_default(), block.input),
                                         );
                                         if let Some(parent) = parent {
                                             self.parents.insert(id, parent.to_owned());
@@ -466,7 +486,7 @@ impl Work {
                                         let text = result_text(block.content.as_deref());
                                         self.from_result(&id, &call, &text, from_file);
                                         if call.base() == "Artifact" {
-                                            self.artifacts.published(&call.input, &text);
+                                            self.artifacts.published(&call.artifact, &text);
                                         }
                                     }
                                     Some("text") => {
@@ -569,7 +589,7 @@ impl Work {
 
     /// A tool result that says its call went on in the background (task_from_result): a task of its own.
     fn from_result(&mut self, tool_use_id: &str, call: &Call, text: &str, from_file: bool) {
-        let cf = call.fields();
+        let cf = call.fields.clone();
         let (tid, info) = if let Some(m) = backgrounded().captures(text) {
             let tid = m[1].to_owned();
             let description = cf
@@ -622,7 +642,7 @@ impl Work {
         }
         if !self.index.contains_key(&tid) {
             let call = self.calls.get(&note.tool_use_id);
-            let kind = if call.is_some_and(|c| matches!(c.base(), "Agent" | "Task")) {
+            let kind = if call.is_some_and(Call::starts_agent) {
                 "local_agent"
             } else {
                 "local_bash"
@@ -766,7 +786,7 @@ impl Work {
         task.tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
-            .and_then(|c| c.fields().command)
+            .and_then(|c| c.fields.command.clone())
             .unwrap_or_default()
     }
 
@@ -775,7 +795,7 @@ impl Work {
     pub fn process_title(&self, task: &Task) -> (String, bool) {
         let call = task.tool_use_id.as_ref().and_then(|id| self.calls.get(id));
         let cmd = self.command(task);
-        let said = call.and_then(|c| c.fields().description).unwrap_or_default();
+        let said = call.and_then(|c| c.fields.description.clone()).unwrap_or_default();
         let desc = task.description.as_deref().unwrap_or("");
         if !said.trim().is_empty()
             || (!desc.trim().is_empty() && desc.trim() != cmd.trim() && cmd.is_empty())
@@ -881,347 +901,307 @@ pub fn describe(task: &Task, status: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------- subagents' files
 
-/// A chat's subagents' files as the host's subagents op serves them (read_subagents): each one's transcript, read on
-/// from where the copy here is, and its meta.json (the Agent call it's of).
-#[derive(Clone, Debug, Default)]
+/// A chat's subagents' files, as the host's subagents op serves them: what each one's meta.json says of it, and the
+/// transcript of the one whose page is open. The others' transcripts are never kept (a chat's come to hundreds of MB).
+#[derive(Default)]
 pub struct Subagents {
-    /// Each file by name: (size, mtime, its bytes so far).
-    files: BTreeMap<String, (i64, Option<i64>, Vec<u8>)>,
-    /// The listing's subagents mtime these were fetched at.
-    pub stamp: Option<String>,
-    /// Counts up as the files change (take): what Work::take_subagents last took in is checked against it.
+    /// What each subagent's meta.json says, by the subagent's id.
+    metas: BTreeMap<String, SubagentMeta>,
+    /// What the host's told is held of each file. Transcripts are in it only where the host is too old to leave them
+    /// out: as had whole, so it doesn't send them.
+    have: SubagentsHave,
+    /// The listing's subagents mtime the metas were asked for at.
+    stamp: Option<String>,
+    /// Counts up as the metas change: what Work::take_subagents last took in is checked against it.
     version: u64,
-    /// What reading the files gave, kept till they change: each subagent's usage, who started whom, every line.
-    read: Rc<RefCell<SubagentsRead>>,
+    shown: Option<Shown>,
 }
 
-/// What reading a chat's subagents' files gave, kept till they change (a live chat is told of its newest lines many
-/// times a minute, and each time every subagent's transcript was decoded again on the main thread).
-#[derive(Debug, Default)]
-struct SubagentsRead {
-    usage: HashMap<(String, Option<String>), Usage>,
-    parents: Option<Rc<Vec<(String, String)>>>,
-    frames: Option<Rc<Vec<(String, WorkFrame)>>>,
+/// The subagent whose page is open: its transcript as it's drawn (not its bytes).
+struct Shown {
+    tool_use_id: String,
+    task_id: Option<String>,
+    /// Its file's name, how much of it's been read, and the listing's mtime it was last asked for at.
+    file: String,
+    next: usize,
+    stamp: Option<String>,
+    /// The pages the history has read, their bytes let go.
+    transcript: Transcript,
+    history: ChatHistory,
+    blocks: Vec<Arc<ChatBlock>>,
+    spent: Spent,
 }
 
-impl std::fmt::Debug for WorkFrame {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("WorkFrame")
+/// Each file the host is told is held: `name -> (size_bytes, mtime)`.
+type SubagentsHave = BTreeMap<String, (usize, i64)>;
+
+/// What to ask a chat's host for next (Subagents::ask), for fetch_subagents.
+pub struct SubagentsAsk {
+    have: SubagentsHave,
+    /// The one file to read on, and from where; None: every subagent's meta.json.
+    one: Option<(String, usize)>,
+}
+
+/// What the host sent (fetch_subagents), for Subagents::take.
+pub struct SubagentsGot {
+    have: SubagentsHave,
+    metas: Vec<(String, SubagentMeta)>,
+    one: Option<Part>,
+}
+
+/// What's new of a subagent's transcript.
+struct Part {
+    file: String,
+    offset: usize,
+    next: usize,
+    /// Its lines as a chat's (no longer marked as a sidechain, so they're drawn as a chat's are).
+    lines: Vec<u8>,
+    spent: Spent,
+}
+
+/// What a transcript's lines say the subagent's done: its tool calls, the tokens its last reply had in play (input,
+/// cache and output, as the CLI's total_tokens counts them), and when its first and last messages were (ms).
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    tool_uses: u64,
+    total_tokens: u64,
+    first: Option<i64>,
+    last: Option<i64>,
+}
+
+impl Spent {
+    fn line(&mut self, frame: WorkFrame) {
+        if let Some(at) = frame
+            .timestamp
+            .as_deref()
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        {
+            let ms = at.as_millisecond();
+            self.first = Some(self.first.map_or(ms, |f| f.min(ms)));
+            self.last = Some(self.last.map_or(ms, |l| l.max(ms)));
+        }
+        if frame.kind.as_deref() != Some("assistant") {
+            return;
+        }
+        let Some(message) = frame.message else { return };
+        if let Some(MessageContent::Blocks(blocks)) = message.content {
+            self.tool_uses += blocks
+                .iter()
+                .filter(|b| matches!(b, ContentBlock::Object(o) if o.kind.as_deref() == Some("tool_use")))
+                .count() as u64;
+        }
+        if let Some(u) = message.usage {
+            let total = u.input_tokens.unwrap_or(0)
+                + u.cache_creation_input_tokens.unwrap_or(0)
+                + u.cache_read_input_tokens.unwrap_or(0)
+                + u.output_tokens.unwrap_or(0);
+            if total > 0 {
+                self.total_tokens = total;
+            }
+        }
+    }
+
+    /// later's added: what the lines after these say.
+    fn add(&mut self, later: Spent) {
+        self.tool_uses += later.tool_uses;
+        if later.total_tokens > 0 {
+            self.total_tokens = later.total_tokens;
+        }
+        self.first = self.first.into_iter().chain(later.first).min();
+        self.last = self.last.into_iter().chain(later.last).max();
+    }
+
+    fn usage(&self) -> Usage {
+        Usage {
+            tool_uses: self.tool_uses,
+            total_tokens: self.total_tokens,
+            duration_ms: match (self.first, self.last) {
+                (Some(first), Some(last)) => (last - first).max(0) as u64,
+                _ => 0,
+            },
+        }
     }
 }
 
-/// Each subagent file the client already has: `name -> (size_bytes, mtime)`.
-pub type SubagentsHave = BTreeMap<String, (usize, i64)>;
+/// The subagent's id in its file's name (agent-<id>.meta.json), None for a transcript's.
+fn meta_id(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix(".meta.json")?;
+    Some(stem.strip_prefix("agent-").unwrap_or(stem))
+}
+
+impl Shown {
+    fn of(tool_use_id: &str, task_id: Option<&str>) -> Self {
+        Self {
+            tool_use_id: tool_use_id.to_owned(),
+            task_id: task_id.map(str::to_owned),
+            file: String::new(),
+            next: 0,
+            stamp: None,
+            transcript: Transcript::default(),
+            history: ChatHistory::default(),
+            blocks: Vec::new(),
+            spent: Spent::default(),
+        }
+    }
+
+    fn take(&mut self, part: Part) {
+        if part.file != self.file {
+            return;
+        }
+        if part.offset == 0 && self.next > 0 {
+            // (its file replaced, or cut short: read anew)
+            let stamp = self.stamp.take();
+            *self = Self {
+                file: std::mem::take(&mut self.file),
+                stamp,
+                ..Self::of(&self.tool_use_id, self.task_id.as_deref())
+            };
+        } else if part.offset != self.next {
+            return;
+        }
+        self.next = part.next;
+        if part.lines.is_empty() {
+            return;
+        }
+        self.spent.add(part.spent);
+        let offset = self.transcript.size;
+        let end = offset + part.lines.len() as u64;
+        self.transcript.size = end;
+        let page = |bytes: Arc<[u8]>| TranscriptChunk { offset, next: end, size: end, bytes };
+        self.transcript.chunks.insert(offset, page(Arc::from(part.lines)));
+        self.history.update(&self.transcript);
+        // (read: only where it was is needed from here on)
+        self.transcript.chunks.insert(offset, page(Arc::from([])));
+        let blocks: Vec<_> = self.history.blocks.iter().cloned().map(Arc::new).collect();
+        self.blocks = grouped(&blocks, &[]);
+    }
+}
 
 impl Subagents {
-    /// What to send the host as have: where each file's copy is.
-    pub fn have(&self) -> SubagentsHave {
-        self.files
-            .iter()
-            .map(|(name, (_, mtime, bytes))| (name.clone(), (bytes.len(), mtime.unwrap_or(0))))
-            .collect()
+    /// The subagent whose page is open: its Agent call's id and its task's. None: none is, and what was held of the
+    /// last one's transcript is let go.
+    pub fn show(&mut self, agent: Option<(&str, Option<&str>)>) {
+        let Some((call, task_id)) = agent else {
+            self.shown = None;
+            return;
+        };
+        match &mut self.shown {
+            // (its task told its own id since)
+            Some(shown) if shown.tool_use_id == call => shown.task_id = task_id.map(str::to_owned),
+            shown => *shown = Some(Shown::of(call, task_id)),
+        }
+    }
+
+    /// What to ask the host for now, the listing's subagents mtime being stamp: every meta.json as any of the files
+    /// change, then what's new of the transcript shown. None: nothing. Each is asked for once per stamp.
+    pub fn ask(&mut self, stamp: Option<&str>) -> Option<SubagentsAsk> {
+        let stamp = stamp.filter(|s| *s != "0")?;
+        if self.stamp.as_deref() != Some(stamp) {
+            self.stamp = Some(stamp.to_owned());
+            return Some(SubagentsAsk { have: self.have.clone(), one: None });
+        }
+        let shown = self.shown.as_ref()?;
+        let file = self.file_of(&shown.tool_use_id, shown.task_id.as_deref())?;
+        let shown = self.shown.as_mut()?;
+        if shown.file != file {
+            *shown = Shown { file, ..Shown::of(&shown.tool_use_id, shown.task_id.as_deref()) };
+        }
+        if shown.stamp.as_deref() == Some(stamp) {
+            return None;
+        }
+        shown.stamp = Some(stamp.to_owned());
+        let mut have = self.have.clone();
+        // (what's held of the others matters only to a host too old to send the one alone)
+        if have.keys().all(|name| meta_id(name).is_some()) {
+            have.clear();
+        }
+        Some(SubagentsAsk { have, one: Some((shown.file.clone(), shown.next)) })
     }
 
     /// The host's answer taken in.
-    pub fn take(&mut self, reply: &SubagentsReply) {
-        // (what was read of them is read again as they change)
-        self.version += 1;
-        *self.read.borrow_mut() = SubagentsRead::default();
-        for file in reply.files.iter().flatten() {
-            let Some(name) = file.name.clone() else {
-                continue;
-            };
-            let data = STANDARD
-                .decode(file.data.as_deref().unwrap_or(""))
-                .unwrap_or_default();
-            let entry = self.files.entry(name.clone()).or_default();
-            let offset = file
-                .offset
-                .as_ref()
-                .and_then(|n| n.as_i64())
-                .unwrap_or(0)
-                .max(0) as usize;
-            if name.ends_with(".jsonl") {
-                if offset == 0 || offset != entry.2.len() {
-                    entry.2.truncate(offset.min(entry.2.len()));
-                    if offset > entry.2.len() {
-                        continue;
-                    }
-                }
-                entry.2.extend_from_slice(&data);
-            } else if !data.is_empty() || offset == 0 {
-                entry.2 = data;
+    pub fn take(&mut self, got: SubagentsGot) {
+        if let Some(part) = got.one {
+            if let Some(shown) = &mut self.shown {
+                shown.take(part);
             }
-            entry.0 = file
-                .size
-                .as_ref()
-                .and_then(|n| n.as_i64())
-                .unwrap_or(entry.0);
-            entry.1 = file
-                .mtime
-                .clone()
-                .flatten()
-                .and_then(|n| n.as_i64())
-                .or(entry.1);
+            return;
+        }
+        self.have = got.have;
+        if !got.metas.is_empty() {
+            self.version += 1;
+            self.metas.extend(got.metas);
         }
     }
 
-    /// The transcript file of the subagent whose Agent call is tool_use_id (its meta.json names it; else by its task's
-    /// id, the agent's: agent-<id>.jsonl).
-    fn file_of(&self, tool_use_id: &str, task_id: Option<&str>) -> Option<&Vec<u8>> {
-        let by_meta = self.files.iter().find_map(|(name, (_, _, bytes))| {
-            let stem = name.strip_suffix(".meta.json")?;
-            let meta: SubagentMeta = serde_json::from_slice(bytes).ok()?;
-            (meta.tool_use_id.as_deref() == Some(tool_use_id)).then(|| format!("{stem}.jsonl"))
-        });
-        let name = by_meta.or_else(|| task_id.map(|id| format!("agent-{id}.jsonl")))?;
-        self.files.get(&name).map(|(_, _, bytes)| bytes)
+    /// The transcript's file of the subagent whose Agent call is tool_use_id (its meta.json names it; else by its
+    /// task's id, the agent's: agent-<id>.jsonl).
+    fn file_of(&self, tool_use_id: &str, task_id: Option<&str>) -> Option<String> {
+        self.metas
+            .iter()
+            .find(|(_, meta)| meta.tool_use_id.as_deref() == Some(tool_use_id))
+            .map(|(id, _)| id.as_str())
+            .or(task_id)
+            .map(|id| format!("agent-{id}.jsonl"))
     }
 
-    /// The subagent's transcript, as a chat's (its lines no longer marked as a sidechain, so they're drawn as a chat's
-    /// are), for the frontends' transcript drawing.
-    pub fn transcript(&self, tool_use_id: &str, task_id: Option<&str>) -> Transcript {
-        let mut transcript = Transcript::default();
-        let Some(bytes) = self.file_of(tool_use_id, task_id) else {
-            return transcript;
-        };
-        let mut out = Vec::new();
-        for line in bytes.split(|b| *b == b'\n') {
-            // Raw agent transcript JSONL line: preserve arbitrary fields while stripping sidechain markers.
-            if let Ok(mut frame) = serde_json::from_slice::<BTreeMap<String, Value>>(line) {
-                frame.remove("isSidechain");
-                frame.remove("parent_tool_use_id");
-                out.extend(serde_json::to_vec(&frame).unwrap_or_default());
-                out.push(b'\n');
-            }
-        }
-        let size = out.len() as u64;
-        transcript.size = size;
-        transcript.chunks.insert(
-            0,
-            TranscriptChunk {
-                offset: 0,
-                next: size,
-                size,
-                bytes: std::sync::Arc::from(out),
-            },
-        );
-        transcript
+    /// The transcript of the subagent shown, as a chat's blocks.
+    pub fn blocks(&self) -> &[Arc<ChatBlock>] {
+        self.shown.as_ref().map_or(&[], |shown| &shown.blocks)
     }
 
-    /// Every line of each subagent's transcript, with the Agent call it's of (its meta.json's).
-    fn frames(&self) -> Rc<Vec<(String, WorkFrame)>> {
-        if let Some(kept) = self.read.borrow().frames.clone() {
-            return kept;
-        }
-        let read = Rc::new(self.frames_read());
-        self.read.borrow_mut().frames = Some(Rc::clone(&read));
-        read
+    /// What the transcript of the subagent shown says it's done, as far as it's been read.
+    pub fn usage(&self) -> Usage {
+        self.shown.as_ref().map(|shown| shown.spent.usage()).unwrap_or_default()
     }
 
-    fn frames_read(&self) -> Vec<(String, WorkFrame)> {
-        let mut out = Vec::new();
-        for (name, (_, _, bytes)) in &self.files {
-            let Some(stem) = name.strip_suffix(".jsonl") else {
-                continue;
-            };
-            let Some(owner) = self
-                .files
-                .get(&format!("{stem}.meta.json"))
-                .and_then(|m| serde_json::from_slice::<SubagentMeta>(&m.2).ok())
-                .and_then(|m| m.tool_use_id)
-            else {
-                continue;
-            };
-            for line in bytes.split(|b| *b == b'\n') {
-                if let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) {
-                    out.push((owner.clone(), frame));
-                }
-            }
-        }
-        out
-    }
-
-    /// What a subagent's own transcript says it's done (its file: the Agent call tool_use_id is of, else agent-<task
-    /// id>.jsonl): its tool calls, the tokens its last reply had in play (input, cache and output, as the CLI's
-    /// total_tokens counts them), and the time from its first message to its last.
-    pub fn usage(&self, tool_use_id: &str, task_id: Option<&str>) -> Usage {
-        let key = (tool_use_id.to_owned(), task_id.map(str::to_owned));
-        if let Some(kept) = self.read.borrow().usage.get(&key) {
-            return kept.clone();
-        }
-        let usage = self.usage_read(tool_use_id, task_id);
-        self.read.borrow_mut().usage.insert(key, usage.clone());
-        usage
-    }
-
-    fn usage_read(&self, tool_use_id: &str, task_id: Option<&str>) -> Usage {
-        let mut usage = Usage::default();
-        let Some(bytes) = self.file_of(tool_use_id, task_id) else {
-            return usage;
-        };
-        let (mut first, mut last) = (None::<i64>, None::<i64>);
-        for line in bytes.split(|b| *b == b'\n') {
-            let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) else {
-                continue;
-            };
-            if let Some(at) = frame
-                .timestamp
-                .as_deref()
-                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-            {
-                let ms = at.as_millisecond();
-                first = Some(first.map_or(ms, |f| f.min(ms)));
-                last = Some(last.map_or(ms, |l| l.max(ms)));
-            }
-            if frame.kind.as_deref() != Some("assistant") {
-                continue;
-            }
-            if let Some(message) = frame.message {
-                if let Some(MessageContent::Blocks(blocks)) = message.content {
-                    usage.tool_uses += blocks
-                        .iter()
-                        .filter(|b| {
-                            matches!(b, ContentBlock::Object(o) if o.kind.as_deref() == Some("tool_use"))
-                        })
-                        .count() as u64;
-                }
-                if let Some(u) = message.usage {
-                    let total = u.input_tokens.unwrap_or(0)
-                        + u.cache_creation_input_tokens.unwrap_or(0)
-                        + u.cache_read_input_tokens.unwrap_or(0)
-                        + u.output_tokens.unwrap_or(0);
-                    if total > 0 {
-                        usage.total_tokens = total;
-                    }
-                }
-            }
-        }
-        if let (Some(first), Some(last)) = (first, last) {
-            usage.duration_ms = (last - first).max(0) as u64;
-        }
-        usage
-    }
-
-    /// The calls made in each subagent (the Agent call's id each file is of: its calls' parents), for nesting.
-    fn parents(&self) -> Rc<Vec<(String, String)>> {
-        if let Some(kept) = self.read.borrow().parents.clone() {
-            return kept;
-        }
-        let read = Rc::new(self.parents_read());
-        self.read.borrow_mut().parents = Some(Rc::clone(&read));
-        read
-    }
-
-    fn parents_read(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (name, (_, _, bytes)) in &self.files {
-            let Some(stem) = name.strip_suffix(".jsonl") else {
-                continue;
-            };
-            let Some(meta) = self.files.get(&format!("{stem}.meta.json")) else {
-                continue;
-            };
-            let Some(owner) = serde_json::from_slice::<SubagentMeta>(&meta.2)
-                .ok()
-                .and_then(|m| m.tool_use_id)
-            else {
-                continue;
-            };
-            for line in bytes.split(|b| *b == b'\n') {
-                let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) else {
-                    continue;
-                };
-                if let Some(MessageContent::Blocks(blocks)) = frame.message.and_then(|m| m.content)
-                {
-                    for block in blocks {
-                        if let ContentBlock::Object(b) = block
-                            && b.kind.as_deref() == Some("tool_use")
-                            && let Some(id) = b.id
-                        {
-                            out.push((id, owner.clone()));
-                        }
-                    }
-                }
-            }
-        }
-        out
+    /// The subagents started in another, each with the call it's of and the call that other's of: those that have
+    /// finished in the order they did, then those that haven't.
+    fn nested(&self) -> Vec<(&str, &str, &SubagentMeta)> {
+        let mut out: Vec<_> = self
+            .metas
+            .iter()
+            .filter_map(|(id, meta)| {
+                let parent = self.metas.get(meta.parent_agent_id.as_deref()?)?;
+                let at = self.have.get(&format!("agent-{id}.meta.json")).map(|(_, mtime)| *mtime);
+                Some((at, meta.tool_use_id.as_deref()?, parent.tool_use_id.as_deref()?, meta))
+            })
+            .collect();
+        out.sort_by_key(|(at, _, _, meta)| (meta.finished != Some(true), *at));
+        out.into_iter().map(|(_, call, parent, meta)| (call, parent, meta)).collect()
     }
 }
 
 impl Work {
-    /// What the subagents' files say of who started whom, taken in (a finished chat's nested subagents).
+    /// What the subagents' files say of who started whom, taken in: a subagent's own subagents, whose starts were
+    /// only in its agent's live stream, are told of by their meta.json (from_file).
     pub fn take_subagents(&mut self, files: &Subagents) {
         // (the same files, and no task since they were taken in: nothing to take in again)
-        let now = (files.version, self.tasks_now());
-        if self.subagents_taken == Some(now) {
+        if self.subagents_taken == Some((files.version, self.tasks_now())) {
             return;
         }
-        // (each subagent's numbers, where its stream and notes didn't give them: from its own transcript)
-        for task in self.tasks.iter_mut().filter(|t| t.is_agent()) {
-            let id = task
-                .tool_use_id
-                .clone()
-                .unwrap_or_else(|| task.task_id.clone());
-            if !task.told_usage {
-                task.usage = files.usage(&id, Some(&task.task_id));
+        for (id, parent, meta) in files.nested() {
+            self.parents.entry(id.to_owned()).or_insert_with(|| parent.to_owned());
+            // (so a note of its end is known for a subagent's)
+            self.calls
+                .entry(id.to_owned())
+                .or_insert_with(|| Call { name: "Agent".into(), ..Call::default() });
+            if self.agent(id).is_none() {
+                let i = self.ensure(id);
+                self.tasks[i].take(TaskFields {
+                    task_type: Some("local_agent".into()),
+                    tool_use_id: Some(id.to_owned()),
+                    description: meta.description.clone(),
+                    subagent_type: meta.agent_type.clone(),
+                    ..TaskFields::default()
+                });
+                self.tasks[i].from_file = true;
             }
-        }
-        for (id, parent) in files.parents().iter() {
-            self.parents.entry(id.clone()).or_insert_with(|| parent.clone());
-        }
-        // (a subagent's own subagents, whose starts were only in its agent's live stream: told of by its file, its
-        // Agent call and that call's result, from_file)
-        let frames = files.frames();
-        // (by reference: only what's taken in is copied)
-        for (owner, frame) in frames.iter() {
-            let is_assistant = frame.kind.as_deref() == Some("assistant");
-            let Some(MessageContent::Blocks(blocks)) = frame.message.as_ref().and_then(|m| m.content.as_ref()) else {
-                continue;
-            };
-            for block in blocks {
-                let ContentBlock::Object(b) = block else {
-                    continue;
-                };
-                if is_assistant
-                    && b.kind.as_deref() == Some("tool_use")
-                    && let Some(id) = b.id.clone()
-                {
-                    let call = Call {
-                        name: b.name.clone().unwrap_or_default(),
-                        input: b.input.clone(),
-                    };
-                    if matches!(call.base(), "Agent" | "Task") && self.agent(&id).is_none() {
-                        let cf = call.fields();
-                        let i = self.ensure(&id);
-                        self.tasks[i].take(TaskFields {
-                            task_type: Some("local_agent".into()),
-                            tool_use_id: Some(id.clone()),
-                            description: cf.description,
-                            subagent_type: cf.subagent_type,
-                            prompt: cf.prompt,
-                            ..TaskFields::default()
-                        });
-                        self.tasks[i].from_file = true;
-                    }
-                    self.calls.entry(id.clone()).or_insert(call);
-                    self.parents.entry(id).or_insert(owner.clone());
-                } else if b.kind.as_deref() == Some("tool_result")
-                    && let Some(id) = b.tool_use_id.as_ref()
-                    && let Some(&i) = self.index.get(id)
-                    && self.tasks[i].from_file
-                    && self.tasks[i].status == "running"
-                {
-                    let text = result_text(b.content.as_deref());
-                    if !text.contains("Async agent launched") {
-                        self.tasks[i].status = if b.is_error == Some(true) {
-                            "failed"
-                        } else {
-                            "completed"
-                        }
-                        .into();
-                    }
-                }
+            if meta.finished == Some(true)
+                && let Some(task) = self.tasks.iter_mut().find(|t| t.tool_use_id.as_deref() == Some(id))
+                && task.from_file
+                && task.status == "running"
+            {
+                task.status = "completed".into();
             }
         }
         self.subagents_taken = Some((files.version, self.tasks_now()));
@@ -1233,60 +1213,132 @@ impl Work {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for t in &self.tasks {
-            (&t.task_id, &t.tool_use_id, &t.status, t.from_file, t.told_usage).hash(&mut h);
+            (&t.task_id, &t.tool_use_id, &t.status, t.from_file).hash(&mut h);
         }
         h.finish()
     }
 }
 
-/// The host asked for a chat's subagents' files, from where files has them, until it says there's no more.
+/// The host asked for what ask says of a chat's subagents' files, until it says there's no more.
 pub async fn fetch_subagents(
     client: &Client,
     session: &str,
-    mut have: SubagentsHave,
-) -> Result<Vec<SubagentsReply>, Error> {
-    let mut replies = Vec::new();
-    for _ in 0..32 {
-        let wire_have: BTreeMap<String, Vec<Value>> = have
-            .iter()
-            .map(|(name, (size, mtime))| {
-                // Wire schema `Subagents.have` maps each filename to a `[size, mtime]` JSON tuple.
-                (name.clone(), vec![Value::from(*size), Value::from(*mtime)])
-            })
-            .collect();
-        let ask = SubagentsRequest {
-            op: SubagentsOp::Value,
-            req: None,
-            trace: None,
-            session: session.to_owned(),
-            have: Some(wire_have),
-            limit: None,
-        };
-        let reply: SubagentsReply = client.call(&ask).await?;
-        let more = reply.more == Some(true);
-        for file in reply.files.iter().flatten() {
-            if let Some(name) = &file.name {
-                let next = file
-                    .next
-                    .as_ref()
-                    .and_then(|n| n.as_i64())
-                    .unwrap_or(0)
-                    .max(0) as usize;
-                let mtime = file
-                    .mtime
-                    .clone()
-                    .flatten()
-                    .and_then(|n| n.as_i64())
-                    .unwrap_or(0);
-                have.insert(name.clone(), (next, mtime));
+    ask: SubagentsAsk,
+) -> Result<SubagentsGot, Error> {
+    fetch_with(session, ask, |request| {
+        let client = client.clone();
+        async move { client.call(&request).await }
+    })
+    .await
+}
+
+/// How much a host too old to leave the transcripts out is asked for at a time: it sends some of each before it's told
+/// it's had whole.
+const OLD_HOST_LIMIT: i64 = 4096;
+/// As many meta.json files as most chats have, in one answer; little enough that an old host's first answer is small.
+const METAS_LIMIT: i64 = 64 << 10;
+
+async fn fetch_with<F: Future<Output = Result<SubagentsReply, Error>>>(
+    session: &str,
+    ask: SubagentsAsk,
+    call: impl Fn(SubagentsRequest) -> F,
+) -> Result<SubagentsGot, Error> {
+    let SubagentsAsk { mut have, one } = ask;
+    let mut request = SubagentsRequest {
+        op: SubagentsOp::Value,
+        req: None,
+        trace: None,
+        session: session.to_owned(),
+        name: one.as_ref().map(|(name, _)| name.clone()),
+        metas: one.is_none().then_some(true),
+        have: None,
+        limit: one.is_none().then(|| METAS_LIMIT.into()),
+    };
+    let mut part = one.map(|(file, next)| {
+        have.insert(file.clone(), (next, 0));
+        Part { file, offset: next, next, lines: Vec::new(), spent: Spent::default() }
+    });
+    let mut metas = Vec::new();
+    loop {
+        // Wire schema `Subagents.have` maps each filename to a `[size, mtime]` JSON tuple.
+        request.have = Some(
+            have.iter()
+                .map(|(name, (size, mtime))| (name.clone(), vec![Value::from(*size), Value::from(*mtime)]))
+                .collect(),
+        );
+        let reply = match call(request.clone()).await {
+            // (a host that refuses a field it doesn't know, rather than leaving it be: asked without)
+            Err(Error::Refused { .. }) if request.name.is_some() || request.metas.is_some() => {
+                request.name = None;
+                request.metas = None;
+                if part.is_none() {
+                    request.limit = Some(OLD_HOST_LIMIT.into());
+                }
+                continue;
             }
+            reply => reply?,
+        };
+        let more = reply.more == Some(true);
+        let mut new = false;
+        for file in reply.files.into_iter().flatten() {
+            let Some(name) = file.name else { continue };
+            let int = |n: Option<Integer>| n.and_then(|n| n.as_i64()).unwrap_or(0);
+            let size = |n: Option<Integer>| int(n).max(0) as usize;
+            let (offset, next, whole) = (size(file.offset), size(file.next), size(file.size));
+            let mtime = int(file.mtime.flatten());
+            let data = file.data.unwrap_or_default();
+            let held = if let Some(part) = part.as_mut().filter(|part| part.file == name) {
+                if !data.is_empty() {
+                    part.take(offset, next, &STANDARD.decode(&data).unwrap_or_default());
+                }
+                (part.next, mtime)
+            } else if let Some(id) = meta_id(&name) {
+                if !data.is_empty()
+                    && let Ok(meta) = serde_json::from_slice(&STANDARD.decode(&data).unwrap_or_default())
+                {
+                    metas.push((id.to_owned(), meta));
+                }
+                (next, mtime)
+            } else {
+                // (a transcript not asked for: the host is too old to leave it out. Said to be had whole from here on,
+                // so no more of it is sent)
+                if part.is_none() {
+                    request.limit = Some(OLD_HOST_LIMIT.into());
+                }
+                (whole, mtime)
+            };
+            new |= have.insert(name, held) != Some(held);
         }
-        replies.push(reply);
-        if !more {
-            break;
+        // (an answer with nothing new in it: more would never end)
+        if !more || !new {
+            return Ok(SubagentsGot { have, metas, one: part });
         }
     }
-    Ok(replies)
+}
+
+impl Part {
+    /// data, whole lines of the file from offset to next, put after what's been read of it.
+    fn take(&mut self, offset: usize, next: usize, data: &[u8]) {
+        if offset == 0 && self.next > 0 {
+            // (its file replaced, or cut short: read anew)
+            *self = Self { file: std::mem::take(&mut self.file), offset: 0, next: 0, lines: Vec::new(), spent: Spent::default() };
+        } else if offset != self.next {
+            return;
+        }
+        self.next = next;
+        for line in data.split(|b| *b == b'\n') {
+            // Raw agent transcript JSONL line: preserve arbitrary fields while stripping sidechain markers.
+            if let Ok(mut frame) = serde_json::from_slice::<BTreeMap<String, Value>>(line) {
+                frame.remove("isSidechain");
+                frame.remove("parent_tool_use_id");
+                self.lines.extend(serde_json::to_vec(&frame).unwrap_or_default());
+                self.lines.push(b'\n');
+            }
+            if let Ok(frame) = serde_json::from_slice(line) {
+                self.spent.line(frame);
+            }
+        }
+    }
 }
 
 /// The last 4000 bytes of a process's output (read_tail), through its host (read_file), else from this machine.
@@ -1372,7 +1424,7 @@ mod tests {
 
     fn live(frames: Vec<Value>) -> Transcript {
         Transcript {
-            live: frames.into_iter().map(std::sync::Arc::new).collect(),
+            live: frames.into_iter().map(|frame| crate::state::LiveMessage::from(&frame)).collect(),
             ..Transcript::default()
         }
     }
@@ -1413,9 +1465,90 @@ mod tests {
         assert_eq!(work.running(None), (1, 1));
     }
 
-    #[test]
-    fn a_subagents_own_subagents_come_from_its_file() {
-        use base64::Engine;
+    /// A host's subagents op over files by name, as each age of host answers it.
+    struct Host {
+        files: BTreeMap<&'static str, String>,
+        /// Whether it knows name and metas; if not, whether it refuses them (or takes no notice).
+        knows: bool,
+        refuses: bool,
+        asked: std::cell::Cell<usize>,
+        sent: std::cell::Cell<usize>,
+    }
+
+    impl Host {
+        fn new(knows: bool, refuses: bool) -> Self {
+            let outer = [
+                r#"{"type": "user", "isSidechain": true, "timestamp": "2026-12-07T10:00:00.000Z", "message": {"content": "go"}}"#,
+                r#"{"type": "assistant", "isSidechain": true, "timestamp": "2026-12-07T10:00:00.900Z", "message": {"usage": {"input_tokens": 9000, "cache_read_input_tokens": 8000, "output_tokens": 1000}, "content": [{"type": "text", "text": "Looking"}, {"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}"#,
+            ];
+            let long = format!("{{\"type\": \"user\", \"message\": {{\"content\": \"{}\"}}}}\n", "x".repeat(1000));
+            Self {
+                files: BTreeMap::from([
+                    ("agent-in1.jsonl", long.repeat(500)),
+                    ("agent-in1.meta.json", r#"{"toolUseId": "toolu_in", "parentAgentId": "out1", "description": "Inner", "agentType": "Explore", "finished": true}"#.into()),
+                    ("agent-in2.jsonl", long.repeat(500)),
+                    ("agent-in2.meta.json", r#"{"toolUseId": "toolu_in2", "parentAgentId": "out1", "description": "Inner 2"}"#.into()),
+                    ("agent-out1.jsonl", outer.iter().map(|l| format!("{l}\n")).collect()),
+                    ("agent-out1.meta.json", r#"{"toolUseId": "toolu_out", "description": "Outer"}"#.into()),
+                ]),
+                knows,
+                refuses,
+                asked: Default::default(),
+                sent: Default::default(),
+            }
+        }
+
+        fn answer(&self, ask: SubagentsRequest) -> Result<SubagentsReply, Error> {
+            self.asked.set(self.asked.get() + 1);
+            if self.refuses && (ask.name.is_some() || ask.metas.is_some()) {
+                return Err(Error::Refused { error: "no such field".into(), code: None, detail: None });
+            }
+            let have = ask.have.unwrap_or_default();
+            let mut room = ask.limit.and_then(|n| n.as_i64()).unwrap_or(1 << 20);
+            let (mut files, mut more) = (Vec::new(), false);
+            for (name, text) in &self.files {
+                if self.knows
+                    && (ask.name.as_deref().is_some_and(|n| n != *name)
+                        || ask.metas == Some(true) && !name.ends_with(".meta.json"))
+                {
+                    continue;
+                }
+                let at = have.get(*name).and_then(|h| h[0].as_u64()).unwrap_or(0) as usize;
+                if at != text.len() && room <= 0 {
+                    more = true;
+                    break;
+                }
+                // (whole lines, one at least)
+                let mut end = text.len();
+                if name.ends_with(".jsonl") && end - at > room as usize {
+                    end = at + text[at..at + room as usize].rfind('\n').unwrap_or_else(|| text[at..].find('\n').unwrap()) + 1;
+                }
+                room -= (end - at) as i64;
+                more |= end < text.len();
+                self.sent.set(self.sent.get() + end - at);
+                files.push(baude_wire::types::SubagentFile {
+                    name: Some((*name).into()),
+                    size: Some(Integer::from(text.len() as i64)),
+                    mtime: Some(Some(Integer::from(1))),
+                    offset: Some(Integer::from(at as i64)),
+                    next: Some(Integer::from(end as i64)),
+                    data: Some(STANDARD.encode(&text[at..end])),
+                });
+            }
+            Ok(SubagentsReply { op: baude_wire::types::SubagentsReplyOp::Value, req: None, session: "s".into(), files: Some(files), more: Some(more) })
+        }
+
+        /// Everything files wants now, asked for and taken in: how many bytes that sent.
+        async fn give(&self, files: &mut Subagents, stamp: &str) -> usize {
+            self.sent.set(0);
+            while let Some(ask) = files.ask(Some(stamp)) {
+                files.take(fetch_with("s", ask, |request| std::future::ready(self.answer(request))).await.unwrap());
+            }
+            self.sent.get()
+        }
+    }
+
+    fn started() -> Work {
         let mut work = Work::default();
         work.take(
             &raw(r#"{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_out", "name": "Agent", "input": {"description": "Outer"}}]}}"#),
@@ -1425,62 +1558,75 @@ mod tests {
             &raw(r#"{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_out", "content": "Async agent launched successfully.\nagentId: out1 (internal ID)"}]}}"#),
             true,
         );
-        let lines = [
-            r#"{"type": "user", "timestamp": "2026-12-07T10:00:00.000Z", "message": {"content": "go"}}"#,
-            r#"{"type": "assistant", "timestamp": "2026-12-07T10:00:00.900Z", "message": {"usage": {"input_tokens": 9000, "cache_read_input_tokens": 8000, "output_tokens": 1000}, "content": [{"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}"#,
-            r#"{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_in", "content": "28"}]}}"#,
-        ];
-        let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
-        let reply = SubagentsReply {
-            op: baude_wire::types::SubagentsReplyOp::Value,
-            req: None,
-            session: "s".into(),
-            files: Some(vec![
-                baude_wire::types::SubagentFile {
-                    name: Some("agent-out1.jsonl".into()),
-                    size: Some(Integer::from(jsonl.len() as i64)),
-                    mtime: Some(Some(Integer::from(1))),
-                    offset: Some(Integer::from(0)),
-                    next: Some(Integer::from(jsonl.len() as i64)),
-                    data: Some(b64(&jsonl)),
-                },
-                baude_wire::types::SubagentFile {
-                    name: Some("agent-out1.meta.json".into()),
-                    size: Some(Integer::from(2)),
-                    mtime: Some(Some(Integer::from(1))),
-                    offset: Some(Integer::from(0)),
-                    next: Some(Integer::from(2)),
-                    data: Some(b64(r#"{"toolUseId": "toolu_out"}"#)),
-                },
-            ]),
-            more: None,
-        };
+        work
+    }
+
+    #[tokio::test]
+    async fn subagents_are_listed_by_their_meta_files_and_only_the_open_ones_transcript_is_read() {
+        for (knows, refuses) in [(true, false), (false, false), (false, true)] {
+            let host = Host::new(knows, refuses);
+            let (mut work, mut files) = (started(), Subagents::default());
+            let all: usize = host.files.values().map(String::len).sum();
+            // (the list: no transcript's kept, and an old host sends little of them)
+            let sent = host.give(&mut files, "1").await;
+            assert!(sent < if knows { 400 } else { all / 5 }, "{sent} of {all}, knows {knows}, refuses {refuses}");
+            assert!(files.blocks().is_empty());
+            work.take_subagents(&files);
+            let rows = work.agent_rows(None);
+            let ids: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.depth, r.mark)).collect();
+            assert_eq!(
+                ids,
+                [
+                    ("toolu_out", 0, Mark::Interrupted),
+                    ("toolu_in2", 1, Mark::Interrupted),
+                    ("toolu_in", 1, Mark::Done)
+                ]
+            );
+            assert_eq!(work.agent("toolu_in").unwrap().subagent_type.as_deref(), Some("Explore"));
+            // (its page opened: its transcript alone, as a chat's)
+            files.show(Some(("toolu_out", Some("out1"))));
+            let sent = host.give(&mut files, "1").await;
+            assert_eq!(sent, host.files["agent-out1.jsonl"].len());
+            assert_eq!(files.blocks().len(), 3);
+            assert_eq!(files.usage(), Usage { tool_uses: 1, total_tokens: 18000, duration_ms: 900 });
+            // (nothing's changed: nothing asked)
+            assert!(files.ask(Some("1")).is_none());
+            // (its page shut: let go)
+            files.show(None);
+            assert!(files.blocks().is_empty());
+            assert_eq!(files.usage(), Usage::default());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_subagents_transcript_is_read_on_as_it_grows_and_anew_when_replaced() {
+        let mut host = Host::new(true, false);
         let mut files = Subagents::default();
-        files.take(&reply);
-        work.take_subagents(&files);
-        let rows = work.agent_rows(None);
-        let ids: Vec<_> = rows
-            .iter()
-            .map(|r| (r.id.as_str(), r.depth, r.mark))
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                ("toolu_out", 0, Mark::Interrupted),
-                ("toolu_in", 1, Mark::Done)
-            ]
-        );
-        assert!(!files.transcript("toolu_out", None).chunks.is_empty());
-        let outer = work.agent("toolu_out").unwrap();
-        assert_eq!(
-            outer.usage,
-            Usage {
-                tool_uses: 1,
-                total_tokens: 18000,
-                duration_ms: 900
-            }
-        );
+        files.show(Some(("toolu_out", None)));
+        host.give(&mut files, "1").await;
+        let more = "{\"type\": \"user\", \"timestamp\": \"2026-12-07T10:00:02.000Z\", \"message\": {\"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"toolu_in\", \"content\": \"28\"}]}}\n{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Done\"}]}}\n";
+        host.files.get_mut("agent-out1.jsonl").unwrap().push_str(more);
+        assert_eq!(host.give(&mut files, "2").await, more.len());
+        assert_eq!(files.blocks().len(), 4);
+        assert!(files.blocks().iter().any(|b| matches!(&**b, ChatBlock::Tool(t) if t.output.as_deref() == Some("28"))));
+        assert_eq!(files.usage(), Usage { tool_uses: 1, total_tokens: 18000, duration_ms: 2000 });
+        // (a page longer than one answer, then another one opened in its place)
+        files.show(Some(("toolu_in", None)));
+        assert!(files.blocks().is_empty());
+        host.give(&mut files, "2").await;
+        assert_eq!(files.shown.as_ref().unwrap().next, host.files["agent-in1.jsonl"].len());
+        assert_eq!(files.blocks().len(), 500);
+    }
+
+    #[test]
+    fn a_call_keeps_only_whats_read_of_its_input() {
+        let big = "x".repeat(100_000);
+        let write = Call::new("Write".into(), serde_json::json!({"file_path": "/a", "content": big}));
+        assert_eq!(write, Call { name: "Write".into(), ..Call::default() });
+        let bash = Call::new("Bash".into(), serde_json::json!({"command": "make"}));
+        assert_eq!(bash.fields.command.as_deref(), Some("make"));
+        let artifact = Call::new("mcp__x__Artifact".into(), serde_json::json!({"file_path": "/a.html"}));
+        assert_eq!(artifact.artifact["file_path"], "/a.html");
     }
 
     #[test]

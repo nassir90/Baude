@@ -7,14 +7,19 @@ pub mod account_picker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_list;
 pub mod counters;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod app_update;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod chat_login;
 pub mod chat_tiles;
 pub mod wells;
 pub mod folder_browser;
+pub mod folders;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod paste;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;
@@ -24,7 +29,9 @@ pub mod boxdraft;
 pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_context;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
 pub mod composer;
 pub mod markdown_box;
@@ -60,12 +67,12 @@ pub mod find;
 pub mod fonts;
 pub mod glow;
 pub mod history;
+pub mod left;
 pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notify;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod slash;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod host_ask;
 pub mod host_filter;
 pub mod hosts;
@@ -82,9 +89,16 @@ pub mod links;
 /// through it and opened in Emission (BaudeInternal#695).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod html_links;
+/// The pictures, videos, sounds and PDFs a reply links, shown with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod linked_media;
+/// Another host's files looked for, and brought here to be shown.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host_files;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod lines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
@@ -93,7 +107,6 @@ pub mod markdown_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
@@ -101,7 +114,6 @@ pub mod meta_settings;
 pub mod models;
 pub mod provider_picker;
 pub mod network;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod prefs;
 pub mod queue;
 pub mod held;
@@ -115,14 +127,12 @@ pub mod row_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod review;
 pub mod rt;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod side_panel;
+pub mod startup;
 pub mod state;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry_events;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod terminal;
@@ -131,13 +141,16 @@ pub mod themes;
 pub mod tool_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_report;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_search;
 pub mod when;
 
 pub use baude_wire as wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod voice_route;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod frame;
 
 /// rust/parity/checks.jsonl: no two acceptance checks share an id (two PRs merged at once both took C-839,

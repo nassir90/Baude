@@ -573,3 +573,19 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
         }),
     );
 }
+
+#[test]
+fn emission_host_routes_the_call_without_reaching_the_page() {
+    let mut args = Free::new();
+    args.insert("host".into(), "test-host".into());
+    args.insert("tabId".into(), "tab-2".into());
+    args.insert("url".into(), "https://example.invalid/".into());
+    let call = request("navigate", &args).unwrap();
+    assert_eq!(call["op"], "navigate");
+    assert_eq!(call["tab"], "tab-2");
+    assert_eq!(call["url"], "https://example.invalid/");
+    assert!(!call.contains_key("host"));
+    assert!(!call.contains_key("tabId"));
+    args.shift_remove("host");
+    assert_eq!(request("navigate", &args).unwrap(), call);
+}

@@ -124,6 +124,7 @@ impl Shell {
                     Ok(Ok(r)) if r.error.is_none() => {
                         // (its host's list as it answered: the picker drawn from it, on the one it's moved to)
                         this.host_accounts.borrow_mut().insert(item.host.clone(), (Instant::now(), Some(r)));
+                        this.child_drafts.account_selected(&item, &choice.id);
                         this.account_moved.borrow_mut().insert(item.clone(), choice.id.clone());
                         account_picker::moved_note(&choice.label)
                     }

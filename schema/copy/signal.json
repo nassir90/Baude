@@ -28,6 +28,7 @@
     "search_again_one": "Search again",
     "status_not_found": "Not found: {$reason}.",
     "status_stale": "Stale: the code changed and this couldn't be found again. It can still be opened as it was.",
+    "match_count": "{$n} matches.",
     "status_matches": "{$n} matches ({$why}).",
     "database_column": "Database column",
     "found": "Found. {$status}"

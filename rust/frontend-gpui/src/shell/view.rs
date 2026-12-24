@@ -151,6 +151,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        {
+            use client_core::prefs::GeneralSettings as _;
+            self.window_logo.sync("baude", self.area.settings.accent(), window);
+        }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
         frontend_gpui::fixes_ui::watch_notes(self, cx);
@@ -167,6 +172,14 @@ impl Render for Shell {
         // (a Continue pressed: done once the chat's host lists it as carried on)
         self.follow_end_lines();
         // (the sign-in card's: a finished one let go of, its code's box made)
+        #[cfg(feature = "snapshot")]
+        if self.login.scene.as_deref() == Some("expired") && self.shown.is_empty() {
+            Rc::make_mut(&mut self.history).blocks = vec![
+                ChatBlock::User("Check the release notes.".into()),
+                ChatBlock::ApiError(super::chat_login::EXPIRED_REASON.into()),
+            ];
+            self.reshape_rebuilt();
+        }
         self.login_follow(window, cx);
         // (a view moved out of another window: over this one, its title saying it)
         if let Some((kind, host)) = self.view_out.take() {
@@ -211,6 +224,8 @@ impl Render for Shell {
             self.scene_lightbox = false;
             self.open_picture(&last, None, window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        self.scene_linked(window, cx);
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
         self.put_draft(window, cx);
@@ -232,7 +247,12 @@ impl Render for Shell {
             if let Some(ch) = text.get(*at).copied() {
                 *at += 1;
                 let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                if cfg!(feature = "snapshot") && ch == '\t' {
+                    composer.update(cx, |input, cx| input.focus(window, cx));
+                    window.dispatch_action(Box::new(gpui_kit::input::IndentInline), cx);
+                } else {
+                    composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                }
                 window.request_animation_frame();
             } else {
                 self.scene_at = None;
@@ -380,7 +400,7 @@ impl Render for Shell {
         self.deal_presents();
         let skin = self.skin.clone();
         skin.set_dark(theme.mode.is_dark());
-        let metrics = Metrics::of(&self.package);
+        let metrics = Metrics::of(&self.package).with_text_scale(&self.area.settings);
         let scened = skin.scened();
         // (the chat's well kept 8 under the bar only where the bar's a colour of its own: owner, 2026-12-17)
         // (a scene's: the bar is the scene itself and the chat a pane of glass floating over it, as the sidebar's is,
@@ -684,7 +704,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
                 } else if ev.keystroke.key == "escape" && this.inbox_clear_selection() {
@@ -693,6 +713,15 @@ impl Render for Shell {
                     this.chat_sel_clear(cx);
                 } else if ev.keystroke.key == "escape" && this.find.is_some() {
                     this.find_close(cx);
+                } else if ev.keystroke.key == "escape" && !ev.is_held
+                    && ev.keystroke.modifiers == gpui::Modifiers::default()
+                    && this.menu.is_none() && this.row_menu_open.is_none() && this.lightbox.is_none()
+                    && this.at_list.is_none() && this.slash_list.is_none() && this.reverting.is_none()
+                    && this.chat_busy() && !this.read_only().0
+                    && gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window)
+                {
+                    this.stop_turn(cx);
+                    cx.stop_propagation();
                 } else if ev.keystroke.key == "enter"
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
@@ -1049,13 +1078,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
         // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
-        let ink = if skin.scened() {
-            skin.header_ink()
-                .or(header_css.color.map(hsla))
-                .unwrap_or(theme.foreground)
-        } else {
-            header_css.color.map(hsla).unwrap_or(theme.foreground)
-        };
+        let header_ink = skin.header_ink().filter(|_| skin.scened()).or(header_css.color.map(hsla));
+        let ink = header_ink.unwrap_or(theme.foreground);
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
@@ -1066,25 +1090,21 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             title
         };
-        let model_value = self.model_value();
+        let options = self.header_options();
+        let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
         let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
-            .or(model_value.clone())
+            .or_else(|| model_value.clone())
             .unwrap_or_default();
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
             .unwrap_or_else(|| "baude/baude-claude-symbolic.svg".into());
-        let effort = selected.and_then(|m| m.shown_effort(self.header_options().effort.as_deref()));
-        let modes = chat::permission_modes(model_value.as_deref());
-        let mode = self.chat_mode();
-        let mode_label = modes
-            .iter()
-            .find(|(v, _)| *v == mode)
-            .map(|(_, l)| l.clone())
+        let effort = selected.and_then(|m| m.shown_effort(options.effort.as_deref()));
+        let mode_label = chat::permission_mode_label(model_value.as_deref(), &options.mode_or_default())
             .unwrap_or_else(|| say("report.mode", &[]));
         let fast = self
             .current()
@@ -1274,10 +1294,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         // (GTK's own icon, at its size: Lucide's was drawn smaller)
                         tinted("adwaita/sidebar-show-symbolic.svg", ink_of(&sidebar_look)),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar = !this.sidebar;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             ))
             .child(hang(
                 wear(
@@ -1428,7 +1445,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(self, cx))
+            .child(super::side_panel::signal::header_button(header_ink, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1573,25 +1590,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
         };
-        let arrow = div()
-            .id(SharedString::from(format!("fold:{}", group.key)))
-            .size(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .cursor_pointer()
+        let arrow = tree::fold_button(
+            SharedString::from(format!("fold:{}", group.key)), folded, folder_ink.unwrap_or(theme.foreground),
+        )
             .opacity(if folded { 0.75 } else { 0. })
             .group_hover(hover_group.clone(), |s| s.opacity(0.75))
-            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-            .child(tinted(
-                if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" },
-                folder_ink.unwrap_or(theme.foreground),
-            ))
-            .tooltip(move |window, cx| {
-                gpui_kit::tooltip::Tooltip::new(say(if folded { "common.expand" } else { "common.collapse" }, &[]))
-                    .build(window, cx)
-            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.view.folded_groups.remove(&key) {
                     this.view.folded_groups.insert(key.clone());
@@ -1719,7 +1722,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let nav_dressed = |first: bool, current: bool| !skin.css(&nav_path(first, current)).is_empty();
         let nav_row = |id: &'static str, path: &'static str, label: String, first: bool, current: bool| {
             let css = skin.css(&nav_path(first, current));
-            let face = row().id(id).h(px(28.)).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
+            let face = row().id(id).min_h(px(28.).max(gpui_kit::icon_pixels(16.))).px(px(10.)).gap(px(10.)).cursor_pointer().rounded(px(6.));
             if css.is_empty() {
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
@@ -1774,10 +1777,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .font_weight(FontWeight::NORMAL)
                             .text_color(dim)
                             .text_size(px(metrics.caption))
-                            .child(filter_label(
-                                &say("sidebar.all_groups", &[]),
-                                self.view.sidebar_groups.len(),
-                            ))
+                            .child(if self.view.sidebar_groups.is_empty() {
+                                say("sidebar.all_groups", &[])
+                            } else {
+                                filter_label(&say("sidebar.groups", &[]), self.view.sidebar_groups.len())
+                            })
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
                     .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
@@ -1976,6 +1980,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
                 let in_pane = !active && in_panes.contains(chat);
+                const SELECTED: &[&str] = &["selected"];
+                let list = Node::new("list", &["navigation-sidebar"]);
+                let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
                 let title = desktop::chat_title(&chat_row.chat);
                 let depth = chat_row.depth;
                 let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
@@ -1993,7 +2000,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let avatar = |size: f32| -> AnyElement {
                     match picture.clone() {
                         // (set into the page, as GTK's picture-frame and its shade)
-                        Some(picture) => super::side_panel::git::shaded(
+                        Some(picture) => frontend_gpui::faces::shaded(
                             img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
                             size,
                         ),
@@ -2039,6 +2046,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     || (chat_row.chat.archived == Some(true) && group.key != "archived"),
                                 |el| el.text_color(dim),
                             )
+                            // XP sets the selection background on the row and its ink on the child label.
+                            .when(active && !dressed, |el| {
+                                let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
+                                el.when_some(label.color, |el, color| el.text_color(hsla(color)))
+                            })
                             // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
@@ -2240,13 +2252,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 rows = rows.child({
                     // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
                     // paints one: IceWM's navy selection; else the tokens' shade)
-                    const SELECTED: &[&str] = &["selected"];
-                    let css = skin.look(&[
-                        FRAME,
-                        SIDEBAR,
-                        Node::new("list", &["navigation-sidebar"]),
-                        Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] }),
-                    ]);
+                    let css = skin.look(&[FRAME, SIDEBAR, list, chat_node]);
                     let inner = div()
                         .id(id)
                         .h(px(height))
@@ -2447,7 +2453,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     match menu {
                         Menu::Host => this.pick_new_host(key),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
-                        _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
+                        _ => {
+                            desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
+                            this.save_group_filter();
+                        }
                     }
                     if !additive {
                         this.menu = None;
@@ -2786,13 +2795,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // of one here nor the place it flies from)
         let well = self.drawing_well;
         // (your own messages, each with its ⟳ (revert.rs); a revert waiting: it and what's after it hidden)
-        let own = Rc::new(self.own_turns());
+        let can_revert = self.can_revert();
+        let own = Rc::clone(&self.revert_targets);
         // (only in its own chat, found by its uuid wherever it is now)
         let hidden_from = self
             .reverting
             .as_ref()
             .filter(|r| self.view.selected_chat.as_ref() == Some(&r.chat))
-            .and_then(|r| own.iter().find(|(_, (u, _))| *u == r.uuid).map(|(i, _)| *i));
+            .and_then(|r| own.iter().find(|(_, u)| u.as_str() == r.uuid.as_ref()).map(|(i, _)| *i));
         let reverter = cx.entity().downgrade();
         let revert_tip = say("chat_turns.revert", &[]);
         let fg = theme.foreground;
@@ -2828,18 +2838,31 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             });
         }
         let link_base = self.link_base();
+        // (the reply still being written: the last block, while its agent works)
+        let writing = self.current().is_some_and(|c| c.state == Some(SessionState::Working)).then(|| shown.len().saturating_sub(1));
+        let place = client_core::linked_media::Place::picked(self.area.settings.rest.get("linked_media").and_then(serde_json::Value::as_str));
+        let (login_card, replaces_error) = self.login_card(cx)
+            .map_or((None, false), |(card, replaces)| (Some(card), replaces));
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
+            super::linked_media::enter(writing, place);
             if hidden_from.is_some_and(|from| index >= from) {
                 return div().into_any_element();
             }
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
-            if let Some((uuid, text)) = own.get(&index).cloned() {
+            if can_revert && let Some(uuid) = own.get(&index).cloned() {
+                let turn = std::sync::Arc::clone(block);
                 let group = SharedString::from(format!("own-turn-{well}-{uuid}"));
+                let fade = window.use_keyed_state(group.clone(), cx, |_, _| super::revert::HoverFade::default());
+                let over = fade.read(cx).over;
+                let (opacity, moving) = fade.read(cx).sample(std::time::Instant::now(), cx.reduce_motion());
+                if moving {
+                    window.request_animation_frame();
+                }
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
                 // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
@@ -2854,21 +2877,34 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .cursor_pointer()
-                            .opacity(0.)
-                            .group_hover(group.clone(), |s| s.opacity(1.))
-                            .hover(|s| s.bg(fg.opacity(0.08)))
-                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .opacity(opacity)
                             // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
                             .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
-                            });
+                            .when(over, |button| button
+                                .cursor_pointer()
+                                .hover(|s| s.bg(fg.opacity(0.08)))
+                                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                                .on_click(move |_, window, cx| {
+                                    let ChatBlock::User(text) = turn.as_ref() else { return };
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.activate_well(well, false, window, cx);
+                                        if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
+                                            this.start_revert(uuid.clone(), text.clone(), window, cx);
+                                        }
+                                    });
+                                })
+                            );
                 let item = transcript_item_beside(
                     &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,
                     Some(button.into_any_element()), window, cx,
                 );
-                let row = div().group(group).w_full().child(item);
+                let row = div().id(group).w_full().child(item).on_hover(move |over, _, cx| {
+                    let reduced = cx.reduce_motion();
+                    fade.update(cx, |fade, cx| {
+                        fade.set(*over, std::time::Instant::now(), reduced);
+                        cx.notify();
+                    });
+                });
                 // (the last block: the queued messages under it still, as the others' are)
                 if index + 1 == shown.len()
                     && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
@@ -2881,20 +2917,25 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 return row.into_any_element();
             }
-            // (the last block: the queued messages under it, scrolled with the chat, the chat's end padding under them)
+            // Hide only the duplicate error. Queued turns still belong
+            // below the last row, even when the sign-in card replaces it.
+            let item = if replaces_error && index + 1 == shown.len() {
+                div().into_any_element()
+            } else {
+                transcript_item(
+                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
+                )
+            };
             if index + 1 == shown.len()
                 && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
             {
-                let item = transcript_item(&item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx);
                 return column()
                     .w_full()
                     .child(item)
                     .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                     .into_any_element();
             }
-            transcript_item(
-                &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
-            )
+            item
         }))
         .flex_1()
         .min_h_0()
@@ -2950,7 +2991,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let voice = placement == MicPlacement::Primary;
         let button_side = 28.;
         let exhausted = self.context_exhausted();
-        let login_card = self.login_card(cx);
         let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
             Some(item) => {
                 let continuing = self.continuing.as_ref() == Some(&item);
@@ -3024,8 +3064,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
-                } else if exhausted {
-                    // (Context Exhausted: send off, as a button that can't be pressed)
+                } else if exhausted || self.attach_failed() {
+                    // Keep the draft editable while sending is unavailable.
                     el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
                     let tip = say("composer.send", &[("key", send_key.as_str().into())]);
@@ -3057,6 +3097,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
+            .key_context("BaudeComposer")
             .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
                 if matches!(ev.keystroke.key.as_str(), "enter" | "kp_enter" | "numpad_enter") {
                     this.key_up_jump(window, cx);
@@ -3139,20 +3180,27 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let cost = self.history.cost;
         let context = self
             .current()
-            .and_then(|chat| chat.context.clone().flatten());
+            .and_then(|chat| chat.context.as_ref()?.as_ref());
         // (as GTK's, from client-core: the count, the share used, and the tooltip; the model's window till the
         // session says: P239-1, P286-1)
         let model = self.requested_model();
-        let meter = context_meter(context.as_ref(), model.as_deref(), "context-meter", metrics, cx);
+        let meter = context_meter(context, model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
-        let selected = self.view.selected_chat.clone();
-        let shown = self
-            .network
-            .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
+        let call_running = self.history.has_unanswered_call();
+        let shown = self.network.read(|app| {
+            self.dots.borrow_mut().read(app, self.view.selected_chat.as_ref(), call_running)
+        });
+        #[cfg(feature = "snapshot")]
+        let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
+        let mut details = self.mode_notices();
+        if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
+            details.insert(0, (error, true));
+        }
         let status = row()
-            .h(px(26.))
+            .min_h(px(26.))
+            .flex_shrink_0()
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
@@ -3160,7 +3208,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // (the accent as words are drawn in it: the theme's accent_color, not its primary buttons' fill, which a
             // theme may make ink)
             .text_color(if skin.look.status.as_deref() == Some("accent") {
-                frontend_gpui::theme::token("libadwaita.accent_color", cx).unwrap_or_else(|| frontend_gpui::theme::accent_text(cx))
+                frontend_gpui::accent::status_text(cx)
             } else {
                 theme.muted_foreground
             })
@@ -3226,14 +3274,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(state == baude_voice::Connection::NoAudio, |s| s.text_color(theme.danger))
                     .child(state.label()))
             })
-            .when_some(self.failure.clone(), |el, failure| {
-                el.child(div().text_color(theme.danger).truncate().child(failure))
+            .when(!details.is_empty(), |el| {
+                el.child(column().min_w_0().children(details.into_iter().enumerate().map(|(index, (text, failed))| {
+                    let color = if failed { theme.danger } else { theme.muted_foreground };
+                    div().id(("chat-status-detail", index)).min_w_0().text_color(color).truncate().child(text.clone())
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(text.clone()).build(window, cx))
+                })))
             })
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty();
         let unplaced = self.unplaced_ask_cards(metrics, cx);
+        // Find owns focus even while an empty chat is still loading.
         inside = inside
+            .children(self.find_bar(cx))
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
                     let hour = jiff::Zoned::now().hour();
@@ -3272,12 +3326,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .children(greeting)
                     .into_any_element()
             } else {
-                // (find's bar over the chat, while it's open)
                 column()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.find_bar(cx))
                     // (a drag across paragraphs selects across them: chat_select.rs)
                     .child(
                         div()
@@ -3362,6 +3414,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(client_core::main_menu::active_elsewhere(self.current()), |c| {
                         c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
                             .child(say("chat_banner.active_elsewhere", &[])))
+                    })
+                    // A host may be holding work from another member. Keep the
+                    // reason visible across reconnects and alongside other errors.
+                    .when_some(self.current().and_then(|chat| chat.delivery_hold.clone()), |c, why| {
+                        c.child(div().px(px(10.)).pb(px(4.)).text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground).child(why))
                     })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
@@ -3536,11 +3594,11 @@ pub(super) fn sender_face(
         return None;
     }
     Some(match picture {
-        Some(picture) => super::side_panel::git::shaded(
+        Some(picture) => frontend_gpui::faces::shaded(
             img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
             FACE,
         ),
-        None => super::side_panel::git::initials(name, FACE),
+        None => frontend_gpui::faces::initials(name, FACE),
     })
 }
 
@@ -3553,6 +3611,76 @@ thread_local! {
 /// The window's network and Bots' pictures left with the thread for sender_face (as its pictures come).
 pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std::collections::BTreeMap<(String, String, String), std::sync::Arc<gpui::RenderImage>>) {
     FACES.with_borrow_mut(|f| *f = Some((network.clone(), pictures.clone())));
+}
+
+/// Keep the transcript and copy source intact. Only decorate links in prose.
+fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Publications) -> std::borrow::Cow<'a, str> {
+    use client_core::side_panel::artifacts::url_re;
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    if !text.contains("claude.ai/") {
+        return text.into();
+    }
+    let mut out = String::new();
+    let mut next = 0;
+    let mut replace = |range: std::ops::Range<usize>, url: &str| {
+        let title = publications.values().rev().filter(|(_, info)| info.url == url)
+            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| say("references.claude_artifact", &[]));
+        out.push_str(&text[next..range.start]);
+        out.push('[');
+        for ch in title.chars() {
+            if ch.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(if ch.is_control() { ' ' } else { ch });
+        }
+        out.push_str(" ↗](");
+        out.push_str(url);
+        out.push(')');
+        next = range.end;
+    };
+    let mut skip = 0usize;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if skip == 0 && url_re().find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) {
+                    replace(range, &dest_url);
+                }
+                skip += 1;
+            }
+            Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => skip += 1,
+            Event::End(TagEnd::Image | TagEnd::Link | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
+            Event::Text(_) if skip == 0 => {
+                for m in url_re().find_iter(&text[range.clone()]) {
+                    let start = range.start + m.start();
+                    let end = range.start + m.end();
+                    if !text[..start].ends_with(|c: char| c.is_alphanumeric() || "/=?&".contains(c))
+                        && !text[end..].starts_with(['/', '?', '#', '%'])
+                    {
+                        replace(start..end, m.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if next == 0 {
+        return text.into();
+    }
+    out.push_str(&text[next..]);
+    out.into()
+}
+
+#[test]
+fn artifact_labels_skip_code_and_keep_the_actual_destination() {
+    let url = "https://claude.ai/artifact/abc";
+    let input = format!("See {url}. [{url}]({url}) <{url}> `{url}`");
+    let label = format!("[Claude artifact ↗]({url})");
+    assert_eq!(artifact_links(&input, &Default::default()), format!("See {label}. {label} {label} `{url}`"));
+    use client_core::side_panel::artifacts::Artifact;
+    let known = Artifact { url: url.into(), title: Some("Week 1".into()), ..Default::default() };
+    let later = Artifact { url: url.into(), ..Default::default() };
+    let publications = std::sync::Arc::new([(0, (None, known)), (1, (None, later))].into());
+    assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3624,7 +3752,7 @@ pub(super) fn transcript_item_beside(
             .style(style.code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
-                let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
+                let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
                 row()
                     .gap(px(6.))
                     .text_size(px(11.))
@@ -3727,14 +3855,36 @@ pub(super) fn transcript_item_beside(
             .child(markdown("user", text, window, cx)),
         ),
         ChatBlock::Reply(text) => {
+            let decorated = artifact_links(text, &asks.publications);
+            let text = decorated.as_ref();
             let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                 markdown_as((id, key).into(), md, window, cx).into_any_element()
             };
             // (in the skin's reply font where it names one: Claude's replies in its serif, as claude.ai sets them)
             let reply_font = skin.font("reply");
-            match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
-                Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
-                None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+            // (the files it links shown with it, its text then drawn a piece at a time: linked_media)
+            let pieces = super::linked_media::reply(
+                text,
+                index,
+                key,
+                shell,
+                &mut |n, piece, cx| {
+                    let key = frontend_gpui::ui::hash(&(key, n)) as usize;
+                    let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
+                        markdown_as((id, key).into(), md, window, cx).into_any_element()
+                    };
+                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                        .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
+                },
+                cx,
+            );
+            if let Some(pieces) = pieces {
+                column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
+            } else {
+                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                    Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
+                    None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+                }
             }
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
@@ -3772,7 +3922,7 @@ pub(super) fn transcript_item_beside(
                 )
                 .child(rule());
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
-            let key = format!("compaction:{:x}", fxhash(summary.as_deref().unwrap_or("")));
+            let key = format!("compaction:{:x}", frontend_gpui::ui::hash(summary.as_deref().unwrap_or("")));
             column().child(column()
                 .id(("compact", index))
                 .w_full()
@@ -3811,6 +3961,9 @@ pub(super) fn transcript_item_beside(
             ),
         // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
         // beside it, the Git page at its branch)
+        ChatBlock::Note(note) if note.artifact_url.is_some() => {
+            super::tool_cards::published(note.text.clone(), note.artifact_url.clone().unwrap(), &cards)
+        }
         ChatBlock::Note(note) => {
             let git = note.git.clone();
             // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
@@ -3866,7 +4019,7 @@ pub(super) fn transcript_item_beside(
             title.clone(),
             None,
             true,
-            format!("fold:{:x}", fxhash(&format!("{title}\n{text}"))),
+            format!("fold:{:x}", frontend_gpui::ui::hash(&format!("{title}\n{text}"))),
             text,
             disclosed,
             shell,
@@ -3938,7 +4091,7 @@ pub(super) fn transcript_item_beside(
                             say("inbox_reply.the_ask", &[]),
                             None,
                             false,
-                            format!("the-ask:{:x}", fxhash(&ask)),
+                            format!("the-ask:{:x}", frontend_gpui::ui::hash(&ask)),
                             &ask,
                             disclosed,
                             shell,
@@ -4027,13 +4180,6 @@ fn fold(
         .into_any_element()
 }
 
-/// A short id for a piece of text (element ids for code boxes and their copy buttons).
-fn fxhash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
 
 
 /// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,

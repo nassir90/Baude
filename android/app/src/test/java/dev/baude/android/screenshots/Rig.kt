@@ -1,13 +1,26 @@
 package dev.baude.android.screenshots
 
+import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 
-/** Compose's main-thread dispatchers made again, and its snapshot manager started again on them. Each keeps the
- * Choreographer it was made with, and Robolectric makes a new one each test: after the first test, nothing was
- * composed again once drawn (no effect ran, no state change showed, insets never arrived: a chat's bottom bar,
- * hidden while the keyboard's up, never showed). */
+private val told = java.util.concurrent.atomic.AtomicBoolean() // (a change's telling is posted, and hasn't run)
+private val telling by lazy {
+    Snapshot.registerGlobalWriteObserver {
+        if (told.compareAndSet(false, true)) Handler(Looper.getMainLooper()).post { told.set(false); Snapshot.sendApplyNotifications() }
+    }
+}
+
+/** For the start of every test that draws with Compose: without it, only the first of them in a process works, whichever
+ * that is. Compose's main-thread dispatchers are made again: each keeps the Choreographer it was made with, and
+ * Robolectric makes a new one each test, so after the first nothing was composed again once drawn (no effect ran,
+ * insets never arrived: a chat's bottom bar, hidden while the keyboard's up, never showed). State changes are told to
+ * what shows them from here: Compose's own telling (GlobalSnapshotManager) is started once, on the first test's
+ * dispatcher, and started again, the first still takes each change and tells no one. Frames come as the clock's moved
+ * on, one each 16ms. */
 fun freshCompose() {
     val ui = androidx.compose.ui.platform.AndroidUiDispatcher::class.java
     (ui.getDeclaredField("currentThread").apply { isAccessible = true }.get(null) as ThreadLocal<*>).remove()
@@ -15,8 +28,10 @@ fun freshCompose() {
     val make = Class.forName("androidx.compose.ui.platform.AndroidUiDispatcher\$Companion\$Main\$2")
         .getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null) as () -> Any
     main.javaClass.getDeclaredField("_value").apply { isAccessible = true }.set(main, make())
-    (Class.forName("androidx.compose.ui.platform.GlobalSnapshotManager").getDeclaredField("started")
-        .apply { isAccessible = true }.get(null) as java.util.concurrent.atomic.AtomicBoolean).set(false)
+    telling
+    told.set(false) // (one posted as the last test ended was let go of with it)
+    ShadowChoreographer.setPaused(true)
+    ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
 }
 
 /** What's posted run, and the clock moved on a frame at a time (a frame each 16ms: an animation that asks for

@@ -12,6 +12,9 @@ import java.util.Locale
  * background tasks, whether its host still has it, the API retrying, an interrupt waiting. Compose state, changed on
  * the main thread. */
 class Chrome {
+    val waitingMode = mutableStateOf<String?>(null) // An unanswered pick, cleared by a confirming listing.
+    internal var modePick: ModePick? = null
+    internal val modeRefusal = mutableStateOf<ModeRefusal?>(null)
     val cost = mutableStateOf(0.0)
     var costSeen = 0.0                              // (the last total claude gave: spent_since)
     val lastTurn = mutableStateOf("")
@@ -104,6 +107,7 @@ private fun heard(chat: Chat, m: JSONObject) {
     val type = m.optString("type")
     val top = m.str("parent_tool_use_id") == null
     when (type) {
+        "_stderr" -> if (m.optString("subtype") == "mode_cancelled") chat.said.value = Wording.ChatHeader.modeCancelled
         "result" -> if (top) result(chat, m)
         "system" -> when (val sub = m.optString("subtype")) {
             "task_started", "task_progress", "task_updated", "task_notification" -> taskEvent(c, sub, m)

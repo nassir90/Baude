@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px,
 };
-use gpui_kit::ActiveTheme;
+use gpui_kit::{ActiveTheme, Disableable};
 
 use super::Shell;
 
@@ -31,6 +31,18 @@ thread_local! {
     static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
     /// A look asked for (Check for Updates, Retry) going on now.
     static CHECKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The running executable is fixed until restart. Resolve it on the update
+/// worker before publishing an offer, never on every sidebar redraw.
+fn running_build() -> &'static app_update::BuildInfo {
+    static BUILD: std::sync::OnceLock<app_update::BuildInfo> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| app_update::build_info(App::Gpui))
+}
+
+fn look() -> Found {
+    running_build();
+    app_update::look(App::Gpui)
 }
 
 /// What the last look found.
@@ -53,7 +65,8 @@ fn ready_program() -> Option<PathBuf> {
     FOUND.with_borrow(|f| {
         let ready = f.ready()?;
         // (what the restart goes for, written down first: checked once it's started again, BaudeInternal#701)
-        let _ = app_update::record_update_intent(App::Gpui, &app_update::build_info(App::Gpui), ready);
+        if ready.sha256.is_none() { return None; }
+        let _ = app_update::record_update_intent(App::Gpui, running_build(), ready);
         Some(ready.program.clone())
     })
 }
@@ -86,7 +99,7 @@ impl Shell {
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             loop {
-                let found = cx.background_executor().spawn(async { app_update::look(App::Gpui) }).await;
+                let found = cx.background_executor().spawn(async { look() }).await;
                 FOUND.set(found);
                 let _ = cx.update(|cx| cx.refresh_windows());
                 for _ in 0..app_update::LOOK_EVERY_S / 10 {
@@ -116,7 +129,7 @@ impl Shell {
                         }
                         TRIED.set(Some(code));
                         let handle = shell.read(cx).window;
-                        let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.restart_onto(ready_program(), window, cx)));
+                        let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| if let Some(program) = ready_program() { s.restart_onto(Some(program), window, cx); }));
                         // (back here: the restart didn't go)
                         app_update::forget_update_intent(App::Gpui);
                     });
@@ -134,7 +147,7 @@ impl Shell {
         }
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let found = cx.background_executor().spawn(async { app_update::look(App::Gpui) }).await;
+            let found = cx.background_executor().spawn(async { look() }).await;
             FOUND.set(found.clone());
             CHECKING.set(false);
             let _ = weak.update(cx, |this, cx| {
@@ -150,16 +163,29 @@ impl Shell {
 
     /// Update to <version> pressed: what it'd move from and to asked first (BaudeInternal#701), never a restart unasked.
     pub(super) fn ask_update(&mut self, ready: app_update::Ready, cx: &mut Context<Self>) {
-        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
-        self.area.overlays.push(super::area::Overlay::Update(ready));
+        self.confirm_update(ready, false, cx);
+    }
+
+    pub(super) fn confirm_update(&mut self, ready: app_update::Ready, manual: bool, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+        self.area.overlays.push(super::area::Overlay::Update(ready, manual));
+        cx.notify();
+    }
+
+    pub(super) fn decline_update(&mut self, manual: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+        if manual {
+            self.restart_onto(None, window, cx);
+        }
         cx.notify();
     }
 
     /// Restart & Update: what it goes for written down (checked as it starts again), then restarted onto it; back here,
     /// it didn't go.
-    fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
-        let _ = app_update::record_update_intent(App::Gpui, &app_update::build_info(App::Gpui), &ready);
+    pub(super) fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+        if ready.sha256.is_none() { return; }
+        let _ = app_update::record_update_intent(App::Gpui, running_build(), &ready);
         self.restart_onto(Some(ready.program.clone()), window, cx);
         app_update::forget_update_intent(App::Gpui);
         cx.notify();
@@ -167,14 +193,15 @@ impl Shell {
 
     /// The update's confirmation (BaudeInternal#701): the build running, the version offered (its commits, when it was
     /// published), that its download's checksum was checked (and its size), what's new with a link to its release, and,
-    /// off a checkout's own build, that it moves off it; Later and Restart & Update.
+    /// off a checkout's own build, that it moves off it. Manual restart can still relaunch the current build.
     pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         use super::prefs_kit::{self as kit, Response};
-        let Some(super::area::Overlay::Update(ready)) = self.area.overlays.get(i) else {
+        let Some(super::area::Overlay::Update(ready, manual)) = self.area.overlays.get(i) else {
             return div().into_any_element();
         };
+        let manual = *manual;
         let ready = ready.clone();
-        let built = app_update::build_info(App::Gpui);
+        let built = running_build();
         let field = |label: String, value: AnyElement| {
             kit::row()
                 .w_full()
@@ -285,15 +312,14 @@ impl Shell {
         }
         let go = ready.clone();
         let responses = vec![
-            kit::response("update-later", say("update_bar.later", &[]), Response::Plain)
+            kit::response("update-later", say(if manual { "update_bar.restart_current" } else { "update_bar.later" }, &[]), Response::Plain)
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.decline_update(manual, window, cx);
                 }))
                 .into_any_element(),
             kit::response("update-go", say("update_bar.restart_update", &[]), Response::Suggested)
-                .cursor_pointer()
+                .disabled(go.sha256.is_none())
                 .on_click(cx.listener(move |this, _, window, cx| this.restart_update(go.clone(), window, cx)))
                 .into_any_element(),
         ];
@@ -324,7 +350,7 @@ impl Shell {
             Found::Ready(ready) => {
                 // (what it moves to under it, muted: its new commits for a checkout's build, else that its download
                 // was checked; its tooltip from what to what)
-                let from = app_update::build_info(App::Gpui).label();
+                let from = running_build().label();
                 let tip = format!("{from} → {}", ready.label());
                 // (its new commits, muted; a checksum that couldn't be checked, in red; a checked one, nothing)
                 let sub = match (ready.commits_ahead, ready.sha256.is_some()) {
@@ -343,7 +369,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .child(div().text_color(theme.primary).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
+                    .child(div().text_color(theme.foreground).child(say("update_bar.update_to", &[("version", ready.name.as_str().into())])))
                     .children(sub.map(|(s, color)| div().text_xs().text_color(color).child(s)))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_update(asked.clone(), cx)))
                     .into_any_element()

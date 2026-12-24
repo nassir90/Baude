@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_kit::input::InputState;
 
-use super::{Shell, chat_select, find, host_draft, markdown_input, palette, view::Metrics};
+use super::{Shell, chat_select, find, host_draft, palette, view::Metrics};
 
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
@@ -58,7 +58,9 @@ pub(super) struct Well {
     arcs: Vec<Arc<ChatBlock>>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
-    attached: Option<HostItem>,
+    revert_targets: Rc<std::collections::BTreeMap<usize, String>>,
+    pub(super) attached: Option<HostItem>,
+    showing: Option<super::showing::Showing>,
     composer: Entity<InputState>,
     host_draft: Option<host_draft::HostDraft>,
     draft_put: Option<String>,
@@ -93,6 +95,14 @@ impl Well {
 }
 
 impl Shell {
+    /// Inactive split panes retain their own measured item heights.
+    pub(super) fn remeasure_wells(&self) {
+        self.list.remeasure();
+        for well in &self.wells {
+            well.list.remeasure();
+        }
+    }
+
     /// The active well: its state the window's own.
     pub(super) fn active_well(&self) -> WellId {
         self.well_ids.active()
@@ -110,7 +120,9 @@ impl Shell {
         swap(&mut self.arcs, &mut w.arcs);
         swap(&mut self.shown, &mut w.shown);
         swap(&mut self.shown_keys, &mut w.shown_keys);
+        swap(&mut self.revert_targets, &mut w.revert_targets);
         swap(&mut self.attached, &mut w.attached);
+        swap(&mut self.showing, &mut w.showing);
         swap(&mut self.composer, &mut w.composer);
         swap(&mut self.host_draft, &mut w.host_draft);
         swap(&mut self.draft_put, &mut w.draft_put);
@@ -166,10 +178,15 @@ impl Shell {
 
     /// f run with the state of the well that shows chat (the active one first), if one does.
     pub(super) fn with_chat_well<R>(&mut self, chat: &HostItem, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let mut ids = vec![self.active_well()];
-        ids.extend(self.well_ids.inactive());
-        let id = ids.into_iter().find(|id| self.well_chat(*id).as_ref() == Some(chat))?;
+        let id = self.well_for_chat(chat)?;
         self.with_well(id, f)
+    }
+
+    pub(super) fn well_for_chat(&self, chat: &HostItem) -> Option<WellId> {
+        if self.view.selected_chat.as_ref() == Some(chat) {
+            return Some(self.active_well());
+        }
+        self.wells.iter().find(|w| w.selected_chat.as_ref() == Some(chat)).map(|w| w.id)
     }
 
     /// The chat a well shows (the active one's: the window's).
@@ -211,7 +228,9 @@ impl Shell {
             arcs: Vec::new(),
             shown: Rc::default(),
             shown_keys: Rc::default(),
+            revert_targets: Rc::default(),
             attached: None,
+            showing: None,
             composer,
             host_draft: None,
             draft_put: None,
@@ -242,7 +261,10 @@ impl Shell {
     /// The message box a well writes in: Enter a new line, ⌘↵ sends, typing kept by the chat's host (only the active
     /// well's box acts: another's is the active one's once it's clicked).
     pub(super) fn make_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
+        let composer = cx.new(|cx| InputState::new(window, cx)
+            .auto_grow(1, 10)
+            .styled(frontend_gpui::markdown_style::styler())
+            .format_paste(client_core::markdown_box::pasted_list));
         Self::watch_composer(&composer, window, cx);
         composer
     }
@@ -309,6 +331,7 @@ impl Shell {
                         remote.chats.iter().find(|row| row.id == chat.id).cloned().or_else(|| remote.attached.get(&chat.id)?.session.clone())
                     })
                 });
+                this.follow_end_lines();
                 this.take_history(id, cx);
                 this.keep_attached(cx);
             });
@@ -386,13 +409,8 @@ impl Shell {
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
         let mut well = self.wells.remove(at);
         let _ = self.well_ids.remove(id);
-        if let Some(chat) = well.attached.take()
-            && super::held_attach(&chat, -1) == 0
-            && let Some(client) = self.network.client(&chat.host)
-        {
-            self.runtime.spawn(async move {
-                let _ = client.detach_chat(&chat.id).await;
-            });
+        if let Some(chat) = well.attached.take() {
+            super::leave_chat(&chat, &self.network, self.runtime.handle());
         }
         self.refresh(cx);
     }
@@ -401,7 +419,7 @@ impl Shell {
     /// made the active one by a press in it.
     pub(super) fn draw_well(&mut self, id: WellId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = Rc::clone(&self.skin);
-        let metrics = Metrics::of(&self.package);
+        let metrics = Metrics::of(&self.package).with_text_scale(&self.area.settings);
         let drawn = self
             .with_well(id, |this| {
                 let drawn = this.chat(&skin, metrics, window, cx).into_any_element();

@@ -14,7 +14,7 @@ use crate::{
     connection::{Client, Error},
     copy::say,
     models::RawModel,
-    state::{AppState, HostItem},
+    state::{AppState, HostItem, LiveKind},
 };
 
 /// The model, effort, mode and fast mode a chat is started with (or a draft's, till it's started).
@@ -35,6 +35,21 @@ pub struct ChildOf {
 }
 
 impl ChildOf {
+    /// The new session uses the parent's model and its matching subscription.
+    /// Other drafts in the window can be on a different provider.
+    pub fn inherit_options(&mut self, options: &mut ChatOptions) {
+        if let Some(model) = &self.model {
+            if options.model.as_ref() != Some(model) {
+                options.apply(ChatSetting::Model(model.clone()));
+            }
+        } else if options.model.as_deref().and_then(crate::account_picker::program_of).is_some() {
+            self.account = None;
+        }
+        if let Some(effort) = &self.effort {
+            options.effort = Some(effort.clone());
+        }
+    }
+
     /// Of the chat parent, as its host lists it (None: it doesn't).
     pub fn of(app: &crate::state::AppState, parent: &crate::state::HostItem) -> Option<Self> {
         let remote = app.hosts.remotes.get(&parent.host)?;
@@ -48,7 +63,7 @@ impl ChildOf {
                 host: Some(host_id),
                 additional: Default::default(),
             }),
-            (None, Some(of)) if crate::connection::valid_id(&of.id) => Some(crate::wire::types::StartBotOf {
+            (None, Some(of)) if baude_wire::text::is_id(&of.id) => Some(crate::wire::types::StartBotOf {
                 id: of.id,
                 name: of.name.flatten(),
                 host: of.host.flatten().filter(|h| !h.is_empty()).or(Some(host_id)),
@@ -105,9 +120,22 @@ impl ChildDrafts {
         self.0.iter().find(|(_, d)| &d.chat == chat).map(|(p, _)| p.clone())
     }
 
+    pub fn account_selected(&mut self, chat: &HostItem, id: &str) {
+        if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
+            saved.child.account = Some(id.to_owned());
+        }
+    }
+
     pub fn setting(&mut self, chat: &HostItem, setting: ChatSetting) {
         if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
-            if matches!(setting, ChatSetting::Model(_)) { saved.child.account = None; }
+            if let ChatSetting::Model(model) = &setting {
+                if saved.options.model.as_deref().and_then(crate::account_picker::program_of)
+                    != crate::account_picker::program_of(model)
+                {
+                    saved.child.account = None;
+                }
+                saved.child.model = Some(model.clone());
+            }
             saved.options.apply(setting);
         }
     }
@@ -128,9 +156,56 @@ impl ChildDrafts {
     }
 }
 
+/// Nonempty composer copies in last-written order. Host drafts are independent
+/// of this window cache and can still be fetched after eviction.
+#[derive(Default)]
+pub struct DraftCache<T>(std::collections::VecDeque<(HostItem, T)>);
+
+impl<T: AsRef<str>> DraftCache<T> {
+    pub fn get(&self, chat: &HostItem) -> Option<&T> {
+        self.0.iter().rev().find(|(key, _)| key == chat).map(|(_, text)| text)
+    }
+
+    pub fn remove(&mut self, chat: &HostItem) {
+        if let Some(i) = self.0.iter().rposition(|(key, _)| key == chat) {
+            self.0.remove(i);
+        }
+    }
+
+    /// The user may already have edited this chat again before its host replied.
+    pub fn sent(&mut self, chat: &HostItem, markdown: &str) {
+        if self.get(chat).is_some_and(|draft| crate::markdown_box::to_markdown(draft.as_ref()) == markdown) {
+            self.remove(chat);
+        }
+    }
+
+    /// Keep a refused queued message when the chat has since been closed.
+    pub fn refused(&mut self, chat: HostItem, text: T) -> bool {
+        if self.get(&chat).is_some() || text.as_ref().is_empty() {
+            return false;
+        }
+        self.insert(chat, text);
+        true
+    }
+
+    pub fn insert(&mut self, chat: HostItem, text: T) {
+        self.remove(&chat);
+        if !text.as_ref().is_empty() {
+            if self.0.len() == 200 {
+                self.0.pop_front();
+            }
+            self.0.push_back((chat, text));
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(HostItem, T)> {
+        self.0.iter()
+    }
+}
+
 /// Move only the replaced session's unsent contents after a host switch.
-pub fn transfer_draft<T, A>(
-    drafts: &mut BTreeMap<HostItem, T>,
+pub fn transfer_draft<T: AsRef<str>, A>(
+    drafts: &mut DraftCache<T>,
     attachments: &mut BTreeMap<Option<HostItem>, Vec<A>>,
     old: &HostItem,
     new: &HostItem,
@@ -173,7 +248,15 @@ impl ChatOptions {
 
     /// The mode it starts in, or is shown in before one's picked: the one picked, else its model's (default_mode).
     pub fn mode_or_default(&self) -> String {
-        self.mode.clone().unwrap_or_else(|| default_mode(self.model.as_deref()).into())
+        let model = self.model.as_deref();
+        let Some(mode) = self.mode.as_deref() else { return default_mode(model).into() };
+        // Codex and Antigravity map a stale mode from another program to Manual.
+        if matches!(mode_program(model), "codex" | "antigravity")
+            && !mode_keys(model).iter().any(|(value, _)| *value == mode)
+        {
+            return "default".into();
+        }
+        mode.to_owned()
     }
 
     /// Only a new chat takes the draft choices. A listed chat's missing
@@ -206,7 +289,7 @@ impl ChatOptions {
                 let model = (value != "default").then_some(value);
                 // (a model of another kind (Codex, Antigravity, Claude): a mode picked for the old one isn't one for
                 // it, and Auto means another thing there: the new one's own, unless one's picked again)
-                if permission_modes(model.as_deref()) != permission_modes(self.model.as_deref()) {
+                if mode_program(model.as_deref()) != mode_program(self.model.as_deref()) {
                     self.mode = None;
                 }
                 self.model = model;
@@ -236,7 +319,11 @@ pub enum ChatSetting {
 #[serde(tag = "subtype", rename_all = "snake_case")]
 pub enum ControlRequest {
     SetModel { model: String },
-    SetPermissionMode { mode: String },
+    SetPermissionMode {
+        mode: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        save_for_next_launch: Option<bool>,
+    },
     ApplyFlagSettings { settings: FlagSettings },
     Interrupt,
     Initialize,
@@ -266,7 +353,7 @@ impl ChatSetting {
             Self::Model(model) => ControlRequest::SetModel {
                 model: model.clone(),
             },
-            Self::Mode(mode) => ControlRequest::SetPermissionMode { mode: mode.clone() },
+            Self::Mode(mode) => ControlRequest::SetPermissionMode { mode: mode.clone(), save_for_next_launch: None },
             Self::Effort(level) => ControlRequest::ApplyFlagSettings {
                 settings: FlagSettings {
                     effort_level: Some(level.clone()),
@@ -315,6 +402,38 @@ struct ControlEnvelope<'a> {
     kind: &'static str,
     request_id: &'a str,
     request: &'a ControlRequest,
+}
+
+/// A live attachment and its initial history read travel in parallel. Only
+/// a failed attachment means the composer cannot send to this chat.
+#[derive(Debug, thiserror::Error)]
+pub enum ChatOpenError {
+    #[error(transparent)]
+    Attach(Error),
+    #[error(transparent)]
+    History(Error),
+}
+
+impl ChatOpenError {
+    fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
+        attached.map_err(Self::Attach)?;
+        history.map_err(Self::History)
+    }
+
+    pub fn blocks_send(&self) -> bool {
+        matches!(self, Self::Attach(_))
+    }
+}
+
+#[test]
+fn only_a_failed_live_attach_blocks_sending() {
+    let both = ChatOpenError::check(Err(Error::Timeout), Err(Error::Closed)).unwrap_err();
+    assert!(both.blocks_send());
+    assert_eq!(both.to_string(), Error::Timeout.to_string());
+    let history = ChatOpenError::check(Ok(()), Err(Error::Closed)).unwrap_err();
+    assert!(!history.blocks_send());
+    assert_eq!(history.to_string(), Error::Closed.to_string());
+    assert!(ChatOpenError::check(Ok(()), Ok(())).is_ok());
 }
 
 impl Client {
@@ -416,11 +535,23 @@ impl Client {
         answers: bool,
         start_offset: u64,
     ) -> Result<(), Error> {
+        self.open_chat_from(session, answers, start_offset).await.map_err(|error| match error {
+            ChatOpenError::Attach(error) | ChatOpenError::History(error) => error,
+        })
+    }
+
+    /// Like `attach_chat_from`, retaining which request failed for the chat UI.
+    pub async fn open_chat_from(
+        &self,
+        session: &str,
+        answers: bool,
+        start_offset: u64,
+    ) -> Result<(), ChatOpenError> {
         let (attached, read) = tokio::join!(
             self.attach_only(session, answers),
             self.read_chat_from(session, start_offset)
         );
-        attached.and(read)
+        ChatOpenError::check(attached, read)
     }
 
     /// Bind voice tools without rereading history or changing who answers permissions.
@@ -626,16 +757,12 @@ impl Client {
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
     pub async fn control(&self, session: &str, request: &ControlRequest) -> Result<String, Error> {
         let request_id = Uuid::new_v4().to_string();
-        self.send_agent_msg(
-            session,
-            &ControlEnvelope {
-                kind: "control_request",
-                request_id: &request_id,
-                request,
-            },
-        )
-        .await?;
+        self.send_control(session, &request_id, request).await?;
         Ok(request_id)
+    }
+
+    pub(crate) async fn send_control(&self, session: &str, request_id: &str, request: &ControlRequest) -> Result<(), Error> {
+        self.send_agent_msg(session, &ControlEnvelope { kind: "control_request", request_id, request }).await
     }
 
     pub async fn control_chat(
@@ -649,8 +776,6 @@ impl Client {
 
 #[derive(Deserialize)]
 struct ControlResponseEnvelope<T> {
-    #[serde(rename = "type")]
-    kind: String,
     response: ControlResponseInner<T>,
 }
 
@@ -676,13 +801,86 @@ pub fn control_reply<T: DeserializeOwned>(
         .live
         .iter()
         .rev()
-        .find_map(|frame| {
-            let env: ControlResponseEnvelope<T> = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
-            (env.kind == "control_response"
-                && env.response.subtype == "success"
+        .filter(|message| message.kind == LiveKind::Answer)
+        .find_map(|message| {
+            let env: ControlResponseEnvelope<T> = message.read()?;
+            (env.response.subtype == "success"
                 && env.response.request_id == request_id)
                 .then_some(env.response.response)
         })
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ModeReply {
+    Applied,
+    NextLaunch,
+    Refused(Option<String>),
+}
+
+/// Register before sending. A restart can clear the transcript before
+/// the next UI refresh, including the answer to an interrupted request.
+#[derive(Default)]
+pub struct ModeRequests(BTreeMap<String, (String, tokio::sync::oneshot::Sender<ModeReply>)>);
+
+impl ModeRequests {
+    pub(crate) fn watch(&mut self, chat: &str, request: &str) -> tokio::sync::oneshot::Receiver<ModeReply> {
+        self.0.retain(|_, (_, sender)| !sender.is_closed());
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.0.insert(request.to_owned(), (chat.to_owned(), sender));
+        receiver
+    }
+
+    pub(crate) fn deliver(&mut self, session: &str, message: &crate::state::LiveMessage) {
+        if self.0.is_empty() || message.kind != LiveKind::Answer {
+            return;
+        }
+        #[derive(Deserialize)]
+        struct Envelope {
+            response: Answer,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            request_id: String,
+            subtype: String,
+            error: Option<String>,
+            next_permission_mode: Option<String>,
+        }
+        let Some(Envelope { response: answer }) = message.read() else { return };
+        if !self.0.get(&answer.request_id).is_some_and(|(chat, _)| chat == session) {
+            return;
+        }
+        let Some((_, sender)) = self.0.remove(&answer.request_id) else { return };
+        let reply = if answer.subtype == "success" {
+            ModeReply::Applied
+        } else if answer.next_permission_mode.as_deref() == Some("bypassPermissions") {
+            ModeReply::NextLaunch
+        } else {
+            ModeReply::Refused(answer.error.filter(|why| !why.trim().is_empty()))
+        };
+        let _ = sender.send(reply);
+    }
+}
+
+#[test]
+fn setting_reply_matches_the_agent_request_even_without_a_payload() {
+    use crate::state::{DesktopUpdate, HostState};
+    let mut host = HostState::default();
+    let mut one = host.mode_requests.watch("chat", "one");
+    let mut two = host.mode_requests.watch("chat", "two");
+    let mut three = host.mode_requests.watch("chat", "three");
+    let reply = |session: &str, response| DesktopUpdate::Claude(Box::new(serde_json::from_value(serde_json::json!({
+        "op":"claude", "session":session, "msg":{"type":"control_response","response":response}
+    })).unwrap()));
+    host.apply(reply("other", serde_json::json!({"request_id":"one","subtype":"success"})), false).unwrap();
+    assert!(one.try_recv().is_err());
+    host.apply(reply("chat", serde_json::json!({"request_id":"two","subtype":"success"})), false).unwrap();
+    host.apply(reply("chat", serde_json::json!({"request_id":"one","subtype":"error","error":"not available"})), false).unwrap();
+    host.apply(reply("chat", serde_json::json!({"request_id":"three","subtype":"error","next_permission_mode":"bypassPermissions"})), false).unwrap();
+    host.transcripts.clear();
+    assert_eq!(one.try_recv().unwrap(), ModeReply::Refused(Some("not available".into())));
+    assert_eq!(two.try_recv().unwrap(), ModeReply::Applied);
+    assert_eq!(three.try_recv().unwrap(), ModeReply::NextLaunch);
+    assert!(host.mode_requests.0.is_empty());
 }
 
 /// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):
@@ -691,8 +889,6 @@ pub fn control_reply<T: DeserializeOwned>(
 pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> Option<Result<(), Option<String>>> {
     #[derive(Deserialize)]
     struct Envelope {
-        #[serde(rename = "type")]
-        kind: String,
         response: Inner,
     }
     #[derive(Deserialize)]
@@ -709,9 +905,9 @@ pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> 
         #[serde(default)]
         backgrounded: Option<bool>,
     }
-    app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().find_map(|frame| {
-        let env: Envelope = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
-        (env.kind == "control_response" && env.response.request_id == request_id).then(|| match env.response.subtype.as_str() {
+    app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().filter(|message| message.kind == LiveKind::Answer).find_map(|message| {
+        let env: Envelope = message.read()?;
+        (env.response.request_id == request_id).then(|| match env.response.subtype.as_str() {
             "success" if env.response.response.and_then(|m| m.backgrounded) == Some(false) => Err(None),
             "success" => Ok(()),
             _ => Err(Some(env.response.error.unwrap_or(env.response.subtype))),
@@ -1077,6 +1273,26 @@ mod status_tests {
     }
 
     #[test]
+    fn smaller_windows_only_block_idle_chats_over_the_limit() {
+        let usage = |limit: u64| -> ContextUsage {
+            serde_json::from_value(serde_json::json!({
+                "totalTokens": 50000, "maxTokens": limit,
+            }))
+            .unwrap()
+        };
+        let model = Some("claude-opus-5-5");
+        let small = usage(40000);
+        assert!(context_exhausted(Some(&small), model, false));
+        assert_eq!(context_count(&small).unwrap(), ("50k / 40k".into(), 1.0));
+        assert!(!context_exhausted(Some(&small), model, true));
+        assert!(!context_exhausted(Some(&small), Some("codex/gpt-5"), false));
+        for limit in [0, 50000, 200000] {
+            assert!(!context_exhausted(Some(&usage(limit)), model, false));
+        }
+        assert!(!context_exhausted(None, model, false));
+    }
+
+    #[test]
     fn the_context_bar_says_its_share_and_its_models_window_before_it_s_said() {
         let usage: ContextUsage = serde_json::from_value(serde_json::json!({
             "totalTokens": 50000, "maxTokens": 200000,
@@ -1096,26 +1312,36 @@ mod status_tests {
     }
 }
 
+fn mode_program(model: Option<&str>) -> &'static str {
+    let value = model.unwrap_or_default();
+    // Preserve older unqualified Codex IDs. An explicit provider wins.
+    if !value.contains('/') && value.contains("-codex") {
+        "codex"
+    } else {
+        crate::models::program(value)
+    }
+}
+
 /// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
 pub fn default_mode(model: Option<&str>) -> &'static str {
-    if permission_modes(model).len() == 3 {
+    if mode_program(model) == "codex" {
         "default"
     } else {
         "auto"
     }
 }
 
-/// The permission modes a chat on this model can be in (baudelib.claude.MODES, fewer for Codex and Antigravity):
-/// (value, its words in schema/copy mode_effort).
-pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
-    let model = model.unwrap_or_default();
-    let modes: &[(&str, &str)] = if model.starts_with("codex/") || model.contains("-codex") {
+/// The program determines the available modes, even when another program's
+/// name occurs inside a model ID. Keep the keys untranslated until display.
+fn mode_keys(model: Option<&str>) -> &'static [(&'static str, &'static str)] {
+    let program = mode_program(model);
+    if program == "codex" {
         &[
             ("default", "manual"),
             ("auto", "auto"),
             ("bypassPermissions", "codex_bypass"),
         ]
-    } else if model.starts_with("antigravity/") {
+    } else if program == "antigravity" {
         &[
             ("default", "manual"),
             ("acceptEdits", "accept_edits"),
@@ -1132,11 +1358,20 @@ pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
             ("dontAsk", "dont_ask"),
             ("bypassPermissions", "bypass"),
         ]
-    };
-    modes
-        .iter()
-        .map(|(value, key)| (*value, say(&format!("mode_effort.{key}"), &[])))
-        .collect()
+    }
+}
+
+fn mode_label(key: &str) -> String {
+    say(&format!("mode_effort.{key}"), &[])
+}
+
+/// The closed picker needs only the current mode's label.
+pub fn permission_mode_label(model: Option<&str>, mode: &str) -> Option<String> {
+    mode_keys(model).iter().find(|(value, _)| *value == mode).map(|(_, key)| mode_label(key))
+}
+
+pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
+    mode_keys(model).iter().map(|(value, key)| (*value, mode_label(key))).collect()
 }
 
 /// An effort level's words (schema/copy mode_effort.effort_*); one it doesn't know, as it is.
@@ -1277,6 +1512,31 @@ mod child_tests {
 mod mode_tests {
     use super::*;
 
+    #[test]
+    fn antigravity_mode_picker_follows_the_program() {
+        let model = "antigravity/demo-codex";
+        let modes = permission_modes(Some(model));
+        let values = modes.iter().map(|(value, _)| *value).collect::<Vec<_>>();
+        assert_eq!(values, ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+        for (mode, label) in &modes {
+            assert_eq!(permission_mode_label(Some(model), mode).as_ref(), Some(label));
+        }
+        let mut draft = ChatOptions::new_chat();
+        draft.apply(ChatSetting::Model(model.into()));
+        assert_eq!(draft.mode_or_default(), "auto");
+        draft.apply(ChatSetting::Mode("plan".into()));
+        draft.apply(ChatSetting::Model("antigravity/default".into()));
+        assert_eq!(draft.mode_or_default(), "plan");
+        draft.mode = Some("dontAsk".into());
+        assert_eq!(draft.mode_or_default(), "default");
+        draft.apply(ChatSetting::Model("codex/demo".into()));
+        assert_eq!(draft.mode, None);
+        assert_eq!(draft.mode_or_default(), "default");
+        assert!(permission_mode_label(Some("codex/demo"), "plan").is_none());
+        assert!(permission_mode_label(Some("openai/demo-codex"), "dontAsk").is_some());
+        assert_eq!(default_mode(Some("gpt-5-codex")), "default");
+    }
+
     /// BaudeInternal#697: a new chat's mode is its model's (Codex's Manual, Claude's Auto), not fixed before its
     /// model's picked; a model of another kind drops a mode picked for the old one.
     #[test]
@@ -1312,11 +1572,21 @@ pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Se
 
 #[cfg(test)]
 mod subscription_out_tests {
-    use super::subscription_out;
+    use super::{EndLine, end_lines, subscription_out};
     use crate::wire::types::Session;
 
     fn chat(json: serde_json::Value) -> Session {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn cut_and_scheduled_resume_clear_independently() {
+        let mut session = chat(serde_json::json!({"id":"chat", "cut":123, "resume_at":456}));
+        assert!(matches!(end_lines(&session).as_slice(), [EndLine::Cut, EndLine::Resume(_)]));
+        session.resume_at = Some(None);
+        assert_eq!(end_lines(&session), [EndLine::Cut]);
+        session.cut = Some(None);
+        assert!(end_lines(&session).is_empty());
     }
 
     #[test]
@@ -1373,6 +1643,27 @@ mod child_draft_tests {
     }
 
     #[test]
+    fn child_uses_its_own_model_and_latest_successful_subscription() {
+        let (mut saved, parent, chat) = setup();
+        let mut child = saved.resume(&parent).unwrap().child.clone();
+        let mut options = ChatOptions {
+            model: Some("codex/gpt".into()), fast: true, effort: Some("high".into()), ..Default::default()
+        };
+        child.inherit_options(&mut options);
+        assert!(!options.fast);
+        assert!(options.effort.is_none());
+        assert_eq!(options.model.as_deref(), Some("opus"));
+        assert_eq!(child.account.as_deref(), Some("local"));
+        saved.account_selected(&chat, "work");
+        saved.setting(&chat, ChatSetting::Model("sonnet".into()));
+        assert_eq!(saved.resume(&parent).unwrap().child.account.as_deref(), Some("work"));
+        saved.account_selected(&chat, "");
+        assert_eq!(saved.resume(&parent).unwrap().child.account.as_deref(), Some(""));
+        saved.setting(&chat, ChatSetting::Model("codex/gpt".into()));
+        assert!(saved.resume(&parent).unwrap().child.account.is_none());
+    }
+
+    #[test]
     fn same_host_keeps_the_composer_and_parent() {
         let (mut saved, parent, chat) = setup();
         let text = BTreeMap::from([(chat.clone(), "unsent")]);
@@ -1382,6 +1673,42 @@ mod child_draft_tests {
         assert_eq!(next.options.model.as_deref(), Some("sonnet"));
         assert_eq!(next.child.spawned_by, parent.id);
         assert_eq!(next.child.bot_of.as_ref().unwrap().host.as_deref(), Some("host-id"));
+    }
+
+    #[test]
+    fn delayed_send_and_queue_replies_keep_newer_drafts() {
+        let mut drafts = DraftCache::default();
+        let a = item("here", "same");
+        let b = item("far", "same");
+        drafts.insert(a.clone(), "• tests");
+        drafts.insert(b.clone(), "• tests");
+        drafts.sent(&a, "- tests");
+        assert!(drafts.get(&a).is_none());
+        assert_eq!(drafts.get(&b), Some(&"• tests"));
+        assert!(drafts.refused(a.clone(), "retry"));
+        assert_eq!(drafts.get(&a), Some(&"retry"));
+        drafts.insert(a.clone(), "edited");
+        drafts.sent(&a, "retry");
+        assert!(!drafts.refused(a.clone(), "retry"));
+        assert_eq!(drafts.get(&a), Some(&"edited"));
+    }
+
+    #[test]
+    fn draft_cache_keeps_the_last_200_nonempty_chats_by_host() {
+        let mut drafts = DraftCache::default();
+        for n in 0..200 {
+            drafts.insert(item("here", &n.to_string()), "draft");
+        }
+        drafts.insert(item("here", "0"), "edited");
+        drafts.insert(item("far", "0"), "remote");
+        drafts.insert(item("far", "1"), "");
+        assert_eq!(drafts.iter().count(), 200);
+        assert!(drafts.get(&item("here", "1")).is_none());
+        assert_eq!(drafts.get(&item("here", "0")), Some(&"edited"));
+        assert_eq!(drafts.get(&item("far", "0")), Some(&"remote"));
+        drafts.insert(item("here", "0"), "");
+        assert_eq!(drafts.iter().count(), 199);
+        assert!(drafts.get(&item("here", "0")).is_none());
     }
 
     #[test]
@@ -1400,12 +1727,13 @@ mod child_draft_tests {
         let new = item("there", "draft2");
         next.chat = new.clone();
         saved.remember(key, next);
-        let mut text = BTreeMap::from([(old.clone(), "prior")]);
+        let mut text = DraftCache::default();
+        text.insert(old.clone(), "prior");
         let mut files = BTreeMap::from([(Some(old.clone()), vec!["file"])]);
         transfer_draft(&mut text, &mut files, &old, &new, "latest");
-        assert_eq!(text[&new], "latest");
+        assert_eq!(text.get(&new), Some(&"latest"));
         assert_eq!(files[&Some(new.clone())], vec!["file"]);
-        assert!(!text.contains_key(&old));
+        assert!(text.get(&old).is_none());
         saved.sent(&old);
         assert_eq!(saved.parent(&new), Some(parent));
     }

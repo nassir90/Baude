@@ -30,6 +30,58 @@ pub enum CodeEvent {
     Zoom(f64),
 }
 
+/// What a code tab's bar does in its window.
+pub struct PageActions<H: 'static> {
+    /// Wrap turned on or off: kept, and every code tab's with it.
+    pub wrap: fn(&mut H, bool, &mut Context<H>),
+    /// The file shown in the Files page.
+    pub reveal: fn(&mut H, &str, &mut Context<H>),
+    /// The person's own editor, as the window's settings have it.
+    pub editor: fn(&H) -> Option<String>,
+}
+
+/// A code tab's page (codeview.CodePage), Baude's and Record's: its bar (the folder it's in; Find, Wrap, Show in Files,
+/// Open in your editor) over its code.
+pub fn page<H: 'static>(path: String, view: Entity<CodeView>, home: Option<&str>, actions: PageActions<H>, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
+    use crate::ui::bar_button;
+    let theme = cx.theme().clone();
+    let folder = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = client_core::desktop::pretty_path(&folder, home);
+    let wrapped = view.read(cx).wrap;
+    let PageActions { wrap, reveal, editor } = actions;
+    let (find_v, edit_v, edit_path) = (view.clone(), view.clone(), path.clone());
+    // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
+    let bar = div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .px(px(10.))
+        .py(px(4.))
+        .bg(theme.background)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
+        .child(bar_button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), &theme).on_click(move |_, window, cx| {
+            find_v.update(cx, |v, cx| v.open_find(window, cx));
+        }))
+        .child(
+            bar_button("code-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), &theme)
+                .when(wrapped, |el| el.bg(theme.foreground.opacity(0.12)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    wrap(this, !wrapped, cx);
+                    cx.notify();
+                })),
+        )
+        .child(bar_button("code-files", "adwaita/folder-symbolic.svg", say("code_view.show_in_files", &[]), &theme).on_click(cx.listener(move |this, _, _, cx| {
+            reveal(this, &path, cx);
+        })))
+        .child(bar_button("code-editor", "adwaita/document-edit-symbolic.svg", say("code_view.open_in_editor", &[]), &theme).on_click(cx.listener(move |this, _, _, cx| {
+            let line = edit_v.read(cx).marked_line().and_then(|l| u32::try_from(l).ok());
+            crate::markdown_file::open_in_editor(editor(this).as_deref(), &edit_path, line, cx);
+        })));
+    div().id("code-page").flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(view))
+}
+
 pub struct CodeView {
     doc: Option<Rc<Doc>>,
     /// Each line's coloured pieces, once they've been worked out (for the theme's light or dark).
@@ -51,6 +103,7 @@ pub struct CodeView {
     /// The first line drawn, as the rows were last drawn (where Find starts looking).
     top: Rc<std::cell::Cell<Option<usize>>>,
     wrapped: ListState,
+    measured_size: Option<f32>,
     focus: FocusHandle,
     /// A Python file's: the classes and functions around the marked line, and its class (code_context; Python's
     /// CodePage crumbs and class expander), and whether that's open.
@@ -100,6 +153,7 @@ impl CodeView {
             scrolled: (0., std::time::Instant::now()),
             rows: UniformListScrollHandle::new(),
             top: Rc::default(),
+            measured_size: None,
             wrapped: ListState::new(0, ListAlignment::Top, px(800.)),
             focus: cx.focus_handle(),
             context: (Vec::new(), None),
@@ -406,7 +460,7 @@ impl CodeView {
 }
 
 /// A colour (rgb) as gpui's.
-fn rgb(c: [u8; 3]) -> Hsla {
+pub(crate) fn rgb(c: [u8; 3]) -> Hsla {
     gpui::Rgba { r: f32::from(c[0]) / 255., g: f32::from(c[1]) / 255., b: f32::from(c[2]) / 255., a: 1. }.into()
 }
 
@@ -416,7 +470,10 @@ impl Render for CodeView {
         let dark = theme.mode.is_dark();
         self.colour(dark, cx);
         let mono: SharedString = theme.mono_font_family.clone();
-        let size = f32::from(theme.mono_font_size) * self.zoom as f32;
+        let size = f32::from(gpui_kit::scaled_code_size(theme.mono_font_size)) * self.zoom as f32;
+        if self.measured_size.replace(size).is_some_and(|old| old != size) {
+            self.wrapped.remeasure();
+        }
         let line_h = (size * 1.45).round();
         // (the marked line and the shaded range: codeview's paragraph backgrounds)
         let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {

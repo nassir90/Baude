@@ -9,13 +9,14 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use client_core::{
     emission::{
         AGENT_IDLE_S,
-        profiles::{bot_profile, call, lock_profile, profile_socket, profiles, unlock_profile},
+        profiles::{HostWindows, bot_profile, can_host, call, lock_profile, profile_socket, profiles, unlock_profile},
         protocol::{InfoReply, OkReply},
     },
     lines::{self, Asked},
@@ -24,8 +25,6 @@ use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, Window, WindowId}
 
 use super::EmissionView;
 
-/// An Emission busy this recently isn't taken over (a Bot's tools at it).
-const IDLE_TAKE_S: f64 = 5.0;
 /// How long its lock's waited for, once it's been asked to go.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// A browser let go of, or that couldn't be taken, isn't asked for again for this long.
@@ -40,13 +39,25 @@ pub struct Here {
     pub window: WindowId,
 }
 
+struct Service {
+    _quit: gpui::Subscription,
+    _socket: lines::Server,
+    _requests: gpui::Task<()>,
+    _idle: gpui::Task<()>,
+}
+
+struct Shell {
+    _closed: gpui::Subscription,
+    handle: AnyWindowHandle,
+    ours: Box<dyn Fn(&str) -> bool>,
+    // Background profile probes hold only a weak reference across blocking I/O.
+    lifetime: Arc<()>,
+}
+
 thread_local! {
     /// The Bots' browsers hosted here, by their profile.
     static HERE: RefCell<HashMap<String, Here>> = RefCell::default();
-    /// The home socket, served while Baude runs.
-    static HOME: RefCell<Option<lines::Server>> = const { RefCell::new(None) };
-    /// The window pages are made in (the first Baude window's).
-    static WINDOW: RefCell<Option<AnyWindowHandle>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<HostWindows<Shell, Service>> = const { RefCell::new(HostWindows::new()) };
     /// Profiles being taken over now (one at a time each).
     static TAKING: RefCell<HashSet<String>> = RefCell::default();
     /// When each profile was last let go of, or couldn't be taken.
@@ -55,8 +66,6 @@ thread_local! {
     static PIDS: RefCell<HashMap<(String, Option<String>), String>> = RefCell::default();
     /// When a Browser page last asked for each Bot's browser.
     static WANTED: RefCell<HashMap<String, Instant>> = RefCell::default();
-    /// Whether a Bot (its id) is one of this Mac's own host's: only those are hosted here.
-    static OURS: RefCell<Option<Box<dyn Fn(&str) -> bool>>> = const { RefCell::new(None) };
 }
 
 /// A Bot's browser hosted here, by the Bot's id and name (the Browser page's), if it is.
@@ -82,56 +91,63 @@ pub fn hide_in(window: WindowId, cx: &App) {
 /// Emission), pages made in window; ours says which Bots are this Mac's own host's. Idle ones out of sight let go of
 /// every minute.
 pub fn start(window: AnyWindowHandle, ours: impl Fn(&str) -> bool + 'static, cx: &mut App) {
-    if WINDOW.with_borrow(Option::is_some) {
-        return;
-    }
-    WINDOW.with_borrow_mut(|w| *w = Some(window));
-    OURS.with_borrow_mut(|o| *o = Some(Box::new(ours)));
-    let Ok(path) = profile_socket("home") else { return };
+    let closed = cx.on_window_closed(move |cx, id| {
+        if id != window.window_id() { return; }
+        if WINDOWS.with_borrow_mut(|windows| windows.close(|shell| shell.handle.window_id() == id)) {
+            let views: Vec<_> = HERE.with_borrow(|h| h.values().filter(|v| v.window == id).cloned().collect());
+            for here in views {
+                here.view.read(cx).let_go(true);
+            }
+            WANTED.with_borrow_mut(HashMap::clear);
+            cx.refresh_windows();
+        }
+    });
+    let shell = Shell { _closed: closed, handle: window, ours: Box::new(ours), lifetime: Arc::new(()) };
+    WINDOWS.with_borrow_mut(|windows| windows.register(shell, || serve(cx)));
+}
+
+fn serve(cx: &mut App) -> Option<Service> {
+    let path = profile_socket("home").ok()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
-    match lines::Server::listen(path, "baude-home", tx) {
-        Ok(server) => HOME.with_borrow_mut(|h| *h = Some(server)),
-        Err(why) => return eprintln!("baude: Emission's home socket: {why}"),
-    }
-    cx.spawn(async move |cx| {
+    let socket = lines::Server::listen(path, "baude-home", tx)
+        .map_err(|why| eprintln!("baude: Emission's home socket: {why}")).ok()?;
+    let requests = cx.spawn(async move |cx| {
         while let Some(asked) = rx.recv().await {
             take(asked, cx);
         }
-    })
-    .detach();
-    // (as emission.py's Here.idle_check: idle for the Bot's own Emission's while, and not in sight, let go of)
-    cx.spawn(async move |cx| {
+    });
+    let idle = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(60)).await;
-            // (its window closed: every Bot's browser in it let go of (its pages gone with it), none made again)
-            let gone = WINDOW.with_borrow(|w| *w).is_none_or(|w| cx.update_window(w, |_, _, _| ()).is_err());
-            let idle: Vec<Here> = cx.update(|cx| {
-                HERE.with_borrow(|h| {
-                    h.values()
-                        .filter(|here| {
-                            let v = here.view.read(cx);
-                            gone || (!v.in_sight() && v.idle_for() > Duration::from_secs(AGENT_IDLE_S))
-                        })
-                        .cloned()
-                        .collect::<Vec<Here>>()
-                })
+            cx.update(|cx| {
+                let views: Vec<_> = HERE.with_borrow(|h| h.values().cloned().collect());
+                for here in views {
+                    let v = here.view.read(cx);
+                    if !v.in_sight() && v.idle_for() > Duration::from_secs(AGENT_IDLE_S) {
+                        v.let_go(false);
+                    }
+                }
             });
-            if gone {
-                WINDOW.with_borrow_mut(|w| *w = None);
-            }
-            for here in idle {
-                cx.update(|cx| here.view.read(cx).let_go());
-            }
         }
-    })
-    .detach();
+    });
+    // App shutdown clears windows without necessarily closing each one first.
+    let quit = cx.on_app_quit(|cx| {
+        let views: Vec<_> = HERE.with_borrow(|h| h.values().cloned().collect());
+        for here in views {
+            let model = &here.view.read(cx).model;
+            model.interrupt("bot_browser.quit_during_action");
+            model.let_go();
+        }
+        async {}
+    });
+    Some(Service { _quit: quit, _socket: socket, _requests: requests, _idle: idle })
 }
 
 /// host {bot, name}: the Bot's browser taken over and hosted here; answered once it's ready (or why it isn't).
 fn take(asked: Asked, cx: &mut AsyncApp) {
     let ask: serde_json::Value = asked.parse().unwrap_or_default();
     let (bot, name) = (ask["bot"].as_str().unwrap_or_default().to_owned(), ask["name"].as_str().map(str::to_owned));
-    if ask["op"] != "host" || !client_core::connection::valid_id(&bot) {
+    if ask["op"] != "host" || !client_core::wire::text::is_id(&bot) {
         return asked.fail("home takes host {bot, name}");
     }
     cx.spawn(async move |cx| match host(&bot, name.as_deref(), cx).await {
@@ -173,10 +189,10 @@ fn cool(pid: &str) {
 /// pages made in Baude's window and its socket served here. Only a Bot of this Mac's own host's; one at a time; not
 /// again soon after it's been let go of or couldn't be.
 async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), String> {
-    if !client_core::connection::valid_id(bot) {
+    if !client_core::wire::text::is_id(bot) {
         return Err("not a Bot".into());
     }
-    if !OURS.with_borrow(|o| o.as_ref().is_some_and(|ours| ours(bot))) {
+    if !WINDOWS.with_borrow(|w| w.eligible(|shell| (shell.ours)(bot)).is_some()) {
         return Err("not a Bot of this Mac's".into());
     }
     // (off the main thread: bot_profile writes the profiles' list)
@@ -199,7 +215,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     if !TAKING.with_borrow_mut(|t| t.insert(pid.clone())) {
         return Err("the Bot's browser is being taken over already".into());
     }
-    let took = take_over(&pid, cx).await;
+    let took = take_over(&pid, bot, cx).await;
     TAKING.with_borrow_mut(|t| t.remove(&pid));
     if took.is_err() {
         cool(&pid);
@@ -207,71 +223,77 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     took
 }
 
-async fn take_over(pid: &str, cx: &mut AsyncApp) -> Result<(), String> {
-    // (off the main thread: asking its Emission and waiting for its lock)
+async fn take_over(pid: &str, bot: &str, cx: &mut AsyncApp) -> Result<(), String> {
+    // Re-evaluate the eligible windows on the main thread after a slow info
+    // probe. Retry only the window lookup, never a command already issued.
     let p = pid.to_owned();
-    cx.background_executor()
-        .spawn(async move {
-            if let Ok(info) = call::<_, InfoReply>(&p, &serde_json::json!({"op": "info"}), Duration::from_secs(3)) {
-                if info.pid == std::process::id() {
-                    return Ok(()); // (it's this process's: taken already)
-                }
-                if !info.agent {
-                    return Err("someone's own Emission has the Bot's profile".to_owned());
-                }
-                if info.hosted {
-                    return Err("another app hosts the Bot's browser".to_owned());
-                }
-                // (watched from elsewhere (a Browser pane, the phone): drawn where it is, for them)
-                if info.watchers > 0 {
-                    return Err("someone's watching the Bot's browser".to_owned());
-                }
-                if info.idle_s < IDLE_TAKE_S {
-                    return Err("the Bot's browser is busy".to_owned());
+    let info = cx.background_executor().spawn(async move {
+        call::<_, InfoReply>(&p, &serde_json::json!({"op": "info"}), Duration::from_secs(3))
+    }).await;
+    if let Ok(info) = info {
+        if info.pid == std::process::id() {
+            return Ok(());
+        }
+        can_host(&info).map_err(str::to_owned)?;
+        loop {
+            let probe = WINDOWS.with_borrow(|w| {
+                w.eligible(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
+            }).ok_or("Baude has no window for this Bot")?;
+            let p = pid.to_owned();
+            let sent = cx.background_executor().spawn(async move {
+                if probe.upgrade().is_none() {
+                    return false;
                 }
                 let _ = call::<_, OkReply>(&p, &serde_json::json!({"op": "quit", "from_pane": true}), Duration::from_secs(3));
+                true
+            }).await;
+            if sent { break; }
+        }
+    }
+    let p = pid.to_owned();
+    cx.background_executor().spawn(async move {
+        let since = Instant::now();
+        while !lock_profile(&p) {
+            if since.elapsed() > LOCK_WAIT {
+                return Err("the Bot's browser didn't let its profile go".to_owned());
             }
-            let since = Instant::now();
-            while !lock_profile(&p) {
-                if since.elapsed() > LOCK_WAIT {
-                    return Err("the Bot's browser didn't let its profile go".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(())
-        })
-        .await?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }).await?;
     if HERE.with_borrow(|h| h.contains_key(pid)) {
         return Ok(());
     }
-    let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
-    let Some(handle) = WINDOW.with_borrow(|w| *w) else {
-        unlock_profile(pid);
-        return Err("Baude has no window to show it in".into());
-    };
-    let p = pid.to_owned();
-    let made = handle.update(cx, |_, window: &mut Window, cx| {
-        let release = {
-            let p = p.clone();
-            move || released(&p)
-        };
-        let view = EmissionView::bot(profile, p.clone(), release, window, cx);
-        // (out of sight till a Browser page draws it)
-        view.read(cx).out_of_sight();
-        Here { view, window: window.window_handle().window_id() }
-    });
-    match made {
-        Ok(here) => {
-            HERE.with_borrow_mut(|h| h.insert(p, here));
-            // (the Browser pages drawn again: one showing the Bot's draws its pages now)
-            cx.update(|cx| cx.refresh_windows());
-            Ok(())
-        }
-        Err(why) => {
-            unlock_profile(pid);
-            Err(format!("its window is gone: {why}"))
-        }
+    #[cfg(all(test, feature = "snapshot"))]
+    if let Some(close) = tests::CLOSE_AFTER_PROBE.take() {
+        close.update(cx, |_, window, _| window.remove_window()).unwrap();
     }
+    let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
+    let mut stale = HashSet::new();
+    while let Some(handle) = WINDOWS.with_borrow(|windows| {
+        windows.eligible(|shell| !stale.contains(&shell.handle.window_id()) && (shell.ours)(bot))
+            .map(|shell| shell.handle)
+    }) {
+        let p = pid.to_owned();
+        let made = handle.update(cx, |_, window: &mut Window, cx| {
+            let release = {
+                let p = p.clone();
+                move || released(&p)
+            };
+            let view = EmissionView::bot(profile.clone(), p.clone(), release, window, cx);
+            // (out of sight till a Browser page draws it)
+            view.read(cx).out_of_sight();
+            Here { view, window: window.window_handle().window_id() }
+        });
+        if let Ok(here) = made {
+            HERE.with_borrow_mut(|h| h.insert(p, here));
+            cx.update(|cx| cx.refresh_windows());
+            return Ok(());
+        }
+        stale.insert(handle.window_id());
+    }
+    unlock_profile(pid);
+    Err("Baude has no window to show it in".into())
 }
 
 /// Let go of: out of what's hosted; its lock a moment on (its pages' store let go of first); the Bot's again, in an Emission of its own as its tools next ask.
@@ -285,3 +307,7 @@ fn released(pid: &str) {
         unlock_profile(&p);
     });
 }
+
+
+#[cfg(all(test, feature = "snapshot"))]
+mod tests;

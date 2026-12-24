@@ -31,14 +31,32 @@ pub struct MetaModel {
     pub provider: Option<(String, String, String)>,
 }
 
+fn local_catalog(app: &AppState) -> Option<(&crate::wire::types::Info, Vec<crate::models::RawModel>)> {
+    let info = app.hosts.remotes.values()
+        .find(|host| host.mine() && host.alive())?.info.as_ref()?;
+    let models = crate::models::models_from_init(info.init.as_ref()?.as_ref()?);
+    models.iter().any(|m| !m.value.is_empty() && m.value != "default")
+        .then_some((info, models))
+}
+
+/// Preserve the original descriptors, including fields this version doesn't use.
+pub fn local_models_change(settings: &Settings, app: &AppState) -> Option<impl FnOnce(&mut Settings) + use<>> {
+    let (info, _) = local_catalog(app)?;
+    let models = info.init.as_ref()?.as_ref()?.get("models")?;
+    if settings.rest.get("claude_models") == Some(models) {
+        return None;
+    }
+    let models = models.clone();
+    Some(move |current: &mut Settings| {
+        current.rest.insert("claude_models".into(), models);
+    })
+}
+
 /// What Model offers: the local host's Claude models (settings.json only while offline), then every host's providers'
 /// models that take tools, this machine's first; Meta's own last if none of them has it.
 pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
-    let mut out: Vec<MetaModel> = app.hosts.remotes.values()
-        .find(|host| host.mine() && host.alive())
-        .and_then(|host| host.info.as_ref()?.init.as_ref()?.as_ref())
-        .map(crate::models::models_from_init)
-        .filter(|models| models.iter().any(|m| !m.value.is_empty() && m.value != "default"))
+    let mut out: Vec<MetaModel> = local_catalog(app)
+        .map(|(_, models)| models)
         .or_else(|| settings.claude_models())
         .map(|listed| {
             listed
@@ -337,5 +355,21 @@ mod tests {
         let got = models(&settings, &app);
         assert_eq!(got[0].label, "Opus 5.6");
         assert_eq!(got[0].efforts, ["high"]);
+        settings.meta_model = Some("opus".into());
+        settings.meta_effort = Some("high".into());
+        local_models_change(&settings, &app).unwrap()(&mut settings);
+        assert!(local_models_change(&settings, &app).is_none());
+        let local = app.hosts.remotes.get_mut("local").unwrap();
+        local.info.as_mut().unwrap().init = Some(Some(BTreeMap::from([
+            ("models".into(), json!([{"value":"default"}]))
+        ])));
+        assert!(local_models_change(&settings, &app).is_none());
+        app.hosts.remotes.clear();
+        let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let offline = models(&saved, &app);
+        assert_eq!(offline[0].label, "Opus 5.6");
+        assert_eq!(effort(&saved, &offline).as_deref(), Some("high"));
+        saved.meta_effort = Some("low".into());
+        assert_eq!(effort(&saved, &offline), None);
     }
 }

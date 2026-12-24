@@ -1,0 +1,24 @@
+{
+  "description": "Pictures, videos, audio and PDFs a reply links or a run of tool calls read, shown in the chat and played or paged through large; and a linked folder opened in Files.",
+  "messages": {
+    "open_in_files": "Open in Files",
+    "open_folder_outside": "Open in file manager",
+    "play": "Play",
+    "pause": "Pause",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "play_file": "Play {$name}",
+    "pages": "{$n} pages",
+    "one_page": "1 page",
+    "page_of": "Page {$n} of {$total}",
+    "more": "+{$n}",
+    "more_tip": "{$n} more: open them all",
+    "fetching": "Fetching {$name}… {$done} of {$total}",
+    "not_fetched": "Couldn't fetch {$name}: {$why}",
+    "not_played": "{$name} can't be played here: Open opens it in its app",
+    "not_a_pdf": "{$name} can't be read here: Open opens it in its app",
+    "host_gone": "its host isn't connected",
+    "more_actions": "More actions",
+    "no_app": "No app here opens {$name}"
+  }
+}

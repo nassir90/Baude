@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
@@ -214,6 +215,26 @@ fn draw_block(block: &ChatBlock) -> AnyView {
                 None => view! { <div class="message error api-error">{text.clone()}</div> }.into_any(),
             }
         }
+        ChatBlock::Note(note) => {
+            let said = note.text.clone();
+            match note.artifact_url.clone().filter(|url| crate::markdownview::safe_link(url)) {
+                Some(url) => view! {
+                    <div class="message sysnote"><a href=url target="_blank" rel="noopener noreferrer">{said}</a></div>
+                }
+                .into_any(),
+                None => view! { <div class="message sysnote">{said}</div> }.into_any(),
+            }
+        }
+        ChatBlock::Pictures(pictures) => {
+            let pictures: Vec<_> = pictures
+                .iter()
+                .map(|p| {
+                    let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data));
+                    view! { <img src=src alt=""/> }
+                })
+                .collect();
+            view! { <div class="message user sent-pictures">{pictures}</div> }.into_any()
+        }
         ChatBlock::Interrupted => view! {
             <div class="message sysnote">{client_core::copy::say("chat_notes.interrupted", &[])}</div>
         }
@@ -292,10 +313,22 @@ fn ChatComposer() -> impl IntoView {
                 .network
                 .client(&chat.host)
                 .ok_or_else(|| say("server.host_offline", &[]))?;
-            client
+            let uuid = client
                 .send_chat_with(&chat.id, &words, &files)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            // (its host tells only the chat's other windows: shown here at once, till its transcript has it. One its
+            // host holds for its subscription is listed in its queue, not shown as said)
+            let held = shell.network.read(|app| {
+                app.session(&chat)
+                    .is_some_and(|c| client_core::account_picker::asleep(c, None))
+            });
+            if !held {
+                shell
+                    .network
+                    .said_with(&chat.host, &chat.id, &uuid, &words, &files);
+            }
+            Ok(())
         })
     });
     view! {

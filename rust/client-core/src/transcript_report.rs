@@ -7,7 +7,7 @@ use serde::Deserialize;
 // Raw Claude stream-json `tool_use.input` objects have per-tool schemas.
 use serde_json::Value;
 
-use crate::{copy::say, state::Transcript};
+use crate::{copy::say, state::{LiveKind, Transcript}};
 
 /// Characters of each tool call's input, and of its result.
 pub const REPORT_ITEM: usize = 4000;
@@ -389,16 +389,19 @@ pub struct Init {
 }
 
 fn initialization(transcript: &Transcript) -> Option<Init> {
-    for frame in transcript.live.iter().rev() {
-        if frame.get("type").and_then(Value::as_str) == Some("system")
-            && frame.get("subtype").and_then(Value::as_str) == Some("init")
-            && frame.get("isSidechain").and_then(Value::as_bool) != Some(true)
-            && let Ok(init) = Init::deserialize(frame.as_ref())
-        {
-            return Some(init);
-        }
+    #[derive(Deserialize)]
+    struct Which {
+        subtype: Option<String>,
+        #[serde(rename = "isSidechain")]
+        sidechain: Option<bool>,
     }
-    None
+    let init = |which: Which| which.subtype.as_deref() == Some("init") && which.sidechain != Some(true);
+    transcript
+        .live
+        .iter()
+        .rev()
+        .filter(|message| message.kind == LiveKind::System && message.read().is_some_and(init))
+        .find_map(|message| message.read())
 }
 
 /// The report: head, then the transcript's parts; "(nothing said yet)" where it has none.

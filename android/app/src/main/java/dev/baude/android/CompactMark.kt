@@ -83,18 +83,21 @@ object CompactMarks {
     }
 
     /** The summary a compaction wrote, under the mark before it that has none; else on its own. */
-    fun addSummary(chat: Chat, line: Line) {
-        val i = chat.lines.indexOfLast { it.kind != "note" }
-        val last = chat.lines.getOrNull(i)
+    fun addSummary(lines: MutableList<Line>, line: Line) {
+        val i = lines.indexOfLast { it.kind != "note" }
+        val last = lines.getOrNull(i)
         if (last != null && last.kind == "compact" && !live(last)) {
             val o = JSONObject(last.text)
             if (!o.has("summary")) {
-                chat.lines[i] = last.copy(text = o.put("summary", line.text).toString())
+                lines[i] = last.copy(text = o.put("summary", line.text).toString())
                 return
             }
         }
-        chat.lines.add(line)
+        lines.add(line)
     }
+
+    /** The summary a compaction wrote, under the mark before it that has none; else on its own. */
+    fun addSummary(chat: Chat, line: Line) = addSummary(chat.lines, line)
 
     private fun set(chat: Chat, state: JSONObject) {
         val i = liveAt(chat)

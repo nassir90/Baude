@@ -2,25 +2,43 @@
 //! icons, no expanders; joined tree lines from each open folder to its last row; what git ignores dimmed; the system's
 //! thumbnails), or one folder at a time as a gallery (its folders as buttons, then its pictures in justified rows).
 //! What's read and laid out is client_core::side_panel::files'. A view of its own (FilesPage), given the folder of the
-//! chat it's for: Baude's side panel shows the open chat's, Record's right panel the chat read beside the notes.
+//! chat it's for: Baude's side panel shows the open chat's, Record's right panel the chat read beside the notes. A chat
+//! on another host's folder is read through that host (Elsewhere), its files brought here to be shown.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
     sync::Arc,
 };
 
-use client_core::side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs};
-use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, prelude::FluentBuilder, px,
+use client_core::{
+    host_files::Item,
+    linked_media::{Kind, token},
+    side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs},
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
+use gpui::{
+    AnyElement, App, AppContext as _, Task, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px,
+};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
 
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
 
 use crate::sidebar_tree as tree;
+
+/// Another host's files, as the window's way there reads them.
+#[derive(Clone)]
+pub struct Elsewhere {
+    pub host: String,
+    pub home: Option<String>,
+    /// A folder's entries there.
+    pub list: Rc<dyn Fn(&str, &mut App) -> Task<Result<Arc<Vec<Item>>, String>>>,
+    /// A file there brought here: where it is.
+    pub fetch: Rc<dyn Fn(&str, &Item, &mut App) -> Task<Result<PathBuf, String>>>,
+}
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
 #[derive(Default)]
@@ -37,7 +55,11 @@ struct State {
     wanted: Vec<String>,
     ignored: BTreeSet<String>,
     asked_ignored: HashSet<String>,
-    thumbs: HashMap<(String, u32), Option<Arc<[u8]>>>,
+    thumbs: HashMap<(String, u32), (Visit, Option<Arc<[u8]>>)>,
+    shapes: HashMap<String, f32>,
+    gallery_scroll: gpui::ScrollHandle,
+    gallery_layout: (String, Vec<(String, f32)>),
+    folder_height: Rc<std::cell::Cell<f32>>,
     gallery_entries: Option<(String, Vec<Entry>, Vec<(Entry, f32, bool)>)>,
     reading: Option<String>,
     /// A row's menu open: its path, where it was asked for.
@@ -50,6 +72,13 @@ struct State {
     /// A file clicked to read in the window's code view (its window has one: FilesPage::with_code), taken by it next
     /// drawn (take_code).
     code: Option<(String, Option<usize>)>,
+    /// The host whose files were last read (None: this machine's), and what each of them there is.
+    host: Option<String>,
+    items: HashMap<String, Item>,
+    /// A host's file clicked, for its window to open: with those beside it, if the large view shows it.
+    elsewhere: Option<(String, Vec<(String, Item)>)>,
+    /// Where the page's to go once it shows its chat (go_to): a path, and whether it's a folder.
+    go: Option<(String, bool)>,
     scened: BTreeSet<String>,
 }
 
@@ -61,6 +90,8 @@ pub struct FilesPage {
     /// empty, as Record's while no chat's been read beside its notes).
     chat: Option<String>,
     folder: Option<String>,
+    /// How its files are read, if they're another host's.
+    elsewhere: Option<Elsewhere>,
     width: f32,
     metrics: Option<Metrics>,
     scene: Vec<String>,
@@ -78,6 +109,7 @@ impl FilesPage {
             state: State::default(),
             chat: None,
             folder: None,
+            elsewhere: None,
             width: PANEL_WIDTH,
             metrics: None,
             scene: Vec::new(),
@@ -101,6 +133,21 @@ impl FilesPage {
     /// path shown in its folder, selected, the folders down to it open (a code tab's Show in Files).
     pub fn reveal(&mut self, path: &str) {
         reveal(&mut self.state, path);
+    }
+
+    /// path shown as the page next shows its chat's (a link's, in it): a file selected in its folder, a folder open.
+    pub fn go_to(&mut self, path: &str, folder: bool) {
+        self.state.go = Some((path.to_owned(), folder));
+    }
+
+    /// How its chat's files are read: through another host (None: they're this machine's).
+    pub fn elsewhere(&mut self, elsewhere: Option<Elsewhere>) {
+        self.elsewhere = elsewhere;
+    }
+
+    /// A host's file clicked: its path, and those the large view goes through with it (none: it isn't one it shows).
+    pub fn take_elsewhere(&mut self) -> Option<(String, Vec<(String, Item)>)> {
+        self.state.elsewhere.take()
     }
 
     /// What it's drawn for next: the chat (its window's key for it) and its folder, the panel's width, the sizes, the
@@ -177,38 +224,196 @@ impl State {
     }
 }
 
-/// path's thumbnail at px, if it's made: else asked for, the page drawn again once it is.
-fn thumb(
-    page: &mut FilesPage,
-    path: &str,
-    px: u32,
-    cx: &mut Context<FilesPage>,
-) -> Option<Arc<[u8]>> {
-    let key = (path.to_owned(), px);
-    if let Some(hit) = page.state.thumbs.get(&key) {
-        return hit.clone();
+// Group requests by resolution, independently of exact row layout.
+fn gallery_px(w: f32, h: f32, scale: f32) -> u32 {
+    let need = (w.max(h) * scale).ceil() as u32;
+    let mut bucket = 480u32;
+    while bucket < need { bucket = bucket.saturating_mul(2); }
+    bucket
+}
+
+fn fallback_icon(path: &str, gallery: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let icon = icon(icon_asset(core::file_icon(path)));
+    if gallery {
+        icon.size(px(32.)).text_color(theme.muted_foreground).into_any_element()
+    } else {
+        icon.text_color(theme.foreground).into_any_element()
     }
-    page.state.thumbs.insert(key.clone(), None);
-    let (tx, rx) = futures::channel::oneshot::channel();
-    thumbs::thumbnail(
-        path,
-        px,
-        move |t| {
-            let _ = tx.send(t);
-        },
-        None,
-    );
-    cx.spawn(async move |weak, cx| {
-        if let Ok(Some(t)) = rx.await {
-            let image: Arc<[u8]> = Arc::from(t.png.as_slice());
-            let _ = weak.update(cx, |this, cx| {
-                this.state.thumbs.insert(key, Some(image));
-                cx.notify();
+}
+
+impl State {
+    // Prefer a larger thumbnail to upscaling. A failed target bucket is
+    // only a failure when no other resolution can draw this file.
+    fn ready_preview(&self, key: &(String, u32), gallery: bool) -> Option<(u32, Visit, Arc<[u8]>)> {
+        let ready = |size| {
+            let (ticket, data) = self.thumbs.get(&(key.0.clone(), size))?;
+            Some((size, ticket.clone(), data.clone()?))
+        };
+        let exact = ready(key.1);
+        if !gallery || exact.as_ref().is_some_and(|(_, _, data)| !data.is_empty()) {
+            return exact;
+        }
+        let mut size = 480u32;
+        let mut smaller = None;
+        loop {
+            if let Some(other) = ready(size).filter(|(_, _, data)| !data.is_empty()) {
+                if size > key.1 { return Some(other); }
+                smaller = Some(other);
+            }
+            let Some(next) = size.checked_mul(2) else { break; };
+            size = next;
+        }
+        smaller.or(exact)
+    }
+}
+
+fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32, h: f32, gallery: bool) -> AnyElement {
+    let key = crate::ui::hash((&path, size));
+    visible(key, move |visit, window, cx| {
+        let key = (path, size);
+        let Some(entity) = page.upgrade() else { return div().into_any_element() };
+        let state = &entity.read(cx).state;
+        let start = !state.thumbs.get(&key).is_some_and(|(ticket, data)| ticket.current() || data.is_some());
+        let ready = state.ready_preview(&key, gallery);
+        let pin = ready.as_ref().and_then(|(size, old, _)| (!old.same(&visit)).then_some(*size));
+        if start || pin.is_some() {
+            let key = key.clone();
+            cx.defer(move |cx| {
+                let _ = page.update(cx, |page, cx| {
+                    if !visit.current() { return; }
+                    if let Some(size) = pin
+                        && let Some((ticket, Some(_))) = page.state.thumbs.get_mut(&(key.0.clone(), size))
+                    {
+                        *ticket = visit.clone();
+                    }
+                    // Every visible fallback must be pinned before any job trims the cache.
+                    if start {
+                        let weak = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            let _ = weak.update(cx, |page, cx| start_thumbnail(page, key, visit, cx));
+                        });
+                    }
+                });
             });
         }
+        let fallback = |cx: &App| div().size_full().flex().items_center().justify_center()
+            .child(fallback_icon(&key.0, gallery, cx)).into_any_element();
+        let Some((used, _, bytes)) = ready else { return crate::picture::loading(cx)() };
+        if bytes.is_empty() { return fallback(cx); }
+        match gpui_kit::thumbnail::resolve(crate::picture::source(&bytes), window, cx) {
+            None => crate::picture::loading(cx)(),
+            Some(Err(_)) => {
+                // A native preview can succeed but still be unreadable by GPUI.
+                // Mark only that resolution bad, then try the other cached sizes.
+                let path = key.0.clone();
+                let weak = entity.downgrade();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |page, cx| {
+                        if let Some((_, Some(current))) = page.state.thumbs.get_mut(&(path, used))
+                            && Arc::ptr_eq(current, &bytes)
+                        {
+                            *current = Arc::default();
+                            cx.notify();
+                        }
+                    });
+                });
+                fallback(cx)
+            },
+            Some(Ok(image)) => gpui_kit::thumbnail::image(image.into(), &core::base(&key.0),
+                if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::Contain },
+                px(if gallery { 6. } else if size == core::THUMB * 2 { 3. } else { 0. }), window, cx),
+        }
+    })
+    .w(px(w))
+    .h(px(h))
+    .into_any_element()
+}
+
+fn remote_preview(state: &State, path: &str) -> bool {
+    Kind::of(path) == Some(Kind::Image)
+        && state.items.get(path).is_some_and(|i| i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.))
+}
+
+fn trim_thumbnails(state: &mut State, mut spare: usize) {
+    state.thumbs.retain(|_, (ticket, data)| ticket.current() || data.as_ref().is_some_and(|d| {
+        let cost = d.len() + 256;
+        if cost > spare { return false; }
+        spare -= cost;
+        true
+    }));
+}
+
+fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
+    trim_thumbnails(&mut page.state, 16 * 1024 * 1024);
+    if !visit.current() || page.state.thumbs.contains_key(&key) {
+        return;
+    }
+    let (path, size) = key.clone();
+    page.state.thumbs.insert(key.clone(), (visit.clone(), None));
+    let read_shape = page.elsewhere.is_none() && !page.state.shapes.contains_key(&path);
+    let remote = page.elsewhere.as_ref().map(|there| {
+        page.state
+            .items
+            .get(&path)
+            .filter(|_| size > core::THUMB * 2 && remote_preview(&page.state, &path))
+            .map(|item| (there.fetch)(&path, item, cx))
+    });
+    cx.spawn(async move |weak, cx| {
+        let shape = if read_shape && visit.current() {
+            let path = path.clone();
+            Some(cx.background_spawn(async move { core::shape(&path) }).await)
+        } else { None };
+        if let Some(Some(ratio)) = shape {
+            let _ = weak.update(cx, |this, cx| {
+                if this.state.thumbs.get(&key).is_some_and(|(ticket, _)| ticket.same(&visit))
+                    && this.state.shapes.insert(key.0.clone(), ratio) != Some(ratio)
+                    && ratio != 1. {
+                    cx.notify();
+                }
+            });
+        }
+        let active = visit.clone();
+        let image: Option<Arc<[u8]>> = match remote {
+            None if shape == Some(None) => None,
+            Some(Some(fetch)) => match fetch.await {
+                Ok(here) if visit.current() => {
+                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
+                        .await
+                }
+                _ => None,
+            },
+            Some(None) => None,
+            None => {
+                cx.background_spawn(async move {
+                    if !active.current() {
+                        return None;
+                    }
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    thumbs::thumbnail(
+                        &path,
+                        size,
+                        move |t| {
+                            let _ = tx.send(t);
+                        },
+                        Some(Box::new(move || active.current())),
+                    );
+                    rx.await.ok().flatten().map(|t| Arc::from(t.png.as_slice()))
+                })
+                .await
+            }
+        };
+        let _ = weak.update(cx, |this, cx| {
+            if let Some((ticket, data)) = this.state.thumbs.get_mut(&key)
+                && ticket.same(&visit)
+                && visit.current()
+            {
+                *data = Some(image.unwrap_or_default());
+                cx.notify();
+            }
+        });
     })
     .detach();
-    None
 }
 
 /// The folders drawn that want reading read off the main loop, the page drawn again as each comes.
@@ -216,6 +421,10 @@ fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
     let state = &mut page.state;
     for folder in std::mem::take(&mut state.wanted) {
         if !state.listing.insert(folder.clone()) {
+            continue;
+        }
+        if let Some(there) = page.elsewhere.clone() {
+            read_there(&there, folder, |_, _, _, _| {}, cx);
             continue;
         }
         cx.spawn(async move |weak, cx| {
@@ -236,8 +445,51 @@ fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
     }
 }
 
+/// A host's folder read through it (what it ignores with it), then done with its entries, the page drawn again.
+fn read_there(
+    there: &Elsewhere,
+    folder: String,
+    done: impl FnOnce(&mut State, String, Vec<Entry>, &HashMap<String, Item>) + 'static,
+    cx: &mut Context<FilesPage>,
+) {
+    let (host, listed) = (there.host.clone(), (there.list)(&folder, cx));
+    cx.spawn(async move |weak, cx| {
+        let items = listed.await.unwrap_or_else(|why| {
+            eprintln!("{folder}: not listed: {why}");
+            Arc::default()
+        });
+        let _ = weak.update(cx, |this, cx| {
+            let state = &mut this.state;
+            // (another host's by now: not this one's to keep)
+            if state.host.as_ref() != Some(&host) {
+                return;
+            }
+            let mut entries = Vec::new();
+            for item in items.iter().filter(|i| i.name != ".git") {
+                let path = core::join(&folder, &item.name);
+                if item.ignored {
+                    state.ignored.insert(path.clone());
+                }
+                state.items.insert(path.clone(), item.clone());
+                entries.push(Entry { path, name: item.name.clone(), is_dir: item.dir });
+            }
+            state.listing.remove(&folder);
+            state.fresh.insert(folder.clone());
+            state.listed.insert(folder.clone(), entries.clone());
+            let items = std::mem::take(&mut state.items);
+            done(state, folder, entries, &items);
+            state.items = items;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 /// The folders listed now asked about git's ignores, off the main loop.
 fn mark_ignored(page: &mut FilesPage, folders: Vec<String>, cx: &mut Context<FilesPage>) {
+    if page.elsewhere.is_some() {
+        return;
+    }
     let state = &mut page.state;
     let mut paths = Vec::new();
     for folder in folders {
@@ -273,6 +525,22 @@ fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>)
     }
     page.state.reading = Some(folder.to_owned());
     let folder = folder.to_owned();
+    if let Some(there) = page.elsewhere.clone() {
+        let read = |state: &mut State, folder: String, entries: Vec<Entry>, _: &HashMap<String, Item>| {
+            state.reading = None;
+            let (folders, files): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| e.is_dir);
+            let mut files: Vec<(Entry, f32, bool)> = files
+                .into_iter()
+                .map(|e| {
+                    let picture = Kind::of(&e.path) == Some(Kind::Image);
+                    (e, if picture { 4. / 3. } else { 1. }, picture)
+                })
+                .collect();
+            files.sort_by_key(|(_, _, picture)| !*picture);
+            state.gallery_entries = Some((folder, folders, files));
+        };
+        return read_there(&there, folder, read, cx);
+    }
     cx.spawn(async move |weak, cx| {
         let f = folder.clone();
         let (folders, files) = cx
@@ -325,6 +593,37 @@ fn reveal(state: &mut State, path: &str) {
     keep(state);
 }
 
+/// path under root's tree, or None where it's outside it.
+fn under(root: Option<&str>, path: &str) -> bool {
+    root.map(|r| r.trim_end_matches('/')).is_some_and(|r| path == r || path.strip_prefix(r).is_some_and(|p| p.starts_with('/')))
+}
+
+/// The page gone to path: a file selected in its folder, a folder open (in its chat's tree if it's there, else as a tree
+/// of its own).
+fn go(page: &mut FilesPage, path: &str, folder: bool) {
+    let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+    let state = &mut page.state;
+    if !under(state.now.root.as_deref(), path) && (folder || page.elsewhere.is_some()) {
+        state.now.root = Some(if folder { path.to_owned() } else { core::parent(path) });
+        state.now.open.clear();
+    }
+    if page.elsewhere.is_some() {
+        state.now.gallery = None;
+        for folder in core::reveal(state.now.root.as_deref().unwrap_or("/"), path) {
+            if !state.now.open.contains(&folder) {
+                state.now.open.push(folder);
+            }
+        }
+        state.now.selected = Some(path.to_owned());
+    } else {
+        reveal(state, path);
+    }
+    if folder && !state.now.open.iter().any(|o| o == path) {
+        state.now.open.push(path.to_owned());
+    }
+    keep(state);
+}
+
 /// A file clicked: a picture large with its folder's others; one to read in the window's code view, if it has one;
 /// anything else in its app.
 fn open_file(page: &mut FilesPage, path: &str) {
@@ -334,8 +633,22 @@ fn open_file(page: &mut FilesPage, path: &str) {
 /// A file clicked in the page: a picture large (if the large view's on), a Markdown file rendered (BaudeInternal#642),
 /// anything else in its own app.
 fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
+    if page.elsewhere.is_some() {
+        let state = &mut page.state;
+        let mut beside = Vec::new();
+        if Kind::of(path).is_some() {
+            let folder = state.listed.get(&core::parent(path)).cloned().unwrap_or_default();
+            beside = folder
+                .iter()
+                .filter(|e| !e.is_dir && Kind::of(&e.path).is_some())
+                .filter_map(|e| Some((e.path.clone(), state.items.get(&e.path)?.clone())))
+                .collect();
+        }
+        state.elsewhere = Some((path.to_owned(), beside));
+        return;
+    }
     if let Some((window, cx)) = window
-        && !(page.large_view && core::is_picture(path))
+        && !(page.large_view && core::is_shown_large(path))
         && client_core::side_panel::files::is_markdown(path)
     {
         let editor = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
@@ -343,9 +656,9 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
             return;
         }
     }
-    if page.large_view && core::is_picture(path) {
+    if page.large_view && core::is_shown_large(path) {
         page.state.lightbox = Some(core::pictures_beside(path));
-    } else if page.code_view && !core::is_picture(path) && !client_core::side_panel::files::is_markdown(path) {
+    } else if page.code_view && !core::is_shown_large(path) && !client_core::side_panel::files::is_markdown(path) {
         page.state.code = Some((path.to_owned(), None));
     } else {
         core::launch(path, false);
@@ -359,7 +672,25 @@ fn render(
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let home = std::env::var("HOME").ok();
+    let home = page.elsewhere.as_ref().map_or_else(|| std::env::var("HOME").ok(), |e| e.home.clone());
+    // (another machine's files: what was read of the one before's isn't theirs)
+    let host = page.elsewhere.as_ref().map(|e| e.host.clone());
+    if page.state.host != host {
+        let state = &mut page.state;
+        state.host = host;
+        state.listed.clear();
+        state.fresh.clear();
+        state.listing.clear();
+        state.wanted.clear();
+        state.ignored.clear();
+        state.asked_ignored.clear();
+        state.folder_height.set(0.);
+        state.thumbs.clear();
+        state.shapes.clear();
+        state.items.clear();
+        state.gallery_entries = None;
+        state.reading = None;
+    }
     // (the chat before's place kept, this one's shown as it was left, or its folder the first time)
     let item = page.chat.clone();
     if page.state.chat != item || page.state.now.root.is_none() {
@@ -372,12 +703,16 @@ fn render(
             .and_then(|i| state.chats.get(i).cloned())
             .unwrap_or_default();
         if kept.root.is_none() {
-            kept.root = Some(core::root_for_chat(&cwd));
+            // (a host's: its chat's folder, as it is)
+            kept.root = Some(if page.elsewhere.is_some() { cwd } else { core::root_for_chat(&cwd) });
             if core::gallery_on() {
                 kept.gallery = kept.root.clone();
             }
         }
         state.now = kept;
+    }
+    if let Some((path, folder)) = page.state.go.take() {
+        go(page, &path, folder);
     }
     let root = page.state.now.root.clone().unwrap_or_default();
     // (the scenes' asks: files-open:PATH, files-gallery, files-gallery:PATH)
@@ -477,13 +812,16 @@ fn render(
                 .on_click(cx.listener(|this, _, _, cx| {
                     let state = &mut this.state;
                     state.fresh.clear();
+                    state.folder_height.set(0.);
+                    state.thumbs.clear();
+                    state.shapes.clear();
                     state.ignored.clear();
                     state.asked_ignored.clear();
                     state.gallery_entries = None;
                     cx.notify();
                 })),
         )
-        .child(
+        .children(page.elsewhere.is_none().then(|| {
             flat("files-manager")
                 .tooltip(Copy::file_manager())
                 .child(icon("adwaita/folder-open-symbolic.svg").text_color(theme.foreground))
@@ -497,8 +835,8 @@ fn render(
                     {
                         core::launch(&p, true);
                     }
-                })),
-        );
+                }))
+        }));
     let body = match gallery {
         Some(folder) => gallery_view(page, &folder, metrics, window, cx),
         None => tree_view(page, &root, metrics, cx),
@@ -557,7 +895,7 @@ fn tree_view(
     let line = theme.foreground.opacity(0.3);
     let selected = page.state.now.selected.clone();
     let mut list = column().py(px(tree::END));
-    let home = std::env::var("HOME").ok();
+    let home = page.elsewhere.as_ref().map_or_else(|| std::env::var("HOME").ok(), |e| e.home.clone());
     for (i, r) in rows.iter().enumerate() {
         let path = r.entry.path.clone();
         let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.)
@@ -567,13 +905,15 @@ fn tree_view(
             icon(icon_asset(core::folder_icon(r.open)))
                 .text_color(theme.foreground)
                 .into_any_element()
-        } else if thumbs::wanted(&path)
-            && let Some(image) = thumb(page, &path, core::THUMB * 2, cx)
-        {
-            img(crate::picture::source(&image))
-                .size(px(core::THUMB as f32))
-                .rounded(px(3.))
-                .into_any_element()
+        } else if thumbs::wanted(&path) && page.elsewhere.is_none() {
+            thumbnail(
+                cx.entity().downgrade(),
+                path.clone(),
+                core::THUMB * 2,
+                core::THUMB as f32,
+                core::THUMB as f32,
+                false,
+            )
         } else {
             icon(icon_asset(core::file_icon(&name)))
                 .text_color(theme.foreground)
@@ -582,13 +922,14 @@ fn tree_view(
         let dimmed = page.state.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
         let tip = client_core::desktop::pretty_path(&path, home.as_deref());
-        let big = (!r.entry.is_dir && thumbs::wanted(&path))
-            .then(|| thumb(page, &path, core::PREVIEW, cx))
-            .flatten();
+        let big = (!r.entry.is_dir && thumbs::wanted(&path)
+            && (page.elsewhere.is_none() || remote_preview(&page.state, &path)))
+            .then(|| (cx.entity().downgrade(), path.clone()));
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
         list = list.child(tree::wrap(
             div()
                 .id(SharedString::from(format!("file:{i}:{path}")))
+                .when(cfg!(test), |row| row.debug_selector(|| name.clone()))
                 .relative()
                 .h(px(tree::ROW))
                 .rounded(px(6.))
@@ -609,15 +950,19 @@ fn tree_view(
                 .tooltip(move |window, cx| {
                     let tip = tip.clone();
                     let big = big.clone();
-                    Tooltip::element(move |_, _| {
+                    Tooltip::element(move |_, cx| {
                         column()
                             .gap(px(6.))
-                            .when_some(big.clone(), |el, image| {
-                                el.child(
-                                    img(crate::picture::source(&image))
-                                        .max_w(px(core::PREVIEW as f32))
-                                        .max_h(px(core::PREVIEW as f32)),
-                                )
+                            .when_some(big.clone(), |el, (page, path)| {
+                                let key = (path.clone(), core::PREVIEW);
+                                let ready = page.upgrade().and_then(|entity|
+                                    entity.read(cx).state.thumbs.get(&key).and_then(|(_, data)| data.clone()));
+                                match ready {
+                                    Some(data) if data.is_empty() => el,
+                                    Some(data) => el.child(gpui::img(crate::picture::source(&data))
+                                        .max_w(px(core::PREVIEW as f32)).max_h(px(core::PREVIEW as f32))),
+                                    None => el.child(thumbnail(page, path, core::PREVIEW, 20., 20., false)),
+                                }
                             })
                             .child(tip.clone())
                     })
@@ -660,11 +1005,98 @@ fn tree_view(
         .into_any_element()
 }
 
+// Record every tile, since the first tile in a row can become the
+// second or third when an earlier row learns its dimensions.
+fn gallery_positions(rows: &[GalleryRow], folder_height: f32) -> Vec<(String, f32)> {
+    let mut y = 6.;
+    let mut positions = Vec::new();
+    for row in rows {
+        if matches!(row, GalleryRow::Folders(_)) { y += folder_height; }
+        if let GalleryRow::Tiles(tiles) = row {
+            positions.extend(tiles.iter().map(|t| (t.entry.path.clone(), y)));
+            if let Some(first) = tiles.first() {
+                y += first.height + core::GAP;
+            }
+        }
+    }
+    positions
+}
+
+fn anchor_delta(old: &[(String, f32)], new: &[(String, f32)], top: f32) -> f32 {
+    let Some((_, y)) = old.iter().rev().find(|(_, y)| *y <= top) else { return 0. };
+    let Some((name, _)) = old.iter().find(|(_, pos)| pos == y) else { return 0. };
+    new.iter().find(|(path, _)| path == name).map_or(0., |(_, now)| now - y)
+}
+
+#[test]
+fn regrouping_keeps_the_first_visible_file() {
+    let old = [("a".into(), 6.), ("b".into(), 130.), ("c".into(), 130.)];
+    let new = [("a".into(), 6.), ("b".into(), 6.), ("c".into(), 110.)];
+    assert_eq!(anchor_delta(&old, &new, 145.), -124.);
+    assert_eq!(anchor_delta(&old, &new, 0.), 0.);
+}
+
+impl State {
+    fn layout_gallery(&mut self, folder: &str, folders: &[Entry], mut files: Vec<(Entry, f32, bool)>, width: f32) -> Vec<GalleryRow> {
+        for (entry, shape, _) in &mut files {
+            if let Some(known) = self.shapes.get(&entry.path) { *shape = *known; }
+        }
+        let rows = core::justify(folders, &files, width.max(120.));
+        let scroll = &self.gallery_scroll;
+        let (previous, layout) = &mut self.gallery_layout;
+        // Folder buttons wrap. Measure their actual extent including the gap.
+        let height = self.folder_height.clone();
+        if previous != folder { height.set(0.); }
+        let next = gallery_positions(&rows, height.get());
+        // Layout was captured before prepaint measured the buttons. Rebase
+        // both layouts to the same folder height before comparing rows.
+        if let (Some((_, was)), Some((_, now))) = (layout.first(), next.first()) {
+            let shift = now - was;
+            for (_, y) in layout.iter_mut() { *y += shift; }
+        }
+        if previous == folder {
+            let mut offset = scroll.offset();
+            let delta = anchor_delta(layout, &next, -f32::from(offset.y));
+            if delta != 0. {
+                offset.y -= px(delta);
+                scroll.set_offset(offset);
+            }
+        } else {
+            *previous = folder.to_owned();
+            scroll.set_offset(gpui::point(px(0.),px(0.)));
+        }
+        *layout = next;
+        rows
+    }
+}
+
+#[test]
+fn gallery_reflows_around_the_visible_row_below_wrapped_folder_buttons() {
+    let entry = |path: &str, is_dir| Entry { path: path.into(), name: path.into(), is_dir };
+    let folders = [entry("subfolder", true)];
+    let files = ["a","b","c","d","e","f","g","h"].map(|p| (entry(p, false), 1., true));
+    let mut state = State::default();
+    state.layout_gallery("root", &folders, files.to_vec(), 240.);
+    state.folder_height.set(80.);
+    state.gallery_scroll.set_offset(gpui::point(px(0.), px(-282.)));
+    state.shapes.insert("a".into(), 4.);
+    let rows = state.layout_gallery("root", &folders, files.to_vec(), 240.);
+    let GalleryRow::Tiles(first) = &rows[1] else { panic!("no tiles") };
+    assert_eq!(first[0].width, 240.);
+    let pos = |name| state.gallery_layout.1.iter().find(|(path, _)| path == name).unwrap().1;
+    assert_eq!(pos("a"), 86.);
+    // The first visible tile was c. Its row shared the same offset as d.
+    let before = 86. + (240. - core::GAP) / 2. + core::GAP;
+    assert_eq!(pos("c") + f32::from(state.gallery_scroll.offset().y), before - 282.);
+    assert_eq!(gallery_px(551., 100., 2.), 1920);
+    assert_eq!(gallery_px(144., 110., 2.), gallery_px(190., 120., 2.));
+}
+
 fn gallery_view(
     page: &mut FilesPage,
     folder: &str,
     metrics: Metrics,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -690,7 +1122,16 @@ fn gallery_view(
                 .child(Copy::empty_folder()),
         );
     }
-    for (r, line) in core::justify(&folders, &files, width.max(120.))
+    let rows = page.state.layout_gallery(folder, &folders, files, width);
+    let height = page.state.folder_height.clone();
+    if !folders.is_empty() {
+        grid = grid.on_children_prepainted(move |bounds, _, _| {
+            if let [buttons, tiles, ..] = bounds.as_slice() {
+                height.set(f32::from(tiles.origin.y - buttons.origin.y));
+            }
+        });
+    }
+    for (r, line) in rows
         .into_iter()
         .enumerate()
     {
@@ -728,23 +1169,15 @@ fn gallery_view(
                 let mut line = row().gap(px(core::GAP)).items_start();
                 for (i, tile) in tiles.into_iter().enumerate() {
                     let path = tile.entry.path.clone();
-                    let px_want = (tile.width.max(tile.height) * 2.) as u32;
-                    let picture = tile
-                        .thumbnailed
-                        .then(|| thumb(page, &path, px_want, cx))
-                        .flatten();
+                    let px_want = gallery_px(tile.width, tile.height, window.scale_factor());
                     let file_icon = icon(icon_asset(core::file_icon(&tile.entry.name)))
                         .size(px(32.))
                         .text_color(theme.muted_foreground);
-                    let face: AnyElement = match picture {
-                        Some(image) => img(crate::picture::source(&image))
-                            .w(px(tile.width))
-                            .h(px(tile.height))
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .rounded(px(6.))
-                            .into_any_element(),
-                        None if tile.thumbnailed => file_icon.into_any_element(),
-                        None => column()
+                    let picture = tile.thumbnailed && (page.elsewhere.is_none() || remote_preview(&page.state, &path));
+                    let face: AnyElement = match (picture, tile.thumbnailed) {
+                        (true, _) => thumbnail(cx.entity().downgrade(), path.clone(), px_want, tile.width, tile.height, true),
+                        (false, true) => file_icon.into_any_element(),
+                        (false, false) => column()
                             .items_center()
                             .gap(px(4.))
                             .child(file_icon)
@@ -768,7 +1201,7 @@ fn gallery_view(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .overflow_hidden()
+                            .when(!tile.thumbnailed, |d| d.overflow_hidden())
                             .cursor_pointer()
                             .child(face)
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
@@ -784,6 +1217,7 @@ fn gallery_view(
     }
     div()
         .id("files-gallery")
+        .track_scroll(&page.state.gallery_scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -799,14 +1233,15 @@ fn menu(
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let is_dir = std::path::Path::new(path).is_dir();
+    let is_dir = if page.elsewhere.is_some() { page.state.items.get(path).is_some_and(|i| i.dir) } else { std::path::Path::new(path).is_dir() };
     let mut items: Vec<(String, u8)> = Vec::new();
     if is_dir {
         items.push((Copy::show_gallery(), 0));
     }
     items.push((Copy::copy_path(), 1));
-    items.push((Copy::file_manager(), 2));
-    let _ = page;
+    if page.elsewhere.is_none() {
+        items.push((Copy::file_manager(), 2));
+    }
     let mut column_ = column().p(px(4.));
     for (label, what) in items {
         let p = path.to_owned();
@@ -856,3 +1291,117 @@ fn menu(
     .into_any_element()
 }
 
+
+#[cfg(test)]
+fn files_window(cx: &mut gpui::TestAppContext, page: FilesPage) -> (gpui::Entity<FilesPage>, &mut gpui::VisualTestContext) {
+    cx.update(crate::picture::init);
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let entity = cx.new(|_| page);
+        view = Some(entity.clone());
+        gpui_kit::Root::new(entity, window, cx)
+    });
+    (view.unwrap(), cx)
+}
+
+/// Exercise the same list, prepaint measurement, scale and thumbnail slots as a real Files window.
+#[cfg(test)]
+#[gpui::test]
+fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let entry = |name: &str, is_dir| Entry { path: format!("/fixture/{name}"), name: name.into(), is_dir };
+    let photo = entry("pano.png", false);
+    let path = photo.path.clone();
+    let (page, cx) = files_window(cx, {
+        let mut page = FilesPage::new(false);
+        page.width = 528.;
+        page.metrics = Some(Metrics::of(&crate::theme::load(None).unwrap()));
+        page.folder = Some("/fixture".into());
+        page.state.now.root = page.folder.clone();
+        page.state.now.gallery = page.folder.clone();
+        page.state.gallery_entries = Some(("/fixture".into(),
+            (0..20).map(|i| entry(&format!("Folder number {i}"), true)).collect(),
+            vec![(photo, 4., true)]));
+        // A fixture whose 480 px preview has already landed. The 960 px job has failed.
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        page.state.thumbs.insert((path.clone(), 480), (Visit::default(), Some(Arc::from(png))));
+        page.state.thumbs.insert((path.clone(), 960), (Visit::default(), Some(Arc::default())));
+        page
+    });
+    cx.simulate_resize(gpui::size(px(528.), px(900.)));
+    cx.simulate_scale_factor_change(1.);
+    cx.run_until_parked();
+    let key = (path.clone(), 480);
+    let first = page.read_with(cx, |page, _| {
+        assert!(page.state.folder_height.get() > 40., "folder buttons did not wrap");
+        page.state.thumbs[&key].0.clone()
+    });
+    cx.simulate_scale_factor_change(2.);
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let pinned = &page.state.thumbs[&key].0;
+        assert!(!first.same(pinned), "the 2x slot must pin the 1x result after the 2x job fails");
+        assert!(pinned.current());
+    });
+    assert!(!first.current(), "the old visit must actually have ended");
+    page.update(cx, |page, _| {
+        trim_thumbnails(&mut page.state, 0);
+        assert!(page.state.thumbs.contains_key(&key), "trim evicted the visible fallback");
+    });
+    // Resize back down with only a higher-resolution preview available.
+    page.update(cx, |page, cx| {
+        let ready = page.state.thumbs.remove(&key).unwrap();
+        page.state.thumbs.insert((path.clone(), 960), ready);
+        page.state.thumbs.insert(key.clone(), (Visit::default(), None));
+        cx.notify();
+    });
+    cx.simulate_scale_factor_change(1.);
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let fallback = &page.state.thumbs[&(path, 960)].0;
+        assert!(fallback.current() && !first.same(fallback), "the 1x slot must pin the larger result");
+    });
+}
+
+
+#[cfg(test)]
+#[gpui::test]
+fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let got = requests.clone();
+    let (page, cx) = files_window(cx, {
+        let mut page = FilesPage::new(false);
+        page.width = 528.;
+        page.metrics = Some(Metrics::of(&crate::theme::load(None).unwrap()));
+        page.folder = Some("/fixture".into());
+        page.state.now.root = page.folder.clone();
+        page.elsewhere(Some(Elsewhere {
+            host: "test".into(),
+            home: None,
+            list: Rc::new(|_, _| Task::ready(Ok(Arc::new(["a.pdf","b.png"].map(|name| Item {
+                name: name.into(), dir: false, ignored: false, size: Some(20), stamp: "one".into(),
+            }).to_vec())))),
+            fetch: Rc::new(move |path, _, _| {
+                got.borrow_mut().push(path.to_string());
+                Task::ready(Err("offline".into()))
+            }),
+        }));
+        page
+    });
+    cx.simulate_resize(gpui::size(px(528.),px(600.)));
+    cx.run_until_parked();
+    assert!(requests.borrow().is_empty());
+    for name in ["a.pdf", "b.png"] {
+        let bounds = cx.debug_bounds(name).expect("remote row");
+        cx.simulate_mouse_move(bounds.center(), None, Default::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        if name == "a.pdf" {
+            page.read_with(cx, |page,_| assert!(page.state.thumbs.is_empty()));
+        }
+    }
+    assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png"]);
+}

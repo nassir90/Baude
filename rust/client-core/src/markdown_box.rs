@@ -241,6 +241,26 @@ fn line_marks(line: &str) -> LineMarks {
     out
 }
 
+/// Layout needs the block kind without running inline markup on every line.
+pub fn block_looks(text: &str) -> Vec<Option<LineLook>> {
+    let lines: Vec<_> = text.split('\n').collect();
+    lines.iter().zip(kinds(&lines, None)).map(|(line, (code, fence))| {
+        if code || fence { None }
+        else if let Some(tail) = line.strip_prefix('>') {
+            (!tail.trim_start().starts_with('>')).then_some(LineLook::Quote)
+        }
+        else { HEADING.captures(line).map(|h| LineLook::Heading(h[1].len().min(3) as u8)) }
+    }).collect()
+}
+
+#[test]
+fn page_layout_keeps_quotes_and_headings_out_of_code() {
+    assert_eq!(block_looks(">> nested\n> > nested"), [None,None]);
+    let text = "# Rain\n> Wind\n```\n> example\n# literal\n```\n## Next";
+    let looks = block_looks(text);
+    assert_eq!(looks, [Some(LineLook::Heading(1)), Some(LineLook::Quote), None, None, None, None, Some(LineLook::Heading(2))]);
+}
+
 /// Each line of text's look and marks; typing, the line the caret's on (for which fence is the new one).
 pub fn marks(text: &str, typing: Option<usize>) -> Vec<LineMarks> {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -288,6 +308,31 @@ pub fn bullets_to_make(text: &str, typing: Option<usize>) -> Vec<(usize, usize, 
         .collect()
 }
 
+/// Format only characters being pasted, using the surrounding draft to
+/// distinguish list markers from code and ordinary mid-line punctuation.
+pub fn pasted_list(draft: &str, selection: Range<usize>, text: &str) -> String {
+    if !text.contains(['-', '*', '+', '•', '◦']) {
+        return text.to_owned();
+    }
+    let mut next = draft.to_owned();
+    next.replace_range(selection.clone(), text);
+    let end = selection.start + text.len();
+    let typing = next[..end].matches('\n').count();
+    let starts: Vec<_> = std::iter::once(0).chain(next.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = selection.start;
+    for (line, byte, glyph) in bullets_to_make(&next, Some(typing)) {
+        let at = starts[line] + byte;
+        if (selection.start..end).contains(&at) {
+            out.push_str(&next[copied..at]);
+            out.push(glyph);
+            copied = at + next[at..].chars().next().unwrap().len_utf8();
+        }
+    }
+    out.push_str(&next[copied..end]);
+    out
+}
+
 /// Markdown as a page's box shows it: its lists' "- " real bullets, • and ◦ by depth (code left as it is); to_markdown
 /// gives it back. "* " and "+ " items are left as they're written, so a page round-trips as it was.
 pub fn with_bullets(text: &str) -> String {
@@ -324,6 +369,17 @@ pub fn to_markdown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_formats_only_inserted_markers_in_their_final_context() {
+        assert_eq!(pasted_list("π: ", 4..4, "- literal\n  - item"), "- literal\n  ◦ item");
+        assert_eq!(pasted_list("  old\n", 2..5, "- new"), "◦ new");
+        assert_eq!(pasted_list("```\n\n```", 4..4, "- code"), "- code");
+        let list = "- item\n".repeat(1200);
+        let pasted = pasted_list("", 0..0, &list);
+        assert_eq!(pasted, "• item\n".repeat(1200));
+        assert_eq!(to_markdown(&pasted), list);
+    }
 
     #[test]
     fn bullets_shown_and_given_back() {

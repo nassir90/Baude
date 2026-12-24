@@ -197,6 +197,7 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         if !self.searchable {
+            cx.propagate();
             return;
         }
 

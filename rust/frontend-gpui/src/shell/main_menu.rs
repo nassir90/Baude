@@ -41,6 +41,26 @@ actions!(
 
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
+    // All chat paste shortcuts dispatch the same action as the input menu,
+    // including the composer's attachment and HTML handlers.
+    cx.bind_keys([
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-v", gpui_kit::input::Paste, Some("BaudeComposer")),
+        KeyBinding::new("shift-insert", gpui_kit::input::Paste, Some("BaudeComposer")),
+    ]);
+    // macOS accepts Control as well as Command for zoom and Find.
+    #[cfg(target_os = "macos")]
+    {
+        let shell = Some("BaudeShell && !Terminal");
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f", OpenFind, shell),
+            KeyBinding::new("ctrl-=", ZoomIn, shell),
+            KeyBinding::new("ctrl-+", ZoomIn, shell),
+            KeyBinding::new("ctrl--", ZoomOut, shell),
+            KeyBinding::new("ctrl-_", ZoomOut, shell),
+            KeyBinding::new("ctrl-0", ZoomReset, shell),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
         KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),

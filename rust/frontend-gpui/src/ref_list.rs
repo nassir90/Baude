@@ -19,7 +19,7 @@ use gpui_kit::{
     input::{Enter, Escape, IndentInline, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 
-use crate::{prefs_kit as kit, ui::row};
+use crate::ui::row;
 
 /// A row's logo and face: this many px.
 pub const ICON_PX: f32 = 18.;
@@ -49,6 +49,7 @@ pub struct AtList {
     pub mark: char,
     pub at: usize,
     pub typed: Option<String>,
+    pub refresh: bool,
     pub shown: Rc<Vec<Row>>,
     matched: usize,
     total: usize,
@@ -81,7 +82,7 @@ pub fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
     let item = &r.item;
     let bot = matches!(&item.target, RefTarget::Chat { .. }) && item.what == say("sidebar.bot", &[]);
     let logo: AnyElement = match (&r.face, &item.target) {
-        (Some(face), RefTarget::Chat { .. }) => crate::side_pages::git::shaded(
+        (Some(face), RefTarget::Chat { .. }) => crate::faces::shaded(
             gpui::StyledImage::object_fit(img(face.clone()).size_full().rounded_full(), gpui::ObjectFit::Cover),
             ICON_PX,
         ),
@@ -194,6 +195,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             mark,
             at,
             typed: None,
+            refresh: false,
             shown: Rc::default(),
             matched: 0,
             total: 0,
@@ -209,7 +211,8 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         *this.at_list() = None;
         return;
     };
-    if this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str())) {
+    let same_query = this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str()));
+    if same_query && !this.at_list_ref().is_some_and(|l| l.refresh) {
         return;
     }
     let (found, matched, total) = match mark {
@@ -231,14 +234,18 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             (found, matched, items.len())
         }
     };
+    let pick = this.at_list_ref().filter(|l| same_query && l.moved).map_or(0, |l| {
+        ref_search::refreshed_pick(l.shown.get(l.pick).map(|row| &row.item), l.pick, &found)
+    });
     let rows = this.at_rows(found);
     if let Some(l) = this.at_list().as_mut() {
         l.shown = Rc::new(rows);
         l.matched = matched;
         l.total = total;
-        l.pick = 0;
+        l.pick = pick;
+        l.refresh = false;
         l.typed = Some(q);
-        l.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
     }
 }
 
@@ -323,7 +330,6 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     let l = this.at_list_ref().filter(|l| !l.shown.is_empty())?;
     let spot = input.read(cx).bounds_for_offset(l.at)?;
     let input = input.clone();
-    let theme = cx.theme().clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());
     let (shown, pick, live) = (l.shown.clone(), l.pick, l.live);
     let host = cx.entity().downgrade();
@@ -344,15 +350,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     .h(px(height));
     // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
     let count = ref_search::list_foot(l.mark, l.matched, l.total);
-    let pop = kit::column()
-        .id("at-pop")
-        .w(px(AT_WIDTH))
-        .p(px(4.))
-        .gap(px(4.))
-        .rounded(px(10.))
-        .bg(theme.popover)
-        .shadow_lg()
-        .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+    let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
             let Some(l) = this.at_list().as_mut() else { return };
             match l.rest {
                 None => l.rest = Some(ev.position),
@@ -362,20 +360,8 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
                 }
                 _ => {}
             }
-        }))
-        .child(list)
-        .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
-    Some(
-        deferred(
-            anchored()
-                .position(point(spot.origin.x - px(10.), spot.origin.y - px(6.)))
-                .anchor(gpui::Anchor::BottomLeft)
-                .snap_to_window_with_margin(px(8.))
-                .child(pop),
-        )
-        .with_priority(2)
-        .into_any_element(),
-    )
+        });
+    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, |pop| pop.on_mouse_move(moved), cx))
 }
 
 /// A name's card (recordhosts.ref_card), the pointer over it in a page: its row as the lists draw it (logo, name,

@@ -2,7 +2,7 @@
 //! host last heard it), its "default" alias dropped and the model it resolves to shown in its place; each model's
 //! family (schema/icons/models/families.json: the icon drawn beside it); and its effort levels and fast mode.
 
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{collections::{BTreeSet, HashMap}, sync::OnceLock};
 
 use baude_wire::types::{ListedModel, ProviderModel};
 use regex_lite::Regex;
@@ -19,6 +19,8 @@ pub struct RawModel {
     pub resolved_model: Option<String>,
     #[serde(default, rename = "displayName")]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default, rename = "supportsEffort")]
     pub supports_effort: Option<bool>,
     #[serde(default, rename = "supportedEffortLevels")]
@@ -42,6 +44,7 @@ impl From<&ListedModel> for RawModel {
             value: m.value.clone(),
             resolved_model: m.resolved_model.clone(),
             display_name: m.display_name.clone(),
+            description: m.description.clone(),
             supports_effort: m.supports_effort,
             supported_effort_levels: m.supported_effort_levels.clone(),
             default_effort: m.default_effort.clone().flatten(),
@@ -173,6 +176,43 @@ impl ModelChoice {
     }
 }
 
+/// Claude may list an alias in initialize and its dated ID in the host
+/// catalogue. Only accept a versioned name, never arbitrary description text.
+fn claude_version(value: &str) -> Option<String> {
+    static ID: OnceLock<Regex> = OnceLock::new();
+    let id = ID.get_or_init(|| Regex::new(
+        r"(?i)^(?:(?:[a-z]+\.)?anthropic[./])?claude[-_ ](opus|sonnet|haiku|fable)[-_ ]([0-9]{1,3}(?:[-_.][0-9]{1,3})*)(?:[-_@ ][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?(\[1m\])?$"
+    ).unwrap());
+    let m = id.captures(value)?;
+    let long = if m.get(3).is_some() { "[1m]" } else { "" };
+    Some(format!("{}-{}{}", m[1].to_ascii_lowercase(), m[2].replace(['.', '_'], "-"), long))
+}
+
+fn alias_version(model: &RawModel) -> Option<String> {
+    if model.value.len() > "sonnet[1m]".len() { return None; }
+    let lower = model.value.to_ascii_lowercase();
+    let alias = lower.trim_end_matches("[1m]");
+    if !matches!(alias, "opus" | "sonnet" | "haiku" | "fable") {
+        return None;
+    }
+    let mut version = if let Some(resolved) = model.resolved_model.as_deref().filter(|v| v.starts_with("claude-")) {
+        claude_version(resolved)?
+    } else {
+        static NAME: OnceLock<Regex> = OnceLock::new();
+        let name = NAME.get_or_init(|| Regex::new(r"(?i)^(opus|sonnet|haiku|fable) ([0-9]+(?:\.[0-9]+)*)( \(1m context\))?$").unwrap());
+        [model.description.as_deref(), model.display_name.as_deref()].into_iter().flatten().find_map(|text| {
+            let m = name.captures(text.split('·').next()?.trim())?;
+            if !alias.eq_ignore_ascii_case(&m[1]) { return None; }
+            let long = if m.get(3).is_some() { "[1m]" } else { "" };
+            Some(format!("{}-{}{}", alias, m[2].replace('.', "-"), long))
+        })?
+    };
+    if lower.ends_with("[1m]") && !version.ends_with("[1m]") {
+        version.push_str("[1m]");
+    }
+    Some(version)
+}
+
 /// The models a chat offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelChoices {
@@ -180,28 +220,58 @@ pub struct ModelChoices {
     pub models: Vec<ModelChoice>,
     /// The model claude's own default resolves to.
     pub default: Option<String>,
+    claude_rows: HashMap<String, usize>,
 }
 
 impl ModelChoices {
     /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}).
     pub fn new(listed: &[RawModel]) -> Self {
         let mut choices = Self::default();
+        // Keep catalogue order in the vector. Only compare rows sharing a
+        // name, then reuse those groups when labelling distinct digests.
+        let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+        // A preferred host comes first. Keep its actual runnable value and
+        // capabilities regardless of which spelling another host uses.
+        let mut aliases = HashMap::new();
+        for model in listed {
+            if let Some(version) = alias_version(model) {
+                aliases.entry(model.value.to_ascii_lowercase()).or_insert(version);
+            }
+        }
+        let versions: BTreeSet<_> = aliases.values().collect();
         for model in listed {
             let Some(choice) = ModelChoice::from_raw(model) else {
                 continue;
             };
             if choice.value == "default" {
                 choices.default = choices.default.take().or(choice.resolved);
-            } else if let Some(same) = choices.models.iter_mut().find(|c| c.same_as(&choice)) {
+                continue;
+            }
+            let name = choice.value.to_lowercase();
+            if !aliases.is_empty() && runs_on(&name) == "claude" {
+                let identity = aliases.get(&name).cloned()
+                    .or_else(|| claude_version(&choice.value).filter(|id| versions.contains(id)));
+                if let Some(id) = identity {
+                    let row = *choices.claude_rows.entry(id).or_insert(choices.models.len());
+                    choices.claude_rows.insert(name.clone(), row);
+                    if row < choices.models.len() { continue; }
+                }
+            }
+            let group = names.entry(name).or_default();
+            if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
+                let same = &mut choices.models[i];
                 // (the same model listed again: its digest learnt where the first didn't say it)
                 if same.digest.is_none() {
                     same.digest = choice.digest;
                 }
             } else {
+                group.push(choices.models.len());
                 choices.models.push(choice);
             }
         }
-        told_apart(&mut choices.models);
+        for group in names.values().filter(|group| group.len() > 1) {
+            told_apart(&mut choices.models, group);
+        }
         choices
     }
 
@@ -298,6 +368,12 @@ impl ModelChoices {
         self.models
             .iter()
             .find(|choice| choice.value.eq_ignore_ascii_case(model))
+            .or_else(|| {
+                if self.claude_rows.is_empty() { return None; }
+                let row = self.claude_rows.get(&model.to_ascii_lowercase())
+                    .or_else(|| self.claude_rows.get(&claude_version(model)?))?;
+                self.models.get(*row)
+            })
             .or_else(|| self.models.iter().find(|choice| choice.is(model)))
     }
 
@@ -325,6 +401,7 @@ struct FamiliesDoc {
 
 #[derive(Deserialize)]
 struct FamilySpec {
+    name: String,
     #[serde(rename = "match")]
     pattern: String,
     icon: String,
@@ -332,13 +409,14 @@ struct FamilySpec {
 
 #[derive(Deserialize)]
 struct ProgramSpec {
+    copy: String,
     program: String,
     icon: String,
 }
 
 struct Families {
-    families: Vec<(String, Regex)>,
-    programs: Vec<(String, String)>,
+    families: Vec<(String, String, Regex)>,
+    programs: Vec<ProgramSpec>,
 }
 
 fn families() -> &'static Families {
@@ -352,14 +430,10 @@ fn families() -> &'static Families {
             .into_iter()
             .filter_map(|f| {
                 let pattern = Regex::new(&format!("(?i){}", f.pattern)).ok()?;
-                Some((f.icon, pattern))
+                Some((f.icon, f.name, pattern))
             })
             .collect();
-        let programs = doc
-            .programs
-            .into_iter()
-            .map(|p| (p.program, p.icon))
-            .collect();
+        let programs = doc.programs;
         Families { families, programs }
     })
 }
@@ -417,8 +491,12 @@ pub fn program(value: &str) -> &'static str {
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.
 pub fn family(value: &str, label: &str) -> Option<&'static str> {
     let all = families();
-    if let Some((_, icon)) = all.programs.iter().find(|(p, _)| p == program(value)) {
-        return Some(icon.as_str());
+    if value.starts_with("codex/") {
+        // Codex owns this namespace even when the name is just "Default".
+        return Some("openai");
+    }
+    if let Some(spec) = all.programs.iter().find(|p| p.program == program(value)) {
+        return Some(spec.icon.as_str());
     }
     let label = label.to_lowercase();
     let last = value
@@ -429,15 +507,28 @@ pub fn family(value: &str, label: &str) -> Option<&'static str> {
         .to_owned();
     let words: Vec<&str> = label.split_whitespace().collect();
     for said in [words, vec![last.as_str()]] {
-        if let Some((icon, _)) = all
+        if let Some((icon, _, _)) = all
             .families
             .iter()
-            .find(|(_, re)| said.iter().any(|s| re.is_match(s)))
+            .find(|(_, _, re)| said.iter().any(|s| re.is_match(s)))
         {
             return Some(icon.as_str());
         }
     }
     None
+}
+
+/// Group by the displayed family, not the artwork: Antigravity and
+/// Gemini share an icon but have distinct headings and search terms.
+pub fn family_label(value: &str, label: &str) -> String {
+    let all = families();
+    if let Some(spec) = all.programs.iter().find(|p| p.program == program(value)) {
+        return crate::copy::say(&spec.copy, &[]);
+    }
+    family(value, label)
+        .and_then(|icon| all.families.iter().find(|(key, _, _)| key == icon))
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| crate::copy::say("common.other", &[]))
 }
 
 /// The icon drawn beside a model (pickers.model_icon).
@@ -552,6 +643,36 @@ mod tests {
     }
 
     #[test]
+    fn aliases_match_dated_ids_without_merging_context_sizes_or_providers() {
+        let wire: Vec<ListedModel> = serde_json::from_str(r#"[
+            {"value":"opus","description":"Opus 5.5 · Advanced"},
+            {"value":"claude-opus-5-5-20261001"},
+            {"value":"opus[1m]","description":"Opus 5.5 (1M context) · Long"},
+            {"value":"claude-opus-5-5[1m]"},
+            {"value":"claude-opus-5-4"},
+            {"value":"codex/opus","displayName":"Opus 5.5"}
+        ]"#).unwrap();
+        let mut listed: Vec<_> = wire.iter().map(RawModel::from).collect();
+        let choices = ModelChoices::new(&listed);
+        assert_eq!(choices.models.len(), 4);
+        assert_eq!(choices.find(Some("claude-opus-5-5")).unwrap().value, "opus");
+        assert_eq!(choices.find(Some("claude-opus-5-5[1m]")).unwrap().value, "opus[1m]");
+        assert_eq!(choices.find(Some("claude-opus-5-4")).unwrap().value, "claude-opus-5-4");
+        listed.reverse();
+        let reversed = ModelChoices::new(&listed);
+        assert_eq!(reversed.find(Some("opus")).unwrap().value, "claude-opus-5-5-20261001");
+        assert_eq!(reversed.find(Some("opus[1m]")).unwrap().value, "claude-opus-5-5[1m]");
+        listed.insert(0, RawModel { value: "Opus".into(), ..RawModel::default() });
+        let mixed = ModelChoices::new(&listed);
+        assert_eq!(mixed.find(Some("claude-opus-5-5")).unwrap().value, "Opus");
+        let reloaded = ModelChoices::new(&[
+            ollama("ollama/qwen", Some("digest"), Some(32768)),
+            ollama("ollama/qwen", Some("digest"), Some(65536)),
+        ]);
+        assert_eq!(reloaded.models.len(), 1);
+    }
+
+    #[test]
     fn one_model_in_different_case_on_two_hosts_is_listed_once() {
         // (P232: the hosts' lists joined, the first host's spelling kept)
         let model = |value: &str| RawModel { value: value.into(), display_name: Some(value.into()), ..RawModel::default() };
@@ -559,6 +680,19 @@ mod tests {
         let values: Vec<_> = choices.models.iter().map(|m| m.value.as_str()).collect();
         assert_eq!(values, ["ollama/Qwen3:8B", "ollama/llama3"]);
         assert_eq!(choices.find(Some("OLLAMA/qwen3:8b")).unwrap().value, "ollama/Qwen3:8B");
+    }
+
+    #[test]
+    fn palette_uses_schema_names_and_keeps_program_groups_distinct() {
+        assert_eq!(family("codex/default", "Default"), Some("openai"));
+        assert_eq!(family_label("codex/default", "Default"), "GPT");
+        assert_eq!(family_label("codex/gpt-5", "GPT-5"), "GPT");
+        assert_eq!(family_label("antigravity/sonnet", "Sonnet"), "Antigravity");
+        assert_eq!(family_label("antigravity/gemini", "Gemini"), "Antigravity");
+        assert_eq!(family_label("ollama/gemini", "Gemini"), "Gemini");
+        assert_eq!(family_label("ollama/llama", "Llama"), "Llama");
+        assert_eq!(family_label("ollama/deepseek", "DeepSeek"), "DeepSeek");
+        assert_eq!(family_label("unknown", "Unlisted"), crate::copy::say("common.other", &[]));
     }
 
     #[test]
@@ -595,36 +729,29 @@ fn short_digest(digest: &str) -> String {
 /// Models of one name that aren't the same (their digests differ) named by what differs among them (providers'
 /// labels, P194-1): their window, else their version, else their digest's start; a tag all share isn't shown. Each
 /// one's key then carries its digest's start.
-fn told_apart(models: &mut [ModelChoice]) {
-    let names: BTreeSet<String> = models.iter().map(|m| m.value.to_lowercase()).collect();
-    for name in names {
-        let at: Vec<usize> = (0..models.len()).filter(|&i| models[i].value.to_lowercase() == name).collect();
-        if at.len() < 2 {
-            continue;
-        }
-        let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
-            at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
+fn told_apart(models: &mut [ModelChoice], at: &[usize]) {
+    let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
+        at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
+    };
+    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
+    let version = |m: &ModelChoice| m.version.clone();
+    let (by_window, by_version) = (differ(&window), differ(&version));
+    for &i in at {
+        let m = &models[i];
+        let tag = if by_window {
+            window(m)
+        } else if by_version {
+            version(m)
+        } else {
+            m.digest.as_deref().map(short_digest)
         };
-        let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
-        let version = |m: &ModelChoice| m.version.clone();
-        let (by_window, by_version) = (differ(&window), differ(&version));
-        for &i in &at {
-            let m = &models[i];
-            let tag = if by_window {
-                window(m)
-            } else if by_version {
-                version(m)
-            } else {
-                m.digest.as_deref().map(short_digest)
-            };
-            let short = m.digest.as_deref().map(short_digest);
-            let (label, value) = (m.label.clone(), m.value.clone());
-            if let Some(tag) = tag {
-                models[i].label = format!("{label} ({tag})");
-            }
-            if let Some(short) = short {
-                models[i].key = format!("{value}@{short}");
-            }
+        let short = m.digest.as_deref().map(short_digest);
+        let (label, value) = (m.label.clone(), m.value.clone());
+        if let Some(tag) = tag {
+            models[i].label = format!("{label} ({tag})");
+        }
+        if let Some(short) = short {
+            models[i].key = format!("{value}@{short}");
         }
     }
 }

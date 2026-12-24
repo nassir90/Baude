@@ -46,7 +46,14 @@ uuid = "1.10"
 wry = { version = "0.53.3", optional = true, package = "lb-wry" }
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 indoc = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "=21.0.0"
+# (a covered window's spare drawables given back: spare_surfaces)
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-metal"] }
+raw-window-handle = "0.6"

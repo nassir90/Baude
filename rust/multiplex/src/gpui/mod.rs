@@ -10,17 +10,15 @@ use std::{
     time::Duration,
 };
 
-use baude_theme::Theme;
 use client_core::{
     copy::say,
-    wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Render, Subscription, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
+    App, AppContext, Context, Entity, Render, Subscription, Window,
+    div, prelude::*, px,
 };
-use gpui_kit::{ActiveTheme, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
+use gpui_kit::{ActiveTheme, Root, ThemeMode, button::{Button, ButtonVariants}};
 use frontend_gpui::{
     term::{self, Run, Terminal},
     term_bots,
@@ -31,7 +29,7 @@ use crate::Launch;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
-    let package = match load_theme(launch.theme.as_deref()) {
+    let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("multiplex: the theme: {error}");
@@ -75,14 +73,6 @@ pub fn run(launch: Launch) -> ExitCode {
         std::mem::forget(app);
     });
     ExitCode::SUCCESS
-}
-
-fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 /// The app: its terminals, its one window, and Bots' requests.
@@ -147,21 +137,11 @@ impl Multiplex {
         let app = cx.entity();
         let scene = self.dress.scene.clone();
         cx.spawn(async move |this, cx| {
-            let (w, h) = size_asked.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
-            let bounds = match size_asked {
-                Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-                None => cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx)),
-            };
+            let bounds = cx.update(|cx| frontend_gpui::app_window::place(size_asked, (900., 580.), cx));
             let view_app = app.clone();
             let window = cx
                 .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitleBar::title_bar_options()),
-                        window_decorations: Some(WindowDecorations::Client),
-                        app_id: Some(crate::APP_ID.into()),
-                        ..Default::default()
-                    },
+                    frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)),
                     move |window, cx| {
                         window.set_window_title("Multiplex");
                         let view = cx.new(|_| WindowView { app: view_app.clone() });
@@ -253,7 +233,7 @@ impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
-        let gap = frontend_px("gap.inside");
+        let gap = gpui_theme::px("gap.inside");
         let bar_h = 34.;
         self.app.update(cx, |app, _| {
             if let Some(b) = app.backdrop.as_mut() {
@@ -320,9 +300,7 @@ impl Render for WindowView {
             .flex_col()
             .when(frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
-            .children(frame.map(|f| {
-                gpui::img(gpui::ImageSource::Render(f)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(frame.map(frontend_gpui::scene::behind))
             .child(bar)
             .child(
                 div()
@@ -342,9 +320,3 @@ impl Render for WindowView {
     }
 }
 
-fn frontend_px(path: &str) -> f32 {
-    baude_theme::css_template(&format!("{{{path}}}"))
-        .ok()
-        .and_then(|v| v.strip_suffix("px").and_then(|n| n.parse().ok()))
-        .unwrap_or(6.0)
-}

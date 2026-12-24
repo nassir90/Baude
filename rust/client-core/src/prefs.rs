@@ -222,6 +222,12 @@ impl Scale {
         }
     }
 
+    /// Apply a click to the settings reloaded for this update.
+    pub fn step(self, settings: &mut Settings, up: bool) {
+        let value = step_scale(self, settings.scale(self), up);
+        self.set(settings, value);
+    }
+
     /// Keeps value, in the row's range, to 2 decimals.
     pub fn set(self, settings: &mut Settings, value: f64) {
         let value = scale_value(self, value);
@@ -428,6 +434,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 /// The commit this process's code is: the one it was built from (embedded as it was built), never what the checkout
 /// it was started from is at now (a site package started from a checkout said that checkout's HEAD:
 /// BaudeInternal#701); the checkout's HEAD as it started only for a build that says nothing of itself.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn started() -> Option<String> {
     static STARTED: OnceLock<Option<String>> = OnceLock::new();
     STARTED
@@ -495,12 +502,14 @@ pub fn made_when(stamp: i64) -> String {
 }
 
 /// The Version row of the app this process is: version_row_for's.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn version_row() -> (String, String) {
     version_row_for(crate::app_update::this_app())
 }
 
 /// The Version row: (title, subtitle): what this binary is, as it was built (BaudeInternal#701): "Version 0.1.56
 /// (ecabc44)" · "Site package · 16 December 2026, 14:03", or "Local build 4e07238" · "Built in ~/projects/Baude · …".
+#[cfg(not(target_arch = "wasm32"))]
 pub fn version_row_for(app: crate::app_update::App) -> (String, String) {
     use crate::app_update::BuildSource;
     let built = crate::app_update::build_info(app);
@@ -525,12 +534,14 @@ pub fn version_row_for(app: crate::app_update::App) -> (String, String) {
 }
 
 /// The Auto update row of the app this process is: auto_restart_row_for's.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn auto_restart_row() -> (String, bool) {
     auto_restart_row_for(crate::app_update::this_app())
 }
 
 /// The Auto update row: (subtitle, whether it can be switched): a site package's updated from the site; a checkout's
 /// build never (it follows its checkout: Restart on binary change), so it can't be switched on (BaudeInternal#701).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn auto_restart_row_for(app: crate::app_update::App) -> (String, bool) {
     if crate::app_update::build_info(app).is_checkout() {
         (say("updates.local_rebuilds", &[]), false)
@@ -540,6 +551,7 @@ pub fn auto_restart_row_for(app: crate::app_update::App) -> (String, bool) {
 }
 
 /// The Changelog dialog's subtitle: "Version <hash> · <date>", empty outside a checkout.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn changelog_subtitle() -> String {
     version(started().as_deref())
         .map(|(short, made)| {
@@ -552,6 +564,7 @@ pub fn changelog_subtitle() -> String {
 }
 
 /// Where this machine keeps installed themes, a folder each (baudelib.themes.folder).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn themes_folder() -> Option<PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
     use etcetera::BaseStrategy;
@@ -586,6 +599,20 @@ pub fn theme_label(name: &str) -> String {
 
 /// How many changelog rows show before "Show N more".
 pub const CHANGELOG_FIRST: usize = 50;
+
+pub fn changelog_shown(count: usize, expanded: bool) -> usize {
+    if expanded { count } else { count.min(CHANGELOG_FIRST) }
+}
+
+#[test]
+fn changelog_starts_with_fifty_and_expands_to_every_entry() {
+    for count in [0, 1, 49, 50, 51, 125] {
+        assert_eq!(changelog_shown(count, false), count.min(50));
+        assert_eq!(changelog_shown(count, true), count);
+    }
+    assert!(changelog(None).is_empty());
+    assert_eq!(version(None), None);
+}
 
 #[cfg(test)]
 mod tests {

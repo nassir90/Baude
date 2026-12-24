@@ -94,6 +94,9 @@ import kotlinx.coroutines.flow.first
 
 // ------------------------------------------------------------------------------------------------------ a chat --
 
+private const val AHEAD = 12 // (rows: what's before a chat's first line is asked for with this many left above, a page of it more or less)
+private const val KEYED_FAR = 100 // (rows: how far a LazyColumn looks for the row that was first in view, by its key)
+
 /** A chat's page: what it and you have said, what it did, and a box to write in (files too: pictures and PDFs as
  * Baude sends them, text files in the message). stop: the button that ends a turn while it runs and nothing's
  * written; foot: what's under the box; over: what's drawn over the conversation (its list, its sides' padding). */
@@ -144,10 +147,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
     androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat) } } // (left: saved now)
-    val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState() }
     var revealed by remember(chat) { mutableStateOf<String?>(null) } // (the message whose revert button's shown)
     val placeKey = if (chat.sender == null) "${chat.hostId}/${chat.sid}" else null // (a host's chat's place is kept)
     val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
+    // (at its end from the first: begun at its top, the first messages are drawn too, and thrown away. An index past the
+    // last is the last, and it's kept till there are lines)
+    val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState(if (left == null) PAST_LAST else 0) }
     var follow by remember(chat) { mutableStateOf(left == null) }
     var placed by remember(chat) { mutableStateOf(left == null) } // (put back where it was left, or never left)
     val bench = butterBenchProbe(list) // (ButterBench, if asked: on the list, writing each layout of it)
@@ -311,16 +316,19 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         follow = false
         list.animateScrollToItem(found.first + earlierRows(chat))
     }
-    LaunchedEffect(chat) { // (scrolled up to its first lines, its host up: what's before them read and put above, readEarlier)
+    LaunchedEffect(chat) { // (scrolled up near its first lines, its host up: what's before them read and put above, readEarlier)
         androidx.compose.runtime.snapshotFlow {
             Mesh.tick.value
             val up = Mesh.conn(chat.hostId)?.state == "up"
-            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < 3) chat.lines.size else -1
+            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < AHEAD) chat.lines.size else -1
         }.collect { if (it >= 0) Mesh.readEarlier(chat) }
     }
     androidx.compose.runtime.DisposableEffect(chat) { // (what's read before put above: what's on screen stays there)
-        chat.prepended = { n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
+        chat.prepended = prepended@{ n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
             val top = if (had) 1 else 0
+            // (the list keeps it there by its key, a fling going on, where it's not moved far; asked to, a fling's cut short.
+            // Its very first line's key may go: a call that's now in a run begun above it)
+            if (list.firstVisibleItemIndex > top && n < KEYED_FAR) return@prepended
             val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= top }
             if (first != null && (n > 0 || top != earlierRows(chat))) list.requestScrollToItem(first.index - top + earlierRows(chat) + n, -first.offset)
         }
@@ -328,6 +336,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     Mesh.tick.value
     val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Sounds.leave() } }
     val openImage = remember(chat) { { key: String -> Viewer.openFrom(chat, key) } }
     val findKey = Find.key(chat)
     val finding = Find.open[findKey] == true && chat.sender == null
@@ -344,51 +353,14 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        LazyColumn(Modifier.fillMaxSize().then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader)
-            .selectionAutoScroll(list) { follow = it }.onSizeChanged {
-            CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
-        }, state = list,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
-            verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
-            val taken = reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
-            val shown = if (taken != null) chat.lines.take(taken) else chat.lines
-            if (earlierRows(chat) > 0) item(key = "earlier") { // (what's before its lines, read as it's scrolled up to)
-                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(16.dp), contentAlignment = Alignment.Center) {
-                    if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
+        Conversation(chat, name, session, working, list, side, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
+            follow = { follow = it }, revealed = revealed, reveal = { revealed = it }, revert = if (!canRevert) null else { line ->
+                revealed = null
+                if (chat.reverting?.asked != true) {
+                    chat.reverting = Reverting(line.uuid.orEmpty(), chat.reverting?.draft ?: text)
+                    text = line.text
                 }
-            }
-            val offered = alwaysOffered(session?.let { it.model.orEmpty() }, at)
-            val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
-            drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
-                answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
-                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
-                val uuid = line.uuid
-                androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
-                Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
-                    waits = uuid != null && session?.taskAsks.orEmpty().contains(uuid), revert = if (canRevert && line.kind == "you" && uuid != null) RevertOffer(revealed == uuid, { on -> revealed = if (on) uuid else null }) {
-                        revealed = null
-                        if (reverting?.asked == true) return@RevertOffer
-                        reverting = Reverting(uuid, reverting?.draft ?: text)
-                        text = line.text
-                    } else null, unacked = uuid != null && chat.unacked[uuid] == true)
-                }
-            }
-            if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
-                Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
-            }
-            if (taken == null) items(chat.stream.parts.filter { it.text.isNotBlank() }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
-                if (part.kind == "text") SelectionContainer { Prose(part.text) }
-                else SelectionContainer { Thinking(part.text) }
-            }
-            items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
-                Asked(chat, ask, offered, askName) // (one with no card of its own: this phone's own agents', as claude's)
-            }
-            val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
-            items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
-            items(chat.queued.toList(), key = { "queued:" + System.identityHashCode(it) }) { QueuedRow(chat, it) }
-            if (session?.cut != null && chat.sender == null) item(key = "cut-short") { CutShortLine(chat) }
-            if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
-        }
+            })
         SummaryPin(list, Gap.chatH + side, Modifier.align(Alignment.TopStart))
         // (an empty chat, under a skin with a greeting (skin.json's welcome): the hour's, in the middle of where its
         // lines go; read to its end first, unless it has no transcript at all (a new chat, never read: never loaded))
@@ -429,7 +401,21 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             }
         }
         }
-        chat.said.value?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH)) }
+        val waitingMode = chat.chrome.waitingMode.value
+        val status = modeStatus(session, chat.said.value, waitingMode)
+        if (waitingMode != null && status.waiting == null) androidx.compose.runtime.SideEffect {
+            if (chat.chrome.waitingMode.value == waitingMode) chat.chrome.waitingMode.value = null
+        }
+        // A live refusal is separate from the saved next launch and any send error.
+        val refusal = chat.chrome.modeRefusal.value
+        val reason = refusal?.forListing(session)
+        if (refusal != null && reason == null) androidx.compose.runtime.SideEffect {
+            if (chat.chrome.modeRefusal.value === refusal) chat.chrome.modeRefusal.value = null
+        }
+        if (reason != null) Text(reason, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
+        for (line in status.lines) {
+            Text(line, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
+        }
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))
         overBox?.invoke()
@@ -636,6 +622,62 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
 }
 
+/** An index past any chat's last item (not Int.MAX_VALUE: the list adds to it). */
+private const val PAST_LAST = 1_000_000
+
+/** How many times a conversation's been composed (ConversationSkipsTest: not as you type). */
+internal var conversationsDrawn = 0
+
+/** A chat's conversation: its lines, what's being said, what's asked and what's queued. On its own, so that a key pressed
+ * in the box, which the page is composed again for, isn't a reason to compose this. revert: a message of yours taken
+ * back, if it can be; revealed: the one whose button for it is shown. */
+@Composable
+private fun Conversation(chat: Chat, name: String, session: Msg.Session?, working: Boolean, list: androidx.compose.foundation.lazy.LazyListState,
+                         side: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
+                         reveal: (String?) -> Unit, revert: ((Line) -> Unit)?) {
+    androidx.compose.runtime.SideEffect { conversationsDrawn++ }
+    val density = LocalDensity.current
+    LazyColumn(modifier.fillMaxSize().selectionAutoScroll(list, follow).onSizeChanged {
+        CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
+    }, state = list,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
+        verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
+        val taken = chat.reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
+        val shown = if (taken != null) chat.lines.take(taken) else chat.lines
+        if (earlierRows(chat) > 0) item(key = "earlier") { // (what's before its lines, read as it's scrolled up to)
+            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(16.dp), contentAlignment = Alignment.Center) {
+                if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
+            }
+        }
+        val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
+        drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
+            answer = { AskButtons(chat, it, askName) }, view = { chat.showAgent.value = it.id },
+            background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
+            val uuid = line.uuid
+            androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
+            Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
+                waits = uuid != null && session?.taskAsks.orEmpty().contains(uuid), revert = if (revert != null && line.kind == "you" && uuid != null)
+                    RevertOffer(revealed == uuid, { on -> reveal(if (on) uuid else null) }) { revert(line) } else null, unacked = uuid != null && chat.unacked[uuid] == true)
+            }
+        }
+        if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
+            Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
+        }
+        if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
+            if (part.kind == "text") SelectionContainer { Prose(part.text) }
+            else SelectionContainer { Thinking(part.text) }
+        }
+        items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
+            Asked(chat, ask, askName) // (one with no card of its own: this phone's own agents', as claude's)
+        }
+        val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
+        items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
+        items(chat.queued.toList(), key = { "queued:" + System.identityHashCode(it) }) { QueuedRow(chat, it) }
+        if (session?.cut != null && chat.sender == null) item(key = "cut-short") { CutShortLine(chat) }
+        if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
+    }
+}
+
 /** A file attached in the box (attachment_widget): a picture a square thumbnail, centre-cropped, a tap on it opens the
  * viewer; any other a logo and its name (the middle left out past 22 characters); and a small × to take it off. */
 @Composable
@@ -645,14 +687,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
     val key = "picked:" + System.identityHashCode(f)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (f.mime.startsWith("image/")) {
-            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(thumbnails.get(key), f) {
-                if (value != null) return@produceState
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    try {
-                        pictureAt(f.bytes, px, ::minOf)?.also { thumbnails.put(key, it) }
-                    } catch (_: Exception) { null }
-                }
-            }
+            val bmp = drawnPicture(thumbnails, key, px, ::minOf) { f.bytes }?.picture
             bmp?.let {
                 androidx.compose.foundation.Image(it, f.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(Tokens.Composer.thumb).clip(RoundedCornerShape(6.dp)).clickable { view() })
@@ -694,7 +729,7 @@ fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: a
  * call's input is shown, and Allow, Always allow (for Claude Code's models), Deny; claude's own questions
  * (AskUserQuestion) as a form. */
 @Composable
-fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude") {
+fun Asked(chat: Chat, ask: Ask, name: String = "Claude") {
     val c = LocalBaude.current
     val questions = ask.input.optJSONArray("questions")
     Column(Modifier.fillMaxWidth().border(1.dp, c.warning, RoundedCornerShape(Gap.cardRadius))
@@ -716,7 +751,7 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
             }
             SelectionContainer { InputView(tool, input) }
         }
-        AskButtons(chat, ask, alwaysOffered, name)
+        AskButtons(chat, ask, name)
     }
 }
 
@@ -724,7 +759,9 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
  * models), Deny; claude's questions (AskUserQuestion) as a form, answered or skipped. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude") {
+fun AskButtons(chat: Chat, ask: Ask, name: String = "Claude") {
+    Mesh.tick.value // (what its host takes, known as it connects: the conversation isn't drawn again for that)
+    val always = alwaysOffered(Mesh.session(chat.hostId, chat.sid)?.let { it.model.orEmpty() }, chat.hostId)
     val c = LocalBaude.current
     val questions = ask.input.optJSONArray("questions")
     val writes = chat.chrome.writes.value // (its host lets this phone only read it: nothing to answer with)
@@ -739,7 +776,7 @@ fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Cla
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(Wording.Common.allow, suggested = true, enabled = writes) { Mesh.answer(chat, ask, allow = true) }
             // (a plan's agreed to each time)
-            if (alwaysOffered && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
+            if (always && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
                 enabled = writes) {
                 Mesh.answer(chat, ask, allow = true, always = true)
             }
@@ -1070,7 +1107,7 @@ private fun SaidLine(line: Line, revert: RevertOffer? = null, unacked: Boolean =
         "note", "error" -> Text(line.text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth())  // (.sysnote: 0.85em, faded)
         "gitnote" -> GitNote(line.text)
-        else -> SelectionContainer { Prose(line.text) }
+        else -> SelectionContainer { androidx.compose.runtime.CompositionLocalProvider(LocalShowsLinked provides true) { Prose(line.text) } }
     }
 }
 
@@ -1108,7 +1145,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
         r.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
         null
-    } ?: return null to "$name couldn't be read"
+    } ?: return null to unreadable(name)
     if (mime.startsWith("image/")) {
         val (type, data) = prepare(bytes, mime) ?: return null to "$name isn't a picture this phone can read"
         return Picked(name, type, data) to null
@@ -1118,12 +1155,14 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
     return Picked(name, mime, bytes) to null
 }
 
+/** Why a file isn't attached: it's gone, or not as it was. */
+internal fun unreadable(name: String) = "$name couldn't be read"
+
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
- * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
-private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0) return null
+ * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has
+ * see-through parts stays a PNG if that's small enough; a photo is a JPEG. */
+internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
+    val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
         when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
             android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
@@ -1135,23 +1174,14 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     } catch (_: Exception) {
         0f
     }
-    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(bounds.outWidth, bounds.outHeight) <= MAX_EDGE &&
+    if (turn == 0f && mime in Mesh.IMAGE_TYPES && maxOf(wide, high) <= MAX_EDGE &&
         bytes.size <= MAX_BYTES) return mime to bytes
-    var sample = 1 // (decoded at a fraction of its size where it's far bigger: a 50 MP photo isn't held whole)
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
-    var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    var bmp = decodeAt(bytes, MAX_EDGE, ::maxOf) ?: return null // (a 50 MP photo isn't held whole)
     if (turn != 0f) {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
-            android.graphics.Matrix().apply { postRotate(turn) }, true)
+            android.graphics.Matrix().apply { postRotate(turn) }, false)
     }
-    val edge = maxOf(bmp.width, bmp.height)
-    if (edge > MAX_EDGE) {
-        val k = MAX_EDGE.toFloat() / edge
-        bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt().coerceAtLeast(1),
-            (bmp.height * k).toInt().coerceAtLeast(1), true)
-    }
-    if (bmp.hasAlpha()) {
+    if (mediaType(bytes)?.first == "image/png" || seeThrough(bmp)) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         if (png.size() <= MAX_BYTES) return "image/png" to png.toByteArray()
     }
@@ -1165,6 +1195,16 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
         if (jpg.size() <= MAX_BYTES) return "image/jpeg" to jpg.toByteArray()
     }
     return null
+}
+
+/** Has it a see-through pixel? (hasAlpha says only that it could.) */
+internal fun seeThrough(b: android.graphics.Bitmap): Boolean {
+    if (!b.hasAlpha()) return false
+    val row = IntArray(b.width)
+    return (0 until b.height).any { y ->
+        b.getPixels(row, 0, b.width, 0, y, b.width, 1)
+        row.any { it ushr 24 != 255 }
+    }
 }
 
 private const val MAX_EDGE = WireConstants.IMAGE_EDGE_MAX

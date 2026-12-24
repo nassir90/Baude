@@ -60,9 +60,9 @@ pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
 }
 
 /// A page's detail header (list to detail): a row's (status, the title over its line, back at the end where the row's
-/// › was: the subagent, process and side question details) or a card's (back at the start, then the title: Git's
-/// commit, Signal's name), the back button's tooltip saying where it goes (BackTo).
-#[allow(dead_code, clippy::too_many_arguments)] // (the lists', Git's and Signal's pages draw it)
+/// › was: the subagent, process and side question details) or a card's (back at the start, then the title: Signal's
+/// name), the back button's tooltip saying where it goes (BackTo).
+#[allow(dead_code, clippy::too_many_arguments)] // (the lists' and Signal's pages draw it)
 pub fn detail_header(
     id: &'static str,
     to: BackTo,

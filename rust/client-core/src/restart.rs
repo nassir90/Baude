@@ -75,6 +75,51 @@ pub enum QuitReply {
     Error(Box<WireError>),
 }
 
+/// Older hosts do not keep a pending restart. Repeat the idle-only request
+/// while busy, notifying the window only on the first busy reply.
+#[derive(Default)]
+pub struct OlderRestart {
+    waiting: bool,
+}
+
+impl OlderRestart {
+    pub fn reply(
+        &mut self,
+        reply: Result<QuitReply, String>,
+        waiting: impl FnOnce(usize),
+    ) -> Result<Option<std::time::Duration>, String> {
+        match reply? {
+            QuitReply::Busy(busy) => {
+                if !self.waiting {
+                    self.waiting = true;
+                    waiting(busy.sessions.as_ref().map_or(1, |s| s.len().max(1)));
+                }
+                Ok(Some(std::time::Duration::from_secs(5)))
+            }
+            QuitReply::Quitting(_) => Ok(None),
+            QuitReply::Error(error) => Err(error.error),
+        }
+    }
+}
+
+#[test]
+fn older_restart_waits_without_forcing_or_repeating_the_notice() {
+    let mut restart = OlderRestart::default();
+    let mut notices = Vec::new();
+    for _ in 0..3 {
+        let request = older_msg(false);
+        assert_eq!(request.restart, Some(true));
+        assert_eq!(request.if_idle, Some(true));
+        let busy = serde_json::from_str(r#"{"op":"busy","sessions":["a","b"]}"#).unwrap();
+        let delay = restart.reply(Ok(QuitReply::Busy(busy)), |n| notices.push(n)).unwrap();
+        assert_eq!(delay, Some(std::time::Duration::from_secs(5)));
+    }
+    assert_eq!(notices, [2]);
+    let quitting = serde_json::from_str(r#"{"op":"quitting"}"#).unwrap();
+    assert_eq!(restart.reply(Ok(QuitReply::Quitting(quitting)), |_| panic!()), Ok(None));
+    assert_eq!(restart.reply(Err("offline".into()), |_| panic!()), Err("offline".into()));
+}
+
 /// Send a `quit` request and decode its typed reply (`Quitting`, `Busy`, or `Error`).
 pub async fn send_quit(client: Option<Client>, request: &Quit) -> Result<QuitReply, String> {
     let Some(client) = client else {
@@ -207,6 +252,8 @@ pub fn blockers(
 pub struct RestartState {
     pub windows: Vec<WindowState>,
     pub drafts: Vec<(Option<HostItem>, String)>,
+    #[serde(default)]
+    pub pending: Vec<(HostItem, i64, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -324,6 +371,120 @@ pub fn others(state: &RestartState) -> &[WindowState] {
     state.windows.get(1..).unwrap_or_default()
 }
 
+/// Merge all windows before writing. A live composer, even one just
+/// cleared, takes precedence over a previously cached copy in any window.
+/// Unsaved edits win over clean views. Break ties in window order.
+#[derive(Default)]
+pub struct RestartDrafts {
+    live: BTreeMap<Option<HostItem>, String>,
+    pending: Vec<(HostItem, i64, String)>,
+    cached: BTreeMap<Option<HostItem>, String>,
+}
+
+impl RestartDrafts {
+    pub fn window(
+        &mut self,
+        open: Option<HostItem>,
+        text: String,
+        pending: Option<(i64, String)>,
+        cached: impl IntoIterator<Item = (HostItem, String)>,
+    ) {
+        if let (Some(chat), Some((epoch, base))) = (&open, pending)
+            && !self.pending.iter().any(|(item, _, _)| item == chat)
+        {
+            self.pending.push((chat.clone(), epoch, base));
+            self.live.insert(open, text);
+        } else if open.is_some() || !text.trim().is_empty() {
+            self.live.entry(open).or_insert(text);
+        }
+        for (chat, text) in cached {
+            self.cached.entry(Some(chat)).or_insert(text);
+        }
+    }
+
+    pub fn finish(mut self, windows: Vec<WindowState>) -> RestartState {
+        self.cached.extend(self.live);
+        let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
+        RestartState { windows, drafts, pending: self.pending }
+    }
+}
+
+#[test]
+fn live_composers_win_over_cached_drafts_in_either_window_order() {
+    let chat = |host: &str| HostItem { host: host.into(), id: "same".into() };
+    for reverse in [false, true] {
+        let mut kept = RestartDrafts::default();
+        for host in if reverse { ["b", "a"] } else { ["a", "b"] } {
+            let text = if host == "a" { "" } else { "fresh" };
+            kept.window(Some(chat(host)), text.into(), None, [
+                (chat("a"), "cleared".into()), (chat("b"), "outdated".into()), (chat("c"), "saved".into()),
+            ]);
+        }
+        kept.window(Some(chat("b")), "second".into(), None, []);
+        assert_eq!(kept.finish(vec![]).drafts, vec![(Some(chat("b")), "fresh".into()), (Some(chat("c")), "saved".into())]);
+    }
+}
+
+#[test]
+fn pending_live_edit_or_clear_beats_a_clean_window_in_either_order() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    for text in ["edited", ""] {
+        for first in [true, false] {
+            let mut kept = RestartDrafts::default();
+            for dirty in [first, !first] {
+                kept.window(Some(chat.clone()), if dirty { text } else { "old" }.into(),
+                    dirty.then(|| (2, "old".into())), []);
+            }
+            let state = kept.finish(vec![]);
+            assert_eq!(state.pending, vec![(chat.clone(), 2, "old".into())]);
+            assert_eq!(drafts(&state).get(&Some(chat.clone())).map(String::as_str).unwrap_or(""), text);
+        }
+    }
+}
+
+#[test]
+fn cleared_cached_and_pending_drafts_suppress_older_windows() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let mut kept = RestartDrafts::default();
+    kept.window(None, String::new(), None, [(chat.clone(), String::new())]);
+    kept.window(None, String::new(), None, [(chat.clone(), "old".into())]);
+    assert!(kept.finish(vec![]).drafts.is_empty());
+    let mut kept = RestartDrafts::default();
+    kept.window(Some(chat.clone()), String::new(), Some((3, "old".into())), []);
+    let state = kept.finish(vec![]);
+    assert_eq!(state.pending, vec![(chat, 3, "old".into())]);
+}
+
+/// Put pending edits and this window's launch session into a bounded cache
+/// last, even if several windows saved more than one cache can hold.
+pub fn window_drafts<'a>(state: &'a RestartState, session: Option<&str>) -> Vec<(&'a HostItem, &'a str)> {
+    let mut entries: Vec<_> = state.drafts.iter().filter_map(|(chat, text)| {
+        Some((chat.as_ref()?, text.as_str()))
+    }).collect();
+    entries.sort_by_key(|(chat, _)| (
+        Some(chat.id.as_str()) == session,
+        state.pending.iter().any(|(item, _, _)| item == *chat),
+    ));
+    entries
+}
+
+#[test]
+fn restored_window_keeps_its_live_and_pending_drafts_before_cached_copies() {
+    let chat = |n: usize| HostItem { host: "here".into(), id: n.to_string() };
+    let state = RestartState {
+        windows: vec![],
+        drafts: (0..205).map(|n| (Some(chat(n)), n.to_string())).collect(),
+        pending: vec![(chat(1), 2, "base".into())],
+    };
+    let mut cache = crate::chat::DraftCache::default();
+    for (chat, text) in window_drafts(&state, Some("0")) {
+        cache.insert(chat.clone(), text);
+    }
+    assert_eq!(cache.get(&chat(0)), Some(&"0"));
+    assert_eq!(cache.get(&chat(1)), Some(&"1"));
+    assert_eq!(cache.iter().count(), 200);
+}
+
 /// Drafts by chat, as kept.
 pub fn drafts(state: &RestartState) -> BTreeMap<Option<HostItem>, String> {
     state.drafts.iter().cloned().collect()
@@ -339,14 +500,19 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
 
 /// This process replaced by program (an update's) with args, the way exec_self does it.
 pub fn exec_at(exe: &std::path::Path, args: &[String]) -> std::io::Error {
+    exec_command(std::process::Command::new(exe).args(args))
+}
+
+/// Replace this process, applying any extra environment only to the replacement.
+pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        std::process::Command::new(exe).args(args).exec()
+        command.exec()
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(exe).args(args).spawn() {
+        match command.spawn() {
             Ok(_) => std::process::exit(0),
             Err(error) => error,
         }
@@ -361,12 +527,7 @@ pub fn quit_emissions() {
     let Ok(runtime) = crate::connection::runtime_dir() else {
         return;
     };
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("baude/emission");
+    let data = crate::folders::data().join("baude/emission");
     let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -488,9 +649,29 @@ mod rebuilt_tests {
 }
 
 #[test]
+fn restart_round_trip_preserves_windows_and_their_host_specific_drafts() {
+    let mut kept = RestartDrafts::default();
+    let mut windows = Vec::new();
+    for host in ["one", "two"] {
+        let chat = HostItem { host: host.into(), id: "shared-id".into() };
+        kept.window(Some(chat.clone()), format!("draft on {host}"), None, []);
+        windows.push(WindowState { cwd: format!("/{host}"), ..Default::default() });
+    }
+    let bytes = serde_json::to_vec(&kept.finish(windows)).unwrap();
+    let restored: RestartState = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.windows[0].cwd, "/one");
+    assert_eq!(others(&restored)[0].cwd, "/two");
+    let restored_drafts = drafts(&restored);
+    for host in ["one", "two"] {
+        let chat = HostItem { host: host.into(), id: "shared-id".into() };
+        assert_eq!(restored_drafts[&Some(chat)], format!("draft on {host}"));
+    }
+}
+
+#[test]
 fn every_window_after_the_first_is_opened_again() {
     let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
-    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![] };
+    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![], pending: vec![] };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
     assert!(others(&RestartState::default()).is_empty());

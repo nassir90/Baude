@@ -13,10 +13,33 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
+/// A soft wrap has two caret positions. A range ending at the break uses
+/// the preceding line end. The first selected glyph belongs to the new line.
+pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
+    glyph_span(layout, offset, ch).map(|(start, _)| start)
+}
+
+fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
+    let pos = layout.position_for_index(offset)?;
+    let next = layout.position_for_index(offset + ch.len_utf8());
+    Some((match next {
+        Some(next) if next.y > pos.y && ch != '\n' => point(layout.bounds().left(), next.y),
+        _ => pos,
+    }, next))
+}
+
+pub(super) struct PictureProbe {
+    pub range: Range<usize>,
+    pub key: u64,
+    pub show: Box<dyn FnOnce(crate::thumbnail::Visit, &mut Window, &mut App)>,
+}
+
 /// A inline element used to render a inline text and support selectable.
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
 pub(super) struct Inline {
+    cell: Option<(Range<usize>, super::TableCells)>,
+    probes: Vec<PictureProbe>,
     id: ElementId,
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
@@ -51,6 +74,20 @@ impl InlineState {
     }
 }
 
+pub(crate) struct TableCell {
+    pub range: Range<usize>,
+    pub text: gpui::SharedString,
+    pub layout: TextLayout,
+    links: Rc<Vec<(Range<usize>, LinkMark)>>,
+}
+
+impl TableCell {
+    pub(crate) fn follows(&self, position: Point<Pixels>) -> bool {
+        self.layout.bounds().contains(&position)
+            && Inline::link_for_position(&self.layout, &self.links, position).is_some()
+    }
+}
+
 impl Inline {
     pub(super) fn new(
         id: impl Into<ElementId>,
@@ -62,6 +99,8 @@ impl Inline {
         Self {
             id: id.into(),
             links: Rc::new(links),
+            cell: None,
+            probes: Vec::new(),
             highlights,
             mono: Vec::new(),
             in_table: false,
@@ -69,6 +108,16 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
+        self.cell = cell;
+        self
+    }
+
+    pub(super) fn probes(mut self, probes: Vec<PictureProbe>) -> Self {
+        self.probes = probes;
+        self
     }
 
     pub(super) fn table_cell(mut self, in_table: bool) -> Self {
@@ -143,12 +192,11 @@ impl Inline {
             let mut offset = 0;
             for c in self.text.chars() {
                 let next = offset + c.len_utf8();
-                if let Some(pos) = text_layout.position_for_index(offset)
+                if let Some((pos, end)) = glyph_span(text_layout, offset, c)
                     && pos.y + line_height > shown.top()
                     && pos.y < shown.bottom()
                 {
-                    let width = text_layout
-                        .position_for_index(next)
+                    let width = end
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
                     if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
@@ -174,13 +222,13 @@ impl Inline {
         let mut offset = 0;
         let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let Some(pos) = text_layout.position_for_index(offset) else {
+            let Some((pos, end)) = glyph_span(text_layout, offset, c) else {
                 offset += c.len_utf8();
                 continue;
             };
 
             let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(offset + 1) {
+            if let Some(next_pos) = end {
                 if next_pos.y == pos.y {
                     char_width = next_pos.x - pos.x;
                 }
@@ -203,17 +251,19 @@ impl Inline {
 
     /// Paint the selection background.
     fn paint_selection(
+        &self,
         selection: &Selection,
         text_layout: &TextLayout,
         bounds: &Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
+        self.paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
     }
 
     /// A stretch of the text (bytes start..end) shaded in colour, line by line as a selection is.
     fn paint_range(
+        &self,
         start: usize,
         end: usize,
         colour: gpui::Hsla,
@@ -226,7 +276,7 @@ impl Inline {
         if end < start {
             std::mem::swap(&mut start, &mut end);
         }
-        let Some(start_position) = text_layout.position_for_index(start) else {
+        let Some(start_position) = self.text.get(start..end).and_then(|s| s.chars().next()).and_then(|ch| glyph_start(text_layout, start, ch)) else {
             return;
         };
         let Some(end_position) = text_layout.position_for_index(end) else {
@@ -288,6 +338,70 @@ impl Inline {
     }
 }
 
+/// The text's runs: its highlights, and what's between them as text_style has it. White space between two is drawn as one
+/// of them if that only colours it: nobody sees a space's colour, and a run each time the colour changes is shaped by
+/// itself, so highlighted code took about twice the shaping it needed.
+fn text_runs(text: &str, highlights: &[(Range<usize>, HighlightStyle)], text_style: &gpui::TextStyle) -> Vec<gpui::TextRun> {
+    let only_colours = |h: &HighlightStyle| HighlightStyle { color: None, ..*h } == HighlightStyle::default();
+    // (as many as there can be: grown a run at a time, long code's list was copied over and over at every draw)
+    let mut ix = 0;
+    let gaps = highlights.iter().filter(|(range, _)| std::mem::replace(&mut ix, range.end) < range.start).count();
+    let mut runs: Vec<gpui::TextRun> = Vec::with_capacity(highlights.len() + gaps + usize::from(ix < text.len()));
+    let mut ix = 0;
+    let mut before: Option<&HighlightStyle> = None;
+    for (range, highlight) in highlights {
+        let mut len = range.len();
+        if ix < range.start {
+            let gap = &text[ix..range.start];
+            let blank = gap.chars().all(char::is_whitespace);
+            // (a line's indent with what follows it, a space in a line with what it follows)
+            if blank && only_colours(highlight) && (gap.contains('\n') || before.is_none()) {
+                len += gap.len();
+            } else if blank && before.is_some_and(only_colours) && let Some(last) = runs.last_mut() {
+                last.len += gap.len();
+            } else {
+                runs.push(text_style.to_run(gap.len()));
+            }
+        }
+        runs.push(text_style.clone().highlight(*highlight).to_run(len));
+        before = Some(highlight);
+        ix = range.end;
+    }
+    if ix < text.len() {
+        runs.push(text_style.to_run(text.len() - ix));
+    }
+    runs
+}
+
+/// Code with no ligature in it shaped without looking for one. macOS sets up a font's every contextual lookup afresh for each
+/// run, and a line of highlighted code is a run for each colour: that was most of the time a message with code took to come
+/// into sight.
+fn plain_shaping(text: &str, runs: &mut [gpui::TextRun]) {
+    thread_local! {
+        static PLAIN: gpui::FontFeatures = gpui::FontFeatures::disable_ligatures();
+    }
+    if !runs.iter().any(|run| super::hooks::plain_code_font(&run.font.family)) {
+        return;
+    }
+    let mut at = 0;
+    let mut before: Option<gpui::Hsla> = None;
+    for i in 0..runs.len() {
+        let (end, colour) = (at + runs[i].len, runs[i].color);
+        // (beside a run of its own colour, the letter next to it there too: the two are shaped as one)
+        let from = if before == Some(colour) { at.saturating_sub(1) } else { at };
+        let to = if runs.get(i + 1).is_some_and(|next| next.color == colour) { end + 1 } else { end };
+        let run = &mut runs[i];
+        if run.font.features == gpui::FontFeatures::default()
+            && super::hooks::plain_code_font(&run.font.family)
+            && text.get(from..to).is_some_and(super::hooks::without_ligatures)
+        {
+            run.font.features = PLAIN.with(Clone::clone);
+        }
+        before = Some(colour);
+        at = end;
+    }
+}
+
 impl Element for Inline {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -309,18 +423,7 @@ impl Element for Inline {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
 
-        let mut runs = Vec::new();
-        let mut ix = 0;
-        for (range, highlight) in self.highlights.iter() {
-            if ix < range.start {
-                runs.push(text_style.clone().to_run(range.start - ix));
-            }
-            runs.push(text_style.clone().highlight(*highlight).to_run(range.len()));
-            ix = range.end;
-        }
-        if ix < self.text.len() {
-            runs.push(text_style.to_run(self.text.len() - ix));
-        }
+        let mut runs = text_runs(&self.text, &self.highlights, &text_style);
         // (inline code in the code font: its runs split where a code range starts or ends, those inside it given it)
         if !self.mono.is_empty() {
             let family = cx.theme().mono_font_family.clone();
@@ -351,6 +454,7 @@ impl Element for Inline {
             runs = split;
         }
 
+        plain_shaping(&self.text, &mut runs);
         self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
         let (layout_id, _) =
             self.styled_text
@@ -371,6 +475,32 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
+        if let Some((range, cells)) = &self.cell {
+            cells.borrow_mut().push(TableCell {
+                range: range.clone(), text: self.text.clone(),
+                layout: self.styled_text.layout().clone(), links: self.links.clone(),
+            });
+        }
+        // A paragraph can contain dozens of separate picture lines. Test
+        // the shaped position of each alternative, including soft wraps.
+        for probe in self.probes.drain(..) {
+            let layout = self.styled_text.layout();
+            let start = probe.range.start;
+            let at = self.text.get(start..).and_then(|tail| tail.chars().next())
+                .and_then(|ch| glyph_start(layout, start, ch))
+                .or_else(|| layout.position_for_index(start))
+                .unwrap_or(bounds.origin);
+            // The final caret is on the line containing the last alternative
+            // glyph, even when the next character starts a soft wrap.
+            let last = layout.position_for_index(probe.range.end).unwrap_or(at);
+            let area = Bounds::new(
+                point(bounds.left(), at.y),
+                gpui::size(bounds.size.width.max(px(1.)), (last.y - at.y).max(px(0.)) + layout.line_height()),
+            );
+            if let Some(ticket) = crate::thumbnail::visit(probe.key, area, window) {
+                (probe.show)(ticket, window, cx);
+            }
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         hitbox
     }
@@ -398,6 +528,18 @@ impl Element for Inline {
             self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
+        let mut marked = Vec::new();
+        if let Some(view) = GlobalState::global(cx).text_view_state()
+            && let Some(reader) = &view.read(cx).reading
+        {
+            let selected = state.selection.map(|s| s.start..s.end);
+            reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
+                marked.push(bytes.clone());
+                if Some(&bytes) != selected.as_ref() {
+                    self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
+                }
+            });
+        }
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
         // (only a view under the shared selection: what it finds is what that selection shades)
         if let Some((at, whole)) = GlobalState::global(cx)
@@ -441,11 +583,11 @@ impl Element for Inline {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
             for (start, end) in occurrences(&self.text, &marks.words) {
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
-                Self::paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+                self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
         }
         if let Some(selection) = &state.selection {
-            Self::paint_selection(selection, &text_layout, &bounds, window, cx);
+            self.paint_selection(selection, &text_layout, &bounds, window, cx);
         }
 
         // mouse move, update hovered link (only where there are links: a code box's every move would draw the chat again)
@@ -494,13 +636,18 @@ impl Element for Inline {
                 let text_layout = text_layout.clone();
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
+                        if (event.modifiers.platform || event.modifiers.control)
+                            && text_layout.index_for_position(event.position).is_ok_and(|i| marked.iter().any(|r| r.contains(&i)))
+                        {
+                            return;
+                        }
                         cx.stop_propagation();
                         // (the app's own links, a file's at its line, opened by it; anything else as an address)
                         if !super::hooks::open_link(&link.url, window, cx) {
@@ -538,9 +685,9 @@ fn word_ends(
         start = text[..start].char_indices().rev().take_while(|(_, c)| wordy(*c)).last().map_or(start, |(i, _)| i);
         end += text[end..].char_indices().take_while(|(_, c)| wordy(*c)).map(|(_, c)| c.len_utf8()).sum::<usize>();
     }
-    let first = layout.position_for_index(start)?;
-    let last_start = text[..end].char_indices().last().map_or(start, |(i, _)| i);
-    let last = layout.position_for_index(last_start)?;
+    let first = glyph_start(layout, start, text[start..].chars().next()?)?;
+    let (last_start, last_char) = text[..end].char_indices().next_back()?;
+    let last = glyph_start(layout, last_start, last_char)?;
     let last_w = layout.position_for_index(end).filter(|n| n.y == last.y).map_or(line_height.half(), |n| n.x - last.x);
     let half = line_height.half();
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))
@@ -626,6 +773,76 @@ fn point_in_text_selection(
 mod tests {
     use super::point_in_text_selection;
     use gpui::{point, px, size, Bounds};
+
+    #[gpui::test]
+    fn chat_link_opens_once_on_left_release_only(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, MouseButton, Render, Window};
+        struct Reply;
+        impl Render for Reply {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                crate::text::TextView::markdown("reply", "[North trail](https://example.org/map)", w, cx)
+                    .selectable(true).shared_selection(true)
+            }
+        }
+        cx.update(crate::init);
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let opened = calls.clone();
+        crate::text::set_link_opener(move |url, _, _| {
+            assert_eq!(url, "https://example.org/map");
+            opened.set(opened.get() + 1);
+            true
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Reply);
+        cx.run_until_parked();
+        for (button, expected) in [(MouseButton::Left, 1), (MouseButton::Right, 1)] {
+            let at = point(px(12.), px(9.));
+            cx.simulate_mouse_down(at, button, Default::default());
+            cx.simulate_mouse_up(at, button, Default::default());
+            cx.run_until_parked();
+            assert_eq!(calls.get(), expected);
+        }
+    }
+    #[test]
+    fn a_space_between_two_colours_is_no_run_of_its_own() {
+        use gpui::{red, blue, FontWeight, HighlightStyle, TextStyle};
+        let colour = |c| HighlightStyle { color: Some(c), ..Default::default() };
+        let base = TextStyle::default();
+        let runs = |text: &str, highlights: &[_]| {
+            let runs = super::text_runs(text, highlights, &base);
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+            runs.iter().map(|r| (r.len, r.color)).collect::<Vec<_>>()
+        };
+        // (a space with what it follows, a new line and its indent with what follows it; one beside a sign with that)
+        let code = "let x = 1;\n    if y";
+        assert_eq!(
+            runs(code, &[(0..3, colour(red())), (4..5, colour(blue())), (8..9, colour(red())), (15..17, colour(blue()))]),
+            [(4, red()), (1, blue()), (3, base.color), (1, red()), (6, base.color), (2, blue()), (2, base.color)]
+        );
+        assert_eq!(runs("{\n  if", &[(0..1, colour(red())), (4..6, colour(blue()))]), [(1, red()), (5, blue())]);
+        // (seen in a space: a line under it, or shading. Left as it was)
+        let code = HighlightStyle { background_color: Some(red()), ..Default::default() };
+        let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        assert_eq!(runs("a b c", &[(0..1, code), (2..3, bold)]).iter().map(|r| r.0).collect::<Vec<_>>(), [1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn only_code_without_a_ligature_is_shaped_plainly() {
+        crate::text::set_plain_code_fonts(|family| family == "Code");
+        let mut style = gpui::TextStyle::default();
+        let plain = |style: &gpui::TextStyle, parts: &[(&str, gpui::Hsla)]| {
+            let text: String = parts.iter().map(|p| p.0).collect();
+            let mut runs: Vec<_> = parts.iter().map(|(t, c)| gpui::TextRun { color: *c, ..style.to_run(t.len()) }).collect();
+            super::plain_shaping(&text, &mut runs);
+            runs.iter().map(|r| r.font.features != gpui::FontFeatures::default()).collect::<Vec<_>>()
+        };
+        let (a, b) = (gpui::red(), gpui::blue());
+        assert_eq!(plain(&style, &[("let", a)]), [false], "another font");
+        style.font_family = "Code".into();
+        assert_eq!(plain(&style, &[("let ", a), ("x = ", b), ("a->b", a), ("0x1f", b), ("www", a), ("é", b)]), [true, true, false, false, false, false]);
+        // (- and > of one colour are one arrow; of two, each its own)
+        assert_eq!(plain(&style, &[("-", a), (">", a)]), [false, false]);
+        assert_eq!(plain(&style, &[("-", a), (">", b)]), [true, true]);
+    }
 
     #[test]
     fn pressing_in_the_first_column_is_not_a_margin_press_in_the_second() {

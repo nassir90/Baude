@@ -11,7 +11,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use gpui_kit::{ActiveTheme, Sizable};
 
@@ -29,6 +29,7 @@ pub(super) type Markdown<'a> = dyn Fn(ElementId, &str, &mut Window, &mut App) ->
 /// The open chat's permission asks (Session.asks), and those answered here and not yet gone from it.
 #[derive(Default)]
 pub(super) struct Asks {
+    pub publications: history::Publications,
     /// The chat they're of: an answer goes to it, whichever's open by then.
     pub chat: Option<client_core::state::HostItem>,
     pub list: Vec<client_core::wire::types::Ask>,
@@ -59,8 +60,8 @@ pub(super) struct Asks {
 pub(super) struct InChat {
     pub live: Vec<client_core::inbox::AskRef>,
     pub listed: BTreeSet<String>,
-    /// Each ask's latest call (ask_user, then revise_asks of it), by its id: the one it's shown under.
-    pub latest: std::collections::HashMap<String, String>,
+    /// Ask ID by the latest call that created or revised it.
+    pub by_call: std::collections::HashMap<String, String>,
     pub views: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(String, String), gpui::Entity<super::inbox::AskInChat>>>>,
 }
 
@@ -151,6 +152,66 @@ const CARD_H: f32 = 10.;
 /// pictures): a card's side's worth, one rule for every part.
 const UNDER_LINE: f32 = CARD_H;
 
+/// The pill on a call's line that opens what went in (out false) or came out (true) under it: word, pressed while open.
+/// Its own click: not the line's under it.
+fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx, ink: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+    let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
+    div()
+        .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
+        .flex_shrink_0()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .text_size(px(c.metrics.body * 0.85))
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .bg(ink.opacity(if open { 0.18 } else { 0.1 }))
+        .hover(|s| s.bg(ink.opacity(0.15)))
+        .child(word)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            toggle(&shell, key.clone(), index, cx)
+        })
+}
+
+/// Keep the same action order in a call and in a standalone prompt, wrapping
+/// whole buttons first and shortening a label only when it cannot fit alone.
+fn ask_actions() -> gpui::Div {
+    row().w_full().flex_wrap().gap(px(6.))
+}
+
+/// A permission ask's button: look Some(true) the one suggested, Some(false) the one that refuses, None a plain one;
+/// faint and still once the ask's answered.
+fn ask_button(
+    id: String,
+    word: String,
+    look: Option<bool>,
+    answered: bool,
+    destructive: gpui::Hsla,
+    theme: &gpui_kit::Theme,
+    answer: impl Fn(&mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .h(px(28.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .min_w_0()
+        .max_w(px(320.))
+        .rounded(px(6.))
+        .map(|el| match look {
+            Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
+            // (Adwaita's destructive-action: its red filled, white words; the theme's danger is the paler text red)
+            Some(false) => el.bg(destructive).text_color(gpui::white()).font_weight(FontWeight::BOLD),
+            None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
+        })
+        .when(answered, |el| el.opacity(0.5))
+        .when(!answered, |el| el.cursor_pointer().on_click(move |_, _, cx| answer(cx)))
+        .child(div().truncate().child(word))
+}
+
 /// key's open state flipped in the window, its list item measured again.
 pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
     let _ = shell.update(cx, |this, cx| {
@@ -197,6 +258,7 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
     let (shell, index) = (c.shell.clone(), c.index);
     let toggle_key = (key.clone(), false);
     let line = row()
+        .w_full()
         .child(
             row()
                 .id(SharedString::from(format!("run-line:{key}")))
@@ -212,7 +274,9 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
                 .child(div().opacity(0.8).child(history::run_line(run)))
                 .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx)),
         )
-        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)));
+        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)))
+        // (what it read, small at the line's end: opened, its calls' cards show them)
+        .when(!open, |el| el.child(div().flex_1()).children(super::linked_media::run_thumbs(run, &key, &c.shell, cx)));
     column()
         .w_full()
         .py(px(2.))
@@ -223,10 +287,24 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
         .into_any_element()
 }
 
+pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
+    div().text_size(px(c.metrics.body * 0.85)).child(
+        div().id(("publication", c.key)).opacity(0.6).cursor_pointer()
+            .hover(|s| s.opacity(1.)).child(text)
+            .on_click(move |_, _, cx| cx.open_url(&url)),
+    )
+}
+
 /// A call's card (toolcards.ToolCard): its name in bold, its Input and Output toggles, the line on what it's for; a
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    if tool.name.rsplit("__").next() == Some("Artifact") && !tool.failed
+        && let Some((_, info)) = c.asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id))
+    {
+        let text = say("artifacts.published", &[("title", info.title().into())]);
+        return published(text, info.url.clone(), c).into_any_element();
+    }
     if let Some(card) = mesh_card(tool, c, window, cx) {
         return card;
     }
@@ -235,11 +313,9 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live in place of its line;
     // once it's answered or gone from the Inbox, Answered under its line; till its host's Inbox has come, its line
     // alone: toolcards.show_ask, inboxview.AskInChat)
-    let made = client_core::inboxask::ASKS_PERSON
-        .contains(&tool.name.as_str())
-        .then(|| tool.output.as_deref().and_then(client_core::inboxask::ask_made))
-        .flatten()
-        .filter(|id| c.asks.inbox.latest.get(id) == Some(&tool.id))
+    let made = c.asks.inbox.by_call.get(&tool.id)
+        .filter(|_| client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str()))
+        .cloned()
         .and_then(|id| {
             let chat = c.asks.chat.as_ref()?;
             c.asks.inbox.listed.contains(&chat.host).then(|| (chat.host.clone(), id))
@@ -265,22 +341,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| {
-        let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
-        div()
-            .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
-            .flex_shrink_0()
-            .px(px(7.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .text_size(px(m.body * 0.85))
-            .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
-            .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
-            .hover(|s| s.bg(theme.foreground.opacity(0.15)))
-            .child(word)
-            .on_click(move |_, _, cx| toggle(&shell, key.clone(), index, cx))
-    };
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
     let label = history::tool_label(&tool.name);
     let line = row()
         .gap(px(8.))
@@ -416,36 +477,15 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
     // (Allow suggested, Deny destructive, Always plain)
     let button = |id: &str, word: String, how: fn(String) -> AskHow, look: Option<bool>| {
         let (shell, request, chat, asked_tool) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone(), asked_tool.clone());
-        div()
-            .id(SharedString::from(format!("ask-{id}:{}", ask.request_id)))
-            .h(px(28.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .max_w(px(320.))
-            .rounded(px(6.))
-            .map(|el| match look {
-                Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
-                // (Adwaita's destructive-action: its red filled, white words; the theme's danger is the paler text red)
-                Some(false) => el.bg(destructive).text_color(gpui::white()).font_weight(FontWeight::BOLD),
-                None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
-            })
-            .when(answered, |el| el.opacity(0.5))
-            .when(!answered, |el| {
-                el.cursor_pointer().on_click(move |_, _, cx| {
-                    if let Some(chat) = chat.clone() {
-                        let how = how(asked_tool.clone());
-                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), how, cx));
-                    }
-                })
-            })
-            .child(div().truncate().child(word))
+        ask_button(format!("ask-{id}:{}", ask.request_id), word, look, answered, destructive, &theme, move |cx| {
+            if let Some(chat) = chat.clone() {
+                let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), how(asked_tool.clone()), cx));
+            }
+        })
     };
     // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
     // card's header names the tool, so no line asks it again: windowremote.permission_card)
-    row()
-        .gap(px(6.))
+    ask_actions()
         .pt(px(8.))
         .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, Some(true)))
         // (allowed now, and whenever this chat's agent asks for it again)
@@ -889,7 +929,7 @@ fn styled_box(
 fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
-    let key = fxhash(key);
+    let key = frontend_gpui::ui::hash(key);
     let dim = theme.muted_foreground;
     div()
         .relative()
@@ -939,12 +979,11 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .mt(px(UNDER_LINE))
         .mb(px(CARD_H - CARD_V))
         .rounded(px(4.))
-        .overflow_hidden()
         .border_1()
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .h(px(h * scale))
-        .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
@@ -969,22 +1008,14 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
             let el = div()
                     .id(SharedString::from(key.clone()))
                     .rounded(px(4.))
-                    .overflow_hidden()
                     .border_1()
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()
-}
-
-fn fxhash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }
 
 /// The `tools` scene: a call of each kind its card draws differently, their parts opened, for a shot of them all
@@ -1115,12 +1146,6 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         tools: vec!["Bash".into(), "Read".into()],
         ..Default::default()
     };
-    let hash = |t: &str| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        t.hash(&mut h);
-        h.finish()
-    };
     let blocks = vec![
         ChatBlock::Compaction(compaction),
         ChatBlock::TaskNote(TaskNote { what: "Build".into(), desc: "cargo build --release".into(), ending: "finished".into(), failed: false }),
@@ -1140,14 +1165,14 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Note(history::Note {
             text: "Committed on gpui/note-scene".into(),
             git: Some(history::GitAt { branch: "gpui/note-scene".into(), folder: None }),
-            trust: None,
+            artifact_url: None, trust: None,
         }),
-        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, trust: None }),
+        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, artifact_url: None, trust: None }),
         // (Claude not trusting the chat's folder: Trust This Folder beside it, C-96)
         ChatBlock::Note(history::Note {
             text: say("chat_notes.untrusted", &[("n", 2.into()), ("folder", "/tmp/demo".into())]),
             git: None,
-            trust: Some(history::TrustAsk { folder: "/tmp/demo".into(), config: "/tmp/demo/.claude.json".into() }),
+            artifact_url: None, trust: Some(history::TrustAsk { folder: "/tmp/demo".into(), config: "/tmp/demo/.claude.json".into() }),
         }),
         ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
         ChatBlock::Interrupted,
@@ -1155,7 +1180,7 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     .into_iter()
     .map(Arc::new)
     .collect();
-    let open = vec![(format!("compaction:{:x}", hash(summary)), false), (format!("the-ask:{:x}", hash(ask)), false)];
+    let open = vec![(format!("compaction:{:x}", frontend_gpui::ui::hash(summary)), false), (format!("the-ask:{:x}", frontend_gpui::ui::hash(ask)), false)];
     (blocks, open)
 }
 
@@ -1290,27 +1315,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
     let read = tool.output.as_deref().is_some_and(|t| !tool.failed && serde_json::from_str::<client_core::mesh_card::Reply>(t).is_ok());
     let unread = tool.output.clone().filter(|_| !read);
     let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| {
-        let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
-        div()
-            .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
-            .flex_shrink_0()
-            .px(px(7.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .text_size(px(m.body * 0.85))
-            .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
-            .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
-            .hover(|s| s.bg(theme.foreground.opacity(0.15)))
-            .child(word)
-            // (its own click: not the line's opening of the chat)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                toggle(&shell, key.clone(), index, cx)
-            })
-    };
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
     let openable = line.tip.is_some();
     let head = row()
         .id(SharedString::from(format!("mesh-head:{}", tool.id)))
@@ -1555,28 +1560,10 @@ impl Shell {
                     .unwrap_or_else(|| serde_json::to_string(&input).unwrap_or_default());
                 let answered = asks.answered.contains(&ask.request_id);
                 let button = |id: &str, word: String, how: AskHow, look: Option<bool>| {
-                    let (chat, request) = (chat.clone(), ask.request_id.clone());
-                    div()
-                        .id(SharedString::from(format!("unplaced-{id}:{}", ask.request_id)))
-                        .h(px(28.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .max_w(px(320.))
-                        .rounded(px(6.))
-                        .map(|el| match look {
-                            Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
-                            Some(false) => el.bg(destructive).text_color(gpui::white()).font_weight(FontWeight::BOLD),
-                            None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
-                        })
-                        .when(answered, |el| el.opacity(0.5))
-                        .when(!answered, |el| {
-                            el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                this.answer_ask(chat.clone(), request.clone(), how.clone(), cx);
-                            }))
-                        })
-                        .child(div().truncate().child(word))
+                    let (shell, chat, request) = (cx.entity().downgrade(), chat.clone(), ask.request_id.clone());
+                    ask_button(format!("unplaced-{id}:{}", ask.request_id), word, look, answered, destructive, &theme, move |cx| {
+                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat.clone(), request.clone(), how.clone(), cx));
+                    })
                 };
                 let always = say("asks.always_allow", &[("tool", label.as_str().into())]);
                 div()
@@ -1600,8 +1587,7 @@ impl Shell {
                                 el.child(div().text_color(theme.muted_foreground).line_clamp(6).child(what))
                             })
                             .child(
-                                row()
-                                    .gap(px(6.))
+                                ask_actions()
                                     .child(button("allow", say("common.allow", &[]), AskHow::Allow, Some(true)))
                                     // (no tool named: nothing to allow always)
                                     .when(!tool.is_empty(), |el| el.child(button("always", always, AskHow::Always(tool.clone()), None)))

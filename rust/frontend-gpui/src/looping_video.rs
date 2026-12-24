@@ -198,29 +198,75 @@ pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
-/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
+/// What a video's shown by before it's played: its first frame at most tall pixels high, its own size, how long it is.
+pub struct First {
+    pub picture: image::RgbaImage,
+    pub size: (u32, u32),
+    pub length: Duration,
+}
+
+/// The video's first frame. Slow: call it off the window's thread.
 #[cfg(target_os = "macos")]
-fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
-    use objc2::AllocAnyThread as _;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+pub fn first(video: &Path, tall: u32) -> Result<First, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let (generator, seconds) = generator(video, (f64::from(tall) * 4., f64::from(tall)));
+        #[allow(deprecated)]
+        let cg = unsafe { generator.copyCGImageAtTime_actualTime_error(objc2_core_media::CMTime::with_seconds(0., 600), std::ptr::null_mut()) }
+            .map_err(|e| e.localizedDescription().to_string())?;
+        let picture = crate::mac_picture::rgba(&cg).ok_or_else(|| format!("{}: its first frame can't be drawn", video.display()))?;
+        // (its shape's what's asked of it: its own size isn't known without its tracks being loaded)
+        let size = picture.dimensions();
+        Ok(First { picture, size, length: Duration::from_secs_f64(seconds.max(0.)) })
+    })
+}
+
+/// The video's first frame. Slow: call it off the window's thread.
+#[cfg(not(target_os = "macos"))]
+pub fn first(video: &Path, tall: u32) -> Result<First, String> {
+    let mut got = None;
+    let length = h264(video, Duration::ZERO, &mut |_, yuv| {
+        got = picture(yuv);
+        got.is_none()
+    })?;
+    let picture = got.ok_or_else(|| format!("{}: no frames in it", video.display()))?;
+    let (w, h) = picture.dimensions();
+    let picture = if h > tall && tall > 0 {
+        image::imageops::resize(&picture, (w * tall / h).max(1), tall, image::imageops::FilterType::Triangle)
+    } else {
+        picture
+    };
+    Ok(First { picture, size: (w, h), length })
+}
+
+/// The video at path's frames as the system's decoder gives them, turned as it says, at most this wide and high;
+/// and its length in seconds.
+#[cfg(target_os = "macos")]
+fn generator(video: &Path, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_foundation::AVAssetImageGenerator>, f64) {
     use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
-    use objc2_core_media::{CMTime, kCMTimeZero};
-    use objc2_core_foundation::CGSize;
-    use objc2_foundation::{NSDictionary, NSURL, NSString};
+    use objc2_foundation::{NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&video.to_string_lossy()));
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
     let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
     unsafe {
         generator.setAppliesPreferredTrackTransform(true);
-        generator.setMaximumSize(CGSize { width: f64::from(WIDE), height: f64::from(WIDE) * 4. });
+        generator.setMaximumSize(objc2_core_foundation::CGSize { width: most.0, height: most.1 });
+    }
+    let length = unsafe { asset.duration() };
+    (generator, if length.timescale > 0 { length.value as f64 / f64::from(length.timescale) } else { 0. })
+}
+
+/// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
+/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
+#[cfg(target_os = "macos")]
+fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
+    use objc2_core_media::{CMTime, kCMTimeZero};
+    let (generator, seconds) = generator(video, (f64::from(WIDE), f64::from(WIDE) * 4.));
+    unsafe {
         // (near enough a frame at each time, not exactly it: each exact one decodes back from its keyframe)
         let near = CMTime::with_seconds(1.0 / 24.0, 600);
         generator.setRequestedTimeToleranceBefore(near);
         generator.setRequestedTimeToleranceAfter(kCMTimeZero);
     }
-    let length = unsafe { asset.duration() };
-    let seconds = if length.timescale > 0 { length.value as f64 / f64::from(length.timescale) } else { 0. };
     let mut any = false;
     let mut refused = None;
     let mut at = 0.0;
@@ -230,9 +276,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
             #[allow(deprecated)]
             let cg = unsafe { generator.copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut()) }
                 .map_err(|e| e.localizedDescription().to_string())?;
-            let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
-            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
-            Ok(png.and_then(|png| image::load_from_memory(&png.to_vec()).ok()).map(|img| img.to_rgba8()))
+            Ok(crate::mac_picture::rgba(&cg))
         });
         at += 1.0 / FPS;
         match got {
@@ -255,10 +299,45 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: baseline H.264).
 #[cfg(not(target_os = "macos"))]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
-    use openh264::{decoder::Decoder, formats::YUVSource as _};
+    let mut next = 0.0;
+    h264(video, Duration::ZERO, &mut |at, yuv| {
+        let at = at.as_secs_f64();
+        if at > SECONDS {
+            return false;
+        }
+        // (every frame decoded, each needing those before it; only those FPS apart kept)
+        if at + 1e-6 >= next && let Some(img) = picture(yuv) {
+            next = at + 1.0 / FPS;
+            let (w, h) = img.dimensions();
+            frame(if w > WIDE {
+                image::imageops::resize(&img, WIDE, (h * WIDE / w).max(1), image::imageops::FilterType::Triangle)
+            } else {
+                img
+            });
+        }
+        true
+    })
+    .map(drop)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::RgbaImage> {
+    use openh264::formats::YUVSource as _;
+    let (w, h) = yuv.dimensions();
+    let mut rgba = vec![0u8; w * h * 4];
+    yuv.write_rgba8(&mut rgba);
+    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+}
+
+/// The H.264 video in the MP4 at path decoded from the last whole frame at or before from, each frame given with its
+/// time till frame says to stop; the video's length. (A frame it can't read is skipped, as a player does; said only if
+/// none could be.)
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn h264(video: &Path, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
     let file = File::open(video).map_err(|e| format!("{}: {e}", video.display()))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).map_err(|e| format!("{}: {e}", video.display()))?;
+    let length = mp4.duration();
     let track = mp4
         .tracks()
         .values()
@@ -266,49 +345,44 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
         .ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
     let (id, samples, timescale) = (track.track_id(), track.sample_count(), f64::from(track.timescale().max(1)));
     let start = annex_b(&[track.sequence_parameter_set().map_err(|e| e.to_string())?, track.picture_parameter_set().map_err(|e| e.to_string())?]);
-    let mut decoder = Decoder::new().map_err(|e| e.to_string())?;
+    let mut decoder = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
+    // (where to start: the last whole frame that isn't past from)
+    let mut begin = 1;
+    if !from.is_zero() {
+        for i in 1..=samples {
+            let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
+            if sample.start_time as f64 / timescale > from.as_secs_f64() {
+                break;
+            }
+            if sample.is_sync {
+                begin = i;
+            }
+        }
+    }
     // (its parameter sets go in ahead of its first frame)
     let mut first = Some(start);
     let mut refused = None;
     let mut any = false;
-    let mut next = 0.0;
-    for i in 1..=samples {
+    for i in begin..=samples {
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
-        let at = sample.start_time as f64 / timescale;
-        if at > SECONDS {
-            break;
-        }
         let mut nals = first.take().unwrap_or_default();
         nals.extend(length_to_annex_b(&sample.bytes));
-        // (a frame it can't read skipped, as a player does; said only if none could be)
-        let yuv = match decoder.decode(&nals) {
-            Ok(Some(yuv)) => yuv,
-            Ok(None) => continue,
+        match decoder.decode(&nals) {
+            Ok(Some(yuv)) => {
+                any = true;
+                if !frame(Duration::from_secs_f64(sample.start_time as f64 / timescale), &yuv) {
+                    break;
+                }
+            }
+            Ok(None) => {}
             Err(e) => {
                 refused.get_or_insert_with(|| e.to_string());
-                continue;
             }
-        };
-        // (every frame decoded, each needing those before it; only those FPS apart kept)
-        if at + 1e-6 < next {
-            continue;
         }
-        next = at + 1.0 / FPS;
-        let (w, h) = yuv.dimensions();
-        let mut rgba = vec![0u8; w * h * 4];
-        yuv.write_rgba8(&mut rgba);
-        let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) else { continue };
-        any = true;
-        frame(if w as u32 > WIDE {
-            let tall = (h as u32 * WIDE / w as u32).max(1);
-            image::imageops::resize(&img, WIDE, tall, image::imageops::FilterType::Triangle)
-        } else {
-            img
-        });
     }
     match refused {
         Some(why) if !any => Err(format!("{}: {why}", video.display())),
-        _ => Ok(()),
+        _ => Ok(length),
     }
 }
 

@@ -94,6 +94,27 @@ class HomeArchivedTest {
         assertEquals(listOf("arch_child"), archivedIds)
     }
 
+    @Test fun aChatIsListedOnceUnderWhatStartedItWhereverThatIs() {
+        Mesh.sessions["h1"] = listOf(
+            session("top", 100.0),
+            session("twice", 90.0), session("twice", 80.0), // (its host lists it twice)
+            session("a", 70.0, spawnedBy = "b"), session("b", 60.0, spawnedBy = "a"), // (each started by the other)
+        )
+        Mesh.sessions["h2"] = listOf(
+            session("far", 50.0, spawnedBy = "top"), session("farther", 40.0, spawnedBy = "far"),
+            session("its_own", 30.0, spawnedBy = "nowhere"),
+        )
+        fun listed(q: String) = sections(q).flatMap { it.rows }.map { it.id to it.depth }
+        assertEquals(setOf("h2/far", "h2/farther"), startedElsewhere())
+        val all = listed("")
+        assertEquals(listOf("top" to 0, "far" to 1, "farther" to 2, "twice" to 0), all.take(4))
+        assertEquals(listOf("a", "b"), all.drop(4).map { it.first }.sorted())
+        assertEquals(listOf("top" to 0), listed("TOP"))
+        assertEquals(emptyList<Any>(), listed("far")) // (its agent not found: nor is it)
+        HomePrefs.host.value = "h2"
+        assertEquals(listOf("its_own" to 0), listed(""))
+    }
+
     @Test fun archivedChatLastOpenStaysWhereItWasGreyedWithItsArchivedAgents() { // (BaudeInternal#406)
         Mesh.sessions["h1"] = listOf(
             session("bot1", 100.0, bot = "Recovery"),

@@ -240,124 +240,120 @@ fun shortPath(hostId: String, cwd: String): String {
     return if (home.isNotEmpty() && (cwd == home || cwd.startsWith("$home/"))) "~" + cwd.removePrefix(home) else cwd
 }
 
+/** A chat as the list's worked out: what's asked of it again and again found once, and where it's going. */
+private class Row(val host: String, val s: Msg.Session) {
+    val key = "$host/${s.id.orEmpty()}"
+    val said = said(s)
+    var agent: Row? = null // (the one that started it, on its host or another)
+    var listed = false
+    var pulled = false // (listed only as its agent is)
+    var kept = false
+    var greyed = false
+    var archived = false
+    var placed = false
+    val under = ArrayList<Row>(0)
+}
+
+/** Every host's chats, each once whatever its host says (two rows with one key would end the app). */
+private fun rows() = Mesh.sessions.flatMap { (h, list) -> list.map { Row(h, it) }.distinctBy { it.key } }
+
+/** Chats by id, and by cli_id where that's no chat's id: on a host, and wherever. */
+private class ById(rows: List<Row>) {
+    private val hosts = HashMap<String, HashMap<String, Row>>()
+    private val all = HashMap<String, Row>()
+
+    init {
+        for (r in rows) r.s.cliId?.ifBlank { null }?.let { on(r.host)[it] = r; all.putIfAbsent(it, r) }
+        for (r in rows) r.s.id?.ifBlank { null }?.let { on(r.host)[it] = r; all[it] = r }
+    }
+
+    private fun on(host: String) = hosts.getOrPut(host) { HashMap() }
+    fun on(host: String, id: String): Row? = hosts[host]?.get(id)
+    fun anywhere(id: String): Row? = all[id]
+}
+
 /** The chats ("host/id") an agent on another host started (spawned_by: a session of another host, none of their own
  * host's; archived, hidden here and those of a gone host too), and those such a chat started in turn there: each is
  * listed only under the agent that started it, never among its own host's chats (Baude's started_elsewhere;
  * schema/ui/Sidebar.region.json). One whose agent is nowhere (deleted, say) is its host's. */
-fun startedElsewhere(): Set<String> {
-    val byKey = HashMap<String, Msg.Session>() // ("host/id" and "host/cli_id": exact id always beats cli_id)
-    val hostsOf = HashMap<String, MutableSet<String>>() // (an id: the hosts that have a session by it)
-    for ((h, list) in Mesh.sessions) for (s in list) s.cliId?.ifBlank { null }?.let { cid ->
-        byKey["$h/$cid"] = s
-        hostsOf.getOrPut(cid) { HashSet() }.add(h)
+fun startedElsewhere(): Set<String> = rows().let { startedElsewhere(it, ById(it)) }
+
+private fun startedElsewhere(rows: List<Row>, byId: ById): Set<String> {
+    fun far(r: Row, seen: Set<String>): Boolean {
+        val p = r.s.spawnedBy?.ifBlank { null } ?: return false
+        val up = byId.on(r.host, p) ?: return byId.anywhere(p) != null
+        return up !== r && up.s.id.orEmpty() !in seen && far(up, seen + r.s.id.orEmpty()) // (a loop of them: its host's own)
     }
-    for ((h, list) in Mesh.sessions) for (s in list) s.id?.ifBlank { null }?.let { sid ->
-        byKey["$h/$sid"] = s
-        hostsOf.getOrPut(sid) { HashSet() }.add(h)
-    }
-    fun far(h: String, s: Msg.Session, seen: Set<String>): Boolean {
-        val p = s.spawnedBy?.ifBlank { null } ?: return false
-        val up = byKey["$h/$p"] ?: return hostsOf[p].orEmpty().any { it != h }
-        return up !== s && up.id.orEmpty() !in seen && far(h, up, seen + s.id.orEmpty()) // (a loop of them: its host's own)
-    }
-    return Mesh.sessions.flatMap { (h, list) -> list.filter { far(h, it, emptySet()) }.map { "$h/${it.id.orEmpty()}" } }.toSet()
+    return rows.filter { far(it, emptySet()) }.mapTo(HashSet()) { it.key }
 }
 
 /** The sections, as Baude's sidebar makes them (groups()): the Bots first (by folder), then the Desktop group's chats
  * (Claude Desktop's), then each folder by its newest chat, or each day; a chat nested under the one that forked or started it; archived ones last. query: what's
- * searched for (title, folder, host, Bot's name). */
+ * searched for (title, folder, host, Bot's name). It's worked out each time Home's drawn, of every chat there is: each
+ * is gone over a few times at most, and only those an agent started more. */
 fun sections(query: String): List<Section> {
-    val q = query.trim().lowercase()
+    val q = query.trim()
     HomePrefs.unhide()
     val pick = picked()
-    val shown = Mesh.sessions.keys.filter { it == pick }.sorted()
-    val live = ArrayList<Item>()
-    val archived = ArrayList<Item>()
     val groups = HomePrefs.groups.toSet()
     // (as Baude's sidebar lists them: each host's sessions that pass the host picked and the groups shown; a chat an
     // agent started, on another host or in another group, pulled in to go under it if that's listed (one an agent on
     // another host started: only so); then the search)
-    val everywhere = Mesh.sessions.flatMap { (h, list) -> list.filter { it.draft != true && "$h/${it.id.orEmpty()}" !in HomePrefs.hidden }.map { h to it } }
-    fun key(h: String, s: Msg.Session) = "$h/${s.id.orEmpty()}"
-    val byKey = HashMap<String, Pair<String, Msg.Session>>() // ("host/id" and "host/cli_id": exact id beats cli_id)
-    val byId = HashMap<String, Pair<String, Msg.Session>>()  // (id or cli_id alone: an agent on another host)
-    for ((h, s) in everywhere) s.cliId?.ifBlank { null }?.let { cid ->
-        byKey["$h/$cid"] = h to s
-        byId.putIfAbsent(cid, h to s)
+    val every = rows()
+    val ids = ById(every)
+    val far = startedElsewhere(every, ids) // (only ever under the agent on another host that started it)
+    val everywhere = every.filter { it.s.draft != true && it.key !in HomePrefs.hidden }
+    val byId = if (everywhere.size == every.size) ids else ById(everywhere)
+    for (r in everywhere) {
+        r.agent = r.s.spawnedBy?.ifBlank { null }?.let { byId.on(r.host, it) ?: byId.anywhere(it) }?.takeIf { it !== r }
+        r.listed = r.host == pick && (if (groups.isEmpty()) !HomePrefs.noGroups.value else groupOf(r.host, r.s) in groups) && r.key !in far
     }
-    for ((h, s) in everywhere) s.id?.ifBlank { null }?.let { sid ->
-        byKey["$h/$sid"] = h to s
-        byId[sid] = h to s
+    val started = everywhere.filter { it.agent != null }
+    /** Each a chat started by an agent, for which that's so, told so; again while there are more (its own in turn). */
+    fun spread(so: (Row) -> Boolean, tell: (Row) -> Unit) {
+        do { val more = started.filter(so); more.forEach(tell) } while (more.isNotEmpty())
     }
-    fun agent(h: String, s: Msg.Session) = s.spawnedBy?.ifBlank { null }?.let { p -> byKey["$h/$p"] ?: byId[p] }?.takeIf { it.second !== s }
-    val far = startedElsewhere() // (only ever under the agent on another host that started it)
-    val listedKeys = everywhere.filter { (h, s) -> h in shown && (if (groups.isEmpty()) !HomePrefs.noGroups.value else groupOf(h, s) in groups) && key(h, s) !in far }
-        .map { (h, s) -> key(h, s) }.toMutableSet()
-    val pulled = HashSet<String>()
-    while (true) {
-        val more = everywhere.filter { (h, s) -> key(h, s) !in listedKeys && agent(h, s)?.let { key(it.first, it.second) } in listedKeys }
-            .map { (h, s) -> key(h, s) }
-        if (more.isEmpty()) break
-        listedKeys.addAll(more)
-        pulled.addAll(more)
-    }
-    val found = everywhere.filter { (h, s) -> key(h, s) in listedKeys && (q.isEmpty() || listOf(s.title?.ifBlank { null }.orEmpty(),
-        s.cwd.orEmpty(), Mesh.label(h), s.bot?.name.orEmpty()).any { it.lowercase().contains(q) }) }
-    val kept = found.map { (h, s) -> key(h, s) }.toMutableSet()
-    while (true) { // (one pulled in whose agent isn't listed after all (not found by the search, say): nor is it)
-        val lost = found.filter { (h, s) -> key(h, s) in kept && key(h, s) in pulled && agent(h, s)?.let { key(it.first, it.second) } !in kept }
-        if (lost.isEmpty()) break
-        lost.forEach { (h, s) -> kept.remove(key(h, s)) }
-    }
+    spread({ !it.listed && it.agent!!.listed }) { it.listed = true; it.pulled = true }
+    val hosts = if (q.isEmpty()) emptySet() else Mesh.sessions.keys.filterTo(HashSet()) { Mesh.label(it).contains(q, ignoreCase = true) }
+    for (r in everywhere) r.kept = r.listed && (q.isEmpty() || r.host in hosts ||
+        listOf(r.s.title, r.s.cwd, r.s.bot?.name).any { it != null && it.contains(q, ignoreCase = true) })
+    // (one pulled in whose agent isn't listed after all (not found by the search, say): nor is it)
+    spread({ it.kept && it.pulled && !it.agent!!.kept }) { it.kept = false }
     // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
     // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
     // (the chat last open, archived, and those up its spawned_by chain that are too: where they'd be, greyed, till
     // another's opened, as Baude's open_archived)
-    val greyed = HashSet<String>()
-    run {
-        var at = Mesh.lastOpen?.let { (h, sid) -> byKey["$h/$sid"] }
-        val seen = HashSet<String>()
-        while (at != null && seen.add(key(at.first, at.second))) {
-            if (at.second.archived == true) greyed.add(key(at.first, at.second))
-            at = agent(at.first, at.second)
-        }
-        if (Mesh.lastOpen?.let { (h, sid) -> "$h/$sid" } !in greyed) greyed.clear()
+    Mesh.lastOpen?.let { (h, sid) ->
+        val up = LinkedHashSet<Row>()
+        var at = byId.on(h, sid)
+        while (at != null && up.add(at)) at = at.agent
+        if (up.any { it.key == "$h/$sid" && it.s.archived == true }) up.forEach { it.greyed = it.s.archived == true }
     }
-    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && key(h, s) !in greyed &&
-        metaMark(h, s.id.orEmpty()) == null }.map { (h, s) -> key(h, s) }.toMutableSet()
-    while (true) {
-        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && key(h, s) !in greyed &&
-            agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
-            .map { (h, s) -> key(h, s) }
-        if (moved.isEmpty()) break
-        archivedKeys.addAll(moved)
-    }
+    for (r in everywhere) r.archived = r.kept && r.s.archived == true && !r.greyed && metaMark(r.host, r.s.id.orEmpty()) == null
+    spread({ it.kept && !it.archived && !it.greyed && it.agent!!.archived }) { it.archived = true }
     // (nested under the one it forked from, on its host, or the agent that started it, wherever that is, if that's
     // in the same bucket; in its own place otherwise)
-    fun buildTree(bucket: List<Pair<String, Msg.Session>>, into: MutableList<Item>) {
-        val inBucket = bucket.map { (h, s) -> key(h, s) }.toSet()
-        fun parent(h: String, s: Msg.Session): Pair<String, Msg.Session>? {
-            s.forkFrom?.ifBlank { null }?.let { f -> byKey["$h/$f"]?.takeIf { it.second !== s && key(it.first, it.second) in inBucket }?.let { return it } }
-            return agent(h, s)?.takeIf { key(it.first, it.second) in inBucket }
+    fun tree(archived: Boolean): List<Item> {
+        val bucket = everywhere.filter { it.kept && it.archived == archived }
+        fun Row.here(of: Row) = this !== of && kept && this.archived == archived
+        val top = bucket.filter { r ->
+            val parent = r.s.forkFrom?.ifBlank { null }?.let { byId.on(r.host, it) }?.takeIf { it.here(r) } ?: r.agent?.takeIf { it.here(r) }
+            parent?.under?.add(r)
+            parent == null
         }
-        val children = HashMap<String, MutableList<Pair<String, Msg.Session>>>()
-        val top = ArrayList<Pair<String, Msg.Session>>()
-        for ((h, s) in bucket) {
-            val p = parent(h, s)
-            if (p != null) children.getOrPut(key(p.first, p.second)) { ArrayList() }.add(h to s) else top.add(h to s)
+        val into = ArrayList<Item>(bucket.size)
+        fun flat(r: Row, depth: Int) {
+            if (r.placed) return // (a loop of parents: each once)
+            r.placed = true
+            into.add(Item(r.host, r.s, depth, r.greyed))
+            for (c in r.under.sortedByDescending { it.said }) flat(c, depth + 1)
         }
-        fun flat(h: String, s: Msg.Session, depth: Int, seen: MutableSet<String>) {
-            if (!seen.add(key(h, s))) return // (a loop of parents: each once)
-            into.add(Item(h, s, depth, key(h, s) in greyed))
-            for ((ch, c) in children[key(h, s)].orEmpty().sortedByDescending { said(it.second) }) flat(ch, c, depth + 1, seen)
-        }
-        val seen = HashSet<String>()
-        for ((h, s) in top.sortedByDescending { said(it.second) }) flat(h, s, 0, seen)
-        for ((h, s) in bucket) if (key(h, s) !in seen) flat(h, s, 0, seen) // (in a loop of parents: in its own place)
+        for (r in top.sortedByDescending { it.said }) flat(r, 0)
+        for (r in bucket) flat(r, 0) // (in a loop of parents: in its own place)
+        return into
     }
-    val keptSessions = found.filter { (h, s) -> key(h, s) in kept }
-    buildTree(keptSessions.filter { (h, s) -> key(h, s) !in archivedKeys }, live)
-    buildTree(keptSessions.filter { (h, s) -> key(h, s) in archivedKeys }, archived)
+    val live = tree(archived = false)
+    val archived = tree(archived = true)
     val out = ArrayList<Section>()
     fun runs(items: List<Item>): List<List<Item>> { // (each top-level row with its subtree)
         val r = ArrayList<MutableList<Item>>()

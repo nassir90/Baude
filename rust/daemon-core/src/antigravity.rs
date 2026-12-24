@@ -23,6 +23,7 @@ use crate::{
     },
     codex::McpServerSpec,
     server::Server,
+    state::now,
 };
 
 const OWN_TURN_QUIET: Duration = Duration::from_secs(3);
@@ -62,12 +63,6 @@ static QUOTA_SAID: LazyLock<Regex> = LazyLock::new(|| {
 });
 static VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
 
 /// A text agy (or a head) sent, whatever JSON it came as: a string as it is, anything else as its JSON (str()'s).
 fn any_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -2596,6 +2591,20 @@ mod tests {
     }
 
     #[test]
+    fn settings_controls_at_the_agent_boundary() {
+        let mut adapter = start("antigravity/gemini-4-neon");
+        for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+            let mut io = Io::default();
+            let request = json!({"type":"control_request","request_id":"settings","request":{
+                "subtype":kind,"settings":{"effortLevel":"low"}}});
+            adapter.input(request, &mut io);
+            let result = if kind == "apply_flag_settings" { "success" } else { "error" };
+            assert_eq!(io.emit[0]["response"]["subtype"], result, "{kind}: {:?}", io.emit);
+            assert!(io.write.is_empty());
+        }
+    }
+
+    #[test]
     fn a_session_opens_and_a_turn_runs() {
         let mut w = start("antigravity/gemini-4-neon");
         let mut io = Io::default();
@@ -2727,7 +2736,8 @@ mod tests {
         assert_eq!(ask["request_id"], "p1");
         assert_eq!(ask["request"]["tool_use_id"], "t2");
         assert_eq!(ask["request"]["input"], json!({"input": "ls"}));
-        w.input(json!({"type": "control_response", "response": {"request_id": "p1", "response": {"behavior": "deny"}}}), &mut io);
+        w.input(crate::sessions::member_denial(&ask["request_id"]), &mut io);
+        assert!(!serde_json::to_string(&io.write).unwrap().contains("member supplied text"));
         assert_eq!(
             io.write.pop().unwrap(),
             json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected", "optionId": "no"}}})

@@ -14,7 +14,7 @@ use client_core::{
     },
 };
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
     prelude::FluentBuilder, px, rgb,
 };
@@ -24,7 +24,8 @@ use super::{
     super::{
         Shell,
         skin::Skin,
-        view::{Metrics, column, icon, row},
+        tool_cards::code_box,
+        view::{Metrics, column, row},
     },
     lists, widgets,
 };
@@ -63,53 +64,8 @@ fn title_text(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A block of code (its command, its output), as the chat's code boxes are.
-fn code_box(text: &str, lang: &str, metrics: Metrics, theme: &Theme) -> AnyElement {
-    let code = text.trim_end().to_owned();
-    let copied = code.clone();
-    // (its text, then in its corner its language and Copy, as the chat's code blocks have them)
-    row()
-        .items_start()
-        .rounded(px(metrics.code))
-        .bg(theme.foreground.opacity(0.06))
-        .p(px(8.))
-        .gap(px(6.))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(metrics.mono))
-        .child(
-            div()
-                .id(SharedString::from(format!("code:{lang}:{}", code.len())))
-                .flex_1()
-                .min_w_0()
-                .overflow_x_scroll()
-                .whitespace_nowrap()
-                .child(code),
-        )
-        .child(
-            row()
-                .flex_none()
-                .gap(px(4.))
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .child(lang.to_owned())
-                .child(
-                    div()
-                        .id(SharedString::from(format!("copy:{lang}:{}", copied.len())))
-                        .cursor_pointer()
-                        .child(
-                            icon("adwaita/edit-copy-symbolic.svg")
-                                .text_color(theme.muted_foreground),
-                        )
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))
-                        }),
-                ),
-        )
-        .into_any_element()
-}
-
-/// Its command over its output's tail.
-fn body(command: &str, output: &str, metrics: Metrics, theme: &Theme) -> gpui::Div {
+/// The command of the process id over its output's tail, in the chat's code boxes (tool_cards::code_box).
+fn body(id: &str, command: &str, output: &str, metrics: Metrics, window: &mut Window, cx: &mut App) -> gpui::Div {
     let output = if output.is_empty() {
         say("side_panel.no_output_yet", &[])
     } else {
@@ -119,9 +75,9 @@ fn body(command: &str, output: &str, metrics: Metrics, theme: &Theme) -> gpui::D
         .gap(px(8.))
         .p(px(12.))
         .when(!command.is_empty(), |el| {
-            el.child(code_box(command, "bash", metrics, theme))
+            el.child(code_box(&format!("proc:{id}:in"), command, "bash", metrics, window, cx))
         })
-        .child(code_box(&output, "output", metrics, theme))
+        .child(code_box(&format!("proc:{id}:out"), &output, "", metrics, window, cx))
 }
 
 fn stop(shell: &Shell, task_id: String) {
@@ -140,6 +96,7 @@ fn rows_of(
     rows: &[Shown],
     live: bool,
     metrics: Metrics,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Vec<AnyElement> {
     let theme = cx.theme().clone();
@@ -235,7 +192,7 @@ fn rows_of(
                 .child(line)
                 .when(s.open, |el| {
                     el.child(
-                        body(&s.command, &s.output, metrics, &theme)
+                        body(&s.row.id, &s.command, &s.output, metrics, window, cx)
                             .border_t_1()
                             .border_color(theme.border)
                             .bg(theme.foreground.opacity(0.025)),
@@ -335,7 +292,7 @@ pub fn render(
         if let Some((m, t)) = moving
             && !m.opening
         {
-            let rows = rows_of(&live, false, metrics, cx);
+            let rows = rows_of(&live, false, metrics, window, cx);
             return lists::moving(
                 rows,
                 m.index,
@@ -348,7 +305,7 @@ pub fn render(
         }
         let mut page = widgets::inset(column().gap(px(8.)), cx);
         if !live.is_empty() || done.is_empty() {
-            let rows = rows_of(&live, true, metrics, cx);
+            let rows = rows_of(&live, true, metrics, window, cx);
             page = page.child(card(rows, live.is_empty() && done.is_empty()));
         }
         if !done.is_empty() {
@@ -363,7 +320,7 @@ pub fn render(
                 )),
             );
             if open {
-                let rows = rows_of(&done, true, metrics, cx);
+                let rows = rows_of(&done, true, metrics, window, cx);
                 page = page.child(card(rows, false));
             }
         }
@@ -435,7 +392,7 @@ pub fn render(
     if let Some((m, t)) = moving
         && m.opening
     {
-        let rows = rows_of(&live, false, metrics, cx);
+        let rows = rows_of(&live, false, metrics, window, cx);
         return lists::moving(
             rows,
             m.index,
@@ -456,7 +413,7 @@ pub fn render(
                 .mt(px(6.))
                 .mr(px(6.))
                 .overflow_y_scroll()
-                .child(body(&s.command, &s.output, metrics, &theme)),
+                .child(body(&s.row.id, &s.command, &s.output, Metrics { code_max: 1e6, ..metrics }, window, cx)),
         )
         .into_any_element()
 }

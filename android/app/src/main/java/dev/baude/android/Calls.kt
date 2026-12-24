@@ -20,7 +20,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     var state by mutableStateOf("running")
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
-    val images = mutableStateListOf<String>() // (base64)
+    val images = mutableStateListOf<HeldPicture>()
     var subagent by mutableStateOf(false)
     var inputOpen by mutableStateOf(false)
     var outputOpen by mutableStateOf(false)
@@ -35,8 +35,17 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     private var taskType: String? = null
     private var taskStatus: String? = null
 
+    /** (its chat closed) What it was given and gave let go of. */
+    fun empty() {
+        input = JSONObject()
+        outputs.clear()
+        images.clear()
+        answer = null
+        report = null
+    }
+
     /** Its result, as ToolCard.set_result takes it. */
-    fun result(text: String, isError: Boolean, pictures: List<String>) {
+    fun result(text: String, isError: Boolean, pictures: List<HeldPicture>) {
         if (taskId == null) boundBy(text)
         if (isAgent(base) && text.isNotEmpty() && !text.startsWith("Async agent launched")) {
             if (text.trim() != report) {
@@ -52,6 +61,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
         } else if (text.isNotEmpty() && !saidNothing(base, text, isError)) {
             outputs.add(Out(cut(text), numbered = base == "Read" && input.optString("file_path").isNotBlank()))
         }
+        pictures.forEach { it.away() }
         images.addAll(pictures)
         state = if (isError) "error" else if (taskId != null && taskStatus == "running") "background" else "done"
     }
@@ -59,7 +69,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     /** A result that only says it's a task started (task_from_result). */
     private fun boundBy(text: String) {
         BACKGROUND_COMMAND.find(text)?.let { bind(it.groupValues[1], "local_bash"); return }
-        if ("Async agent launched" in text) AGENT_ID.find(text)?.let { bind(it.groupValues[1], "local_agent") }
+        if ("Async agent launched" in text) findAgentId(text)?.let { bind(it, "local_agent") }
     }
 
     /** It became a background task (a command or a subagent). */
@@ -102,7 +112,6 @@ private val BACKGROUND_COMMAND = Regex("""Command (?:running in background|was m
 
 /** What Claude Code moves to the background as it runs (toolcards.BACKGROUNDABLE). */
 val BACKGROUNDABLE = setOf("Bash", "PowerShell", "Agent", "Task")
-private val AGENT_ID = Regex("""agentId: (\w+)""")
 
 private fun cut(text: String) = if (text.length < 200_000) text
     else text.take(200_000) + "\n" + Wording.ToolCalls.cutChars(n = text.length)
@@ -206,23 +215,23 @@ val LANG_BY_EXT = mapOf(".py" to "python", ".js" to "javascript", ".ts" to "type
 fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
     when (line.kind) {
         "call" -> {
-            val o = JSONObject(line.text)
+            val o = line.said ?: return
             val id = o.optString("id")
             val (name, input) = McpNames.normalizeCall(o.optString("name"), o.optJSONObject("input"))
             calls.byId[id] = Call(id, name, input)
             lines.add(Line("call", id, line.uuid))
         }
         "result" -> {
-            val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+            val o = line.said ?: return
             val call = calls.byId[o.optString("id")] ?: return
             if (o.optBoolean("server")) call.served(o.optBoolean("is_error"))
-            else call.result(o.optString("text"), o.optBoolean("is_error"), o.optJSONArray("images").list().map { it.optString("data") })
+            else call.result(o.optString("text"), o.optBoolean("is_error"), line.pictures)
         }
         "task" -> {
-            val o = try { JSONObject(line.text) } catch (_: Exception) { return }
+            val o = line.said ?: return
             val call = calls.byId[o.optString("tool_use_id")]
             if (call != null) call.finish(o.optString("status"), o.optString("result").ifBlank { o.optString("summary") }, null)
-            else lines.add(Line("tasknote", line.text, line.uuid))
+            else lines.add(Line("tasknote", o.toString(), line.uuid))
         }
         "stopped" -> {
             val since = lines.takeLastWhile { it.kind != "you" }

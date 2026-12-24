@@ -49,11 +49,7 @@ impl App {
         if let Some(dir) = std::env::var_os("BAUDE_APPS_DIR").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir).join(self.key());
         }
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local/share"));
-        data.join("baude/apps").join(self.key())
+        crate::folders::data().join("baude/apps").join(self.key())
     }
 
     /// The program an unpacked package in dir holds: in its bundle on macOS, else at its top, in bin/ or a folder down.
@@ -127,11 +123,49 @@ pub fn running_code(app: App) -> u64 {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let Some(exe) = crate::restart::program_path().map(|p| real(&p)) else { return 0 };
     let folder = real(&app.folder());
-    let Ok(rest) = exe.strip_prefix(&folder) else { return 0 };
+    code_in(&folder, &exe)
+}
+
+fn code_in(folder: &Path, exe: &Path) -> u64 {
+    let Ok(rest) = exe.strip_prefix(folder) else { return 0 };
     rest.components()
         .next()
         .and_then(|c| c.as_os_str().to_str()?.parse().ok())
         .unwrap_or(0)
+}
+
+/// A manual restart can offer a newer installed suite. Never switch a checkout
+/// or standalone build, and use the same release comparison as the updater.
+pub fn suite_restart(name: &str) -> Option<Ready> {
+    let app = this_app();
+    restart_candidate(app, name, running_code(app), crate::prefs::updates_allowed(), || build_info(app).this())
+}
+
+fn restart_candidate(app: App, name: &str, running: u64, enabled: bool, build: impl FnOnce() -> This) -> Option<Ready> {
+    if !enabled || running == 0 {
+        return None;
+    }
+    let Found::Ready(mut ready) = installed_offer(app, &build(), &installed(app)?) else {
+        return None;
+    };
+    // Only Baude can show the unverified-package warning.
+    if name != "baude" && ready.sha256.is_none() {
+        return None;
+    }
+    ready.program = suite_program(&ready.program, name)?;
+    Some(ready)
+}
+
+fn suite_program(program: &Path, name: &str) -> Option<PathBuf> {
+    let candidate = crate::app_list::suite_bin(program.parent()?, name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if candidate.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 /// Where the build this process runs came from (BaudeInternal#701).
@@ -196,6 +230,44 @@ impl BuildInfo {
             (BuildSource::Checkout { top, .. }, Some(commit)) => This::Checkout { commit: commit.clone(), top: top.clone() },
             _ => This::Code(0, None),
         }
+    }
+}
+
+impl BuildInfo {
+    /// Identify the outgoing binary even when a rebuild has already replaced it on disk.
+    pub fn restart_version(&self) -> Option<String> {
+        match self.source {
+            BuildSource::Packaged { code, .. } => Some(format!("release-{code}")),
+            BuildSource::Checkout { .. } => self.commit.clone(),
+            BuildSource::Unknown => None,
+        }
+    }
+
+    /// Compare the two running builds, never the checkout's current HEAD. Called off the UI thread.
+    pub fn restarted_notice(&self, app: &str, previous: &str) -> Option<String> {
+        match &self.source {
+            BuildSource::Packaged { code, .. } => {
+                let old = previous.strip_prefix("release-")?.parse::<u64>().ok()?;
+                if old >= *code {
+                    return None;
+                }
+            }
+            BuildSource::Checkout { top, .. } => {
+                let now = self.commit.as_deref()?;
+                if previous == now || !matches!(previous.len(), 40 | 64) || !previous.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let ancestor = |a, b| git_in(top, &["merge-base", "--is-ancestor", a, b]).is_some_and(|o| o.status.success());
+                if ancestor(now, previous) {
+                    return None;
+                }
+                if ancestor(previous, now) && let Some(n) = commit_count(top, previous, now).filter(|n| *n > 0) {
+                    return Some(crate::copy::say("updates.updated_commits", &[("app", app.into()), ("n", n.into())]));
+                }
+            }
+            BuildSource::Unknown => return None,
+        }
+        Some(crate::copy::say("updates.updated", &[("app", app.into())]))
     }
 }
 
@@ -340,6 +412,10 @@ fn release_in(top: &Path, commit: &str, name: &str, release: Option<&str>) -> Op
 /// How many commits release name has that the checkout's commit hasn't (git rev-list --count), if it can be told.
 fn commits_behind(top: &Path, commit: &str, name: &str, release: Option<&str>) -> Option<u32> {
     let release = release_commit(top, name, release)?;
+    commit_count(top, commit, &release)
+}
+
+fn commit_count(top: &Path, commit: &str, release: &str) -> Option<u32> {
     let out = git_in(top, &["rev-list", "--count", &format!("{commit}..{release}")])?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok()).flatten()
 }
@@ -432,29 +508,23 @@ pub fn status_summary(app: App, found: &Found) -> String {
 static MISMATCHED: std::sync::Mutex<std::collections::BTreeMap<u64, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 const MISMATCHES: u32 = 3;
 
-/// The site's feed looked at, and a newer package than the installed one downloaded, checked and put in place:
-/// what this process can restart onto. Blocking (downloads, git): run off the main thread.
-pub fn look(app: App) -> Found {
-    let built = build_info(app);
-    let running = running_code(app);
-    let this = built.this();
-    let checkout = built.is_checkout();
-    let weighed = |i: &Installed| weigh(&this, i.version_code, &i.version_name, i.commit.as_deref(), release_in);
-    let ready = |i: &Installed| match app.program_in(&version_folder(app, i.version_code)) {
+fn installed_offer(app: App, this: &This, i: &Installed) -> Found {
+    let weighed = |i: &Installed| weigh(this, i.version_code, &i.version_name, i.commit.as_deref(), release_in);
+    match app.program_in(&version_folder(app, i.version_code)) {
         Some(program) if weighed(i) == Weighed::Newer => Found::Ready(Ready {
             name: i.version_name.clone(),
             code: i.version_code,
             commit: i.commit.clone(),
-            sha256: i.sha256.clone(),
+            sha256: i.sha256.clone().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
             size: i.size,
             published_at: i.published_at.clone(),
             release_url: i.release_url.clone(),
             notes: i.notes.clone(),
-            commits_ahead: match &this {
+            commits_ahead: match this {
                 This::Checkout { commit, top } => commits_behind(top, commit, &i.version_name, i.commit.as_deref()),
                 This::Code(..) => None,
             },
-            switches_from_checkout: checkout,
+            switches_from_checkout: matches!(this, This::Checkout { .. }),
             apps: if i.apps.is_empty() {
                 program.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default()
             } else {
@@ -463,7 +533,17 @@ pub fn look(app: App) -> Found {
             program,
         }),
         _ => Found::UpToDate,
-    };
+    }
+}
+
+/// The site's feed looked at, and a newer package than the installed one downloaded, checked and put in place:
+/// what this process can restart onto. Blocking (downloads, git): run off the main thread.
+pub fn look(app: App) -> Found {
+    let built = build_info(app);
+    let running = running_code(app);
+    let this = built.this();
+    let checkout = built.is_checkout();
+    let ready = |i: &Installed| installed_offer(app, &this, i);
     let have = installed(app);
     // (what's installed, if it's newer: said whatever else this look finds, a failure to get a later one included)
     let as_is = |why: Option<String>| match (have.as_ref().map(ready), why) {
@@ -795,6 +875,80 @@ mod tests {
     }
 
     #[test]
+    fn manual_restart_uses_only_the_named_install() {
+        let _one = crate::app_list::ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let prior = std::env::var_os("BAUDE_APPS_DIR");
+        // SAFETY: serialized with the other install-directory tests.
+        unsafe { std::env::set_var("BAUDE_APPS_DIR", temp.path()) };
+        let app = App::Gpui;
+        let build = || This::Code(1055, Some("abcdef".into()));
+        let pick = |name| restart_candidate(app, name, 1055, true, build);
+        for code in [1054, 1055, 1056, 1057] {
+            let folder = version_folder(app, code);
+            std::fs::create_dir_all(&folder).unwrap();
+            let program = folder.join(app.exe());
+            std::fs::write(&program, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let install = |code: u64, commit: &str, checksum: Option<String>| {
+            let item = Installed { version_code: code, commit: Some(commit.into()), sha256: checksum, ..Default::default() };
+            std::fs::write(installed_file(app), serde_json::to_vec(&item).unwrap()).unwrap();
+        };
+        assert!(pick("baude").is_none());
+        for (code, id) in [(1054, "fedcba"), (1055, "fedcba"), (1056, "abcdef")] {
+            install(code, id, Some("a".repeat(64)));
+            assert!(pick("baude").is_none());
+        }
+        install(1056, "fedcba", None);
+        assert!(pick("baude").unwrap().sha256.is_none());
+        assert!(restart_candidate(app, "baude", 0, true, build).is_none());
+        assert!(restart_candidate(app, "baude", 1055, false, build).is_none());
+        install(1056, "fedcba", Some("a".repeat(64)));
+        assert!(pick("record").is_none());
+        let offer = pick("baude").unwrap();
+        assert_eq!(offer.program, version_folder(app, 1056).join(app.exe()));
+        drop(offer);
+        assert!(!receipt_file(app).exists());
+        assert!(suite_restart("baude").is_none()); // checkout test executable
+        unsafe {
+            match prior {
+                Some(dir) => std::env::set_var("BAUDE_APPS_DIR", dir),
+                None => std::env::remove_var("BAUDE_APPS_DIR"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_newer_installed_suite_with_record_can_take_over_a_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let bin = root.join("1056/Baude GPUI.app/Contents/MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        let app = bin.join(format!("frontend-gpui{}", std::env::consts::EXE_SUFFIX));
+        let record = bin.join(format!("record-gpui{}", std::env::consts::EXE_SUFFIX));
+        let resolve = || suite_program(&app, "record");
+        assert!(resolve().is_none());
+        std::fs::write(&record, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(resolve().is_none());
+            std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(resolve(), Some(record.clone()));
+        std::fs::copy(&record, &app).unwrap();
+        assert_eq!(suite_program(&app, "baude"), Some(app));
+        let running = This::Code(1055, Some("abcdef".into()));
+        assert_eq!(weigh(&running, 1056, "next", Some("ABCDEF"), release_in), Weighed::Not);
+        assert_eq!(weigh(&running, 1056, "next", Some("abcdef1"), release_in), Weighed::Newer);
+    }
+
+    #[test]
     fn a_packages_suite_apps_are_said_by_name() {
         let dir = std::env::temp_dir().join(format!("baude-suite-apps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -841,6 +995,20 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "B"]).unwrap();
         git(&["tag", "rust-v0.1.2"]).unwrap();
         let b = git(&["rev-parse", "HEAD"]).unwrap();
+        let build = |commit: &str| BuildInfo {
+            source: BuildSource::Checkout { top: top.clone(), dirty: false },
+            commit: Some(commit.to_owned()),
+            program: None,
+            built_at: None,
+        };
+        let old = build(&a).restart_version().unwrap();
+        assert_eq!(build(&b).restarted_notice("Record", &old).as_deref(), Some("Record updated: 1 new commit"));
+        assert_eq!(build(&a).restarted_notice("Record", &old), None);
+        assert_eq!(build(&a).restarted_notice("Record", &b), None);
+        assert_eq!(build(&b).restarted_notice("Record", "--all"), None);
+        let release = packaged(1052, None);
+        assert_eq!(release.restarted_notice("Record", "release-1051").as_deref(), Some("Record updated"));
+        assert_eq!(release.restarted_notice("Record", &release.restart_version().unwrap()), None);
         // (built from B, the latest: both releases in it; built from A: the later one isn't)
         assert_eq!(release_in(&top, &b, "0.1.2", None), Some(true));
         assert_eq!(release_in(&top, &b, "0.1.1", None), Some(true));
@@ -848,6 +1016,13 @@ mod tests {
         // (the feed's commit for it, where the checkout has it: used without the tag)
         assert_eq!(release_in(&top, &a, "0.1.9", Some(&b)), Some(false));
         assert_eq!(commits_behind(&top, &a, "0.1.2", None), Some(1));
+        git(&["commit", "-q", "--allow-empty", "-m", "C"]).unwrap();
+        let c = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&c).restarted_notice("Record", &a).as_deref(), Some("Record updated: 2 new commits"));
+        git(&["checkout", "-q", "--detach", &a]).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "D"]).unwrap();
+        let d = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&d).restarted_notice("Record", &c).as_deref(), Some("Record updated"));
         // (a release not cut yet, nowhere to fetch it from: not known)
         assert_eq!(release_in(&top, &b, "0.1.3", None), None);
         let _ = std::fs::remove_dir_all(&top);

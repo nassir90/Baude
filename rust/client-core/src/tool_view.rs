@@ -88,6 +88,7 @@ impl Hunk {
 
     /// Syntax colours in each displayed line's byte coordinates. Parse each
     /// side separately so a removed multiline comment cannot colour the additions.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn line_colours(&self, lang: &str, dark: bool) -> Vec<Vec<(usize, usize, [u8; 3])>> {
         if lang.is_empty() {
             return Vec::new();
@@ -487,6 +488,10 @@ pub fn unplaced_asks<'a>(
     asks: &'a [crate::wire::types::Ask],
 ) -> Vec<&'a crate::wire::types::Ask> {
     use crate::history::ChatBlock;
+    // (none waiting, nearly always: a long chat's every call isn't looked through at each draw)
+    if asks.is_empty() {
+        return Vec::new();
+    }
     let mut placed: Vec<&str> = Vec::new();
     for block in blocks {
         let calls: Vec<&ToolCall> = match block.as_ref() {

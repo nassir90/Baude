@@ -14,17 +14,12 @@ struct VoiceLease(
     HostItem,
     client_core::network::Network,
     tokio::runtime::Handle,
+    // (its transcript held too, for as long)
+    #[allow(dead_code)] showing::Showing,
 );
 impl Drop for VoiceLease {
     fn drop(&mut self) {
-        if held_attach(&self.0, -1) == 0
-            && let Some(client) = self.1.client(&self.0.host)
-        {
-            let id = self.0.id.clone();
-            self.2.spawn(async move {
-                let _ = client.detach_chat(&id).await;
-            });
-        }
+        leave_chat(&self.0, &self.1, &self.2);
     }
 }
 
@@ -40,6 +35,8 @@ pub(super) struct Voice {
     pub(super) drawer_frame: Option<gpui::AnyWindowHandle>,
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
+    /// The floating card's window, while it's open.
+    card: Option<gpui::AnyWindowHandle>,
     responding: bool,
     started_meta: bool,
     queued_meta: Vec<String>,
@@ -61,7 +58,7 @@ pub(super) struct Voice {
     /// key-up, even once what it began is over (a hold abandoned, a send done).
     pub(super) space_down: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
-    dictation_owner: Option<HostItem>,
+    pub(super) dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
@@ -93,6 +90,10 @@ impl Voice {
         } else {
             self.dictation_owner.as_ref().filter(|_| !self.dictating_meta && self.draft_target.is_none())
         }
+    }
+
+    fn widget_can_send(&self) -> bool {
+        self.draft_target.is_none() && self.dictation.as_ref().is_some_and(|d| d.listening())
     }
 
     fn clear_dictation(&mut self) {
@@ -452,7 +453,8 @@ impl Shell {
                 if let Some(done) = old.poll() { break done; }
                 cx.background_executor().timer(Duration::from_millis(32)).await;
             };
-            let Ok(SpaceAction::Draft(text)) = result else { return };
+            // A switch during the final decode must never send into the newly selected chat.
+            let Ok(SpaceAction::Draft(text) | SpaceAction::Send(text)) = result else { return };
             if text == expected { return; }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
@@ -524,7 +526,7 @@ impl Shell {
         false
     }
 
-    fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gesture) = &self.voice.dictation else { return };
         let mut ready = false;
         let started = gesture.started();
@@ -609,8 +611,10 @@ impl Shell {
                             return true;
                         };
                         // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
-                        let manual = this.voice.dictation.as_ref().is_some_and(|d| !d.is_hands_free());
-                        if !matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_))) {
+                        let manual = !d.is_hands_free();
+                        let keep_listening = d.listening()
+                            && matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_)));
+                        if !keep_listening {
                             this.voice.clear_dictation();
                         }
                         let now = matches!(result, Ok(SpaceAction::SendNow(_)));
@@ -635,7 +639,7 @@ impl Shell {
                                     this.send(window, cx);
                                 }
                                 this.voice.dictated = false;
-                                return true;
+                                return keep_listening;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
                                 .update(cx, |i, cx| {
@@ -789,10 +793,12 @@ impl Shell {
                             && let Some(owner) = this.voice.owner.clone()
                         {
                             held_attach(&owner, 1);
+                            let showing = showing::Showing::new(owner.clone(), &this.network);
                             this.voice.lease = Some(VoiceLease(
                                 owner,
                                 this.network.clone(),
                                 this.runtime.handle().clone(),
+                                showing,
                             ));
                         }
                         let here = if this.voice.meta {
@@ -1481,7 +1487,7 @@ impl Shell {
             });
         let avatar = if let Some(picture) = picture {
             use gpui::StyledImage;
-            super::side_panel::git::shaded(
+            frontend_gpui::faces::shaded(
                 gpui::img(picture)
                     .size_full()
                     .rounded_full()
@@ -1556,6 +1562,7 @@ struct VoiceWidget {
 /// A button or picker from an earlier recording cannot act on a later one.
 struct WidgetActs {
     owner: gpui::WeakEntity<Shell>,
+    target: Option<HostItem>,
     epoch: u64,
 }
 
@@ -1583,6 +1590,18 @@ impl super::voice_widget::Act for WidgetActs {
             });
         });
         super::voice_widget::open_sessions(self.owner.clone(), epoch, pick, window, cx);
+    }
+
+    fn send(&self, cx: &mut App) {
+        let _ = self.owner.update(cx, |s, cx| {
+            if s.voice.widget_active(self.epoch) && s.voice.widget_can_send()
+                && s.voice.widget_target() == self.target.as_ref()
+                && let Some(d) = &mut s.voice.dictation
+            {
+                d.finish_and_send();
+                s.float_voice(false, cx);
+            }
+        });
     }
 
     fn end(&self, cx: &mut App) {
@@ -1686,6 +1705,7 @@ impl Shell {
             (name.clone(), name, None)
         });
         Some(super::voice_widget::Look {
+            can_send: self.voice.widget_can_send(),
             name, face, picture, paused, caption: caption.into(), radius: view::Metrics::of(&self.package).composer,
         })
     }
@@ -1693,30 +1713,46 @@ impl Shell {
 
 impl gpui::Render for VoiceWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self
-            .owner
-            .update(cx, |shell, _| {
-                (shell.voice.epoch == self.epoch && shell.voice.floating)
-                    .then(|| shell.widget_look())
-                    .flatten()
-            })
-            .ok()
-            .flatten();
-        let Some(look) = look else {
+        let state = self.owner.upgrade().and_then(|owner| {
+            let shell = owner.read(cx);
+            if !shell.voice.widget_active(self.epoch) { return None; }
+            Some((shell.widget_look()?, shell.voice.widget_target().cloned()))
+        });
+        let Some((look, target)) = state else {
             window.remove_window();
             return div().into_any_element();
         };
         // A final caption expires even while Baude's window is covered.
         if !look.caption.is_empty() { window.request_animation_frame(); }
-        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch });
-        super::voice_widget::card(look, cx.theme(), Some(acts))
+        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch, target });
+        // This panel has no gpui_kit::Root to set the composer's rem size. The
+        // window root stretches, so measure its natural-height child instead.
+        window.set_rem_size(cx.theme().font_size);
+        view::column().child(super::voice_widget::card(look, cx.theme(), Some(acts)))
+            .on_children_prepainted(|children, window, _| {
+                if let Some(card) = children.first() {
+                    let height = card.size.height.ceil();
+                    if height != window.viewport_size().height {
+                        window.resize(gpui::size(card.size.width, height));
+                    }
+                }
+            })
             .into_any_element()
     }
 }
+/// Once what's running is over: it may be the card's own button.
+fn close_card(card: Option<gpui::AnyWindowHandle>, cx: &mut App) {
+    if let Some(card) = card {
+        cx.defer(move |cx| { let _ = card.update(cx, |_, window, _| window.remove_window()); });
+    }
+}
+
 impl Shell {
     fn float_voice(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.voice.floating != show {
             self.voice.floating = show;
+            // (closed here, not by its next frame: a window that's covered draws none)
+            close_card(self.voice.card.take(), cx);
             if show {
                 self.show_voice_widget(self.voice.epoch, cx);
             }
@@ -1726,22 +1762,27 @@ impl Shell {
 
     fn show_voice_widget(&self, epoch: u64, cx: &mut Context<Self>) {
         use gpui::{
-            AppContext, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+            AppContext, WindowBackgroundAppearance, WindowBounds, WindowOptions,
         };
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let owner = weak.clone();
-            let Ok(bounds) = handle.update(cx, |_, w, _| w.bounds()) else {
+            let Ok((mut bounds, display)) = handle.update(cx, |_, w, cx| (w.bounds(), w.display(cx))) else {
                 return;
             };
-            let mut bounds = bounds;
             bounds.origin.x += bounds.size.width - px(super::voice_widget::WIDTH + 28.);
             bounds.origin.y += px(80.);
             bounds.size = gpui::size(px(super::voice_widget::WIDTH), px(super::voice_widget::HEIGHT));
+            if let Some(display) = &display {
+                let screen = display.bounds();
+                bounds.origin.x = bounds.left().min(screen.right() - bounds.size.width).max(screen.left());
+                bounds.origin.y = bounds.top().min(screen.bottom() - bounds.size.height).max(screen.top());
+            }
             let out = cx
                 .open_window(
                     WindowOptions {
-                        kind: WindowKind::Floating,
+                        kind: super::voice_widget::KIND,
+                        display_id: display.map(|d| d.id()),
                         focus: false,
                         titlebar: None,
                         is_resizable: false,
@@ -1749,7 +1790,9 @@ impl Shell {
                         window_background: WindowBackgroundAppearance::Transparent,
                         ..Default::default()
                     },
-                    move |_, cx| {
+                    move |window, cx| {
+                        super::voice_widget::keep_on_top(window, true);
+                        let this = window.window_handle();
                         cx.new(|cx| {
                             if let Some(shell) = owner.upgrade() {
                                 cx.observe(&shell, |_, _, cx| cx.notify()).detach();
@@ -1758,7 +1801,9 @@ impl Shell {
                             let source = owner.clone();
                             cx.on_release(move |_, cx| {
                                 let _ = source.update(cx, |s, cx| {
-                                    if s.voice.epoch == epoch && s.voice.floating {
+                                    // (this card, not one opened since)
+                                    if s.voice.card == Some(this) {
+                                        s.voice.card = None;
                                         s.voice.floating = false;
                                         cx.notify()
                                     }
@@ -1770,13 +1815,15 @@ impl Shell {
                     },
                 )
                 .await;
-            if out.is_err() {
-                let _ = weak.update(cx, |s, _| {
-                    if s.voice.epoch == epoch {
-                        s.voice.floating = false
-                    }
-                });
-            }
+            let _ = weak.update(cx, |s, cx| {
+                let wanted = s.voice.epoch == epoch && s.voice.floating;
+                match out {
+                    Ok(card) if wanted => close_card(s.voice.card.replace(card.into()), cx),
+                    Ok(card) => close_card(Some(card.into()), cx),
+                    Err(_) if wanted => s.voice.floating = false,
+                    Err(_) => {}
+                }
+            });
         })
         .detach();
     }

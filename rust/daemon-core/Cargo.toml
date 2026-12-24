@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+baude-bundled-themes = { path = "../bundled-themes" }
 baude-toolnames.workspace = true
 baude-clears.workspace = true
 nucleo-matcher = "0.3"
@@ -37,6 +38,8 @@ dirs = "5"
 memchr = "2"
 memmap2 = "0.9"
 regex = "1"
+unicase = "2"
+unicode-normalization = "0.1"
 fancy-regex = "0.14"
 percent-encoding = "2"
 rusqlite.workspace = true

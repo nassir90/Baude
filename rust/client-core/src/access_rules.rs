@@ -464,6 +464,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chat_access_keeps_overrides_separate_from_host_defaults() {
+        let members = vec![("a".into(), "North team".into()), ("b".into(), "Team west".into())];
+        assert_eq!(offered(&[], &members, true, "")[0].0, SAME);
+        assert_eq!(offered(&[], &members, false, "")[0].0, EVERYBODY);
+        let matches = offered(&[], &members, true, "TEAM");
+        assert_eq!(matches.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        let selected = add(&[SAME.into()], "b");
+        assert_eq!(selected, ["b"]);
+        let read = rule_of(&selected).unwrap();
+        assert_eq!(narrower(&everybody_rule(), &read), read);
+        for rule in rules_of("manage") {
+            let change = chat_set_msg("chat-a", &rule, Some(read.clone()));
+            assert_eq!(change.session, Some(Some("chat-a".into())));
+            assert_eq!(change.capability, Some(wire_capability(&rule)));
+            let inherit = chat_set_msg("chat-a", &rule, rule_of(&add(&selected, SAME)));
+            assert_eq!(inherit.rule, Some(None));
+            assert!(set_msg(&rule, Some(read.clone())).session.is_none());
+        }
+    }
+
+    #[test]
     fn fields_take_pills_as_mail_does() {
         let keys = add(&[EVERYBODY.into()], "m1");
         assert_eq!(keys, vec!["m1"]);
@@ -478,5 +499,18 @@ mod tests {
         assert_eq!(rule_of(&add(&keys, EVERYBODY)), Some(everybody_rule()));
         assert_eq!(capabilities().len(), 11);
         assert!(split("kube") && !split("shell"));
+    }
+}
+
+#[test]
+fn a_hosts_group_edit_leaves_other_hosts_and_capability_rules_alone() {
+    let original = BTreeMap::from([("Team".to_owned(), vec!["a".to_owned()])]);
+    let changed = edited_groups(&original, Some("Team"), Some(("Build", vec!["b".into()])));
+    let request = groups_msg(changed);
+    assert_eq!(request.groups.unwrap()["Build"], ["b"]);
+    assert!(request.rule.is_none() && request.capability.is_none());
+    assert_eq!(original["Team"], ["a"]);
+    for keys in [vec![], vec![EVERYBODY.to_owned()], vec!["a".into(), "b".into()]] {
+        assert_eq!(keys_of(rule_of(&keys).as_ref(), false), keys);
     }
 }

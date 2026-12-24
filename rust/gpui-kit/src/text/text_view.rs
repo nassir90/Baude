@@ -39,6 +39,7 @@ pub(crate) fn init(cx: &mut App) {
 
 #[derive(IntoElement, Clone)]
 struct TextViewElement {
+    table_click: Option<TableClick>,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
 }
@@ -51,6 +52,7 @@ impl RenderOnce for TextViewElement {
                 .map(|this| match &mut state.parsed_result {
                     Some(Ok(content)) => this.child(content.root_node.render_root(
                         self.list_state.clone(),
+                        self.table_click.clone(),
                         &content.node_cx,
                         window,
                         cx,
@@ -89,6 +91,7 @@ pub(crate) type CodeBlockActionsFn =
 /// See also [`MarkdownElement`], [`HtmlElement`]
 #[derive(Clone)]
 pub struct TextView {
+    table_click: Option<TableClick>,
     id: ElementId,
     init_state: Option<InitState>,
     raw: SharedString,
@@ -98,6 +101,7 @@ pub struct TextView {
     /// Selected by the shared selection (hooks::set_shared_selection), across views, not by a drag of its own.
     shared: bool,
     selection_height: Option<Pixels>,
+    passages: Option<super::PassageMarks>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -232,6 +236,7 @@ pub(crate) struct TextViewState {
     is_selecting: bool,
     is_selectable: bool,
     pub(crate) is_shared: bool,
+    pub(super) reading: Option<super::passages::Reading>,
     pub(super) selection_bounds: Option<Bounds<Pixels>>,
     list_state: ListState,
 }
@@ -258,6 +263,7 @@ impl TextViewState {
             is_selecting: false,
             is_selectable: false,
             is_shared: false,
+            reading: None,
             selection_bounds: None,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
         }
@@ -447,6 +453,8 @@ impl TextView {
             selectable: false,
             shared: false,
             selection_height: None,
+            passages: None,
+            table_click: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -480,6 +488,8 @@ impl TextView {
             selectable: false,
             shared: false,
             selection_height: None,
+            passages: None,
+            table_click: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -497,6 +507,11 @@ impl TextView {
             }
         }
         self.raw = raw;
+        self
+    }
+
+    pub(crate) fn edit_table(mut self, click: TableClick) -> Self {
+        self.table_click = Some(click);
         self
     }
 
@@ -524,6 +539,12 @@ impl TextView {
     pub fn select_across_scroll(mut self, height: Pixels) -> Self {
         self.shared = true;
         self.selection_height = Some(height);
+        self
+    }
+
+    /// Display retained passage ranges without taking over live selection.
+    pub fn passage_marks(mut self, marks: Option<super::PassageMarks>) -> Self {
+        self.passages = marks;
         self
     }
 
@@ -680,6 +701,7 @@ impl Element for TextView {
                 }
             })
             .child(TextViewElement {
+                table_click: self.table_click.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {
@@ -740,6 +762,7 @@ impl Element for TextView {
             state.update_bounds(bounds);
             state.is_selectable = is_selectable;
             state.is_shared = is_shared;
+            state.reading = self.passages.as_ref().map(|marks| marks.reading(self.id.to_string()));
             state.selection_bounds = self.selection_height.map(|limit| {
                 let mut clip = bounds;
                 clip.size.height = clip.size.height.min(limit);
@@ -754,6 +777,7 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            let editing_table = self.table_click.is_some();
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -764,6 +788,7 @@ impl Element for TextView {
                         return;
                     }
 
+                    if editing_table && event.button != gpui::MouseButton::Left { return; }
                     state.update(cx, |state, _| {
                         state.start_selection(event.position);
                     });
@@ -776,7 +801,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseMoveEvent, phase, _, cx| {
-                        if !phase.bubble() {
+                        if !phase.bubble() || !event.dragging() || !state.read(cx).is_selecting {
                             return;
                         }
 
@@ -1026,3 +1051,12 @@ pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, S
     let text = state.selection_text()?.trim().to_owned();
     (!text.is_empty()).then_some((id, text))
 }
+
+#[derive(Clone)]
+pub(crate) struct TableClick {
+    pub hovered: bool,
+    pub edit: std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub cells: TableCells,
+    pub wrapped: std::rc::Rc<std::cell::Cell<bool>>,
+}
+pub(crate) type TableCells = std::rc::Rc<std::cell::RefCell<Vec<super::inline::TableCell>>>;

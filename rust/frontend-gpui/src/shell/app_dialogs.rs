@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use client_core::{
     access_rules as ar, bot_settings,
     copy::say,
-    feedback, host_filter, prefs, restart,
+    feedback, host_filter, restart,
     transcript_report,
 };
 use gpui::{
@@ -61,7 +61,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
-                Overlay::Update(_) => self.update_dialog_view(i, look, window, cx),
+                Overlay::Update(..) => self.update_dialog_view(i, look, window, cx),
                 Overlay::GroupEditor => frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx).unwrap_or_else(|| div().into_any_element()),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
@@ -188,20 +188,20 @@ impl Shell {
     pub(super) fn open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "Changelog.dialog", None);
         self.area.overlays.push(Overlay::Changelog {
-            commit: commit.or_else(prefs::started),
+            log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx),
             all: false,
         });
         cx.notify();
     }
 
     fn changelog_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::Changelog { commit, all } = &self.area.overlays[i] else {
+        let Overlay::Changelog { log, all } = &self.area.overlays[i] else {
             return div().into_any_element();
         };
-        let (commit, all) = (commit.clone(), *all);
+        let (log, all) = (log.clone(), *all);
         // (frontend_gpui::app_dialogs_ui's, Record's too)
-        let (title, subtitle) = frontend_gpui::app_dialogs_ui::changelog_title(commit.as_deref());
-        let body = frontend_gpui::app_dialogs_ui::changelog_body(commit.as_deref(), all, look, cx, move |this: &mut Shell, _| {
+        let (title, subtitle) = log.title();
+        let body = frontend_gpui::app_dialogs_ui::changelog_body(&log, all, look, cx, move |this: &mut Shell, _| {
             if let Some(Overlay::Changelog { all, .. }) = this.area.overlays.get_mut(i) {
                 *all = true;
             }
@@ -566,24 +566,19 @@ impl Shell {
 
     /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back, drafts too.
     pub(super) fn restart_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restart_onto(None, window, cx);
+        if let Some(ready) = client_core::app_update::suite_restart("baude") {
+            self.confirm_update(ready, true, cx);
+        } else {
+            self.restart_onto(None, window, cx);
+        }
     }
 
-    /// What this window keeps across a restart: its folder, chat, size and side panel, and its drafts (the box's
-    /// first: the open chat's own isn't in drafts till it's left).
-    fn restart_part(&self, kept: Kept, cx: &gpui::App) -> (restart::WindowState, Vec<(Option<client_core::state::HostItem>, String)>) {
-        let typed = self.composer.read(cx).value().to_string();
-        let mut drafts: Vec<_> = (!typed.trim().is_empty())
-            .then(|| (self.view.selected_chat.clone(), typed))
-            .into_iter()
-            .collect();
-        let open = self.view.selected_chat.clone();
-        let typed_kept = !drafts.is_empty();
-        drafts.extend(
-            self.drafts
-                .iter()
-                .filter(|(k, _)| Some(*k) != open.as_ref() || !typed_kept)
-                .map(|(k, v)| (Some(k.clone()), v.to_string())),
+    /// Capture pending host text before flushing the composer for restart.
+    fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
+        let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        drafts.window(
+            self.view.selected_chat.clone(), typed, self.pending_restart(),
+            self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
         let wells = self
@@ -605,34 +600,25 @@ impl Shell {
             active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
             inbox: self.inbox_state(),
         };
-        (window, drafts)
+        window
     }
 
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
     /// and every draft, as ☰ → Restart Baude does.
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
+        let mut drafts = restart::RestartDrafts::default();
+        let mut windows = vec![self.restart_part(kept(window), &mut drafts, cx)];
         self.leave_draft(cx);
-        let (first, mut drafts) = self.restart_part(kept(window), cx);
-        let mut windows = vec![first];
         let me = cx.entity_id();
         for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
-            // (its box kept by its host now too, as this one's)
-            other.update(cx, |s, cx| s.leave_draft(cx));
             let handle = other.read(cx).window;
             let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
-            let (state, theirs) = other.read(cx).restart_part(place, cx);
-            windows.push(state);
-            // (a chat's draft once: the first window's, if two have it)
-            for (k, v) in theirs {
-                if !drafts.iter().any(|(d, _)| *d == k) {
-                    drafts.push((k, v));
-                }
-            }
+            windows.push(other.read(cx).restart_part(place, &mut drafts, cx));
+            other.update(cx, |s, cx| s.leave_draft(cx));
         }
         let window = windows[0].clone();
-        let state = restart::RestartState { windows, drafts };
+        let state = drafts.finish(windows);
         if let Err(e) = restart::keep(&state) {
             self.toast(e.to_string(), cx);
             return;
@@ -647,13 +633,14 @@ impl Shell {
 
     /// A restart's drafts put back.
     pub(super) fn restored_drafts(&mut self) {
-        if let Some(state) = restored() {
-            for (k, v) in restart::drafts(&state) {
-                if let Some(k) = k {
-                    self.drafts.insert(k, v.into());
+        let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
+        RESTORED.with_borrow(|state| {
+            if let Some(state) = state {
+                for (chat, text) in restart::window_drafts(state, session) {
+                    self.drafts.insert(chat.clone(), text.to_owned().into());
                 }
             }
-        }
+        });
     }
 
     /// ☰ → Restart Daemon (frontend_gpui::app_dialogs_ui's, Record's too).
@@ -853,10 +840,7 @@ impl Shell {
                 .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
                 .is_some_and(|s| s.archived == Some(true))
         });
-        (
-            client_core::main_menu::read_only(&self.area.settings, &item.id) || archived,
-            archived,
-        )
+        client_core::main_menu::read_only_state(&self.area.settings, &item.id, archived)
     }
 
     pub(super) fn toggle_read_only(&mut self, cx: &mut Context<Self>) {
@@ -1060,7 +1044,9 @@ impl Shell {
         if self.area.pages.access_text.is_none() {
             self.area.pages.access_text = Some(self.input("", "", window, cx));
         }
+        let request = std::sync::Arc::new(());
         self.area.overlays.push(Overlay::ChatAccess {
+            request: request.clone(),
             host: host.to_owned(),
             session: session.to_owned(),
             title: title.to_owned(),
@@ -1070,8 +1056,8 @@ impl Shell {
             host,
             ar::chat_msg(session),
             cx,
-            |this, reply, cx| {
-                this.chat_access_took(reply.map(|r| ar::state_from_access(&r)), cx)
+            move |this, reply, cx| {
+                this.chat_access_took(&request, reply.map(|r| ar::state_from_access(&r)), cx)
             },
         );
         cx.notify();
@@ -1720,8 +1706,14 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     (first, others)
 }
 
-fn restored() -> Option<restart::RestartState> {
-    RESTORED.with_borrow(Clone::clone)
+/// Only one window should replay a pending edit to the host.
+pub(super) fn take_pending(chat: &client_core::state::HostItem) -> Option<(i64, String)> {
+    RESTORED.with_borrow_mut(|state| {
+        let pending = &mut state.as_mut()?.pending;
+        let at = pending.iter().position(|(item, _, _)| item == chat)?;
+        let (_, epoch, base) = pending.swap_remove(at);
+        Some((epoch, base))
+    })
 }
 
 /// Send Feedback in Baude's window: its state in the area, shown as its overlays, the open chat's context and transcript

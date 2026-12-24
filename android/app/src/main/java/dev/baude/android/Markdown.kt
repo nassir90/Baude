@@ -82,8 +82,37 @@ private val blocksCache = LruCache<String, List<Block>>(256)
 /** markdownBlocks, kept by text (a long chat's items that scroll back in aren't parsed again). */
 fun cachedBlocks(text: String): List<Block> = blocksCache.get(text) ?: markdownBlocks(text).also { blocksCache.put(text, it) }
 
-/** markdownview.markdown_parse: line by line, the same checks in the same order. An unclosed fence runs to the end. */
-fun markdownBlocks(md: String): List<Block> {
+/** A text's blocks as it grows, a reply being written: what's before its last blank line that ended a block isn't read
+ * again, and its blocks are the same ones (so they aren't drawn again); nor is each length it's had kept in the cache. */
+class GrowingBlocks {
+    private var last = ""
+    private var from = 0 // (where of it is read again)
+    private var done = emptyList<Block>() // (the blocks before that)
+
+    fun of(text: String): List<Block> {
+        val grew = last.isNotEmpty() && text.length > last.length && text.startsWith(last)
+        last = text
+        if (!grew) {
+            from = 0
+            done = emptyList()
+            return cachedBlocks(text)
+        }
+        val start = from
+        val before = done
+        var ended = 0
+        val rest = markdownBlocks(if (start == 0) text else text.substring(start)) { at, n ->
+            from = start + at
+            ended = n
+        }
+        if (ended > 0) done = before + rest.subList(0, ended)
+        return before + rest
+    }
+}
+
+/** markdownview.markdown_parse: line by line, the same checks in the same order. An unclosed fence runs to the end.
+ * ended: told of each blank line that what's after it is read the same without what's before it: where the next line
+ * starts, and how many blocks there are so far. */
+fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null): List<Block> {
     val blocks = ArrayList<Block>()
     val para = ArrayList<String>()
     val table = ArrayList<List<String>>()
@@ -99,7 +128,9 @@ fun markdownBlocks(md: String): List<Block> {
             table.clear()
         }
     }
+    var next = 0 // (where the line after this one starts: past md's end, after its last)
     for (line in md.split("\n")) {
+        next += line.length + 1
         val fence = if ("```" in line) FENCE.find(line) else null
         if (code != null) {
             if (fence != null && fence.groupValues[1].isEmpty()) {
@@ -124,6 +155,9 @@ fun markdownBlocks(md: String): List<Block> {
         if (table.isNotEmpty()) flush()
         if (stripped.isEmpty()) {
             flush()
+            // (an item or a quote can go on after it; the last line may not be whole yet)
+            if (ended != null && next <= md.length && blocks.isNotEmpty() && blocks.last().let { it !is Block.Item && it !is Block.Quote })
+                ended(next, blocks.size)
             continue
         }
         val heading = if (line.startsWith("#")) HEADING.find(line) else null
@@ -408,35 +442,57 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
  * code blocks and tables sit on. */
 @Composable
 fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Color = LocalBaude.current.inside) {
-    val c = LocalBaude.current
-    val blocks = remember(text) { cachedBlocks(text) }
+    val growing = remember { GrowingBlocks() }
+    val blocks = remember(text) { growing.of(text) }
+    val linked = linkedPlan(text)
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val markerWidth = remember(density) { with(density) { measure.measure("00", Type.body.copy(fontWeight = FontWeight.Bold)).size.width.toDp() } }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) {
-        for (b in blocks) when (b) {
-            is Block.Para -> PillText(rememberInline(b.lines.joinToString("\n"), pills = true).found(), style = Type.body, color = color)
-            is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
-                fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
-                fontWeight = FontWeight.Bold))
-            is Block.Item -> Row(Modifier.padding(start = Tokens.Markdown.itemStart + Tokens.Markdown.indentStep * b.depth),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(b.marker, style = Type.body.copy(fontWeight = FontWeight.Bold), color = color,
-                    textAlign = TextAlign.End, modifier = Modifier.widthIn(min = markerWidth).alpha(Tokens.Markdown.markerOpacity.toFloat()))
-                PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color, modifier = Modifier.weight(1f))
+        var from = 0
+        while (from < blocks.size) {
+            // (a list whose files are shown with it is one with them; any other block's its own)
+            var to = from
+            while (blocks[to] is Block.Item && blocks.getOrNull(to + 1) is Block.Item) to++
+            val files = linked[to]
+            if (files == null) BlockView(blocks[from++], markerWidth, color, under)
+            else {
+                val some = blocks.subList(from, to + 1)
+                from = to + 1
+                WithLinked(files) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) { for (b in some) BlockView(b, markerWidth, color, under) }
+                }
             }
-            is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                Box(Modifier.width(Tokens.Markdown.quoteRule).fillMaxHeight()
-                    .background(c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat())))
-                Spacer(Modifier.width(Tokens.Markdown.quotePad - Tokens.Markdown.quoteRule))
-                PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color,
-                    modifier = Modifier.weight(1f).alpha(Tokens.Markdown.quoteOpacity.toFloat()))
-            }
-            Block.Rule -> Box(Modifier.padding(vertical = Tokens.Markdown.ruleGap).fillMaxWidth().height(1.dp).background(c.rule))
-            is Block.Code -> CodeBlock(b.code, b.lang, under = under)
-            is Block.Table -> MarkdownTable(b.rows, color, under)
-            is Block.Image -> LocalMarkdownPictures.current?.Line(b.alt, b.src) ?: MarkdownImage(b.alt, b.src)
         }
+    }
+}
+
+/** One of its blocks: on its own, so that one that's the same as it was isn't drawn again as the text grows. */
+@Composable
+private fun BlockView(b: Block, markerWidth: androidx.compose.ui.unit.Dp, color: Color, under: Color) {
+    val c = LocalBaude.current
+    when (b) {
+        is Block.Para -> PillText(rememberInline(remember(b) { b.lines.joinToString("\n") }, pills = true).found(), style = Type.body, color = color)
+        is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
+            fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
+            fontWeight = FontWeight.Bold))
+        is Block.Item -> Row(Modifier.padding(start = Tokens.Markdown.itemStart + Tokens.Markdown.indentStep * b.depth),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(b.marker, style = Type.body.copy(fontWeight = FontWeight.Bold), color = color,
+                textAlign = TextAlign.End, modifier = Modifier.widthIn(min = markerWidth).alpha(Tokens.Markdown.markerOpacity.toFloat()))
+            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color, modifier = Modifier.weight(1f))
+        }
+        is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(Tokens.Markdown.quoteRule).fillMaxHeight()
+                .background(c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat())))
+            Spacer(Modifier.width(Tokens.Markdown.quotePad - Tokens.Markdown.quoteRule))
+            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color,
+                modifier = Modifier.weight(1f).alpha(Tokens.Markdown.quoteOpacity.toFloat()))
+        }
+        Block.Rule -> Box(Modifier.padding(vertical = Tokens.Markdown.ruleGap).fillMaxWidth().height(1.dp).background(c.rule))
+        is Block.Code -> CodeBlock(b.code, b.lang, under = under)
+        is Block.Table -> MarkdownTable(b.rows, color, under)
+        is Block.Image -> LocalMarkdownPictures.current?.Line(b.alt, b.src) ?: MarkdownImage(b.alt, b.src)
     }
 }
 

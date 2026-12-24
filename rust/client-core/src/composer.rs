@@ -63,7 +63,17 @@ pub fn indent(text: &str, first: usize, last: usize, step: i32) -> Option<String
             width.saturating_sub(unit)
         };
         changed |= new != width;
-        out.push(format!("{}{}", " ".repeat(new), &line[lead..]));
+        let body = &line[lead..];
+        let mut edited = " ".repeat(new);
+        // Keep displayed bullets in the same edit, even while a selection
+        // prevents the editor from normalising them after the frame.
+        if item.is_some() && let Some(rest) = body.strip_prefix(['•', '◦']) {
+            edited.push(crate::markdown_box::bullet_for(new / 2));
+            edited.push_str(rest);
+        } else {
+            edited.push_str(body);
+        }
+        out.push(edited);
     }
     changed.then(|| out.join("\n"))
 }
@@ -137,10 +147,18 @@ mod continue_list_tests {
         let text = "• café\n- 二\n- next";
         let end = text.find("- next").unwrap();
         let (next, kept) = indent_selection(text, 0..end, 1).unwrap();
-        assert_eq!(next, "  • café\n  - 二\n- next");
-        assert_eq!(&next[kept.clone()], "• café\n  - 二\n");
+        assert_eq!(next, "  ◦ café\n  - 二\n- next");
+        assert_eq!(&next[kept.clone()], "◦ café\n  - 二\n");
         assert_eq!(indent_selection(&next, kept, -1), Some((text.into(), 0..end)));
         assert!(indent_selection("plain", 2..2, 1).is_none());
+    }
+
+    #[test]
+    fn indent_mixed_selection_updates_bullets_but_preserves_code() {
+        let text = "• one\n  ◦ two\n```\n• literal\n```\nplain";
+        let (next, kept) = indent_selection(text, 0..text.len(), 1).unwrap();
+        assert_eq!(next, "  ◦ one\n    • two\n```\n    • literal\n```\nplain");
+        assert_eq!(indent_selection(&next, kept, -1), Some((text.into(), 0..text.len())));
     }
 
     #[test]

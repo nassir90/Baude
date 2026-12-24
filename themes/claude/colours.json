@@ -1,0 +1,42 @@
+{
+  "dark": {
+    "baude.frame": "#262624",
+    "baude.inside": "#262624",
+    "baude.meta-composer": "#30302e",
+    "baude.raised": "#30302e",
+    "baude.rule": "#faf9f512",
+    "diff.added-line": "#5fb36a2e",
+    "libadwaita.accent_bg_color": "#d97757",
+    "libadwaita.accent_color": "#e3896b",
+    "libadwaita.borders": "#faf9f514",
+    "libadwaita.card_bg_color": "#30302e",
+    "libadwaita.destructive_color": "#f17778",
+    "libadwaita.dialog_bg_color": "#30302e",
+    "libadwaita.sidebar_bg_color": "#1f1e1d",
+    "libadwaita.success_color": "#5fb36a",
+    "libadwaita.view_bg_color": "#262624",
+    "libadwaita.view_fg_color": "#faf9f5",
+    "libadwaita.warning_color": "#e0a640",
+    "libadwaita.window_bg_color": "#262624",
+    "libadwaita.window_fg_color": "#faf9f5"
+  },
+  "light": {
+    "baude.frame": "#faf9f5",
+    "baude.inside": "#faf9f5",
+    "baude.raised": "#f0eee6",
+    "baude.rule": "#14141312",
+    "diff.added-line": "#007b142e",
+    "libadwaita.accent_bg_color": "#d97757",
+    "libadwaita.accent_color": "#b35232",
+    "libadwaita.borders": "#1414131a",
+    "libadwaita.destructive_color": "#a42528",
+    "libadwaita.dialog_bg_color": "#ffffff",
+    "libadwaita.sidebar_bg_color": "#f5f4ed",
+    "libadwaita.success_color": "#007b14",
+    "libadwaita.view_bg_color": "#faf9f5",
+    "libadwaita.view_fg_color": "#141413",
+    "libadwaita.warning_color": "#9b6503",
+    "libadwaita.window_bg_color": "#faf9f5",
+    "libadwaita.window_fg_color": "#141413"
+  }
+}

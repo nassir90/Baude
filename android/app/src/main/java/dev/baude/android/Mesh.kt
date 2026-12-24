@@ -31,7 +31,6 @@ data class Contact(val hostId: String, val session: Msg.Session) {
     val said: Double get() = (session.said ?: session.updated)?.toDouble() ?: 0.0
     val state: String get() = session.state ?: "stopped"
     val asking: Boolean get() = !session.asks.isNullOrEmpty()
-    val alwaysOffered: Boolean get() = alwaysOffered(session.model, hostId)
     val pictureKey: String get() = "$hostId/$id/${session.bot?.picture}"
 }
 
@@ -47,13 +46,18 @@ fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
  * Calls), or a note (a background task ended, "tasknote": its call's not drawn; the conversation compacted, an API
  * error). Some aren't shown: "record", the end of a transcript record (uuid: its uuid, shown or not), "rewind", a
  * revert's mark (uuid: the record it keeps last; none, none kept), and "stopped", a turn stopped (a note, unless a call
- * of it says so). */
+ * of it says so). said: what a "call", "result", "use", "link" or "task" of a transcript tells, as its record has it
+ * (never made text to be read again); pictures: what a "result" returned with it. */
 data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList(),
-                val model: String? = null)
+                val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList()) {
+    /** Its row's in a list (drawn): no other line's. */
+    val key: Long = made.incrementAndGet()
 
-/** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"; data: a picture's
- * base64). */
-class Sent(val kind: String, val name: String, val mime: String, val data: String?)
+    private companion object { val made = java.util.concurrent.atomic.AtomicLong() }
+}
+
+/** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"). */
+class Sent(val kind: String, val name: String, val mime: String, val picture: HeldPicture?)
 
 /** A permission its Bot asks, not answered yet: claude's control_request (can_use_tool) for request_id. seen: its
  * host has listed it (so a listing without it means it's been answered, or its claude's gone). */
@@ -114,8 +118,6 @@ class Chat(hostId: String, sid: String) {
     var rotated: Double? = null              // (when its Bot last rotated, as listed as it was first read: one since, and
     var rotatedKnown = false                 // it's read anew, whether the phone was connected then or not)
     var offset = -1L
-    val raw = java.io.ByteArrayOutputStream() // (its transcript as read, from rawFrom (a line's start) to offset: kept,
-    var rawFrom = -1L                         // LinkCache, to show at once next time)
     var start = -1L                          // (where what's read of its transcript starts: what's before is read as
     val earlier = mutableStateOf(false)      // it's scrolled up to, readEarlier; earlier: there's some)
     var readingEarlier by mutableStateOf(false) // (asked for, or asked again soon: the spinner's up meanwhile)
@@ -159,8 +161,28 @@ class Chat(hostId: String, sid: String) {
         Mesh.bindDraft(this)
     }
 
+    /** (closed) What was read of it let go of (not what you wrote): Compose may hold its page, and so it, till something's
+     * next laid out. */
+    fun empty() {
+        era++ // (what's before it, being read: let go of)
+        lines.clear()
+        for (call in calls.byId.values) call.empty() // (its page's cards hold them)
+        calls.byId.clear()
+        ends.clear()
+        uses.clear()
+        orphans.clear()
+        rewound.clear()
+        stream.clear()
+        agents.clear()
+        artifacts.clear()
+        senders.clear()
+    }
+
     fun heardAgent(m: JSONObject) {
         val type = m.optString("type")
+        if (type == "control_response") chrome.modePick?.let { pick ->
+            m.optJSONObject("response")?.let { pick.answer(chrome, it, Mesh.session(hostId, sid))?.let { line -> said.value = line } }
+        }
         if (type in setOf("stream_event", "assistant", "user") ||
             type == "system" && m.optString("subtype").startsWith("task_"))
             activityAt = android.os.SystemClock.elapsedRealtime()
@@ -232,6 +254,7 @@ object Mesh {
         deactivated.addAll(HostStore.deactivated(app))
         Queue.loadDrafts(app.filesDir)
         LinkCache.start(app.filesDir)
+        HeldPicture.start(java.io.File(app.noBackupFilesDir, "pictures"))
         loadCache()
         Queue.migrateUnsent(app.filesDir) { machine, host -> // (its chat's host: the one of yours that's its machine, or the machine as a member)
             hosts.firstOrNull { machine != null && HostStore.machine(app, it) == machine }?.id
@@ -592,7 +615,7 @@ object Mesh {
         main.post {
             if (conns[c.id] !== c) return@post
             if (!started) { // (a link SeenJob made, the app not started: only what's been seen heard)
-                if (msg.optString("op") == Op.SESSIONS) Msg.Sessions.from(msg).sessions?.let { now -> // (none: its info alone)
+                if (msg.optString("op") == Op.SESSIONS) Listed.of(msg).sessions?.let { now -> // (none: its info alone)
                     sessions[c.id] = now
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
@@ -602,7 +625,7 @@ object Mesh {
             for (l in listeners.toList()) l(c.id, msg)
             when (msg.optString("op")) {
                 Op.SESSIONS -> {
-                    val listing = Msg.Sessions.from(msg)
+                    val listing = Listed.of(msg)
                     val before = sessions[c.id]
                     val now = listing.sessions ?: before.orEmpty() // (none: its info alone, its sessions as they were)
                     val was = opened(c.id).filter { isWorking(it) }
@@ -616,11 +639,11 @@ object Mesh {
                     resend(c, now) // (permission answers whose connection went: sent again, if still asked)
                     Shares.look() // (its Bots, in the share sheet)
                     listing.server?.let { // (its mesh as it is now)
-                        val restart = c.info?.restart?.json()?.toString()
-                        val health = c.info?.health?.json()?.toString()
+                        val was = c.info
                         c.info = it
                         UsageAlerts.listed(c.id, it) // (a subscription near a limit: said once, BaudeInternal#543)
-                        if (it.restart?.json()?.toString() != restart || it.health?.json()?.toString() != health) tick.value++ // (a pending restart's waits or host health, drawn as they are now)
+                        if (it !== was && (it.restart?.json()?.toString() != was?.restart?.json()?.toString() ||
+                                it.health?.json()?.toString() != was?.health?.json()?.toString())) tick.value++ // (a pending restart's waits or host health, drawn as they are now)
                         if (c.place is Place.Direct) {
                             infos[c.id] = it
                             meshed()
@@ -902,27 +925,26 @@ object Mesh {
                 chat.stopAsked = d.hold
             }
         }
+        Queue.takeLost(hostId, sid, machine(hostId))?.let { chat.said.value = it }
         opened.add(chat)
         front = chat
         lastOpen = hostId to sid
         chat.restoring = LinkCache.has(hostId, sid)
         if (chat.restoring) LinkCache.chat(hostId, sid, TAIL) { kept -> // (as it was last read, its last TAIL of it,
-            val lines = kept?.let { parse(String(it.second, Charsets.UTF_8), cutFirst = false) } // off the main thread:
-            main.post {                                                                          // shown once it's in,
-                chat.restoring = false                                                           // read on from its end;
-                if (kept != null && isOpen(chat) && chat.offset < 0) {                          // what's before it, as
-                    val (from, bytes) = kept                                                     // it's scrolled up to)
-                    chat.rawFrom = from
-                    chat.raw.write(bytes)
+            val lines = kept?.let { parse(it.second) } // off the main thread: shown once it's in, read on from its
+            main.post {                                // end; what's before it, as it's scrolled up to)
+                chat.restoring = false
+                if (kept != null && isOpen(chat) && chat.offset < 0) {
+                    val (from, bytes) = kept
                     chat.start = from
                     chat.earlier.value = from > 0
                     chat.offset = from + bytes.size
                     take(chat, lines!!)
                     settle(chat.calls, session(hostId, sid)?.state)
                     settleTasks(chat)
-                    chat.loaded.value = true
                 }
-                if (isOpen(chat)) read(chat)
+                if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
+                if (chat.offset >= 0) chat.loaded.value = true
             }
         }
         attach(chat)
@@ -944,12 +966,12 @@ object Mesh {
         if (--chat.holds > 0) return
         flushDraft(chat)
         Queue.keepDraft(chat)
-        LinkCache.keepChat(chat)
         conns[chat.hostId]?.send(Msg.Detach(session = chat.sid).json())
         for (q in chat.btw) if (q.sid.isNotEmpty()) // (its side questions let go of with it, as Baude's window's are)
             conns[chat.hostId]?.send(Msg.Detach(session = q.sid).json())
         opened.removeAll { it === chat }
         if (front === chat) front = null
+        chat.empty()
     }
 
     /** The app on screen, or not: the chat open attached again as one that answers what it asks, or doesn't (so a
@@ -962,7 +984,7 @@ object Mesh {
             PhoneLink.resume()
             tick.value++
             main.postDelayed({ tick.value++ }, LEEWAY_MS + 100)
-        } else opened.forEach { LinkCache.keepChat(it) } // (what's on screen kept: Android may end the app while it's away)
+        } else LinkCache.keepNow() // (Android may end the app while it's away)
         opened.forEach { attach(it) }
     }
 
@@ -1175,52 +1197,62 @@ object Mesh {
     }
 
     /** More of the chat's transcript read (its last part, the first time: a long one isn't all fetched; what's before
-     * it is read as it's scrolled up to, readEarlier). */
-    fun read(chat: Chat) {
+     * it is read as it's scrolled up to, readEarlier). One that's grown by more than a reply holds since it was read
+     * (BEHIND) has its last part read in place of what's here, not all it missed; not while you read further up in it,
+     * nor while something sent here waits to be seen in it. size: its size, if a reply's said it since it was listed. */
+    fun read(chat: Chat, size: Long = 0) {
         if (chat.restoring) return // (read once what's kept is in)
         if (chat.reading) {
             chat.again = true
             return
         }
         val c = conns[chat.hostId] ?: return
-        val size = session(chat.hostId, chat.sid)?.size?.toLong() ?: 0
-        val from = if (chat.offset < 0) (size - TAIL).coerceAtLeast(0) else chat.offset
+        val now = maxOf(size, session(chat.hostId, chat.sid)?.size?.toLong() ?: 0)
+        val behind = chat.offset >= 0 && now - chat.offset > BEHIND && (chat.atEnd || !chat.loaded.value) &&
+            chat.sent.isEmpty() && chat.queued.none { it.tried }
+        val anew = chat.offset < 0 || behind
+        val from = if (anew) (now - TAIL).coerceAtLeast(0) else chat.offset
         if (chat.offset < 0 && sessions[chat.hostId] == null) return // (its size not known yet: read once it is)
         chat.reading = true
+        val era = chat.era
         c.request(Msg.Transcript(session = chat.sid, offset = from).json()) { r ->
+            val bytes = carried(r)
             val got = Msg.TranscriptReply.from(r)
-            val data = got.data.orEmpty()
-            val bytes = if (data.isEmpty()) ByteArray(0) else Base64.getDecoder().decode(data)
-            val text = String(bytes, Charsets.UTF_8)
             val at = got.offset?.toLong() ?: from // (where it read from: the start, if from's past its end)
             val next = got.next?.toLong() ?: at
-            val more = next < (got.size?.toLong() ?: next)
-            val lines = parse(text, cutFirst = chat.offset < 0 && at > 0)
+            val more = next > at && next < (got.size?.toLong() ?: next) // (none read: its last line's still being written)
+            val ok = r.optString("op") == Op.TRANSCRIPT // (r itself, its base64, not held till the main thread has its turn)
+            val lines = parse(bytes, cutFirst = anew && at > 0)
             val first = if (at == 0L) 0L else bytes.indexOf('\n'.code.toByte()).let { if (it < 0) next else at + it + 1 }
             main.post {
-                if (r.optString("op") == Op.TRANSCRIPT && chat.offset > 0 && chat.offset == from && at != from) {
+                if (!isOpen(chat)) return@post // (closed as it was read: the rest of it not asked for)
+                if (chat.era != era) { // (read again from nothing meanwhile: this was of what it was)
+                    chat.reading = false
+                    chat.again = false
+                    read(chat)
+                    return@post
+                }
+                if (ok && behind) restart(chat) // (its last part in place of what's here, in one go)
+                if (ok && chat.offset > 0 && chat.offset == from && at != from) {
                     restart(chat) // (its transcript's shorter than what's read: made anew on its host, read anew)
                     chat.reading = false
                     read(chat)
                     return@post
                 }
-                if (r.optString("op") == Op.TRANSCRIPT && (chat.offset < 0 || chat.offset == from)) {
-                    if (chat.start < 0) {
+                if (ok && (chat.offset < 0 || chat.offset == from)) {
+                    val fresh = chat.start < 0
+                    if (fresh) {
                         chat.start = first
                         chat.earlier.value = first > 0
                     }
-                    if (chat.rawFrom < 0) {
-                        chat.rawFrom = first
-                        if (first - at < bytes.size) chat.raw.write(bytes, (first - at).toInt(), bytes.size - (first - at).toInt())
-                    } else chat.raw.write(bytes)
-                    LinkCache.trim(chat)
+                    LinkCache.keep(chat.hostId, chat.sid, if (fresh) first else at, bytes, if (fresh) (first - at).toInt() else 0, fresh)
                     chat.offset = next
                     take(chat, lines)
                 }
                 chat.reading = false
                 if (more || chat.again) {
                     chat.again = false
-                    read(chat)
+                    read(chat, got.size?.toLong() ?: 0)
                 } else {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
                     settleTasks(chat)
@@ -1239,23 +1271,25 @@ object Mesh {
         chat.era++ // (what's before it, being read: let go of, as it's of the transcript as it was)
         chat.readingEarlier = false
         chat.lines.clear()
+        chat.calls.byId.clear() // (a call kept from before would take its result from its own, read again with it)
         chat.ends.clear()
-        chat.raw.reset()
-        chat.rawFrom = -1
+        chat.uses.clear()
+        chat.orphans.clear()
+        chat.rewound.clear()
         chat.offset = -1
         chat.start = -1
         chat.earlier.value = false
     }
 
     /** Lines of the chat's transcript, in order, taken into what it shows and keeps. */
-    private fun take(chat: Chat, lines: List<Line>) {
+    internal fun take(chat: Chat, lines: List<Line>) {
         for (line in lines) {
             when (line.kind) {
                 "cost" -> line.text.toDoubleOrNull()?.let { chat.chrome.cost.value = it; chat.chrome.costSeen = it }
                 "call", "stopped" -> took(chat.calls, chat.lines, line)
                 "result", "task" -> {
-                    if (line.kind == "result" && chat.start > 0) { // (its call before what's read: kept for it)
-                        val id = try { JSONObject(line.text).optString("id") } catch (_: Exception) { "" }
+                    if (chat.start > 0) { // (its call before what's read: kept for it)
+                        val id = line.said?.optString(if (line.kind == "result") "id" else "tool_use_id").orEmpty()
                         if (id.isNotEmpty() && chat.calls.byId[id] == null) chat.orphans.add(line)
                     }
                     noted(chat, line)
@@ -1277,6 +1311,7 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
                         if (line.uuid != null) chat.queued.removeAll { it.tried && it.uuid == line.uuid } // (taken
                     }                                                                                    // as its link went)
@@ -1293,8 +1328,9 @@ object Mesh {
         }
     }
 
-    /** The part of the chat's transcript before what's read (up to window of it), read and put before its lines, as
-     * the desktop's history reads further back as it's scrolled up (transcripts.HistoryIndex). */
+    /** The part of the chat's transcript before what's read (up to window of it), read (from what LinkCache kept, if it
+     * has it, else from its host) and put before its lines, as the desktop's history reads further back as it's scrolled
+     * up (transcripts.HistoryIndex). */
     fun readEarlier(chat: Chat, window: Long = TAIL, tries: Int = 0) {
         if (chat.readingEarlier || chat.start <= 0) return
         val c = conns[chat.hostId] ?: return
@@ -1302,7 +1338,12 @@ object Mesh {
         val era = chat.era
         val until = chat.start
         val from = (until - window).coerceAtLeast(0)
-        val got = java.io.ByteArrayOutputStream()
+        var got = ByteArray(0)
+        fun then(what: () -> Unit) = main.post { if (chat.era == era) what() }
+        fun read(begin: Long, bytes: ByteArray, cutFirst: Boolean) { // (its whole lines start at begin; off the main thread)
+            val lines = parse(bytes, cutFirst)
+            then { earlierRead(chat, begin, lines) }
+        }
         fun again(wait: Long) { // (not read: asked again once its host is up, later each time it fails while up)
             main.postDelayed({
                 when {
@@ -1317,28 +1358,39 @@ object Mesh {
             c.request(Msg.Transcript(session = chat.sid, offset = at, limit = until - at).json()) { r ->
                 if (chat.era != era) return@request
                 val ok = r.optString("op") == Op.TRANSCRIPT
+                val bytes = if (ok) carried(r) else ByteArray(0)
                 val reply = Msg.TranscriptReply.from(r)
-                val data = reply.data.orEmpty()
-                val bytes = if (!ok || data.isEmpty()) ByteArray(0) else Base64.getDecoder().decode(data)
                 val next = reply.next?.toLong() ?: at
-                got.write(bytes, 0, minOf(bytes.size.toLong(), until - at).toInt())
-                if (ok && next in (at + 1) until until) step(next)
-                else main.post { if (chat.era != era) return@post; if (ok) earlierRead(chat, from, until, window, got.toByteArray()) else again(1000L shl minOf(tries, 4)) }
+                val n = minOf(bytes.size.toLong(), until - at).toInt() // (whole lines: the last may go past until)
+                got = if (got.isEmpty() && n == bytes.size) bytes else got + bytes.copyOf(n)
+                val skip = if (from == 0L) 0 else got.indexOf(JsonBytes.NL).let { if (it < 0) got.size else it + 1 }
+                when {
+                    !ok -> then { again(1000L shl minOf(tries, 4)) }
+                    next in (at + 1) until until -> step(next)
+                    from > 0 && skip == got.size -> then { // (a line longer than it: more of it)
+                        chat.readingEarlier = false
+                        readEarlier(chat, window * 4)
+                    }
+                    else -> {
+                        LinkCache.keepBefore(chat.hostId, chat.sid, from + skip, got, skip)
+                        read(from + skip, got, cutFirst = from > 0)
+                    }
+                }
             }
         }
-        step(from)
+        LinkCache.chat(chat.hostId, chat.sid, window, until) { kept -> // (read here before: not asked for again)
+            if (chat.era != era) return@chat
+            if (kept != null) read(kept.first, kept.second, cutFirst = false) else step(from)
+        }
     }
 
-    /** What's before the chat's lines, read (readEarlier): taken as a chat of its own would take it, then put before
-     * them, with what was waiting on it (a rewind's cut, a result's call) settled. */
-    private fun earlierRead(chat: Chat, from: Long, until: Long, window: Long, bytes: ByteArray) {
+    /** What's before the chat's lines, read (readEarlier), from begin in its transcript: taken as a chat of its own would
+     * take it, then put before them, with what was waiting on it (a rewind's cut, a result's call) settled. */
+    private fun earlierRead(chat: Chat, begin: Long, lines: List<Line>) {
         chat.readingEarlier = false
-        val nl = bytes.indexOf('\n'.code.toByte())
-        val begin = if (from == 0L) 0L else if (nl < 0) until else from + nl + 1
-        if (begin >= until && from > 0) return readEarlier(chat, window * 4) // (a line longer than it: more of it)
         val part = Chat(chat.hostId, chat.sid)
         part.start = begin // (its own results and rewinds that go back before it kept, as the chat's are)
-        take(part, parse(String(bytes, Charsets.UTF_8), cutFirst = from > 0))
+        take(part, lines)
         if (chat.rewound.isNotEmpty()) { // (a rewind after it back into it, or before it: what's after its record goes)
             val found = chat.rewound.mapNotNull { part.ends[it] }
             val keep = if (found.size < chat.rewound.size) 0 else found.min()
@@ -1347,7 +1399,7 @@ object Mesh {
             part.ends.values.removeAll { it > keep }
         }
         for (o in chat.orphans.toList()) {
-            val id = try { JSONObject(o.text).optString("id") } catch (_: Exception) { "" }
+            val id = o.said?.optString(if (o.kind == "result") "id" else "tool_use_id").orEmpty()
             if (part.calls.byId[id] == null) continue
             noted(part, o)
             took(part.calls, part.lines, o)
@@ -1363,7 +1415,12 @@ object Mesh {
         chat.ends.replaceAll { _, v -> v + n }
         chat.ends.putAll(part.ends)
         chat.lines.addAll(0, part.lines)
-        for (a in part.agents) if (chat.agents.none { it.toolUseId == a.toolUseId }) chat.agents.add(a) // (newest first)
+        for (a in part.agents) {
+            val existing = chat.agents.firstOrNull { it.toolUseId == a.toolUseId }
+            if (existing == null) chat.agents.add(a) // (newest first)
+            else mergeSubagent(existing, a.description, a.kind, a.prompt, a.agentId.value,
+                a.status.value.takeIf { existing.status.value == "running" && it != "running" })
+        }
         for (a in part.artifacts) if (chat.artifacts.none { it.url == a.url }) chat.artifacts.add(a)
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
@@ -1376,38 +1433,55 @@ object Mesh {
         if (n == 0 && begin > 0) readEarlier(chat) // (nothing shown from it: on to the part before)
     }
 
+    /** Fill missing details on an existing Subagent without losing live state (agentId, status, activity, usage). */
+    private fun mergeSubagent(target: Subagent, description: String, kind: String, prompt: String,
+                              agentId: String? = null, status: String? = null) {
+        if ((target.description.isBlank() || target.description == Wording.SidePanel.subagent) && description.isNotBlank())
+            target.description = description
+        if (target.kind.isBlank() && kind.isNotBlank()) target.kind = kind
+        if (target.prompt.isBlank() && prompt.isNotBlank()) target.prompt = prompt
+        if (!agentId.isNullOrBlank()) target.agentId.value = agentId
+        if (!status.isNullOrBlank()) target.status.value = status
+    }
+
     /** A line the pages note, not the chat (parse's use, result, task and link): an artifact published, a subagent
      * started or ended. */
-    private fun noted(chat: Chat, line: Line) {
-        val o = try {
-            JSONObject(line.text)
-        } catch (_: Exception) {
-            return
-        }
+    internal fun noted(chat: Chat, line: Line) {
+        val o = line.said ?: return
         when (line.kind) {
             "use" -> {
-                chat.uses[o.optString("id")] = o
+                val id = o.optString("id")
+                chat.uses[id] = o
                 if (isAgent(o.optString("name"))) {
                     val input = o.optJSONObject("input") ?: JSONObject()
-                    val a = Subagent(o.optString("id"), input.optString("description").ifBlank { Wording.SidePanel.subagent },
-                        input.optString("subagent_type"), input.optString("prompt"))
-                    chat.agents.removeAll { it.toolUseId == a.toolUseId }
-                    chat.agents.add(0, a)
+                    val desc = input.optString("description").ifBlank { Wording.SidePanel.subagent }
+                    val kind = input.optString("subagent_type")
+                    val prompt = input.optString("prompt")
+                    val existing = chat.agents.firstOrNull { it.toolUseId == id }
+                    if (existing != null) mergeSubagent(existing, desc, kind, prompt)
+                    else chat.agents.add(0, Subagent(id, desc, kind, prompt))
                 }
             }
             "result" -> {
-                val use = chat.uses.remove(o.optString("id")) ?: return
+                val id = o.optString("id")
+                val use = chat.uses.remove(id)
                 val text = o.optString("text")
-                if (isAgent(use.optString("name"))) {
-                    val a = chat.agents.firstOrNull { it.toolUseId == use.optString("id") } ?: return
-                    a.agentId.value = Regex("agentId: ([A-Za-z0-9_-]+)").find(text)?.groupValues?.get(1)
+                val agent = chat.agents.firstOrNull { it.toolUseId == id }
+                if (use != null && isAgent(use.optString("name")) || agent != null) {
+                    val a = agent ?: return
+                    val found = o.optString("agent_id").ifBlank { null } ?: findAgentId(text)
+                    if (found != null) a.agentId.value = found
                     if (!text.startsWith("Async agent launched"))
                         a.status.value = if (o.optBoolean("is_error")) "failed" else "completed"
-                } else artifact(use, text)?.let { added(chat, it) }
+                } else if (use != null) artifact(use, text)?.let { added(chat, it) }
             }
             "task" -> {
-                val a = chat.agents.firstOrNull { it.agentId.value == o.optString("task_id") ||
-                    it.toolUseId == o.optString("tool_use_id") } ?: return
+                val tid = o.optString("task_id")
+                val tool = o.optString("tool_use_id")
+                val a = chat.agents.firstOrNull {
+                    (tid.isNotEmpty() && it.agentId.value == tid) || (tool.isNotEmpty() && it.toolUseId == tool)
+                } ?: return
+                if (tid.isNotEmpty() && a.agentId.value == null) a.agentId.value = tid
                 o.optString("status").ifBlank { null }?.let { a.status.value = it }
             }
             "link" -> for (url in o.optJSONArray("urls").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } })
@@ -1417,23 +1491,28 @@ object Mesh {
 
     /** A subagent's task as claude tells of it live (task_started, task_progress, task_updated, task_notification):
      * listed as it starts, its status, what it's doing and what it's used kept. */
-    private fun task(chat: Chat, m: JSONObject) {
+    internal fun task(chat: Chat, m: JSONObject) {
         if (!m.optString("subtype").startsWith("task_")) return
         val tool = m.optString("tool_use_id")
+        val tid = m.optString("task_id")
         chat.calls.byId[tool]?.let { call ->
             when (m.optString("subtype")) {
-                "task_started" -> call.bind(m.optString("task_id"), m.optString("task_type"))
+                "task_started" -> call.bind(tid, m.optString("task_type"))
                 "task_notification" -> call.finish(m.optString("status"), m.optString("summary"), null)
             }
         }
-        var a = chat.agents.firstOrNull { it.toolUseId == tool || it.agentId.value == m.optString("task_id") }
+        var a = chat.agents.firstOrNull {
+            (tool.isNotEmpty() && it.toolUseId == tool) || (tid.isNotEmpty() && it.agentId.value == tid)
+        }
         if (a == null) {
             if (m.optString("subtype") != "task_started" || m.optString("task_type") != "local_agent") return
             a = Subagent(tool, m.optString("description").ifBlank { Wording.SidePanel.subagent }, m.optString("subagent_type"),
                 m.optString("prompt"))
             chat.agents.add(0, a)
+        } else if (m.optString("subtype") == "task_started") {
+            mergeSubagent(a, m.optString("description"), m.optString("subagent_type"), m.optString("prompt"))
         }
-        m.optString("task_id").ifBlank { null }?.let { if (a.agentId.value == null) a.agentId.value = it }
+        tid.ifBlank { null }?.let { if (a.agentId.value == null) a.agentId.value = it }
         m.optJSONObject("usage")?.let { a.usage.value = it }
         val status = m.optString("status").ifBlank { m.optJSONObject("patch")?.optString("status") }
         when (m.optString("subtype")) {
@@ -1518,8 +1597,9 @@ object Mesh {
                 main.post { chat.busy.value = false }
                 return@execute
             }
-            val lines = parse(JSONObject().put("type", "user").put("uuid", id).put("message", msg.getJSONObject("message"))
-                .toString(), cutFirst = false).filter { it.kind == "you" }
+            val lines = ArrayList<Line>().also { record(JSONObject().put("type", "user").put("message",
+                msg.getJSONObject("message")), "user", id, it, sidechain = false) }.filter { it.kind == "you" }
+            for (l in lines) for (f in l.files) f.picture?.key // (made of all its base64: here, not as it's first drawn)
             main.post {
                 val kept = keep && isOpen(chat)
                 val sent = Outgoing(id, lines, text, files, kept)
@@ -1690,9 +1770,7 @@ object Mesh {
     private fun last(c: Connection, sid: String, size: Long, end: Msg.TurnEnd?) {
         val contact = contact(c.id, sid) ?: return
         c.request(Msg.Transcript(session = sid, offset = (size - 64_000).coerceAtLeast(0)).json()) { r ->
-            val data = Msg.TranscriptReply.from(r).data.orEmpty()
-            val text = if (data.isEmpty()) "" else String(Base64.getDecoder().decode(data), Charsets.UTF_8)
-            val last = parse(text, cutFirst = true).lastOrNull { it.kind == "bot" || it.kind == "error" }?.text ?: return@request
+            val last = parse(carried(r), cutFirst = true).lastOrNull { it.kind == "bot" || it.kind == "error" }?.text ?: return@request
             main.post { notify(contact, last, end) }
         }
     }
@@ -1864,6 +1942,7 @@ object Mesh {
     private const val TURN_END = "dev.baude.android.TURN_END" // (its extras': the turn's end, TurnEnd's size and uuid)
     private const val TURN_UUID = "dev.baude.android.TURN_UUID"
     const val LINKED = "linked"
+    private const val BEHIND = 1L shl 20 // (as much of a transcript as a host says in one reply)
     private const val TAIL = 400_000L // (a chat's transcript read from its last this much, the first time)
     val IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 }
@@ -1871,6 +1950,9 @@ object Mesh {
 /** A file you picked to send. */
 class Picked(val name: String, val mime: String, val bytes: ByteArray) {
     fun base64(): String = Base64.getEncoder().encodeToString(bytes)
+
+    /** Its bytes' SHA-1: the name they're kept on disk by (Queue). */
+    val sum: String by lazy { hexSha1(bytes) }
 }
 
 /** Files' content blocks as a message carries them: each image, and each PDF (a document); others aren't blocks (a
@@ -1891,30 +1973,25 @@ fun JSONArray?.list(): List<JSONObject> = if (this == null) emptyList() else (0 
  * compacted, a background task ended, a turn stopped), and reverts' marks; and those the side pages note, not shown
  * (use: an Artifact or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
  * said). cutFirst: it starts partway into a line, which is left out. sidechain: a subagent's own (its records are). */
-fun parse(text: String, cutFirst: Boolean, sidechain: Boolean = false): List<Line> {
+fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = false): List<Line> {
     val out = ArrayList<Line>()
-    val rows = text.split("\n").let { if (cutFirst) it.drop(1) else it }
-    for (row in rows) {
-        if (row.isBlank()) continue
-        val o = try {
-            JSONObject(row)
-        } catch (_: Exception) {
-            continue
-        }
+    val from = if (cutFirst) bytes.indexOf(JsonBytes.NL).let { if (it < 0) bytes.size else it + 1 } else 0
+    fun ends(uuid: String) = out.add(Line("record", "", uuid)) // (where it ends: a revert to it cuts there)
+    TranscriptRows.each(bytes, from, whole = whole@{ o ->
         val type = o.optString("type")
         if (type == "last-prompt" && o.optBoolean("rewound")) {
             out.add(Line("rewind", "", if (o.isNull("leafUuid")) null else o.optString("leafUuid")))
-            continue
+            return@whole
         }
         if (type == "cost-state") { // (what claude had spent on it when it last exited: a resume counts on from it)
             out.add(Line("cost", o.optDouble("totalCostUSD", 0.0).toString()))
-            continue
+            return@whole
         }
         val uuid = if (o.isNull("uuid")) null else o.optString("uuid").ifBlank { null }
         if (!sidechain) queued(o, type)?.let { out.add(it) } // (a message sent while a turn ran: transcripts.queued_item)
         record(o, type, uuid, out, sidechain)
-        if (uuid != null) out.add(Line("record", "", uuid)) // (where it ends: a revert to it cuts there)
-    }
+        if (uuid != null) ends(uuid)
+    }, headOnly = { if (it.uuid.isNotBlank()) ends(it.uuid) })
     return out
 }
 
@@ -1974,7 +2051,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     if (type == "user") {
                         t = LEADING_REMINDERS.replace(t, "").trim()
                         when {
-                            t.startsWith("<task-notification") -> out.add(Line("task", taskNote(t).toString(), uuid))
+                            t.startsWith("<task-notification") -> out.add(Line("task", "", uuid, said = taskNote(t)))
                             t.startsWith(STOPPED) -> out.add(Line("stopped", "", uuid))
                             t.contains("<command-name>") -> typed.add(command(t))
                             t.isEmpty() || NOT_TYPED.any { t.startsWith(it) } || isImageScaleNote(t) -> {}
@@ -1983,35 +2060,37 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     } else if (t.isNotBlank()) {
                         out.add(Line(if (o.optBoolean("isApiErrorMessage")) "error" else "bot", t.trim(), uuid))
                         val urls = ARTIFACT_URL.findAll(t).map { it.value }.toList()
-                        if (urls.isNotEmpty()) out.add(Line("link", JSONObject().put("urls", JSONArray(urls)).toString(), uuid))
+                        if (urls.isNotEmpty()) out.add(Line("link", "", uuid, said = JSONObject().put("urls", JSONArray(urls))))
                     }
                 }
                 "image" -> if (type == "user") b.optJSONObject("source")?.takeIf { it.optString("type") == "base64" }?.let {
-                    sent.add(Sent("image", "image", it.optString("media_type"), it.optString("data")))
+                    sent.add(Sent("image", "image", it.optString("media_type"), HeldPicture(it.optString("data"))))
                 }
                 "document" -> if (type == "user") sent.add(Sent("file", b.optString("title").ifBlank { "document.pdf" },
                     "application/pdf", null))
                 "tool_use", "server_tool_use" -> if (type == "assistant") {
                     val name = b.optString("name")
-                    out.add(Line("call", JSONObject().put("id", b.optString("id")).put("name", name)
-                        .put("input", b.optJSONObject("input") ?: JSONObject()).toString(), uuid))
-                    if (isAgent(name) || name.substringAfterLast("__") == "Artifact") out.add(Line("use",
-                        JSONObject().put("id", b.optString("id")).put("name", name)
-                            .put("input", b.optJSONObject("input") ?: JSONObject()).toString(), uuid))
+                    val call = JSONObject().put("id", b.optString("id")).put("name", name)
+                        .put("input", b.optJSONObject("input") ?: JSONObject())
+                    out.add(Line("call", "", uuid, said = call))
+                    if (isAgent(name) || name.substringAfterLast("__") == "Artifact") out.add(Line("use", "", uuid, said = call))
                 }
                 "tool_result" -> {
-                    if (type == "user") out.add(Line("result", JSONObject()
-                        .put("id", b.optString("tool_use_id")).put("is_error", b.optBoolean("is_error"))
-                        .put("text", resultText(b.opt("content")))
-                        .put("images", JSONArray((b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
-                            .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }
-                            .map { JSONObject().put("data", it) })).toString(), uuid))
+                    if (type == "user") {
+                        val said = JSONObject().put("id", b.optString("tool_use_id")).put("is_error", b.optBoolean("is_error"))
+                            .put("text", resultText(b.opt("content")))
+                        if (blocks.count { it.optString("type") == "tool_result" } == 1)
+                            o.optJSONObject("toolUseResult")?.optString("agentId")?.ifBlank { null }?.let { said.put("agent_id", it) }
+                        out.add(Line("result", "", uuid, said = said,
+                            pictures = (b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
+                                .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }.map(::HeldPicture)))
+                    }
                 }
                 else -> {
-                    if (type == "assistant" && b.optString("type").endsWith("_tool_result")) out.add(Line("result", JSONObject()
+                    if (type == "assistant" && b.optString("type").endsWith("_tool_result")) out.add(Line("result", "", uuid, said = JSONObject()
                         .put("id", b.optString("tool_use_id")).put("server", true)
                         .put("is_error", b.optJSONObject("content")?.optString("type").orEmpty().endsWith("_error"))
-                        .put("text", "").toString(), uuid))
+                        .put("text", "")))
                 }
             }
         }

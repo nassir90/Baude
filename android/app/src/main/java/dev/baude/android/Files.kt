@@ -5,13 +5,10 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.LruCache
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -57,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -318,45 +314,19 @@ private fun RowMenu(chat: Chat, st: FilesState, path: String, dir: Boolean, clos
 
 private class Tile(val node: TreeNode, val shape: Float)
 
-private val pictures = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-}.also { c ->
-    MemorySnap.hold("files.pictures") { MemorySnap.Held(c.snapshot().size.toLong(), c.size().toLong()) }
-    PictureMemory.add(fetched = true) { c.evictAll() }
-}
+private val pictures = PictureCache("files.pictures", 24 * 1024 * 1024, fetched = true)
 
 private val shapes = HashMap<String, Float>()
 
-private fun isPicture(path: String) = path.substringAfterLast('.').lowercase() in PICTURES
+private fun isPicture(path: String) = MediaKind.of(path) == MediaKind.IMAGE
 
 /** A picture's shape (its width over its height, 0.25 to 4) from the head of its file (read_file), 1 if it can't be
  * told. */
 private suspend fun shapeOf(hostId: String, path: String): Float = shapes.getOrPut("$hostId:$path") {
-    val r = asked(hostId, Msg.ReadFile(path = path, limit = 65536).json())
-    val f = Msg.File.from(r)
-    if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank()) return@getOrPut 1f
-    val bytes = Base64.getDecoder().decode(f.data.orEmpty())
-    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    if (o.outWidth > 0 && o.outHeight > 0) (o.outWidth.toFloat() / o.outHeight).coerceIn(0.25f, 4f) else 1f
+    hostFile(hostId, path, 65536, whole = false)?.let(::pictureSize)?.let { (w, h) -> (w.toFloat() / h).coerceIn(0.25f, 4f) } ?: 1f
 }
 
-/** A picture read whole (read_file, 4 MB) and drawn no bigger than a tile needs: its long side at least [px]. */
-private suspend fun pictureOf(hostId: String, path: String, px: Int): Bitmap? {
-    val key = "$hostId:$path"
-    pictures.get(key)?.let { return it }
-    val r = asked(hostId, Msg.ReadFile(path = path, limit = 4 shl 20).json())
-    val f = Msg.File.from(r)
-    if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank()) return null
-    return withContext(Dispatchers.Default) {
-        val bytes = Base64.getDecoder().decode(f.data.orEmpty())
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        var sample = 1
-        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= px) sample *= 2
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }?.also { pictures.put(key, it) }
-}
+private const val TILE = 120f // (a row's height at most, dp: its tiles' widths make up the page's)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -386,13 +356,13 @@ private fun Gallery(chat: Chat, st: FilesState, folder: String) {
                 val shape = known[n.path] ?: 1f
                 line.add(Tile(n, shape))
                 sum += shape
-                if (sum * 120 + 4 * (line.size - 1) >= width.value) {
+                if (sum * TILE + 4 * (line.size - 1) >= width.value) {
                     rows.add(line to (width.value - 4 * (line.size - 1)) / sum)
                     line = ArrayList()
                     sum = 0f
                 }
             }
-            if (line.isNotEmpty()) rows.add(line to 120f)
+            if (line.isNotEmpty()) rows.add(line to TILE)
         }
         LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -423,18 +393,23 @@ private fun GalleryTile(chat: Chat, st: FilesState, t: Tile, w: Float, h: Float)
     val c = LocalBaude.current
     val d = LocalDensity.current
     val n = t.node
-    var bitmap by remember(n.path) { mutableStateOf(pictures.get("${chat.hostId}:${n.path}")) }
-    if (isPicture(n.path)) LaunchedEffect(n.path) {
-        if (bitmap == null) bitmap = pictureOf(chat.hostId, n.path, with(d) { maxOf(w, h).dp.roundToPx() })
-    }
+    val picture = if (!isPicture(n.path)) null else drawnPicture(pictures, "${chat.hostId}:${n.path}", with(d) { TILE.dp.roundToPx() },
+        ::minOf) { hostFile(chat.hostId, n.path, sid = chat.sid) }?.picture // (its shorter side a row's height: it's cropped to its tile)
+    // (a video's first frame, a PDF's first page: as a reply that links one shows it)
+    val kind = MediaKind.of(n.path)
+    val entry = if (kind == MediaKind.VIDEO || kind == MediaKind.PDF) st.entries[n.path.substringBeforeLast('/').ifEmpty { "/" }]?.firstOrNull { it.name == n.name } else null
+    val shown = if (kind == null || entry == null) null else previewOf(remember(n.path, entry) {
+        LinkedFile(kind, chat.hostId, chat.sid, n.path, entry.size?.toLong(), "${entry.size}:${entry.modified ?: ""}") }, with(d) { TILE.dp.roundToPx() })?.picture
     Box(Modifier.size(w.dp, h.dp).clip(RoundedCornerShape(6.dp)).background(c.fg.copy(alpha = 0.06f))
         .tip(n.name) { st.selected.value = n.path; st.file.value = n.path; st.line.value = null },
         contentAlignment = Alignment.Center) {
-        val b = bitmap
-        if (b != null) Image(b.asImageBitmap(), n.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else if (isPicture(n.path)) Icon(Adwaita.ImageXGeneric, null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
+        if (picture != null) Image(picture, n.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else if (shown != null) {
+            Image(shown, n.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+            if (kind == MediaKind.VIDEO) PlayBadge(36)
+        } else if (isPicture(n.path)) Icon(Adwaita.ImageXGeneric, null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
         else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(Adwaita.TextXGeneric, null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
+            Icon(kind?.let(::iconOf) ?: Adwaita.TextXGeneric, null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
             Text(n.name, style = Type.caption, color = c.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
                 textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = (w - 8).dp))
         }
@@ -443,11 +418,10 @@ private fun GalleryTile(chat: Chat, st: FilesState, t: Tile, w: Float, h: Float)
 
 // ---- a file
 
-private val PICTURES = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 private val ARCHIVES = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "apk", "jar", "war", "whl")
 private const val DOWNLOAD_CHUNK = 512 * 1024
 
-private fun guessMime(name: String): String {
+internal fun guessMime(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase()
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
 }
@@ -555,8 +529,20 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
     var source by remember(path) { mutableStateOf(line != null) }
     val hostLabel = Mesh.label(hostId)
 
+    // (a video, a sound or a PDF played or paged through, a picture shown whole, each read as it's needed: HostFile)
+    val kind = MediaKind.of(name)
+    val media = remember(path) { mutableStateOf<LinkedFile?>(null) }
+    if (kind != null && media.value == null) {
+        val hit = PathCheck.find(ChatPlace(hostId, null, null, emptyList(), sid), path)
+        val size = fileSize
+        LaunchedEffect(hit, size) {
+            if (hit != null) media.value = LinkedFile(kind, hostId, sid, hit.path, hit.size, hit.stamp)
+            else if (size != null) media.value = LinkedFile(kind, hostId, sid, path, size, "$size:")
+        }
+    }
+
     LaunchedEffect(path) {
-        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 1_000_000, offset = 0, session = sid).json()) { r ->
+        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = if (kind == null) 1_000_000 else 1, offset = 0, session = sid).json()) { r ->
             val f = Msg.File.from(r)
             if (r.optString("op") == Op.FILE && f.error.isNullOrBlank()) {
                 data = Base64.getDecoder().decode(f.data.orEmpty())
@@ -594,7 +580,7 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(name, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(Wording.FileView.onHost(host = hostLabel) + if (cut) " · its first part" else "", style = Type.caption, color = c.dim)
+                Text(Wording.FileView.onHost(host = hostLabel) + if (cut && kind == null) " · its first part" else "", style = Type.caption, color = c.dim)
             }
             if (why == null && data != null && markdown) IconButton(Adwaita.TextXGeneric, // (lit while its source is shown)
                 if (source) Wording.FileView.showRendered else Wording.FileView.showSource,
@@ -606,16 +592,21 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
             val d = data
-            // (decoded once, as big as the screen shows it whole)
-            val screen = ctx.resources.displayMetrics
-            val picture = remember(d, screen.widthPixels, screen.heightPixels) {
-                if (ext in PICTURES && d != null) pictureAt(d, maxOf(screen.widthPixels, screen.heightPixels), ::maxOf) else null
-            }
             val isBinary = remember(d) { d != null && (0 until minOf(d.size, 8192)).any { d[it] == 0.toByte() } }
             when {
                 why != null -> Empty(Wording.FileView.unreadable(path = path, host = hostLabel, why = why!!))
                 d == null -> {}
-                picture != null -> Image(picture, path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                kind == MediaKind.IMAGE -> media.value?.let { f ->
+                    // (decoded once, as big as the screen shows it whole)
+                    val screen = ctx.resources.displayMetrics
+                    val got = previewOf(f, maxOf(screen.widthPixels, screen.heightPixels), asked = true)
+                    if (got?.picture != null) Image(got.picture, path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                    else if (got != null) Empty(Wording.Images.cannotShow)
+                }
+                kind != null -> media.value?.let { f ->
+                    HostPage(f, true, 0.dp, Modifier.fillMaxSize().then(if (kind == MediaKind.VIDEO) Modifier.background(androidx.compose.ui.graphics.Color.Black) else Modifier),
+                        ink = if (kind == MediaKind.VIDEO) androidx.compose.ui.graphics.Color.White else c.fg, starts = false)
+                }
                 isBinary -> {
                     Column(
                         Modifier.fillMaxSize().padding(24.dp),

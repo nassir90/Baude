@@ -1,0 +1,163 @@
+{
+  "description": "The files a reply links, shown with it: pictures, videos and PDFs as tiles, audio as cards, in a strip that goes with the paragraph linking them. Plus what a link to a folder or one of these files does when it's clicked.",
+  "apps": [
+    "baude",
+    "phone"
+  ],
+  "opens": [
+    "A reply that names a picture, video, audio file or PDF: as a link, in code quotes or as a bare path"
+  ],
+  "code": [
+    "client_core::linked_media",
+    "client_core::host_files",
+    "frontend_gpui::shell::linked_media",
+    "LinkedMedia.kt",
+    "HostMedia.kt"
+  ],
+  "copy": [
+    "linked_media"
+  ],
+  "parts": [
+    {
+      "name": "strip",
+      "shows": "Under the paragraph, heading, quote, table or whole list that first links the files, 6px below it, left-aligned with the text. Each file once per reply, in the order they're linked. Only files that are there (the host is asked), of the kinds in schema/media.json. Sizes from the `media` tokens: a lone tile 200px high, several 120px each, 6px between, 6px corners; as wide as the file's shape makes them, a very tall or wide one cropped. Audio cards sit under the tiles.",
+      "phone": {
+        "does": "Several tiles are one row that scrolls sideways, where the desktop wraps them onto more rows.",
+        "why": "A row is swiped with a thumb; wrapped rows would push the reply off a phone's screen",
+        "decided": "2026-12-24"
+      },
+      "states": [
+        {
+          "name": "below",
+          "shows": "The place both apps ship with: under the paragraph."
+        },
+        {
+          "name": "beside",
+          "shows": "The other place, kept as a one-word switch (\"linked_media\": \"beside\" in the desktop's settings.json, LinkedLook.place on the phone): at the paragraph's right, 36% of the width, only where the text is at least 560px wide; under it on anything narrower."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "If an image is linked it should show up below the paragraph or to the right (lets experiment with both) in a manner similar to how in the inbox you can see the images that an agent is looking at.",
+          "rule": "Every app shows the files a reply links with the paragraph that links them, from one set of sizes and kinds",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "brief": "the linked files brief, relaying the owner's words (2026-12-24)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "picture",
+      "shows": "The picture. Its name is its tooltip.",
+      "actions": [
+        {
+          "by": "click",
+          "does": "Opens the large view (ImageViewer) on it, with the chat's other pictures, videos, audio and PDFs to step through."
+        },
+        {
+          "by": "right-click",
+          "does": "The link's menu, below.",
+          "phone": {
+            "does": "The same menu on a long-press.",
+            "why": "No right-click",
+            "decided": "2026-12-24"
+          }
+        }
+      ]
+    },
+    {
+      "name": "video",
+      "shows": "Its first frame, a round play mark in the middle, its length at the bottom right.",
+      "actions": [
+        {
+          "by": "click",
+          "does": "Opens the large view, playing."
+        }
+      ]
+    },
+    {
+      "name": "PDF",
+      "shows": "Its first page, with its name and how many pages along the bottom.",
+      "copy": [
+        "linked_media.pages",
+        "linked_media.one_page"
+      ],
+      "actions": [
+        {
+          "by": "click",
+          "does": "Opens the large view: every page, one under another, zoomed by pinch or the wheel with Ctrl/⌘."
+        }
+      ]
+    },
+    {
+      "name": "audio",
+      "shows": "A card at most 320px wide and 52px high: a round play button, the name, its waveform to seek along, the time.",
+      "copy": [
+        "linked_media.play_file",
+        "linked_media.pause"
+      ],
+      "actions": [
+        {
+          "by": "click play",
+          "does": "Plays it there, in the chat; anything else playing stops."
+        }
+      ]
+    },
+    {
+      "name": "link menu",
+      "shows": "Right-click a link to a file or folder: Open in Files, then its default app, its folder, Copy path. For a file on another host only what works from here.",
+      "copy": [
+        "linked_media.open_in_files",
+        "linked_media.open_folder_outside"
+      ],
+      "actions": [
+        {
+          "by": "click a folder's link",
+          "does": "Opens it in Files, on the chat's own host."
+        }
+      ],
+      "phone": {
+        "does": "The same menu on a long-press.",
+        "why": "No right-click",
+        "decided": "2026-12-24"
+      },
+      "decisions": [
+        {
+          "said": "If a folder is linked I should be able to open it in the baude internal file manager, possibly something like right click open in internal file browser",
+          "rule": "Every app opens a linked folder in its own Files page, on the host the chat runs on, by a click and from the link's menu",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "brief": "the linked files brief, relaying the owner's words (2026-12-24)"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "name": "still being written",
+      "shows": "No strip until the reply is finished."
+    },
+    {
+      "name": "on another host",
+      "shows": "The same strip: each file is fetched from the chat's host for its preview when it's at most 8 MB, and kept; a larger one shows its icon and name until it's opened."
+    },
+    {
+      "name": "no preview",
+      "shows": "Its kind's icon and its name."
+    },
+    {
+      "name": "already drawn",
+      "shows": "A picture the reply embeds with ![alt](src) isn't shown again."
+    },
+    {
+      "name": "gone",
+      "shows": "A file that isn't there has no tile; its name stays text."
+    }
+  ]
+}

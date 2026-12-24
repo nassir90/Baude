@@ -1464,6 +1464,8 @@ A session's subagents' files (in the folder beside its transcript).
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
+| `name` | string |  | Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them. |
+| `metas` | boolean |  | Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them. |
 | `have` | object |  | Where the client's copy of each is: {name: [size, mtime]}. |
 | `limit` | integer |  | All of them together, at most. |
 
@@ -1475,6 +1477,7 @@ The host's sessions, now and on every change, and ping; turn_ended as each of it
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `archived` | boolean |  | Those archived listed too, and their turns' ends (default: not). |
+| `changes` | boolean |  | After the answer, only what's changed since what it was last told: Sessions' changed and gone, and server as that changes (default: every session again as any of them does). Sent only to a host whose hello says it takes it (Info's lists_changes). |
 
 #### `task` (TaskGet)
 
@@ -3038,11 +3041,13 @@ A chat's queue changed by another head (queue), or by its host as it sends it: t
 
 #### `sessions` (Sessions)
 
-Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change. One that's of a change to what it is alone leaves its sessions out: they're as it said them last.
+Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change. One that's of a change to what it is alone leaves its sessions out: they're as it said them last. To one that subscribed with changes, only what's changed: changed, gone, and server if that has.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `sessions` | array of Session |  | Its sessions; left out when they haven't changed since it said them last. |
+| `changed` | array of Session |  | Those of its sessions that are new or not as it said them last, each whole (to one that subscribed with changes): the rest are as they were, all still newest first by when something was last said. |
+| `gone` | array of string |  | The ids of those it no longer lists (to one that subscribed with changes). |
 | `server` | Info |  | What it is. |
 
 #### `stopping` (Stopping)
@@ -3819,6 +3824,7 @@ What a host is, as its hello says (and sessions carries).
 | `group` | string |  | Its default group. |
 | `version` | integer |  | The wire version it speaks. |
 | `traces` | boolean |  | true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one. |
+| `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |

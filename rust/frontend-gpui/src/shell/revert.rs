@@ -3,51 +3,86 @@
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
 //! then, once the chat's cut back, sends what's in the box.
 
-use std::{collections::HashMap, time::Duration};
+use std::{rc::Rc, time::{Duration, Instant}};
 
-use client_core::{copy::say, history::ChatBlock, state::HostItem};
+use client_core::{copy::say, state::HostItem};
 use gpui::{Context, Window};
 
 use super::Shell;
+
+/// Keep the current opacity when the pointer reverses direction. GPUI
+/// owns this state only while the corresponding message row is rendered.
+#[derive(Default)]
+pub(super) struct HoverFade {
+    pub over: bool,
+    from: f32,
+    start: Option<Instant>,
+}
+
+impl HoverFade {
+    const DURATION: Duration = Duration::from_millis(150);
+
+    pub fn sample(&self, now: Instant, reduced: bool) -> (f32, bool) {
+        let target = if self.over { 1. } else { 0. };
+        if !reduced && let Some(start) = self.start {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < Self::DURATION && self.from != target {
+                let left = 1. - elapsed.as_secs_f32() / Self::DURATION.as_secs_f32();
+                return (target + (self.from - target) * left * left, true);
+            }
+        }
+        (target, false)
+    }
+
+    pub fn set(&mut self, over: bool, now: Instant, reduced: bool) {
+        if self.over != over {
+            self.from = self.sample(now, reduced).0;
+            self.start = (!reduced).then_some(now);
+            self.over = over;
+        }
+    }
+}
+
+#[test]
+fn revert_hover_eases_reverses_and_stops() {
+    let start = Instant::now();
+    let mut fade = HoverFade::default();
+    assert_eq!(fade.sample(start, false), (0., false));
+    fade.set(true, start, false);
+    let half = start + Duration::from_millis(75);
+    assert_eq!(fade.sample(half, false), (0.75, true));
+    assert_eq!(fade.sample(start + HoverFade::DURATION, false), (1., false));
+    fade.set(false, half, false);
+    assert_eq!(fade.sample(half, false), (0.75, true));
+    assert_eq!(fade.sample(half + Duration::from_millis(75), false), (0.1875, true));
+    assert_eq!(fade.sample(half + HoverFade::DURATION, false), (0., false));
+    fade.set(true, half, true);
+    assert_eq!(fade.sample(half, true), (1., false));
+}
 
 /// A revert not sent yet: from which of the shown blocks it hides, the message's uuid, its chat, and the box's text
 /// before it (Esc's).
 pub(super) struct Reverting {
     /// The message's uuid: what's hidden is it and all after it, wherever it is now (an older page in front moves it).
-    pub uuid: String,
+    pub uuid: Rc<str>,
     pub chat: HostItem,
     draft: String,
     /// The well it's in (the rewind's answer looked for there, whichever's active by then).
     well: client_core::wells::WellId,
     /// The rewind asked, its answer not in yet: ⟳ and Enter let be meanwhile.
-    pub asked: bool,
+    asked: bool,
 }
 
 impl Shell {
-    /// Your own messages among the shown blocks (not another chat's, said to this one): each one's place, its uuid, what
-    /// it said.
-    pub(super) fn own_turns(&self) -> HashMap<usize, (String, String)> {
-        let uuids = self.history.user_uuids();
-        let mut nth = 0;
-        let mut out = HashMap::new();
-        for (i, block) in self.shown.iter().enumerate() {
-            if let ChatBlock::User(text) = block.as_ref() {
-                let uuid = uuids.get(nth).cloned().flatten();
-                nth += 1;
-                if client_core::sender::said_by(text).is_none()
-                    && let Some(uuid) = uuid
-                {
-                    out.insert(i, (uuid, text.clone()));
-                }
-            }
-        }
-        out
+    pub(super) fn can_revert(&self) -> bool {
+        !client_core::main_menu::active_elsewhere(self.current())
+            && !self.reverting.as_ref().is_some_and(|r| r.asked)
     }
 
     /// ⟳ on the message at from: it and what's after it hidden, what it said in the box (the box's text kept for Esc).
-    pub(super) fn start_revert(&mut self, _from: usize, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_revert(&mut self, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
-        if self.reverting.as_ref().is_some_and(|r| r.asked) {
+        if !self.can_revert() {
             return;
         }
         let draft = match self.reverting.take() {
@@ -55,7 +90,7 @@ impl Shell {
             None => self.composer.read(cx).value().to_string(),
         };
         let well = self.active_well();
-        self.reverting = Some(Reverting { uuid, chat, draft, well, asked: false });
+        self.reverting = Some(Reverting { uuid: uuid.into(), chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
@@ -90,14 +125,16 @@ impl Shell {
             self.reverting = None;
             return false;
         }
-        rev.asked = true;
         let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
         let Some(client) = self.network.client(&chat.host) else {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
             return true;
         };
-        let (id, target) = (chat.id.clone(), uuid.clone());
+        // Offline attempts must leave Escape and retry available. Each new
+        // preview owns a distinct Rc, even when revisiting the same message.
+        rev.asked = true;
+        let (id, target) = (chat.id.clone(), uuid.to_string());
         let task = self.runtime.spawn(async move {
             client
                 .control(&id, &client_core::chat::ControlRequest::RewindConversation { target_message_uuid: target, interrupt_if_running: true })
@@ -110,9 +147,9 @@ impl Shell {
             let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncWindowContext, why: String| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
-                        if let Some(r) = this.reverting.as_mut().filter(|r| r.uuid == uuid) {
-                            r.asked = false;
-                        }
+                        let Some(r) = this.reverting.as_mut().filter(|r| Rc::ptr_eq(&r.uuid, &uuid)) else { return };
+                        if this.view.selected_chat.as_ref() != Some(&chat) { return; }
+                        r.asked = false;
                         this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
                     });
                     cx.notify();
@@ -128,10 +165,10 @@ impl Shell {
                 let state = weak
                     .update(cx, |this, _| {
                         this.with_well(well, |this| {
-                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| r.uuid != uuid) {
+                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| !Rc::ptr_eq(&r.uuid, &uuid)) {
                                 return None;
                             }
-                            let gone = !this.history.user_uuids().iter().flatten().any(|u| *u == uuid);
+                            let gone = !this.history.has_user_turn(&uuid);
                             Some((gone, this.chat_busy()))
                         })
                         .flatten()

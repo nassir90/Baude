@@ -573,6 +573,24 @@ fn idle_browser(bot: &str) -> bool {
     open_urls(&pid).is_empty()
 }
 
+fn agent_args<'a>(bot: &'a str, name: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["--agent", "--bot", bot];
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        args.extend(["--name", name]);
+    }
+    args
+}
+
+/// Only a missing socket is retryable. Once a call reaches the browser, never replay it.
+fn startup_reply<A>(reply: Result<A, Failed>, end: Instant, log: &Path) -> Result<Option<A>, String> {
+    match reply {
+        Ok(answer) => Ok(Some(answer)),
+        Err(Failed::Gone(_)) if Instant::now() < end => Ok(None),
+        Err(Failed::Gone(_)) => Err(format!("Emission didn't start for this Bot (its log: {})", log.display())),
+        Err(error) => Err(error.said()),
+    }
+}
+
 /// msg to the Emission that has bot's own profile here, started for it (out of sight) if none has it.
 fn call_bot<A: DeserializeOwned>(
     launch: &Launch,
@@ -593,21 +611,25 @@ fn call_bot<A: DeserializeOwned>(
     }
     fs::create_dir_all(data_home()).map_err(|e| os_said(&e))?;
     let log = data_home().join(format!("agent-{}.log", &pid[..8]));
-    let mut args = vec!["--agent", "--bot", bot];
-    if let Some(name) = name.filter(|n| !n.is_empty()) {
-        args.extend(["--name", name]);
-    }
+    let args = agent_args(bot, name);
     let mut proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
     let end = Instant::now() + START;
+    let mut retry = false;
     loop {
-        match call(&pid, msg, timeout) {
-            Err(Failed::Gone(_)) => {}
-            other => return other.map_err(Failed::said),
+        if let Some(answer) = startup_reply(call(&pid, msg, timeout), end, &log)? {
+            return Ok(answer);
+        }
+        // A winning launcher may have opened the socket during the wait.
+        // Only retry after checking that socket and the original deadline.
+        if retry {
+            proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
+            retry = false;
+            continue;
         }
         match proc.try_wait() {
             Ok(Some(status)) if status.success() => {
                 std::thread::sleep(Duration::from_millis(500));
-                proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
+                retry = true;
                 continue;
             }
             Ok(Some(_)) => {
@@ -624,13 +646,6 @@ fn call_bot<A: DeserializeOwned>(
                 ));
             }
             _ => {}
-        }
-        if Instant::now() > end {
-            return Err(format!(
-                "Emission didn't start for this Bot (its log: {}/agent-{}.log)",
-                data_home().display(),
-                &pid[..8]
-            ));
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -1050,6 +1065,27 @@ pub(crate) fn task_default(req: Req) -> wire::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_bot_socket_before_the_deadline_retries() {
+        let log = Path::new("example.log");
+        let gone = || Err::<u8, _>(Failed::Gone(io::ErrorKind::ConnectionRefused.into()));
+        let now = Instant::now();
+        assert_eq!(startup_reply(gone(), now + START, log), Ok(None));
+        assert!(startup_reply(gone(), now, log).unwrap_err().contains("example.log"));
+        assert_eq!(startup_reply(Ok(7), now, log), Ok(Some(7)));
+        let failure = Err::<u8, _>(Failed::Value("page error".into()));
+        assert_eq!(startup_reply(failure, now + START, log), Err("page error".into()));
+    }
+
+    #[test]
+    fn bot_launch_uses_its_own_profile_out_of_sight() {
+        assert_eq!(agent_args("a", Some("Notes")), ["--agent", "--bot", "a", "--name", "Notes"]);
+        assert_eq!(agent_args("b", Some("")), ["--agent", "--bot", "b"]);
+        assert_eq!(agent_args("b", None), ["--agent", "--bot", "b"]);
+        assert_ne!(bot_profile_id("a"), bot_profile_id("b"));
+        assert_ne!(bot_profile_id("a"), profile_id(DEFAULT).unwrap());
+    }
 
     #[test]
     fn exit_nodes_are_not_browser_tool_operations() {

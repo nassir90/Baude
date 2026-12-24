@@ -9,6 +9,8 @@ mod credentials;
 pub mod host;
 mod profile_menu;
 mod asks;
+#[cfg(target_os = "macos")]
+mod unseen;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -22,11 +24,10 @@ use std::{
 };
 
 use crate::{assets::Assets, theme as gpui_theme};
-use baude_theme::Theme;
 use client_core::{
     copy::say,
     emission::{
-        AGENT_IDLE_S, APP_ID, POLL_MS,
+        AGENT_IDLE_S, APP_ID, ICON, POLL_MS,
         address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
@@ -38,16 +39,15 @@ use client_core::{
         protocol::{ControlRequest, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest, PhoneNoteRequest, RequestHead},
     },
     lines::{self, Asked},
-    wire::constants,
 };
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point,
-    prelude::FluentBuilder, px, size,
+    WindowHandle, WindowOptions, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_kit::{
-    ActiveTheme, Disableable, Root, ThemeMode, TitleBar,
+    ActiveTheme, Disableable, Root, ThemeMode,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
@@ -74,14 +74,7 @@ struct DragTab {
 
 impl Render for DragTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().foreground)
-            .text_size(cx.theme().font_size)
-            .child(SharedString::from(self.label.clone()))
+        crate::tab_strip::dragged(self.label.clone(), cx).text_size(cx.theme().font_size)
     }
 }
 
@@ -125,6 +118,29 @@ impl Model {
     }
 }
 
+fn may_change(op: &str) -> bool {
+    !matches!(op, "tabs" | "screenshot" | "zoom" | "read_page" | "find" | "get_text"
+        | "wait" | "console" | "network" | "prompts" | "sites" | "downloads")
+}
+
+#[test]
+fn retry_warning_is_for_potential_actions() {
+    for op in ["screenshot", "read_page", "wait", "get_text", "tabs"] {
+        assert!(!may_change(op));
+    }
+    for op in ["click", "type", "javascript", "navigate", "form_input", "key"] {
+        assert!(may_change(op));
+    }
+}
+
+struct PendingCommand<'a>(&'a Model);
+
+impl Drop for PendingCommand<'_> {
+    fn drop(&mut self) {
+        self.0.interrupt("bot_browser.cancelled_during_action");
+    }
+}
+
 pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
@@ -138,6 +154,7 @@ pub struct Model {
     covered: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
+    controller: RefCell<std::rc::Weak<Control<Model>>>,
     agent: bool,
     profile: RefCell<String>,
     routing: RefCell<route::Routing>,
@@ -162,9 +179,14 @@ pub struct Model {
     reopened: RefCell<Option<String>>,
     /// Why it's going ("idle", "moved"), kept with its tabs for the next browser on its profile to tell its Bot.
     leaving: RefCell<Option<String>>,
+    // The listener runs commands serially. Shutdown must answer the current
+    // request before GPUI stops polling the cancelled listener task.
+    command: RefCell<Option<(Asked, bool)>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
+    /// A Bot's own window's size from before a watcher made the page its own size (fit), for once no one's watching.
+    unfitted: Cell<Option<gpui::Size<gpui::Pixels>>>,
     /// A Bot's browser hosted in Baude (host.rs): what's done as it's let go of (its profile's lock let go of a moment
     /// on, unless it's taken again), in place of Drop's.
     released: RefCell<Option<Box<dyn Fn()>>>,
@@ -181,7 +203,7 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
-    let package = match load_theme(launch.theme.as_deref()) {
+    let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("emission: the theme: {error}");
@@ -206,7 +228,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
-            client_core::app_list::show_logo("emission");
+            client_core::app_list::show_logo(ICON);
             gpui_kit::init(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
@@ -230,48 +252,23 @@ pub fn run(launch: Launch) -> ExitCode {
             let pid = profile_id(&launch.profile).unwrap_or_else(|| add_profile(&launch.profile));
             let model = Model::new(launch.profile.clone(), pid.clone(), launch.agent, false, cx);
             let control = Control::new(Rc::clone(&model));
-            let (w, h) = launch
-                .size
-                .map(|(w, h)| (w as f32, h as f32))
-                .unwrap_or((1280., 900.));
-            let bounds = match launch.size {
-                Some(_) => Bounds {
-                    origin: point(px(0.), px(0.)),
-                    size: size(px(w), px(h)),
-                },
-                None => Bounds::centered(None, size(px(w), px(h)), cx),
-            };
+            let bounds = crate::app_window::place(launch.size, (1280., 900.), cx);
             let m = Rc::clone(&model);
             let c = Rc::clone(&control);
-            let follow = (!launch.dark).then(|| Rc::new(package));
             let opening = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some(APP_ID.into()),
-                    show: !launch.agent,
-                    ..Default::default()
+                    show: !launch.agent && !crate::snapshot::hidden(launch.snapshot.is_some()),
+                    ..crate::app_window::options(bounds, Some(APP_ID))
                 },
                 move |window, cx| {
                     window.set_window_title("Emission");
-                    let view = cx.new(|cx| {
-                        // (the system's light or dark changed while it's open: the theme's other half drawn)
-                        if let Some(package) = follow {
-                            cx.observe_window_appearance(window, move |_, window, cx| {
-                                let mode = match window.appearance() {
-                                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => ThemeMode::Dark,
-                                    _ => ThemeMode::Light,
-                                };
-                                if cx.theme().mode != mode {
-                                    let _ = gpui_theme::apply(&package, mode, Some(window), cx);
-                                    cx.notify();
-                                }
-                            })
-                            .detach();
-                        }
-                        EmissionView::new(m, c, dress, window, cx)
-                    });
+                    // Only a standalone Emission owns the native window. A hosted page keeps Baude's icon.
+                    #[cfg(target_os = "linux")]
+                    crate::accent::WindowLogo::default().sync(ICON, None, window);
+                    if !launch.dark {
+                        gpui_theme::follow_appearance(window);
+                    }
+                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -328,16 +325,9 @@ pub fn run(launch: Launch) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
-}
-
 /// The profile's socket: each request answered on the app's thread.
 fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut App) {
+    model.controller.replace(Rc::downgrade(control));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
     let Ok(path) = profile_socket(pid) else {
         return;
@@ -438,6 +428,29 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             continue;
                         }
                     }
+                    // (a watcher's own size for the page: a Bot's window only, never a person's or one of Baude's; the
+                    // Bot's size back once it's gone read-only, unless another's watching)
+                    if head.op == "resize" {
+                        if !head.from_pane {
+                            model.unfitted.set(None); // (the Bot's own word on its size: kept)
+                        } else if !model.agent || model.hosted {
+                            asked.answer_typed(&OkReply { ok: true });
+                            continue;
+                        } else if head.restore {
+                            if hub.borrow().len() <= 1 {
+                                model.unfit();
+                            }
+                            asked.answer_typed(&OkReply { ok: true });
+                            continue;
+                        } else if model.unfitted.get().is_none() {
+                            model.unfitted.set(model.with_window(|window, _| window.viewport_size()));
+                        }
+                        // (a window no one's seen hasn't been drawn: its page put where the bars leave it, or it's
+                        // measured where open_tab guessed)
+                        if !model.hosted {
+                            model.draw_now();
+                        }
+                    }
                     #[cfg(unix)]
                     if head.op == "watch" {
                         let request = asked.parse().unwrap_or_default();
@@ -446,8 +459,19 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             hub.borrow_mut().add(stream,leftover,&request);
                             if start {
                                 let (hub, owner, control) = (hub.clone(), Rc::downgrade(&model), control.clone());
+                                // (watched: its window in, where no one sees it, so WebKit draws its page as it changes)
+                                #[cfg(target_os = "macos")]
+                                if model.agent
+                                    && !model.hosted
+                                    && let Some(win) = model.with_window(|window, _| unseen::native(window)).flatten()
+                                {
+                                    unseen::put_in(&win);
+                                }
+                                let kicked = hub.borrow().kicked();
                                 cx.spawn(async move |cx| {
                                     use client_core::emission::protocol::{WatchState,PageNow};
+                                    #[cfg(target_os = "macos")]
+                                    let _awake = unseen::Awake::new("its browser is being watched");
                                     // (a Bot's browser hosted in Baude, out of sight while it's watched: since when)
                                     let mut unseen: Option<Instant> = None;
                                     loop {
@@ -468,12 +492,13 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                             downloads:m.downloads().into_iter().rev().take(5).collect(),
                                             prompts:m.prompts(None),pointer:control.pointer_log(),
                                         });
-                                        if let Some(t)=tab && hub.borrow_mut().want_capture().is_some() {
-                                            let capture = t.web.snapshot();
+                                        if let Some(t)=tab && let Some(within) = hub.borrow_mut().want_capture() {
+                                            let capture = t.web.frame(within);
                                             let frames = hub.clone();
+                                            let source = owner.clone();
                                             cx.spawn(async move |_| match capture.await {
                                                 Ok(pic) => frames.borrow_mut().push_frame(pic,view),
-                                                Err(_) => frames.borrow_mut().capture_failed(),
+                                                Err(reason) => frames.borrow_mut().capture_failed(reason, source.upgrade().is_some_and(|m| m.handing_off())),
                                             }).detach();
                                         }
                                         // (hosted in Baude and not shown there, watched from elsewhere (a Browser page
@@ -481,18 +506,19 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         // never come. Let go of after a moment (Baude may be about to show it), as
                                         // GTK's: the Bot's again in an Emission of its own, which draws them where
                                         // no one sees, and its watchers (their sockets closed now) find it there)
-                                        if m.released.borrow().is_some() && (m.hidden.get() || m.unseen.get()) {
-                                            let since = *unseen.get_or_insert_with(Instant::now);
-                                            if since.elapsed() > Duration::from_secs(2) {
-                                                hub.borrow_mut().clear();
-                                                m.let_go();
-                                                break;
-                                            }
-                                        } else {
-                                            unseen = None;
+                                        if m.release_hidden(&mut unseen, Instant::now()) {
+                                            hub.borrow_mut().clear();
+                                            break;
                                         }
                                         let delay=hub.borrow_mut().pace_ms();
-                                        cx.background_executor().timer(Duration::from_millis(delay)).await;
+                                        // (or at once, as something's done: not what's left of a wait begun at rest)
+                                        tokio::select! {
+                                            () = cx.background_executor().timer(Duration::from_millis(delay)) => {}
+                                            () = kicked.notified() => {}
+                                        }
+                                    }
+                                    if let Some(m) = owner.upgrade().filter(|m| m.agent && !m.hosted) {
+                                        m.unfit();
                                     }
                                 }).detach();
                             }
@@ -519,7 +545,16 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         profiles::pending_note(&pid_here, Some(""), "reopen");
                         told.join(" ")
                     });
+                    let can_change = may_change(&req.op);
+                    model.command.replace(Some((asked, can_change)));
+                    let _pending = PendingCommand(&model);
+                    // Hold a real socket click at dispatch in the headless interruption test.
+                    #[cfg(test)]
+                    if pid_here == "personal-test" && req.op == "click" {
+                        std::future::pending::<()>().await;
+                    }
                     let mut reply = control.run(req).await;
+                    let Some((asked, _)) = model.command.take() else { break };
                     if let Some(note) = note {
                         reply.set_note(note);
                     }
@@ -577,6 +612,7 @@ impl Model {
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
+            controller: RefCell::default(),
             agent: agent,
             profile: RefCell::new(profile),
             routing: RefCell::default(),
@@ -595,9 +631,11 @@ impl Model {
             note: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "note")).flatten()),
             reopened: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "reopen")).flatten()),
             leaving: RefCell::new(None),
+            command: RefCell::default(),
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
+            unfitted: Cell::new(None),
             released: RefCell::default(),
             waiting: RefCell::default(),
             asked: Cell::new(0),
@@ -608,6 +646,51 @@ impl Model {
         })
     }
 
+    fn handing_off(&self) -> bool {
+        self.released.borrow().is_some() && (self.hidden.get() || self.unseen.get())
+    }
+
+    fn release_hidden(&self, unseen: &mut Option<Instant>, now: Instant) -> bool {
+        if !self.handing_off() {
+            *unseen = None;
+            return false;
+        }
+        if now.duration_since(*unseen.get_or_insert(now)) <= Duration::from_secs(2) {
+            return false;
+        }
+        self.interrupt("bot_browser.hidden_during_action");
+        self.let_go();
+        true
+    }
+
+    fn interrupt(&self, cause: &str) {
+        if let Some((asked, can_change)) = self.command.take() {
+            let reason = say(cause, &[]);
+            asked.interrupt(if can_change {
+                say("bot_browser.interrupted", &[("reason", reason.into())])
+            } else {
+                reason
+            });
+        }
+    }
+
+    fn release_pages(&self) {
+        self.interrupt(match self.leaving.borrow().as_deref() {
+            Some("window_closed") => "bot_browser.closed_during_action",
+            Some("idle") => "bot_browser.idle_during_action",
+            Some("moved") => "bot_browser.moved_during_action",
+            _ if self.hosted && !self.agent => "bot_browser.personal_during_action",
+            _ => "bot_browser.cancelled_during_action",
+        });
+        self.listener.take();
+        self.cancel_waiting(None);
+        let control = self.controller.take().upgrade();
+        for tab in self.tabs.take() {
+            if let Some(c) = &control { c.forget_tab(&tab.id); }
+            tab.web.close();
+        }
+    }
+
     /// Let go of (a Bot's browser hosted in Baude: asked to go, or idle out of sight): its tabs written down, its
     /// socket and pages closed, then released (host.rs: its lock let go of a moment on). Once.
     fn let_go(&self) {
@@ -615,10 +698,7 @@ impl Model {
             return;
         }
         self.keep(true);
-        self.listener.take();
-        for tab in self.tabs.take() {
-            tab.web.close();
-        }
+        self.release_pages();
         if let Some(release) = self.released.borrow().as_ref() {
             release();
         }
@@ -652,10 +732,7 @@ impl Model {
         if self.hosted {
             self.keep(true);
             self.done.set(true);
-            self.listener.take();
-            for tab in self.tabs.take() {
-                tab.web.close();
-            }
+            self.release_pages();
             return;
         }
         self.keep(true);
@@ -676,6 +753,34 @@ impl Model {
 
     fn refresh(&self) {
         self.with_window(|window, _| window.refresh());
+    }
+
+    /// Its window drawn now: its page is put where the draw puts it, and a window no one sees isn't drawn by itself.
+    /// (Not through with_window, which has the window's view out, to be drawn here.)
+    fn draw_now(&self) {
+        let (Some(handle), Some(mut cx)) = (*self.handle.borrow(), self.cx.borrow().clone()) else { return };
+        let _ = cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// Its window made size, and drawn so once it is.
+    fn sized(&self, size: gpui::Size<gpui::Pixels>) {
+        self.with_window(|window, _| window.resize(size));
+        let Some(cx) = self.cx.borrow().clone() else { return };
+        let me = self.weak.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(20)).await;
+            if let Some(me) = me.upgrade() {
+                me.draw_now();
+            }
+        })
+        .detach();
+    }
+
+    /// The Bot's own size back, if a watcher had made the page its own.
+    fn unfit(&self) {
+        if let Some(size) = self.unfitted.take() {
+            self.sized(size);
+        }
     }
 
     fn open_tab(self: &Rc<Self>, url: Option<&str>) -> Rc<Tab> {
@@ -731,13 +836,17 @@ impl Model {
             let builder=if me.upgrade().is_some_and(|m|m.hosted){
                 builder.with_initialization_script("window.addEventListener('pointerdown', e => { if(e.isTrusted) window.ipc.postMessage('pane.select'); }, true)")
             }else{builder};
+            let receive = move |body: &str| {
+                if body == "pane.select" {
+                    if let Some(clicked) = &clicked { clicked.set(true); }
+                } else {
+                    web::answered(&pending, body);
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let builder = builder.with_ipc_handler(move |req| receive(req.body()));
             let builder = builder
                 .with_url(url.clone().unwrap_or_else(|| "about:blank".into()))
-                .with_ipc_handler(move |req| {
-                    if req.body()=="pane.select" {
-                        if let Some(clicked)=&clicked{clicked.set(true)}
-                    }else{web::answered(&pending, req.body())}
-                })
                 .with_document_title_changed_handler(move |t| *title.borrow_mut() = t)
                 .with_on_page_load_handler({
                     let (owner, tab) = (me.clone(), tab_id.clone());
@@ -804,6 +913,21 @@ impl Model {
             };
             #[cfg(not(target_os = "linux"))]
             let view = builder.build_as_child(window);
+            // Wry 0.53 builds an HTTP request from the page URI and unwraps it
+            // before invoking its IPC callback. Valid WebKit addresses (file:///…)
+            // need not be HTTP URIs. Read the registered channel directly instead.
+            #[cfg(target_os = "linux")]
+            if let Ok(v) = &view {
+                use webkit2gtk::{UserContentManagerExt, WebViewExt};
+                use wry::WebViewExtUnix;
+                if let Some(manager) = v.webview().user_content_manager() {
+                    manager.connect_script_message_received(Some("ipc"), move |_, message| {
+                        if let Some(value) = message.js_value() {
+                            receive(&value.to_string());
+                        }
+                    });
+                }
+            }
             // (a place under the bar, the window's size, before it's drawn: a Bot's window is never shown, nor is a
             // Bot's browser hosted in Baude till its Browser page shows it, so neither's drawn, and a page with no size
             // has nothing on screen to click or read. Drawn, its place is page()'s)
@@ -823,6 +947,13 @@ impl Model {
                         f64::from((f32::from(size.height) - bar).max(1.)),
                     )),
                 });
+            });
+            // (a Bot's page counts as seen with its window in unseen, under everything: unseen.rs)
+            #[cfg(target_os = "macos")]
+            let view = view.inspect(|v| {
+                if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
+                    unseen::never_covered(v);
+                }
             });
             #[cfg(not(target_os = "macos"))]
             if let Some(m) = me.upgrade() {
@@ -876,9 +1007,8 @@ impl Model {
         // (its page's asks let go of first: cancelled, as closing their dialogs would)
         self.cancel_waiting(Some(id));
         if let Some(t) = tab {
-            #[cfg(target_os = "macos")]
-            if let Some(view) = t.web.view() {
-                asks::hooks::unregister(&view);
+            if let Some(control) = self.controller.borrow().upgrade() {
+                control.forget_tab(id);
             }
             t.web.close();
         }
@@ -1051,6 +1181,16 @@ impl Browser for Model {
 
     fn close(&self, id: &str) {
         self.close_tab(id);
+    }
+
+    fn resize(&self, w: i64, h: i64, inner: (i64, i64)) {
+        if self.hosted {
+            return; // (Baude's window: a person's)
+        }
+        if let Some(now) = self.with_window(|window, _| window.viewport_size()) {
+            let more = |now: gpui::Pixels, want: i64, had: i64| now + gpui::px((want - had) as f32);
+            self.sized(gpui::size(more(now.width, w, inner.0), more(now.height, h, inner.1)));
+        }
     }
 
     fn profile(&self) -> String {
@@ -1401,7 +1541,7 @@ impl Render for EmissionView {
         self.banner_timer(cx);
         let theme = cx.theme().clone();
         let ink = theme.foreground;
-        let gap = frontend_px("gap.inside");
+        let gap = gpui_theme::px("gap.inside");
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(crate::scene::View {
@@ -1655,29 +1795,7 @@ impl Render for EmissionView {
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
-                            el.child(
-                                div()
-                                    .id(("close", i))
-                                    .absolute()
-                                    .right(px(6.))
-                                    .size(px(20.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|el| el.bg(ink.opacity(0.1)))
-                                    .child(
-                                        gpui_kit::Icon::empty()
-                                            .path("adwaita/window-close-symbolic.svg")
-                                            .size(px(14.))
-                                            .text_color(ink),
-                                    )
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        m2.close_tab(&id2);
-                                    }),
-                            )
+                            el.child(crate::tab_strip::close_button(("close", i), ink, move |_| m2.close_tab(&id2)))
                         })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
@@ -1864,13 +1982,7 @@ impl Render for EmissionView {
             })
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
-            .children(self.frame.clone().map(|f| {
-                gpui::img(gpui::ImageSource::Render(f))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(self.frame.clone().map(crate::scene::behind))
             .child(bar)
             // (the page in front loading: how far, a thin bar under the bar, as GTK's ProgressBar)
             .children(self.model.current().filter(|t| t.last.borrow().loading).map(|t| {
@@ -1902,12 +2014,6 @@ impl Render for EmissionView {
     }
 }
 
-fn frontend_px(path: &str) -> f32 {
-    baude_theme::css_template(&format!("{{{path}}}"))
-        .ok()
-        .and_then(|v| v.strip_suffix("px").and_then(|n| n.parse::<f32>().ok()))
-        .unwrap_or(0.)
-}
 
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
@@ -1934,6 +2040,16 @@ impl EmissionView {
             });
         })
         .detach();
+    }
+
+    /// Personal browsers in a frame or split pane sit above GPUI unless
+    /// the native view yields to the window's dialog or sheet.
+    pub fn frame_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        use gpui_kit::WindowExt;
+        let over = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        let browser = view.read(cx);
+        browser.covered(over);
+        browser.page()
     }
 
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
@@ -2044,10 +2160,10 @@ impl EmissionView {
         model.refresh();
     }
 
-    /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
-    pub fn let_go(&self) {
-        // (idle and out of sight: said so, for the next browser on its profile to tell its Bot)
-        *self.model.leaving.borrow_mut() = Some("idle".into());
+    /// Keep a window closing distinct from an idle timeout in the Bot's next reply.
+    pub(super) fn let_go(&self, window_closed: bool) {
+        let reason = if window_closed { "window_closed" } else { "idle" };
+        *self.model.leaving.borrow_mut() = Some(reason.into());
         self.model.let_go();
     }
 
@@ -2105,16 +2221,12 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
-        // (its pages' asks answered no: WebKit wants each told before it lets them go)
-        self.model.cancel_waiting(None);
-        // (let go of already (host.rs), its tabs written down then: not written again, as none)
+        // A hosted browser may have saved and released its pages already.
         if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);
-            self.model.listener.take();
-            for tab in self.model.tabs.take() {
-                tab.web.close();
-            }
         }
+        // Break the listener's reference to the model for standalone windows too.
+        self.model.release_pages();
         if self.model.hosted {
             // (a Bot's hosted in Baude: let go of its own way, its lock a moment on (host.rs))
             if self.model.released.borrow().is_none() {

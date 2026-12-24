@@ -20,7 +20,7 @@ pub enum Event {
 pub fn start(path: PathBuf) -> (Backdrop, async_mpsc::UnboundedReceiver<Event>) {
     let (events, receiver) = async_mpsc::unbounded();
     let backdrop = Backdrop::start(
-        move || super::load_theme(Some(&path)).map_err(|e| e.to_string()),
+        move || frontend_gpui::theme::load(Some(&path)).map_err(|e| e.to_string()),
         move |event| {
             let event = match event {
                 baude_scene::backdrop::Event::Frame(frame) => {

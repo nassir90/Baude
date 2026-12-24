@@ -197,17 +197,31 @@ fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
         .prefix("baude-thumb-")
         .tempdir()
         .ok()?;
-    let status = Command::new("qlmanage")
+    let mut child = Command::new("qlmanage")
         .args(["-t", "-s", &px.to_string(), "-o"])
         .arg(dir.path())
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .ok()?;
-    if !status.success() {
-        return None;
+    // A corrupt file must not monopolise one of the two thumbnail
+    // workers. Only terminate the Quick Look child we just started.
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
     let name = format!("{}.png", Path::new(path).file_name()?.to_string_lossy());
     image::open(dir.path().join(name)).ok()
@@ -227,13 +241,7 @@ const SIZES: &[(&str, u32)] = &[
 const FAIL_DIR: &str = "baude-1";
 
 fn cache_root() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
-        })
-        .join("thumbnails")
+    crate::folders::cache().join("thumbnails")
 }
 
 /// A path's URI as GLib writes it (the cache's names are this hashed).
@@ -309,13 +317,7 @@ fn cached(uri: &str, mtime: u64, sizes: &[&str]) -> Cached {
 fn thumbnailers() -> &'static HashMap<String, String> {
     static FOUND: OnceLock<HashMap<String, String>> = OnceLock::new();
     FOUND.get_or_init(|| {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let mut dirs = vec![
-            std::env::var_os("XDG_DATA_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/share")),
-        ];
+        let mut dirs = vec![crate::folders::data()];
         let system = std::env::var("XDG_DATA_DIRS")
             .ok()
             .filter(|v| !v.is_empty())

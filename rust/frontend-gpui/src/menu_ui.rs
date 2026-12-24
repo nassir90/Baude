@@ -217,21 +217,26 @@ pub fn usage_row<H: MenuHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> 
             .filter(|(t, ..)| *t == target)
             .map(|(_, r, _)| r.clone())
             .unwrap_or(UsageRow::Placeholder);
-        *this.menu_usage() = Some((target.clone(), keep, Instant::now()));
+        let started = Instant::now();
+        *this.menu_usage() = Some((target.clone(), keep, started));
         let t = target.clone();
         this.res_call_host::<_, client_core::wire::types::AccountsReply>(
             &target.host,
             client_core::subscriptions::list_msg(),
             cx,
             move |this, reply, cx| {
+                // A different chat or a newer refresh may already own the row.
+                if !matches!(this.menu_usage_now(), Some((current, _, at)) if *current == t && *at == started) {
+                    return;
+                }
                 let row = main_menu::listed(&t, reply.as_ref().map_err(String::as_str));
                 let read = if let UsageRow::Shown { read: Some(r), .. } = &row { Some(r.clone()) } else { None };
-                *this.menu_usage() = Some((t.clone(), row, Instant::now()));
+                *this.menu_usage() = Some((t.clone(), row, started));
                 if let Some(read) = read {
                     let t2 = t.clone();
                     this.res_call_host::<_, client_core::wire::types::AccountsReply>(&t.host, read, cx, move |this, reply, _| {
-                        if let Some((tt, UsageRow::Shown { lines, stale, .. }, _)) = this.menu_usage().as_mut()
-                            && *tt == t2
+                        if let Some((tt, UsageRow::Shown { lines, stale, .. }, at)) = this.menu_usage().as_mut()
+                            && *tt == t2 && *at == started
                         {
                             *lines = main_menu::read(reply.as_ref().map_err(String::as_str));
                             *stale = false;

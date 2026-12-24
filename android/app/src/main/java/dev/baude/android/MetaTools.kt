@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 
 /** A part of an action: what it did, its kind and its data (an action that bundles a turn's changes to the chats has
  * several; a setting's has one). */
@@ -527,13 +526,11 @@ object MetaTools {
         Mesh.ask(h, Msg.Transcript(session = s.id.orEmpty(),
             offset = (size - 60_000).coerceAtLeast(0)).json()) { r ->
             if (r.optString("op") != Op.TRANSCRIPT) return@ask no(Msg.Error.from(r).said.orEmpty())
-            val data = Msg.TranscriptReply.from(r).data.orEmpty()
-            val text = if (data.isEmpty()) "" else String(Base64.getDecoder().decode(data), Charsets.UTF_8)
-            val said = parse(text, cutFirst = size > 60_000).mapNotNull {
+            val said = parse(carried(r), cutFirst = size > 60_000).mapNotNull {
                 when (it.kind) {
                     "you", "bot", "note", "error" -> "[${it.kind}] ${it.text}"
-                    "call" -> "[tool] " + toolLine(JSONObject(it.text))
-                    "task" -> "[note] " + taskSaid(JSONObject(it.text))
+                    "call" -> "[tool] " + toolLine(it.said!!)
+                    "task" -> "[note] " + taskSaid(it.said!!)
                     "stopped" -> "[note] " + Wording.ChatNotes.interrupted
                     else -> null
                 }

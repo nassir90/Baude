@@ -23,6 +23,12 @@ impl SignalHost for Shell {
         self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone())
     }
 
+    fn has_signal_page(&self) -> bool { true }
+
+    fn signal_place(&self) -> Option<client_core::side_panel::signal::glossary::Place> {
+        self.side.signal.picked_place.clone()
+    }
+
     fn signal_history_len(&self) -> usize {
         self.history.blocks.len()
     }

@@ -520,7 +520,7 @@ async fn attempt(
                 let mut buf = [0f32; 5760];
                 while let Ok((packet, _)) = remote.read_rtp().await {
                     if let Ok(n) = decoder.decode_float(&packet.payload, &mut buf, false) {
-                        output.push(output.ticket(), &buf[..n], 48000);
+                        output.push_live(output.ticket(), &buf[..n]);
                     }
                 }
             }

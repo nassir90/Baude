@@ -30,6 +30,29 @@ const READ_MOST: usize = 12_000;
 /// The most app_index gives.
 const INDEX_MOST: usize = 12_000;
 
+/// What's said to Meta sent: its chat started with it (the new chat's id then), or sent to the chat it has (shown at once,
+/// as the host tells its other windows: it doesn't tell the one that sent it).
+pub async fn say_to(
+    client: crate::connection::Client,
+    network: Network,
+    start: Option<wire::Start>,
+    chat: Option<HostItem>,
+    text: String,
+) -> Result<Option<String>, String> {
+    match (start, chat) {
+        (Some(start), _) => {
+            let started = client.call::<_, wire::Started>(&start).await.map_err(|e| e.to_string())?;
+            Ok(started.session.map(|s| s.id))
+        }
+        (None, Some(chat)) => {
+            let uuid = client.send_chat(&chat.id, &text).await.map_err(|e| e.to_string())?;
+            network.said(&chat.host, &chat.id, &uuid, &text);
+            Ok(None)
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 /// Meta's tools, as tools/list says them.
 pub fn tools() -> Vec<Tool> {
     baude_mcp::server::listed(TOOLS, None)

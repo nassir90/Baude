@@ -110,6 +110,7 @@ pub struct DepsHost {
 /// What the window keeps for its host pages: the page shown, each page's hosts and answers, Deciders' boxes, the
 /// Access field typed in.
 pub struct HostPages {
+    pub visit: client_core::host_ask::SettingsVisit,
     pub page: Page,
     pub subs: Vec<HostSubs>,
     pub subs_listed: Option<Instant>,
@@ -161,12 +162,22 @@ pub struct AccountForm {
     pub source: Source,
     pub name: Entity<InputState>,
     pub text: Entity<InputState>,
+    pub folder: Entity<InputState>,
     pub status: Option<String>,
     pub busy: bool,
     pub card: Option<SignInCard>,
     pub sign_in: Option<Arc<tokio::sync::Mutex<SignIn>>>,
     pub code: Entity<InputState>,
     pub account: Option<Account>,
+}
+
+impl AccountForm {
+    fn source_field(&self) -> &Entity<InputState> {
+        match self.source {
+            Source::Folder => &self.folder,
+            Source::Token | Source::Login => &self.text,
+        }
+    }
 }
 
 /// OpenRouter added (or its key replaced or removed) on a host (BaudeInternal#655).
@@ -190,6 +201,7 @@ pub struct GroupEditor {
 impl Default for HostPages {
     fn default() -> Self {
         Self {
+            visit: Default::default(),
             page: Page::General,
             subs: vec![],
             subs_listed: None,
@@ -230,6 +242,7 @@ pub fn input<T: 'static>(placeholder: &str, text: &str, window: &mut Window, cx:
 /// group's editor, a chat's Access).
 pub trait HostPagesHost: ResourcesHost + SettingsHost {
     fn hp(&self) -> &HostPages;
+    fn hp_open(&self) -> bool;
     fn hp_mut(&mut self) -> &mut HostPages;
     /// The host picked beside New session (Baude's), or Record's host: None, this machine's.
     fn hp_new_host(&self) -> Option<String>;
@@ -247,6 +260,39 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
 
 /// The host pages drawn and asked for, for every HostPagesHost.
 pub trait HostPagesOps: HostPagesHost {
+    fn begin_settings(&mut self) {
+        let pages = self.hp_mut();
+        pages.visit = Default::default();
+        pages.deps_asked = None;
+        pages.subs_listed = None;
+        for section in &mut pages.subs {
+            section.reading.clear();
+        }
+        pages.telemetry_host = None;
+        pages.telemetry_pending = None;
+        pages.sub_dialog = None;
+        pages.group_editor = None;
+    }
+
+    fn accepts_settings(&self, visit: &client_core::host_ask::SettingsVisit) -> bool {
+        self.hp().visit.accepts(visit, self.hp_open())
+    }
+
+    fn settings_call<Q: client_core::wire::Message + Send + Sync + 'static, R: client_core::wire::Message + Send + 'static>(
+        &mut self,
+        remote: &str,
+        request: Q,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
+    ) {
+        let visit = self.hp().visit.clone();
+        self.res_call_host(remote, request, cx, move |this, reply, cx| {
+            if this.accepts_settings(&visit) {
+                then(this, reply, cx);
+            }
+        });
+    }
+
     /// The hosts there are to pick (Hosts filter), this machine's first.
     fn hosts_here(&self) -> Vec<HostChoice> {
         self.res_network().read(host_filter::hosts_here)
@@ -266,7 +312,14 @@ pub trait HostPagesOps: HostPagesHost {
     /// A page shown: what it asks of its hosts, asked (again).
     fn page_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.hp().page {
-            Page::General => {}
+            Page::General => {
+                let settings = self.settings_now();
+                if let Some(change) = self.res_network().read(|app| {
+                    client_core::meta_settings::local_models_change(&settings, app)
+                }) {
+                    self.save_settings(change);
+                }
+            }
             Page::Subscriptions => self.subs_shown(cx),
             Page::Dependencies => self.deps_shown(window, cx),
             Page::Telemetry => self.telemetry_shown(cx),
@@ -477,7 +530,7 @@ pub trait HostPagesOps: HostPagesHost {
         let Some(SubDialog::Remove { host, id, .. }) = self.hp_mut().sub_dialog.take() else { return };
         self.hp_sub_dialog(false, cx);
         let hk = host.key.clone();
-        self.res_call_host::<_, AccountsReply>(&host.remote, subs::remove_msg(&id), cx, move |this, reply, cx| {
+        self.settings_call::<_, AccountsReply>(&host.remote, subs::remove_msg(&id), cx, move |this, reply, cx| {
             if let Some(e) = reply
                 .as_ref()
                 .err()
@@ -790,13 +843,13 @@ pub trait HostPagesOps: HostPagesHost {
             }
         };
         match key {
-            Some(k) => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+            Some(k) => self.settings_call::<_, client_core::wire::types::EndpointsReply>(
                 &remote,
                 subs::openrouter_add(&k),
                 cx,
                 finish,
             ),
-            None => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+            None => self.settings_call::<_, client_core::wire::types::EndpointsReply>(
                 &remote,
                 subs::openrouter_remove(),
                 cx,
@@ -840,7 +893,8 @@ pub trait HostPagesOps: HostPagesHost {
             FormKind::Token => say("subscriptions.token_hint", &[]),
             _ => words.token_hint.clone(),
         };
-        let text = input(&hint, "", window, cx);
+        let text = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
+        let folder = input(&words.folder_hint, "", window, cx);
         let code = input(&say("sign_in.code_hint", &[]), "", window, cx);
         // (the first box focused as it opens: the name, or the token where there's no name)
         match kind {
@@ -864,6 +918,7 @@ pub trait HostPagesOps: HostPagesHost {
             },
             name,
             text,
+            folder,
             status: None,
             busy: false,
             card: None,
@@ -970,7 +1025,7 @@ pub trait HostPagesOps: HostPagesHost {
         if (form.kind == FormKind::Add && form.source != Source::Login)
             || form.kind == FormKind::Token
         {
-            extra = extra.child(Input::new(&form.text).tab_index(2));
+            extra = extra.child(Input::new(form.source_field()).tab_index(2));
         }
         let (card, code, status, busy) = (
             form.card.clone(),
@@ -1163,7 +1218,11 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let name = form.name.read(cx).value().trim().to_owned();
-        let text = form.text.read(cx).value().trim().to_owned();
+        let text = if form.source == Source::Login {
+            String::new()
+        } else {
+            form.source_field().read(cx).value().trim().to_owned()
+        };
         let (kind, provider, source, account, host) = (
             form.kind,
             form.provider.clone(),
@@ -1198,7 +1257,7 @@ pub trait HostPagesOps: HostPagesHost {
             f.status = None;
         }
         let hk = host.key.clone();
-        self.res_call_host::<_, client_core::wire::types::AccountsReply>(
+        self.settings_call::<_, client_core::wire::types::AccountsReply>(
             &host.remote,
             msg,
             cx,
@@ -1239,14 +1298,16 @@ pub trait HostPagesOps: HostPagesHost {
         } else {
             "sign_in.signing_in"
         };
-        form.card = Some(if codex {
+        let card = if codex {
             SignInCard::codex(
                 form.host.local(),
                 msg.method == Some(client_core::wire::types::AccountsMethod::Device),
             )
         } else {
             SignInCard::code(signing)
-        });
+        };
+        let attempt = card.attempt();
+        form.card = Some(card);
         form.sign_in = None;
         let host = form.host.clone();
         let Some(address) = self.res_network().read(|app| {
@@ -1259,13 +1320,18 @@ pub trait HostPagesOps: HostPagesHost {
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let started = task.await;
             let ok = weak
                 .update(cx, |this, cx| {
+                    if !this.accepts_settings(&visit) { return false; }
                     let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                         return false;
                     };
+                    if !f.card.as_ref().is_some_and(|card| card.belongs_to(&attempt)) {
+                        return false;
+                    }
                     match started {
                         Ok(Ok(s)) => {
                             f.sign_in = Some(Arc::new(tokio::sync::Mutex::new(s)));
@@ -1294,11 +1360,12 @@ pub trait HostPagesOps: HostPagesHost {
             while let Some(event) = rx.recv().await {
                 let done = weak
                     .update(cx, |this, cx| {
+                        if !this.accepts_settings(&visit) { return true; }
                         let hk = host.key.clone();
                         let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                             return true;
                         };
-                        let Some(card) = f.card.as_mut() else {
+                        let Some(card) = f.card.as_mut().filter(|card| card.belongs_to(&attempt)) else {
                             return true;
                         };
                         let mut end = false;
@@ -1433,11 +1500,13 @@ pub trait HostPagesOps: HostPagesHost {
         if same != shown {
             self.hp_mut().subs = shown.iter().cloned().map(HostSubs::new).collect();
         }
-        let recent = self.hp_mut().subs_listed
+        // A recent request for another host cannot supply this host's list.
+        // Only a real request starts the two-second freshness interval.
+        let recent = same == shown && self.hp_mut().subs_listed
             .is_some_and(|at| at.elapsed().as_secs() < 2);
-        self.hp_mut().subs_listed = Some(std::time::Instant::now());
-        for host in shown {
-            if !recent {
+        if !recent {
+            self.hp_mut().subs_listed = Some(Instant::now());
+            for host in shown {
                 self.subs_list(&host, cx);
             }
         }
@@ -1446,7 +1515,7 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn subs_list(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let h = host.clone();
-        self.res_call_host::<_, AccountsReply>(
+        self.settings_call::<_, AccountsReply>(
             &host.remote,
             subs::list_msg(),
             cx,
@@ -1491,7 +1560,7 @@ pub trait HostPagesOps: HostPagesHost {
         for key in keys {
             let h = host.clone();
             let k = key.clone();
-            self.res_call_host::<_, AccountsReply>(
+            self.settings_call::<_, AccountsReply>(
                 &host.remote,
                 subs::usage_msg(&key),
                 cx,
@@ -1512,7 +1581,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1639,6 +1708,17 @@ pub trait HostPagesOps: HostPagesHost {
             }
             col = col.child(kit::boxed(rows, look));
             body = body.child(col);
+        }
+        for section in &self.hp().subs {
+            let rows: Vec<_> = section.missing_tools()
+                .map(|dep| dep_row(dep, None, look, window, cx))
+                .collect();
+            if !rows.is_empty() {
+                let title = if shown > 1 { section.name() } else { say("deps.title", &[]) };
+                let key = section.host.as_ref().map(|h| h.key.as_str()).unwrap_or_default();
+                body = body.child(div().id(SharedString::from(format!("missing-tools-{key}")))
+                    .child(kit::group(Some(title.into()), None, rows, look)));
+            }
         }
         out.push(body.into_any_element());
         out
@@ -1768,7 +1848,7 @@ pub trait HostPagesOps: HostPagesHost {
                     return;
                 };
                 let h = host.clone();
-                self.res_call_host::<_, AccountsReply>(&host.remote, msg, cx, move |this, reply, cx| {
+                self.settings_call::<_, AccountsReply>(&host.remote, msg, cx, move |this, reply, cx| {
                     if let Some(e) = reply
                         .as_ref()
                         .err()
@@ -1866,7 +1946,7 @@ pub trait HostPagesOps: HostPagesHost {
         self.hp_mut().deps_asked = Some(std::time::Instant::now());
         for host in shown.iter() {
             let key = host.key.clone();
-            self.res_call_host::<_, DepsReply>(
+            self.settings_call::<_, DepsReply>(
                 &host.remote,
                 deps_page::deps_msg(),
                 cx,
@@ -1882,14 +1962,7 @@ pub trait HostPagesOps: HostPagesHost {
                 },
             );
         }
-        if let Some(first) = shown.first() {
-            self.res_call_host::<_, DecidersReply>(
-                &first.remote,
-                deps_page::deciders_msg(),
-                cx,
-                |this, reply, _| this.hp_mut().deciders = Some(reply),
-            );
-        }
+        self.decider_ask(deps_page::deciders_msg(), cx);
     }
 
     /// The decider in the Name and URL boxes added.
@@ -1904,7 +1977,18 @@ pub trait HostPagesOps: HostPagesHost {
         let Some(first) = self.hp_mut().deps.first().map(|d| d.host.clone()) else {
             return;
         };
-        self.res_call_host::<_, DecidersReply>(&first.remote, msg, cx, |this, reply, cx| {
+        let listing = msg.what.is_none();
+        let destination = first.remote.clone();
+        self.settings_call::<_, DecidersReply>(&destination, msg, cx, move |this, reply, cx| {
+            // The first selected host owns Deciders. A delayed response from
+            // the previous selection cannot replace its list or finish a form.
+            if this.hp().deps.first().map(|d| &d.host) != Some(&first) {
+                return;
+            }
+            if listing {
+                this.hp_mut().deciders = Some(reply);
+                return;
+            }
             let loaded = this.hp_mut().deciders.as_ref().is_some_and(Result::is_ok);
             if let Err(e) = &reply
                 && loaded
@@ -2069,6 +2153,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn telemetry_shown(&mut self, cx: &mut Context<Self>) {
         let host = self.picked_host();
         if self.hp_mut().telemetry_host.as_ref() != Some(&host) {
+            self.hp_mut().telemetry_pending = None;
             self.hp_mut().telemetry = tp::Telemetry::new();
             self.hp_mut().telemetry.host_models = self.res_network().read(|app| {
                 app.hosts
@@ -2100,9 +2185,13 @@ pub trait HostPagesOps: HostPagesHost {
         let msg = tp::set_msg(key, on);
         let m = msg.clone();
         let task = self.res_runtime().spawn(async move { msg.send(client).await });
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.accepts_settings(&visit) || this.hp().telemetry_host.as_ref() != Some(&host) {
+                    return;
+                }
                 if let Ok(reply) = &reply {
                     this.hp_mut().telemetry.took(&m, reply);
                 }
@@ -2122,9 +2211,13 @@ pub trait HostPagesOps: HostPagesHost {
         let client = self.res_network().client(&host.remote);
         let m = msg.clone();
         let task = self.res_runtime().spawn(async move { msg.send(client).await });
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let Ok(reply) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
+                if !this.accepts_settings(&visit) || this.hp().telemetry_host.as_ref() != Some(&host) {
+                    return;
+                }
                 this.hp_mut().telemetry.took(&m, &reply);
                 cx.notify();
             });
@@ -2451,14 +2544,14 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.res_call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
+        self.settings_call::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
             this.access_took(&key, reply.map(|r| ar::state_from_access(&r)), cx);
         });
     }
 
     fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.res_call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
+        self.settings_call::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
             this.access_took(&key, reply.map(|r| ar::state_from_set(&r)), cx);
         });
     }
@@ -2978,6 +3071,7 @@ pub fn dep_row<T: HostPagesHost>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
+    use gpui_kit::ActiveTheme as _;
     let name = title.unwrap_or_else(|| dep.name.clone());
     let suffix: Vec<AnyElement> = match deps_page::dep_end(dep) {
         DepEnd::Said(t) => vec![kit::dim(t, look).into_any_element()],
@@ -2988,7 +3082,7 @@ pub fn dep_row<T: HostPagesHost>(
                 div()
                     .max_w(px(320.))
                     .truncate()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(fix)
                     .into_any_element(),
                 kit::icon_button(SharedString::from(format!("copy-{}", dep.dep)), "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]))

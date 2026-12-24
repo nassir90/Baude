@@ -1,5 +1,5 @@
 {
-  "description": "The large image view: opens over the whole window (what's behind dimmed almost to black), flying out of the image clicked and back into it when closed. A bar at the top names the image and offers Copy, Show in folder, Open (and Open in browser); ← / → step through every image in the chat; it zooms and pans smoothly. Also the right-click menu every image in the chat has.",
+  "description": "The large view of a picture, video, audio file or PDF: opens over the whole window (what's behind dimmed almost to black), flying out of the image clicked and back into it when closed. A bar at the top names the image and offers Copy, Show in folder, Open (and Open in browser); ← / → step through every image in the chat; it zooms and pans smoothly. Also the right-click menu every image in the chat has.",
   "apps": [
     "baude",
     "record"
@@ -7,7 +7,8 @@
   "opens": [
     "Click any image in the chat (a tool card's, a markdown image, an attachment thumbnail)",
     "Right-click an image → View",
-    "A picture on the side panel's Files page"
+    "A picture on the side panel's Files page",
+    "Click a linked picture, video or PDF (LinkedMedia), or a folded run's thumbnail (ToolGroup)"
   ],
   "code": [
     "lightbox.py:Lightbox",
@@ -19,7 +20,8 @@
   ],
   "copy": [
     "images",
-    "common"
+    "common",
+    "linked_media"
   ],
   "parts": [
     {
@@ -156,6 +158,43 @@
       ]
     },
     {
+      "name": "video and audio",
+      "shows": "On the stage: the video fitted (audio: its icon and name), with a bar under it: play / pause, a line to seek along (audio: its waveform), the time and length, mute (a video). A video starts playing as it opens; closing the view or stepping on stops it.",
+      "copy": [
+        "linked_media.play",
+        "linked_media.pause",
+        "linked_media.mute",
+        "linked_media.unmute"
+      ],
+      "actions": [
+        {
+          "by": "click the video, or key Space",
+          "does": "Plays or pauses."
+        },
+        {
+          "by": "click or drag the line",
+          "does": "Seeks."
+        }
+      ]
+    },
+    {
+      "name": "PDF",
+      "shows": "On the stage: its pages one under another, each drawn as it comes near the view and sharp at the zoom it's at; the info line says \"Page 2 of 5\".",
+      "copy": [
+        "linked_media.page_of"
+      ],
+      "actions": [
+        {
+          "by": "scroll",
+          "does": "Through the pages."
+        },
+        {
+          "by": "pinch, or Ctrl/⌘ and the wheel",
+          "does": "Zooms the pages."
+        }
+      ]
+    },
+    {
       "name": "arrows",
       "shows": "Round on-screen-display buttons (44px) at the left and right edges, vertically centred, 10px in: previous / next. Only when there's more than one image and it isn't zoomed in.",
       "actions": [
@@ -225,6 +264,16 @@
     }
   ],
   "states": [
+    {
+      "name": "fetching",
+      "shows": "A file on another host: \"Fetching seedlings.mp4… 3.1 MB of 12 MB\" on the stage, then the file. If it fails, why.",
+      "copy": [
+        "linked_media.fetching",
+        "linked_media.not_fetched",
+        "linked_media.not_played",
+        "linked_media.not_a_pdf"
+      ]
+    },
     {
       "name": "opening / closing",
       "shows": "The image flies (240ms) from where it sits in the chat to its place in the viewer, and back on close, while the backdrop dims or clears and the bar and arrows fade."

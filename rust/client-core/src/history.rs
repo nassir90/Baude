@@ -1,6 +1,7 @@
 //! A chat's transcript as the blocks a window shows (what the user said, Claude's replies and thinking, its tool
 //! calls with what they gave back), and how a tool call is described (toolcards.py).
 
+use baude_wire::text::{strip_reminders, unescape};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
@@ -56,6 +57,7 @@ pub struct Note {
     pub git: Option<GitAt>,
     /// Claude ignoring the chat's folder's permission rules as it isn't trusted: what Trust This Folder trusts.
     pub trust: Option<TrustAsk>,
+    pub artifact_url: Option<String>,
 }
 
 /// A folder Claude doesn't trust yet, and the .claude.json its trust is written to (claudetrust.untrusted).
@@ -131,8 +133,23 @@ impl PartialEq for ToolRun {
     }
 }
 
-/// Tools that ask you something: never folded into a run, and they end one (toolcards.ASKS_PERSON).
-const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+/// The latest visible call for each Inbox ask, indexed by call ID so
+/// drawing a card never has to parse its output a second time. Grouping
+/// leaves these calls standalone, so skip folded runs entirely.
+pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collections::HashMap<String, String> {
+    let mut latest = std::collections::HashMap::new();
+    for block in blocks {
+        if let ChatBlock::Tool(tool) = block.as_ref()
+            && !tool.id.is_empty()
+            && !tool.failed
+            && crate::inboxask::ASKS_PERSON.contains(&tool.name.as_str())
+            && let Some(id) = tool.output.as_deref().and_then(crate::inboxask::ask_made)
+        {
+            latest.insert(id, &tool.id);
+        }
+    }
+    latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
+}
 
 /// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
@@ -161,7 +178,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     for block in blocks {
         match block.as_ref() {
             // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
-            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) && t.name.rsplit("__").next() != Some("open_form") => {
+            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
                 run.push(std::sync::Arc::clone(block))
             }
             _ => {
@@ -320,17 +337,6 @@ fn ci_event(text: &str) -> Option<(String, String)> {
     Some((title, body))
 }
 
-fn unescape(text: &str) -> String {
-    // (&#39; and &#x27; both: the daemon writes the latter for an apostrophe)
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&amp;", "&")
-}
-
-/// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
 /// text without the <app_index>…</app_index> blocks in it (Meta's index, sent with its first message), the blank
 /// lines round them closed up.
 pub fn strip_app_index(text: &str) -> String {
@@ -363,15 +369,6 @@ pub fn strip_app_index(text: &str) -> String {
         text = text.replace("\n\n\n", "\n\n");
     }
     text
-}
-
-fn strip_reminders(text: &str) -> &str {
-    let mut rest = text;
-    while let Some(after) = rest.trim_start().strip_prefix("<system-reminder>") {
-        let Some(end) = after.find("</system-reminder>") else { break };
-        rest = &after[end + "</system-reminder>".len()..];
-    }
-    if std::ptr::eq(rest, text) { text } else { rest.trim_start() }
 }
 
 /// Codex's thread taken by another of its processes ("thread-store conflict: thread … already has an active writer",
@@ -640,6 +637,9 @@ impl ToolCall {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TranscriptRow {
+    #[serde(rename = "frameUrl")]
+    frame_url: Option<String>,
+    title: Option<String>,
     #[serde(default, rename = "type")]
     kind: String,
     #[serde(default)]
@@ -849,10 +849,14 @@ struct StreamDelta {
     thinking: Option<String>,
 }
 
+pub type Publications = std::sync::Arc<BTreeMap<usize, (Option<String>, crate::side_panel::artifacts::Artifact)>>;
+
 /// A chat's transcript as blocks to show. Taken in as more of it comes (update): only what came since is read, so a
 /// long chat streaming in isn't read again whole on every frame.
 #[derive(Default, Clone, Debug)]
 pub struct ChatHistory {
+    /// Publication block -> (tool id for a tool result, metadata). Shared with the visible rows.
+    pub publications: Publications,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
     seen: BTreeSet<String>,
@@ -907,24 +911,9 @@ pub struct ChatHistory {
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
-    /// Each persisted page's rows as decoded, by its offset (and its bytes, to know it's the same page), and what was
-    /// cut at its end: kept through a read again from the start (an older page come in front), so that's a replay of
-    /// rows, not a decode of every page held again (35 ms a page at 1,700 blocks).
-    decoded: BTreeMap<u64, DecodedPage>,
     /// The row being taken has had a picture: its next one joins that block (a message's pictures one block; the
     /// next message's its own).
     pictures_open: bool,
-}
-
-/// How much of a chat's pages (their bytes) ChatHistory keeps decoded rows of, at most.
-const DECODED_MOST: usize = 64 * 1024 * 1024;
-
-/// A page's rows as decoded (ChatHistory.decoded).
-#[derive(Clone, Debug)]
-struct DecodedPage {
-    bytes: std::sync::Arc<[u8]>,
-    rows: std::sync::Arc<Vec<TranscriptRow>>,
-    rest: Vec<u8>,
 }
 
 /// A short-lived snapshot for one refresh. The live slice starts after frames
@@ -940,7 +929,7 @@ impl ChatHistory {
         if matches!(self.blocks.last(), Some(ChatBlock::Note(n)) if n.text == text) {
             return;
         }
-        self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+        self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None }));
     }
 }
 
@@ -951,6 +940,25 @@ impl ChatHistory {
         !id.is_empty() && self.seen.contains(id) && (self.said_at.contains_key(id) || self.user_marks.values().any(|u| u == id))
     }
 
+    /// Revert buttons belong to committed user rows. Grouping tools changes
+    /// row indices but preserves user order, including uncommitted echoes.
+    pub fn revert_targets(&self, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
+        let users = self.blocks.iter().enumerate().filter(|(_, b)| matches!(b, ChatBlock::User(_)));
+        let visible = shown.iter().enumerate().filter_map(|(i, b)| match b.as_ref() {
+            ChatBlock::User(text) => Some((i, text)),
+            _ => None,
+        });
+        users.zip(visible).filter_map(|((at, _), (row, text))| {
+            let uuid = self.user_marks.get(&at)?;
+            crate::sender::said_by(text).is_none().then(|| (row, uuid.clone()))
+        }).collect()
+    }
+
+    pub fn has_user_turn(&self, uuid: &str) -> bool {
+        self.user_marks.values().any(|id| id == uuid)
+    }
+
+    #[cfg(test)]
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
@@ -1023,7 +1031,7 @@ impl ChatHistory {
     }
 
     /// Cold reads and earlier pages can be decoded independently. Carry only
-    /// replay metadata and shared page rows, never clone the displayed blocks.
+    /// replay metadata, never clone the displayed blocks.
     pub fn page_reader(&self, update: &HistoryUpdate) -> Option<Self> {
         if update.start != 0 || update.transcript.chunks.is_empty() {
             return None;
@@ -1037,7 +1045,6 @@ impl ChatHistory {
             revision: self.revision.clone(),
             live: self.live,
             pages: self.pages.clone(),
-            decoded: self.decoded.clone(),
             seen: self.seen.clone(),
             rebuilds: self.rebuilds,
             ..Self::default()
@@ -1074,17 +1081,11 @@ impl ChatHistory {
         // local sends whose UUIDs were actually seen before this rebuild.
         let mut previously_seen = BTreeSet::new();
         if rebuild {
-            // (the pages decoded kept: those still there, the same bytes, read again from them)
             previously_seen = std::mem::take(&mut self.seen);
-            let decoded = std::mem::take(&mut self.decoded);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
-                decoded,
                 ..Self::default()
             };
-            self.decoded.retain(|offset, page| {
-                transcript.chunks.get(offset).is_some_and(|chunk| std::sync::Arc::ptr_eq(&chunk.bytes, &page.bytes))
-            });
         }
         self.revision = Some(transcript.revision.clone());
         let pages: Vec<_> = transcript
@@ -1095,6 +1096,7 @@ impl ChatHistory {
         if pages.is_empty() && live_end == self.live {
             return rebuild;
         }
+        let prior = std::sync::Arc::downgrade(&self.publications);
         let streamed = std::mem::take(&mut self.streamed);
         self.blocks.truncate(self.blocks.len() - streamed);
         for chunk in pages {
@@ -1107,21 +1109,6 @@ impl ChatHistory {
             if self.pages.values().next_back() != Some(&chunk.offset) {
                 self.partial.clear();
             }
-            // (decoded before, starting on a line: its rows replayed, not decoded again)
-            let kept = self
-                .decoded
-                .get(&chunk.offset)
-                .filter(|page| self.partial.is_empty() && std::sync::Arc::ptr_eq(&page.bytes, &chunk.bytes))
-                .cloned();
-            if let Some(page) = kept {
-                for row in page.rows.iter() {
-                    self.take(row.clone(), false);
-                }
-                self.partial = page.rest;
-                self.pages.insert(chunk.offset, chunk.next);
-                continue;
-            }
-            let clean = self.partial.is_empty();
             let mut bytes = std::mem::take(&mut self.partial);
             bytes.extend_from_slice(&chunk.bytes);
             // (the last line, with no newline after it yet: kept to read with the next page, unless the page ends the
@@ -1133,26 +1120,17 @@ impl ChatHistory {
             {
                 lines.extend(rest.take());
             }
-            let rows: Vec<TranscriptRow> = lines.into_iter().filter_map(|line| serde_json::from_slice(line).ok()).collect();
             let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
-            // (kept for a read again from the start, where it starts on a line and isn't the transcript's end, which
-            // grows)
-            // (at most DECODED_MOST of pages kept: a huge chat's rows aren't all held twice)
-            let kept_bytes: usize = self.decoded.values().map(|p| p.bytes.len()).sum();
-            if clean && chunk.next < transcript.size && kept_bytes + chunk.bytes.len() <= DECODED_MOST {
-                self.decoded.insert(
-                    chunk.offset,
-                    DecodedPage { bytes: std::sync::Arc::clone(&chunk.bytes), rows: std::sync::Arc::new(rows.clone()), rest: rest.clone() },
-                );
-            }
-            for row in rows {
-                self.take(row, false);
+            for line in lines {
+                if let Ok(row) = serde_json::from_slice(line) {
+                    self.take(row, false);
+                }
             }
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
         for raw in transcript.live.iter().skip(self.live - start) {
-            if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
+            if let Some(row) = raw.read::<TranscriptRow>() {
                 self.replaying = row.local == Some(true)
                     && (cold || row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id)));
                 self.take(row, true);
@@ -1165,6 +1143,14 @@ impl ChatHistory {
             self.block(&block, false);
         }
         self.streamed = self.blocks.len() - before;
+        if !cold && !rebuild && !prior.ptr_eq(&std::sync::Arc::downgrade(&self.publications)) {
+            // A newly published title can change the height of an earlier reply.
+            for (i, block) in self.blocks.iter().enumerate() {
+                if matches!(block, ChatBlock::Reply(text) if text.contains("claude.ai/")) {
+                    self.touched.insert(i);
+                }
+            }
+        }
         true
     }
 
@@ -1193,7 +1179,7 @@ impl ChatHistory {
                 ),
                 _ => say("chat_banner.retrying", &[("what", what.as_str().into())]),
             };
-            let note = ChatBlock::Note(Note { text, git: None, trust: None });
+            let note = ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None });
             match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
                 Some(at) => {
                     self.blocks[at] = note;
@@ -1215,7 +1201,7 @@ impl ChatHistory {
             );
             // (the folder it was in, if not the chat's: chatwindow's repository_changed)
             let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
-            self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }), trust: None }));
+            self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: Some(GitAt { branch, folder }), trust: None }));
             return true;
         }
         let words = row.content.clone().or_else(|| row.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_default();
@@ -1228,7 +1214,7 @@ impl ChatHistory {
             ],
         );
         if !text.trim().is_empty() {
-            self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
+            self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None }));
         }
         true
     }
@@ -1471,6 +1457,7 @@ impl ChatHistory {
             return;
         }
         self.blocks.truncate(to);
+        std::sync::Arc::make_mut(&mut self.publications).retain(|at, _| *at < to);
         self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt(_)));
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
@@ -1497,7 +1484,7 @@ impl ChatHistory {
                     && let Some((folder, config, n)) = untrusted(text)
                 {
                     let said = say("chat_notes.untrusted", &[("folder", folder.as_str().into()), ("n", (n as i64).into())]);
-                    self.blocks.push(ChatBlock::Note(Note { text: said, git: None, trust: Some(TrustAsk { folder, config }) }));
+                    self.blocks.push(ChatBlock::Note(Note { text: said, artifact_url: None, git: None, trust: Some(TrustAsk { folder, config }) }));
                     return;
                 }
                 let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { plain_note(text) };
@@ -1635,6 +1622,16 @@ impl ChatHistory {
         if let Some(cost) = row.total_cost_usd {
             self.cost = Some(cost);
         }
+        if row.kind == "frame-link" {
+            use crate::side_panel::artifacts::{Artifact, url_re};
+            if let Some(url) = row.frame_url.filter(|s| url_re().find(s).is_some_and(|m| m.as_str() == s)) {
+                let info = Artifact { url: url.clone(), title: row.title, ..Default::default() };
+                let text = say("artifacts.published", &[("title", info.title().into())]);
+                std::sync::Arc::make_mut(&mut self.publications).insert(self.blocks.len(), (None, info));
+                self.blocks.push(ChatBlock::Note(Note { text, artifact_url: Some(url), git: None, trust: None }));
+            }
+            return;
+        }
         let role = row.kind.as_str();
         // (a turn's end, or the user's next message: its calls still without output aren't running any more)
         let prompt = role == "user"
@@ -1763,7 +1760,7 @@ impl ChatHistory {
         }
     }
 
-    fn has_unanswered_call(&self) -> bool {
+    pub fn has_unanswered_call(&self) -> bool {
         self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()))
     }
 
@@ -1830,6 +1827,13 @@ impl ChatHistory {
                     tool.output = Some(content_text(block.content.as_ref()));
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
+                    if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
+                        && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
+                            &tool.input, tool.output.as_deref().unwrap_or_default(), false,
+                        )
+                    {
+                        std::sync::Arc::make_mut(&mut self.publications).insert(*index, (Some(tool.id.clone()), info));
+                    }
                     self.touched.insert(*index);
                 }
             }
@@ -2177,6 +2181,26 @@ mod tests {
     }
 
     #[test]
+    fn published_artifacts_keep_their_titles_until_rewound() {
+        let rows = [
+            r#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"tool_use","id":"publish","name":"Artifact","input":{"title":"Weekly sales"}}]}}"#,
+            r#"{"type":"user","uuid":"b","message":{"content":[{"type":"tool_result","tool_use_id":"publish","content":"Published chart at https://claude.ai/artifact/chart"}]}}"#,
+            r#"{"type":"frame-link","uuid":"c","title":"Dashboard","frameUrl":"https://claude.ai/code/artifact/dashboard"}"#,
+            r#"{"type":"frame-link","uuid":"d","title":"Invalid","frameUrl":"file:///tmp/x"}"#,
+        ];
+        let chunk = page(0, &rows);
+        let mut transcript = Transcript::default();
+        transcript.size = chunk.next;
+        transcript.chunks.insert(0, chunk);
+        let mut history = ChatHistory::read(&transcript);
+        assert_eq!(history.publications.len(), 2);
+        assert_eq!(history.publications[&0].1.title(), "Weekly sales");
+        assert!(matches!(&history.blocks[1], ChatBlock::Note(n) if n.text == "Published Dashboard ↗" && n.artifact_url.is_some()));
+        history.rewind(None);
+        assert!(history.publications.is_empty());
+    }
+
+    #[test]
     fn history_takes_in_only_what_came_and_matches_reading_it_whole() {
         let user = r#"{"type":"user","uuid":"1","message":{"content":"hi"}}"#;
         let tool = r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#;
@@ -2275,11 +2299,13 @@ mod tests {
             r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
+        assert!(history.has_unanswered_call());
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if tool.running()));
         transcript.push_live(val(
             r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#,
         ));
         history.update(&transcript);
+        assert!(!history.has_unanswered_call());
         assert!(
             matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running() && tool.output.is_none())
         );
@@ -2489,6 +2515,31 @@ mod turn_tests {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::from_str(r#"{"type":"assistant","uuid":"e2","isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"API Error: Request was aborted."}]}}"#).unwrap());
         assert_eq!(ChatHistory::read(&transcript).blocks, vec![ChatBlock::Interrupted], "a stop, not an error");
+    }
+
+    #[test]
+    fn inbox_calls_split_runs_and_only_the_latest_revision_owns_the_card() {
+        let call = |id: &str, name: &str, output: Option<&str>| {
+            let mut tool = ToolCall::new(id, name, &Value::Null);
+            tool.output = output.map(str::to_owned);
+            std::sync::Arc::new(ChatBlock::Tool(tool))
+        };
+        let bash = |id| call(id, "Bash", None);
+        let ask = call("original", "mcp__chat__ask_user", Some(r#"{"ask":"a"}"#));
+        let revision = call("revision", "mcp__chat__revise_ask",
+            Some(r#"{"content":[{"text":"{\"ask\":\"a\"}"}]}"#));
+        let blocks = [bash("1"), bash("2"), ask, bash("3"), bash("4"), revision, bash("5"), bash("6")];
+        let missing = call("", "mcp__chat__ask_user", Some(r#"{"ask":"a"}"#));
+        assert!(inbox_asks_by_call(&[missing]).is_empty());
+        let first = grouped(&blocks[..5], &[]);
+        assert_eq!(inbox_asks_by_call(&first)["original"], "a");
+        let shown = grouped(&blocks, &first);
+        assert_eq!(shown.len(), 5);
+        assert!(std::sync::Arc::ptr_eq(&shown[1], &blocks[2]));
+        assert!(std::sync::Arc::ptr_eq(&shown[3], &blocks[5]));
+        let asks = inbox_asks_by_call(&shown);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks["revision"], "a");
     }
 
     #[test]
@@ -2787,6 +2838,28 @@ mod turn_tests {
     }
 
     #[test]
+    fn revert_targets_follow_display_rows_after_grouping_and_paging() {
+        let mut history = ChatHistory::default();
+        history.blocks = vec![
+            ChatBlock::User("pending".into()),
+            ChatBlock::Reply("one".into()),
+            ChatBlock::Reply("two".into()),
+            ChatBlock::User("<baude-sender>Bot</baude-sender>\nhello".into()),
+            ChatBlock::User("own".into()),
+        ];
+        history.user_marks.insert(3, "other".into());
+        history.user_marks.insert(4, "mine".into());
+        let shown = |h: &ChatHistory| h.blocks.iter().filter(|b| !matches!(b, ChatBlock::Reply(_)))
+            .cloned().map(std::sync::Arc::new).collect::<Vec<_>>();
+        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(2, "mine".into())]));
+        history.blocks.insert(0, ChatBlock::User("older".into()));
+        history.user_marks = [(0, "old".into()), (4, "other".into()), (5, "mine".into())].into();
+        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(0, "old".into()), (3, "mine".into())]));
+        assert!(history.has_user_turn("mine"));
+        assert!(!history.has_user_turn("gone"));
+    }
+
+    #[test]
     fn a_send_nows_run_is_shown_once_after_the_chat_is_read_again() {
         // (BaudeInternal, 2026-12-17, Call Bot: "a boatload of duplicated messages". A Send now's run kept as said
         // through an attach again, read after its transcript's copy, came back at the bottom once it was more than 8
@@ -2883,7 +2956,7 @@ mod turn_tests {
             }
             assert!(h.shows_turn("real"));
             assert!(!h.shows_turn("other"));
-            let committed = t.live.iter().any(|frame| frame["type"] == "attachment");
+            let committed = t.live.iter().any(|frame| frame.read::<Value>().unwrap()["type"] == "attachment");
             assert_eq!(h.user_uuids(), [committed.then(|| "real".to_owned())]);
             assert_eq!(ChatHistory::read(&t).user_uuids(), h.user_uuids());
             for id in ["real", "real", "other"] {

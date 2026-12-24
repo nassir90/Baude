@@ -782,6 +782,8 @@ class Info(Obj):
         version (integer): The wire version it speaks.
         traces (boolean): true: it takes a request's trace (Trace), and keeps who sent the requests it answers
             with an error; one that doesn't say would refuse a request with one.
+        lists_changes (boolean): true: it takes a subscribe's changes; one that doesn't say would refuse a
+            subscribe with it.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -4455,20 +4457,22 @@ class Ops(Area):
         """
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
 
-    def bot_docs(self, *, session=None, action=None, path=None, text=None, review=None, seen=None, revision=None,
-                 decision=None, host=None):
+    def bot_docs(self, *, session=None, action=None, path=None, text=None, was=None, review=None, seen=None,
+                 revision=None, decision=None, host=None):
         """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
 
             session (string): The Bot's session id.
             action ('list' | 'read' | 'write' | 'review'):
             path (string): A relative path within docs/.
             text (string): The document's new text for write or review.
+            was (string): Original document text before a plain write. Merge independent lines and refuse
+                competing edits.
             review (boolean): Include the pending changes (list) or accepted text and revision (read).
             seen (string): The accepted text after reviewing a document.
             revision (string): The document revision being reviewed.
             decision (boolean): Accept (true) or reject (false) a page addition, removal or move.
         """
-        return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text,
+        return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text, "was": was,
                                        "review": review, "seen": seen, "revision": revision,
                                        "decision": decision}, host, BotDocsReply)
 
@@ -5503,22 +5507,29 @@ class Ops(Area):
         """
         return self._call("stop", {"session": session, "restart": restart}, host, Obj)
 
-    def subagents(self, *, session=None, have=None, limit=None, host=None):
+    def subagents(self, *, session=None, name=None, metas=None, have=None, limit=None, host=None):
         """subagents (Subagents): A session's subagents' files (in the folder beside its transcript).
 
             session (string): The session's id.
+            name (string): Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one
+                subagent. None: all of them. A host that doesn't know it sends all of them.
+            metas (boolean): Only the files that say what each subagent is (agent-….meta.json), and of them only those
+                that have changed, for a page listing them. A host that doesn't know it sends all of them.
             have (object): Where the client's copy of each is: {name: [size, mtime]}.
             limit (integer): All of them together, at most.
         """
-        return self._call("subagents", {"session": session, "have": have, "limit": limit}, host, SubagentsReply)
+        return self._call("subagents", {"session": session, "name": name, "metas": metas, "have": have, "limit": limit}, host, SubagentsReply)
 
-    def subscribe(self, *, archived=None, host=None):
+    def subscribe(self, *, archived=None, changes=None, host=None):
         """subscribe (Subscribe): The host's sessions, now and on every change, and ping; turn_ended as each of its
         sessions' turns ends.
 
             archived (boolean): Those archived listed too, and their turns' ends (default: not).
+            changes (boolean): After the answer, only what's changed since what it was last told: Sessions' changed
+                and gone, and server as that changes (default: every session again as any of them does). Sent only
+                to a host whose hello says it takes it (Info's lists_changes).
         """
-        return self._call("subscribe", {"archived": archived}, host, Obj)
+        return self._call("subscribe", {"archived": archived, "changes": changes}, host, Obj)
 
     def task(self, *, session=None, id=None, script=None, host=None):
         """task (TaskGet): One of a Bot's tasks, its script and latest runs.

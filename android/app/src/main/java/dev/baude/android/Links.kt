@@ -11,18 +11,19 @@ data class ChatPlace(val hostId: String, val cwd: String?, val home: String?, va
 
 val LocalChatPlace = compositionLocalOf<ChatPlace?> { null }
 
-/** A file or folder named in a chat that exists: its absolute path and whether it's a folder. */
-data class Hit(val path: String, val dir: Boolean)
+/** A file or folder named in a chat that exists: its absolute path and whether it's a folder; one Baude shows itself
+ * (MediaKind), its size, and which writing of it it is (stamp: its size and when it was changed). */
+data class Hit(val path: String, val dir: Boolean, val size: Long? = null, val stamp: String = "")
 
 /** Which paths exist on a chat's host, from its folders' listings (list_dir), each asked for once and kept for 30 s.
  * version changes as an answer comes: what's drawn from it is drawn again. */
 object PathCheck {
     val version = mutableIntStateOf(0)
-    private class Listing(val names: Set<String>, val dirs: Set<String>, val more: Boolean, val at: Long)
+    private class Listing(val names: Set<String>, val dirs: Set<String>, val media: Map<String, Pair<Long?, String>>, val more: Boolean, val at: Long)
 
     private const val KEPT_MS = 30_000L
     private val main = Handler(Looper.getMainLooper())
-    private val cache = HashMap<String, Listing>()
+    private val cache = Recent<Listing>("path_check", 300)
     private val asking = HashSet<String>()
 
     /** raw as an absolute path on the place's host (~ is its home, a relative one is from the chat's folder). */
@@ -49,7 +50,8 @@ object PathCheck {
         val got = cache[key]
         if (got == null || android.os.SystemClock.elapsedRealtime() - got.at > KEPT_MS) ask(place.hostId, folder, key)
         if (got == null || name !in got.names) return null
-        return Hit(path, name in got.dirs)
+        val media = got.media[name]
+        return Hit(path, name in got.dirs, media?.first, media?.second.orEmpty())
     }
 
     private fun ask(hostId: String, folder: String, key: String) {
@@ -62,9 +64,11 @@ object PathCheck {
                     val entries = if (r.optString("op") == Op.DIR && d.error.isNullOrBlank()) d.entries.orEmpty() else emptyList()
                     val was = cache[key]
                     val now = Listing(entries.mapNotNull { it.name }.toSet(), entries.filter { it.dir == true }.mapNotNull { it.name }.toSet(),
+                        entries.filter { it.dir != true && it.name != null && MediaKind.of(it.name) != null }
+                            .associate { it.name!! to (it.size?.toLong() to "${it.size}:${it.modified ?: ""}") },
                         d.more == true, android.os.SystemClock.elapsedRealtime())
                     cache[key] = now
-                    if (was == null || was.names != now.names || was.dirs != now.dirs) version.intValue++
+                    if (was == null || was.names != now.names || was.dirs != now.dirs || was.media != now.media) version.intValue++
                 }
             }
         }

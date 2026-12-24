@@ -47,6 +47,10 @@ const HOLD: Duration = Duration::from_secs(15);
 const TRY_ANOTHER: Duration = Duration::from_secs(6);
 /// A link heard from within this is one to go by, rather than one gone quiet (two pings missed).
 const LIVELY: Duration = Duration::from_secs(2 * constants::PING_S as u64 + 1);
+/// A link that's held this long says the network's back, for the others.
+const HOLDS: Duration = Duration::from_secs(3);
+/// A try at a link begun this lately goes on when there's news of the network: it's as good as a new one.
+const FRESH: Duration = Duration::from_secs(2);
 
 pub(crate) struct Mesh {
     key: Ed25519KeyPair,
@@ -387,6 +391,10 @@ struct Outgoing {
     error: Option<String>,
     link: Option<u64>,
     wake: Arc<Notify>,
+    /// Told when this machine's network changes in the middle of a try: it's begun anew.
+    anew: Arc<Notify>,
+    /// It's being tried now, not waiting to be.
+    trying: bool,
     direct: bool,
     /// Its waits after it fails (a link made from here; one straight to a member: Mesh.backoffs').
     backoff: crate::backoff::Backoff,
@@ -403,6 +411,8 @@ impl Outgoing {
             error: None,
             link: None,
             wake: Arc::default(),
+            anew: Arc::default(),
+            trying: false,
             direct: false,
             backoff: crate::backoff::Backoff::new(crate::backoff::RETRY_S),
         }
@@ -569,41 +579,22 @@ impl Mesh {
             .ok_or_else(|| format!("not known on {} yet", server.name()))
     }
 
-    /// This machine's network changed (its address), or it's woken from sleep (the wall clock jumped past the
-    /// monotonic one), looked at every NET_S: every link that's down for the network tried again now (Mesh._network,
-    /// network_changed).
+    /// This machine's network changed, or it's woken from sleep (netchange): every link that's down for the network
+    /// tried again now, and one that's gone quiet let go of.
     async fn network(host: std::sync::Weak<crate::ownwatch::ServerLock>) {
-        const NET_S: u64 = 5;
-        let gap = || {
-            crate::state::now() - crate::backoff::uptime()
-        };
-        let look = || async {
-            tokio::task::spawn_blocking(crate::backoff::local_address)
-                .await
-                .ok()
-                .flatten()
-        };
-        let (mut address, mut was_gap) = (look().await, gap());
-        for tick in 1u64.. {
-            tokio::time::sleep(Duration::from_secs(NET_S)).await;
-            // (every minute: members out of reach too long let go of)
-            if tick % 12 == 0 {
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                let mut server = host.lock().unwrap();
-                if server.stopped {
-                    return;
-                }
-                Self::reroute(&mut server);
-            }
-            let now = look().await;
-            let woke = (gap() - was_gap).abs() > 30.0;
-            let changed = now != address || woke;
-            (address, was_gap) = (now, gap());
-            if !changed {
-                continue;
-            }
+        let mut changes = crate::netchange::watch();
+        // (every minute: members out of reach too long let go of)
+        let mut minute = tokio::time::interval(Duration::from_secs(60));
+        minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        minute.tick().await;
+        loop {
+            let change = tokio::select! {
+                change = changes.recv() => match change {
+                    Some(change) => Some(change),
+                    None => return,
+                },
+                _ = minute.tick() => None,
+            };
             let Some(host) = host.upgrade() else {
                 return;
             };
@@ -611,6 +602,10 @@ impl Mesh {
             if server.stopped {
                 return;
             }
+            let Some(change) = change else {
+                Self::reroute(&mut server);
+                continue;
+            };
             // (a link that says nothing for two pings from here went with the network it was on: not waited SILENT for)
             let was: Vec<_> = server.mesh.links.values().map(|l| (l.out.clone(), l.close.clone())).collect();
             tokio::spawn(async move {
@@ -621,37 +616,55 @@ impl Mesh {
                     }
                 }
             });
-            let mesh = &mut server.mesh;
-            let mut again = 0;
-            let down: BTreeSet<String> = mesh
-                .configured
-                .values()
-                .filter(|o| o.direct && o.state != "linked" && o.state != "waiting")
-                .filter_map(|o| o.id.as_deref().filter(|m| crate::state::is_id(m)).map(str::to_owned))
-                .collect();
-            let mut now_due = BTreeSet::new();
-            for (m, b) in mesh.backoffs.iter_mut() {
-                if b.network_changed() && down.contains(m) {
-                    now_due.insert(m.clone());
-                }
-            }
-            for out in mesh.configured.values_mut() {
-                let now = if out.direct {
-                    out.id.as_deref().filter(|m| crate::state::is_id(m)).is_some_and(|m| now_due.contains(m))
-                } else {
-                    out.state == "dropped" && out.backoff.network_changed()
-                };
-                if now {
-                    again += 1;
-                    out.wake.notify_one();
-                }
-            }
+            let again = server.mesh.network_changed();
             if again > 0 {
-                let why = if woke { "woke" } else { "the network changed" };
-                eprintln!(
-                    "mesh: {why}: {again} link{} tried again",
-                    if again > 1 { "s" } else { "" }
-                );
+                let why = match change {
+                    crate::netchange::Change::Woke => "woke",
+                    crate::netchange::Change::Network => "the network changed",
+                };
+                eprintln!("mesh: {why}: {again} link{} tried again", if again > 1 { "s" } else { "" });
+            }
+        }
+    }
+
+    /// This machine's network changed: every member's names that didn't resolve to be tried again, and every link
+    /// that's down for the network tried now, one in the middle of a try begun anew. How many?
+    fn network_changed(&mut self) -> usize {
+        let due: BTreeSet<String> =
+            self.backoffs.iter_mut().filter_map(|(m, b)| b.network_changed().then(|| m.clone())).collect();
+        let mut again = 0;
+        for out in self.configured.values_mut().filter(|o| o.active && o.state != "linked") {
+            let now = if out.direct {
+                out.id.as_deref().is_some_and(|m| due.contains(m))
+            } else {
+                out.backoff.network_changed()
+            };
+            if out.trying {
+                out.anew.notify_one();
+            } else if now {
+                out.wake.notify_one();
+            }
+            again += usize::from(out.trying || now);
+        }
+        again
+    }
+
+    /// Links that are down and waiting (only: to that member, and those made by hand, by which it may be reached)
+    /// tried now, if due says so of their waits. One being tried is left to it: a slow one that's asked for again and
+    /// again would never be made.
+    fn hasten(&mut self, only: Option<&str>, due: fn(&mut crate::backoff::Backoff) -> bool) {
+        for out in self.configured.values_mut().filter(|o| o.active && o.state != "linked" && !o.trying) {
+            let now = if out.direct {
+                out.id
+                    .as_deref()
+                    .filter(|m| only.is_none_or(|only| only == *m))
+                    .and_then(|m| self.backoffs.get_mut(m))
+                    .is_some_and(due)
+            } else {
+                due(&mut out.backoff)
+            };
+            if now {
+                out.wake.notify_one();
             }
         }
     }
@@ -1558,8 +1571,8 @@ impl Mesh {
 
     async fn dial(host: Host, token: u64) {
         let mut first = true;
-        loop {
-            let (places, direct, active, wake, member) = {
+        'tries: loop {
+            let (places, direct, active, wake, anew, member) = {
                 let mut server = host.lock().unwrap();
                 if server.stopped {
                     return;
@@ -1586,7 +1599,7 @@ impl Mesh {
                         .chain(member.map(|id| mesh.straight_to(id)).unwrap_or_default())
                         .collect(),
                 };
-                (places, direct, out.active, out.wake.clone(), member)
+                (places, direct, out.active, out.wake.clone(), out.anew.clone(), member)
             };
             if !active {
                 wake.notified().await;
@@ -1638,6 +1651,9 @@ impl Mesh {
             };
             let (mut detail, mut failed) = (None, Vec::new());
             let (mut net, mut linked_for) = (false, None);
+            if let Some(out) = host.lock().unwrap().mesh.configured.get_mut(&token) {
+                out.trying = true;
+            }
             for place in &places {
                 let dest = place.key();
                 let kept = skip.get(&dest).cloned().or_else(|| {
@@ -1652,8 +1668,10 @@ impl Mesh {
                     continue;
                 }
                 let made = Instant::now();
-                match Self::dial_once(&host, token, place, direct).await {
+                match Self::dial_once(&host, token, place, direct, &anew).await {
                     Ok(()) => break,
+                    // (news of the network, a while into this try: begun anew, on the network as it is now)
+                    Err((error, _)) if error == ANEW => continue 'tries,
                     Err((error, reached)) => {
                         if error.starts_with("the link to ") {
                             // (it was linked, and dropped: mostly the network; said as it is)
@@ -1725,6 +1743,7 @@ impl Mesh {
                 let Some(out) = server.mesh.configured.get_mut(&token) else {
                     return;
                 };
+                out.trying = false;
                 if !out.active {
                     continue;
                 }
@@ -1750,14 +1769,22 @@ impl Mesh {
                     if only.is_some() && !failed.is_empty() {
                         b.partly(errors)
                     } else {
-                        b.failed(net, None, errors)
+                        let steps = places.iter().any(|p| matches!(p, Place::Direct(_))).then_some(crate::backoff::STRAIGHT_S);
+                        b.failed(net, steps, errors)
                     }
                 } else {
                     if let Some(held) = linked_for {
                         out.backoff.held(held);
                     }
-                    out.backoff
-                        .failed(net, off.then_some(crate::backoff::OFF_S), BTreeMap::new())
+                    // (turned down by ssh, say, and its own address not answering: not asked again every few seconds)
+                    let settled = failed.iter().any(|(_, e, _)| !crate::backoff::network(e));
+                    out.backoff.turned_down(settled);
+                    let steps = if off {
+                        Some(crate::backoff::OFF_S)
+                    } else {
+                        settled.then_some(crate::backoff::SETTLED_S)
+                    };
+                    out.backoff.failed(net, steps, BTreeMap::new())
                 };
                 if news {
                     server.info_dirty = true;
@@ -1775,13 +1802,14 @@ impl Mesh {
         token: u64,
         place: &Place,
         direct: bool,
+        anew: &Notify,
     ) -> Result<(), (String, bool)> {
         let place = match place {
             Place::At(place) => place,
             Place::Direct(at) => {
                 let member = host.lock().unwrap().mesh.configured.get(&token).and_then(|out| out.id.clone());
                 let (read, write, hello) =
-                    crate::tailnet::dial(host, *at, member.as_deref().unwrap_or_default()).await?;
+                    or_anew(anew, crate::tailnet::dial(host, *at, member.as_deref().unwrap_or_default())).await?;
                 let input: LineReader<BufReader<Box<dyn AsyncRead + Unpin + Send>>> =
                     LineReader::new(BufReader::new(Box::new(read)));
                 return Self::joined(host, token, None, direct, Box::new(write), input, HelloGiven::from(&hello))
@@ -1806,11 +1834,11 @@ impl Mesh {
             #[serde(default, deserialize_with = "crate::given::lenient")]
             server: HelloGiven,
         }
-        let hello = async {
-            write_line(&mut transport.write, &hello).await.ok()?;
-            answer::<_, Hello>(&mut input, OPEN).await
-        }
-        .await;
+        let hello = or_anew(anew, async {
+            write_line(&mut transport.write, &hello).await.ok();
+            Ok(answer::<_, Hello>(&mut input, OPEN).await)
+        })
+        .await?;
         let silent = hello.is_none();
         let Some(info) = hello
             .filter(|reply| reply.op.as_deref() == Some("hello"))
@@ -2001,8 +2029,15 @@ impl Mesh {
             Self::changed(&mut server);
             token
         };
+        // (one's made, and holds: what kept the others down may be over too)
+        let holds = async {
+            tokio::time::sleep(HOLDS).await;
+            host.lock().unwrap().mesh.hasten(None, crate::backoff::Backoff::may_be_back);
+            std::future::pending::<()>().await;
+        };
         tokio::select! {
             _ = closed.changed() => {}
+            () = holds => {}
             () = sending.write(&mut writer) => {}
             () = sending.read(&mut input, |line| {
                 if let Some(frame) = FrameIn::read(&line) {
@@ -2365,6 +2400,8 @@ impl Mesh {
                 let Some(&(_, link)) = mesh.routes_but(&local, avoid).get(to) else {
                     let detail = format!("{label} isn't in the mesh now");
                     // (gone a moment ago, or not back yet since this host started: its link's most likely being made)
+                    // (and whatever could reach it is tried now, not at its next retry: someone wants it)
+                    mesh.hasten(Some(to), crate::backoff::Backoff::asked_for);
                     let soon = mesh.routes(&local).contains_key(to)
                         || mesh.lost.get(to).is_some_and(|at| at.elapsed() < JUST_LOST)
                         || mesh.started.elapsed() < JUST_LOST && mesh.pins.contains_key(to);
@@ -2529,6 +2566,23 @@ impl Mesh {
             Err(detail) => {
                 send(&mut writer, &encode(crate::server::failed(r.req.clone(), detail))).await;
             }
+        }
+    }
+}
+
+/// A try at a link let go of for a new one (dial_once's failure).
+const ANEW: &str = "tried anew";
+
+/// What trying comes to; or ANEW, if there's news of the network once it's been tried FRESH: a connection begun with no
+/// network waits out its time however soon the network's back.
+async fn or_anew<T>(anew: &Notify, trying: impl Future<Output = Result<T, (String, bool)>>) -> Result<T, (String, bool)> {
+    let began = Instant::now();
+    tokio::pin!(trying);
+    loop {
+        tokio::select! {
+            biased;
+            got = &mut trying => return got,
+            () = anew.notified() => if began.elapsed() >= FRESH { return Err((ANEW.into(), false)) },
         }
     }
 }

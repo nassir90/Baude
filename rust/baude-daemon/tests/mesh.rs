@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 struct Way {
     rate: AtomicU64,
     stalled: AtomicBool,
+    /// ssh can't get there at all: the file that says so.
+    down: PathBuf,
     open: Mutex<Vec<UnixStream>>,
     made: AtomicU64,
     lanes: [Mutex<()>; 2],
@@ -40,6 +42,16 @@ impl Way {
     fn cut(&self) {
         for s in self.open.lock().unwrap().drain(..) {
             let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// The network there gone, or back: what's open dropped, and ssh told there's no way.
+    fn gone(&self, gone: bool) {
+        if gone {
+            fs::write(&self.down, "").unwrap();
+            self.cut();
+        } else {
+            fs::remove_file(&self.down).unwrap();
         }
     }
 
@@ -95,12 +107,13 @@ impl Lab {
             fs::create_dir_all(home.join(d)).unwrap();
             fs::set_permissions(home.join(d), fs::Permissions::from_mode(0o700)).unwrap();
         }
+        fs::write(home.join("network"), "192.0.2.1\n").unwrap();
         let ssh = home.join("ssh");
         // (ssh as far as the mesh can tell: `ssh … -- NAME baude-headless connect`)
         fs::write(
             &ssh,
             format!(
-                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nway='{}'/\"$2\"\n[ -S \"$way/host.sock\" ] || {{ echo \"ssh: connect to host $2 port 22: Connection refused\" >&2; exit 255; }}\nBAUDE_RUNTIME_DIR=\"$way\" exec '{}' connect\n",
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nway='{}'/\"$2\"\n[ -e \"$way/down\" ] && {{ echo \"ssh: connect to host $2 port 22: Network is unreachable\" >&2; exit 255; }}\n[ -e \"$way/slow\" ] && sleep $(cat \"$way/slow\")\n[ -S \"$way/host.sock\" ] || {{ echo \"ssh: connect to host $2 port 22: Connection refused\" >&2; exit 255; }}\nBAUDE_RUNTIME_DIR=\"$way\" exec '{}' connect\n",
                 home.join("ways").display(),
                 env!("CARGO_BIN_EXE_baude-daemon"),
             ),
@@ -123,6 +136,7 @@ impl Lab {
             .env("XDG_STATE_HOME", home.join("state-home"))
             .env("BAUDE_RUNTIME_DIR", home.join("run"))
             .env("BAUDE_SSH", &ssh)
+            .env("BAUDE_NETWORK_FILE", home.join("network"))
             .env("BAUDE_MESH_ADDRESS", if direct { "127.0.0.1" } else { "off" })
             .stdout(Stdio::piped())
             .stderr(log);
@@ -148,7 +162,7 @@ impl Lab {
         fs::create_dir(&at).unwrap();
         fs::set_permissions(&at, fs::Permissions::from_mode(0o700)).unwrap();
         let listener = UnixListener::bind(at.join("host.sock")).unwrap();
-        let way = Arc::<Way>::default();
+        let way = Arc::new(Way { down: at.join("down"), ..Way::default() });
         let (carrier, target) = (way.clone(), self.socket(to));
         thread::spawn(move || {
             for near in listener.incoming() {
@@ -476,4 +490,115 @@ fn many_requests_at_once_through_a_relay_are_all_answered() {
     let (failed, slowest) = burst(&lab, "a", &b, 40, 25);
     assert!(failed.is_empty(), "{} of 1000 failed: {:?}", failed.len(), failed.first());
     println!("1000 requests, 40 at once: the slowest {slowest:?}");
+}
+
+/// What a's machine does as the network comes back.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// Nothing: its addresses are as they were (the other end's network it was, or a Wi-Fi that kept them).
+    Nothing,
+    /// It was given another address a moment before.
+    Moves,
+    /// It woke a moment before: its wall clock's ten minutes on, and nothing else has changed.
+    Wakes,
+}
+
+/// The way to the host between two others gone for a while (a's way, or both's), then back, with no one touching
+/// anything: how long till each of the two reaches the other again.
+fn back_after(outage: u64, both: bool, then: Then) -> Duration {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, false);
+    }
+    let mut ways = vec![lab.link("a", "hub")];
+    let other = lab.link("b", "hub");
+    if both {
+        ways.push(other);
+    }
+    let (a, b) = (lab.id("a"), lab.id("b"));
+    lab.until(10, "a reaches b", || lab.hops("a", "b") == Some(2) && lab.hops("b", "a") == Some(2));
+    ways.iter().for_each(|w| w.gone(true));
+    thread::sleep(Duration::from_secs(outage));
+    assert_eq!((lab.hops("a", "b"), lab.hops("b", "a")), (None, None));
+    // (said while the network's still gone: it's this that has it tried, not a retry due just then)
+    let (network, said) = match then {
+        Then::Nothing => ("192.0.2.1\n", None),
+        Then::Moves => ("192.0.2.77\n", Some("mesh: the network changed: 1 link tried again")),
+        Then::Wakes => ("192.0.2.1\nslept 600\n", Some("mesh: woke: 1 link tried again")),
+    };
+    fs::write(lab.home("a").join("network"), network).unwrap();
+    if let Some(said) = said {
+        lab.until(10, said, || fs::read_to_string(lab.home("a").join("log")).unwrap().contains(said));
+    }
+    ways.iter().for_each(|w| w.gone(false));
+    let took = lab.until(400, "each reached again", || lab.hops("a", "b") == Some(2) && lab.hops("b", "a") == Some(2));
+    assert!(lab.hello("a", &b).is_ok() && lab.hello("b", &a).is_ok());
+    println!("gone {outage} s, {}: back in {:.1} s", if both { "both ways" } else { "one way" }, took.as_secs_f64());
+    took
+}
+
+/// The longest between two tries at a link made by hand (backoff::RETRY_S's last, and its spread), and time to make it.
+const RETRIED: Duration = Duration::from_secs(25);
+
+#[test]
+fn a_short_outage_is_got_over() {
+    assert!(back_after(8, false, Then::Nothing) < RETRIED);
+}
+
+/// (the waits don't grow with it: they were a minute long by now, then five)
+#[test]
+fn a_longer_outage_is_got_over_as_soon() {
+    assert!(back_after(75, true, Then::Nothing) < RETRIED);
+}
+
+#[test]
+#[ignore = "minutes long"]
+fn a_long_outage_is_got_over_as_soon() {
+    assert!(back_after(200, true, Then::Nothing) < RETRIED);
+}
+
+/// Another address, or a wake from sleep: tried at once, not at the next retry.
+#[test]
+fn a_change_of_network_is_acted_on_at_once() {
+    let took = back_after(45, false, Then::Moves);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// (as the clocks say it, looked at every 5 s: the machine doesn't really sleep)
+#[test]
+fn a_wake_from_sleep_is_acted_on_soon() {
+    let took = back_after(45, false, Then::Wakes);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// A link that takes longer to make than what's asked waits between looks: it's made, however often it's asked for.
+#[test]
+fn a_slow_link_is_made_while_its_asked_for() {
+    let lab = Lab::new();
+    lab.host("a", false);
+    lab.host("b", false);
+    let way = lab.link("a", "b");
+    let b = lab.id("b");
+    way.gone(true);
+    fs::write(way.down.with_file_name("slow"), "4").unwrap();
+    // (long enough down that asking for it is reason to try)
+    thread::sleep(Duration::from_secs(12));
+    way.gone(false);
+    let done = AtomicBool::new(false);
+    let took = thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| while !done.load(Ordering::Relaxed) {
+                let _ = lab.hello("a", &b);
+                thread::sleep(Duration::from_millis(300));
+            });
+        }
+        let began = Instant::now();
+        while lab.hops("a", "b") != Some(1) && began.elapsed() < Duration::from_secs(40) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        done.store(true, Ordering::Relaxed);
+        began.elapsed()
+    });
+    println!("a link 4 s in the making, asked for all the while: {:.1} s", took.as_secs_f64());
+    assert!(took < RETRIED, "{took:?}\n{}", lab.logs());
 }

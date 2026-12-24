@@ -1309,6 +1309,9 @@ impl Record {
 
     fn keep_pending(&mut self) -> std::io::Result<()> {
         let hosts = std::iter::once(&self.hosted).chain(&self.parked);
+        if !self.recovering && Self::pending_path().exists() {
+            return Err(std::io::Error::other("Record could not load earlier unsent notes. Keeping their file intact."));
+        }
         self.recovering = hosted::Books::keep(&Self::pending_path(), hosts)?;
         Ok(())
     }
@@ -1324,7 +1327,7 @@ impl Record {
     // all hosts and any edits made while an earlier revision was being sent.
     fn flush_saves(&mut self) -> std::io::Result<()> {
         let until = std::time::Instant::now() + Duration::from_secs(2);
-        self.store.save()?;
+        let local = self.store.save();
         self.save_hosted();
         while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
             let Some(left) = until.checked_duration_since(std::time::Instant::now()) else { break };
@@ -1338,8 +1341,9 @@ impl Record {
         }
         self.keep_pending()?;
         if self.recovering {
-            eprintln!("Record: {}", say("hosts.pending_notes", &[]));
+            eprintln!("{}", say("hosts.pending_notes", &[]));
         }
+        local?;
         self.flushed = true;
         Ok(())
     }

@@ -584,6 +584,7 @@ impl Shell {
             .unwrap_or_default();
         // (held by its host for its subscription: listed in its queue, not shown as said)
         let held = self.chat_asleep(&chat, cx);
+        let resumes = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.resumes(&chat.id));
         let network = self.network.clone();
         let (item, uuid, said) = (chat.clone(), id.clone(), text.clone());
         let task = self.runtime.spawn(async move {
@@ -594,6 +595,9 @@ impl Shell {
                 async move { client.send_chat_as(&given.0, &given.1, &given.2, &given.3).await }
             }).await.map_err(|e| e.to_string())?;
             if !held {
+                if let Some(line) = resumes {
+                    network.noted(&item, &line, Some(&uuid), false);
+                }
                 // (its pictures with it: the transcript's copy, the same message, is left out as it comes)
                 network.said_with(&item.host, &item.id, &uuid, &said, &attachments);
             }

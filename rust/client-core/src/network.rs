@@ -403,6 +403,18 @@ impl Network {
         }
     }
 
+    /// A quiet line in a chat, at its end (state::note_frame).
+    pub fn noted(&self, chat: &crate::state::HostItem, text: &str, of: Option<&str>, new: bool) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&chat.host) {
+            if of.is_some() {
+                remote.gone.remove(&chat.id);
+            }
+            remote.transcripts.entry(chat.id.clone()).or_default().push_live(crate::state::note_frame(text, of, new));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// Whether a message sent is one its host hasn't answered for (crate::resend).
     pub(crate) fn set_unanswered(&self, id: &str, is: bool) {
         let mut inner = self.shared.lock();

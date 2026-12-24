@@ -765,6 +765,8 @@ struct Shell {
     account_moved: std::cell::RefCell<BTreeMap<HostItem, String>>,
     /// The subagents the open chat's side panel lists, by their call's id (read each refresh).
     known_agents: BTreeSet<String>,
+    /// What background commands that have ended wrote, by their chat and call, read as their card's Output is opened.
+    task_outputs: Rc<BTreeMap<(HostItem, String), String>>,
     /// The header's two ends' widths as last laid out (the title kept clear of the wider).
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
     /// The header's start (the sidebar's toggle, the status light) handed to the sidebar's top, under a skin whose
@@ -1323,6 +1325,7 @@ impl Shell {
             host_accounts: std::cell::RefCell::default(),
             account_moved: std::cell::RefCell::default(),
             known_agents: BTreeSet::new(),
+            task_outputs: Rc::default(),
             header_left: std::rc::Rc::default(),
             sidebar_start: Default::default(),
             search_shown: false,
@@ -2087,6 +2090,7 @@ impl Shell {
             self.known_agents = agents;
             self.list.remeasure();
         }
+        self.read_task_outputs(cx);
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
         // (the Shared page open with no notebook found yet, a host come back: looked for again)
@@ -2947,6 +2951,49 @@ impl Shell {
     }
 
 
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    fn cut_tasks(&self) -> BTreeSet<String> {
+        use client_core::history::ChatBlock;
+        let Some(chat) = self.current().filter(|c| !matches!(c.state, Some(SessionState::Working | SessionState::Waiting))) else {
+            return BTreeSet::new();
+        };
+        self.history.blocks.iter().filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!client_core::side_panel::work::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
+    }
+
+    /// The end of what each ended background command wrote, read once its card's Output is open.
+    fn read_task_outputs(&mut self, cx: &mut Context<Self>) {
+        use client_core::history::ChatBlock;
+        let Some(chat) = self.view.selected_chat.clone() else { return };
+        let wanted: Vec<_> = self.history.blocks.iter().filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let path = tool.background.as_ref().filter(|b| b.over)?.output_file.clone()?;
+            let key = (chat.clone(), tool.id.clone());
+            (self.disclosed.contains(&(tool.id.clone(), true)) && !self.task_outputs.contains_key(&key)).then_some((key, path))
+        }).collect();
+        for (key, path) in wanted {
+            // (asked once: its summary's shown till it's here, and if there's nothing left of it)
+            Rc::make_mut(&mut self.task_outputs).insert(key.clone(), String::new());
+            let (client, session) = (self.network.client(&chat.host), chat.id.clone());
+            let task = self.runtime.spawn(async move {
+                client_core::side_panel::work::output_tail(client.as_ref(), &session, &path).await
+            });
+            cx.spawn(async move |weak, cx| {
+                let Ok(text) = task.await else { return };
+                let _ = weak.update(cx, |this, cx| {
+                    Rc::make_mut(&mut this.task_outputs).insert(key, text);
+                    this.list.remeasure();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -2977,7 +3024,7 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), cut: self.cut_tasks(), written: self.task_outputs.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
@@ -4181,19 +4228,11 @@ impl Shell {
     }
 
     fn pick_provider(&mut self, value: String, cx: &mut Context<Self>) {
-        self.menu = None;
-        if !self.scene_provider && let Some(old) = self.model_value() {
-            if let Some(chat) = self.view.selected_chat.clone() {
-                self.provider_moves.remove(&chat);
-                if value != old && self.chat_busy() {
-                    self.provider_moves.insert(chat, (old, value));
-                    cx.notify();
-                    return;
-                }
-            }
-            if value != old { self.setting(ChatSetting::Model(value), cx); }
+        if self.scene_provider {
+            self.menu = None;
+            return cx.notify();
         }
-        cx.notify();
+        self.setting(ChatSetting::Model(value), cx);
     }
 
     // Keep a pending move with its chat even when another chat is selected.
@@ -4222,12 +4261,14 @@ impl Shell {
             return;
         };
         let sent = (chat.clone(), setting.clone());
+        let was = self.model_of(&chat);
         let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &setting).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let error = match result {
                     Ok(Ok(_)) => {
+                        this.note_setting(&sent.0, &sent.1, was.as_deref());
                         this.child_drafts.setting(&sent.0, sent.1);
                         cx.notify();
                         return;
@@ -4242,6 +4283,22 @@ impl Shell {
         .detach();
     }
 
+    /// chat's model as its host lists it.
+    pub(super) fn model_of(&self, chat: &HostItem) -> Option<String> {
+        self.network.read(|app| app.hosts.remotes.get(&chat.host)?.chats.iter().find(|c| c.id == chat.id)?.model.clone().flatten())
+    }
+
+    /// A setting its agent has taken said in the chat, model was before it; nothing in one not written in yet.
+    pub(super) fn note_setting(&self, chat: &HostItem, setting: &ChatSetting, was: Option<&str>) {
+        let begun = self.network.read(|app| {
+            let remote = app.hosts.remotes.get(&chat.host)?;
+            Some(remote.chats.iter().find(|c| c.id == chat.id)?.draft != Some(true))
+        });
+        if begun == Some(true) && let Some((text, new)) = client_core::chat::setting_note(setting, was, &self.frame.models) {
+            self.network.noted(chat, &text, None, new);
+        }
+    }
+
     fn setting(&mut self, setting: ChatSetting, cx: &mut Context<Self>) {
         self.menu = None;
         match self
@@ -4251,8 +4308,21 @@ impl Shell {
             .filter(|chat| !chat.host.is_empty())
         {
             Some(chat) => {
-                if matches!(setting, ChatSetting::Model(_)) {
+                if let ChatSetting::Model(value) = &setting {
                     self.provider_moves.remove(&chat);
+                    let old = self.model_of(&chat).unwrap_or_default();
+                    // (the one it's on: at most one waiting is dropped)
+                    if *value == old {
+                        return cx.notify();
+                    }
+                    // (one that starts its agent again would stop the reply: once the turn's over. Another program's
+                    // in a chat that's not a Bot's: refused, said now)
+                    use client_core::models::{program, starts_again};
+                    let taken = program(&old) == program(value) || self.current().is_some_and(|c| c.bot.clone().flatten().is_some());
+                    if self.chat_busy() && taken && starts_again(&old, value) {
+                        self.provider_moves.insert(chat, (old, value.clone()));
+                        return cx.notify();
+                    }
                 }
                 self.send_setting(chat, setting, cx);
             }

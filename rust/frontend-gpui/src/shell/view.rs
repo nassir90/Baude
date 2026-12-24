@@ -1096,7 +1096,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     fn header_options(&self) -> chat::ChatOptions {
-        self.draft_options.for_header(self.current(), self.frame.models.default.as_deref())
+        let mut options = self.draft_options.for_header(self.current(), self.frame.models.default.as_deref());
+        // (one picked mid-turn, the chat's once that's over)
+        if let Some((_, value)) = self.view.selected_chat.as_ref().and_then(|c| self.provider_moves.get(c)) {
+            options.model = Some(value.clone());
+        }
+        options
     }
 
     pub(super) fn new_mode(&self) -> String {

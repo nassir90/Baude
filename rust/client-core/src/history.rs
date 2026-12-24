@@ -1459,6 +1459,13 @@ impl ChatHistory {
         if row.kind == "last-prompt" && row.rewound == Some(true) {
             return self.rewind(row.leaf_uuid.as_deref());
         }
+        // (no record of the chat's: what a message is reverted to is never a note)
+        if row.kind == "_note" {
+            if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                self.note(text.to_owned());
+            }
+            return;
+        }
         let id = row.uuid.clone();
         let (before, user) = (self.blocks.len(), row.kind == "user");
         let sent = matches!(row.kind.as_str(), "_said" | "attachment");

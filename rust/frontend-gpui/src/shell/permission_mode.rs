@@ -130,6 +130,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 if let Some(reply) = reply {
                     if let Some(setting) = this.mode_changes.finish(&chat, selection, reply) {
+                        this.note_setting(&chat, &setting, this.model_of(&chat).as_deref());
                         this.child_drafts.setting(&chat, setting);
                     }
                 } else {

@@ -176,6 +176,29 @@ pub fn pages_change(id: String, pages: BTreeMap<String, Option<String>>, was: BT
     NotebookChange { id, name: None, pages: Some(Some(pages)), was: Some(Some(was)), new: None, drop: None }
 }
 
+/// A missed reply can mean that the first write already landed. Only use
+/// that revision as the merge base where the host still has it verbatim.
+pub async fn retry_base(client: &Client, change: &mut NotebookChange, previous: &BTreeMap<String, String>) -> Result<(), String> {
+    let reply = ask(client, Notes {
+        op: NotesOp::Value, req: None, trace: None, action: None,
+        have: Some(BTreeMap::new()), changes: None, moved: None,
+    }).await?;
+    if let Some(book) = reply.notebooks.into_iter().flatten().filter_map(notebook).find(|b| b.id == change.id) {
+        advance_base(change, previous, &book.pages);
+    }
+    Ok(())
+}
+
+fn advance_base(change: &mut NotebookChange, previous: &BTreeMap<String, String>, current: &BTreeMap<String, String>) {
+    if let Some(Some(base)) = &mut change.was {
+        for (page, text) in previous {
+            if current.get(page) == Some(text) {
+                base.insert(page.clone(), text.clone());
+            }
+        }
+    }
+}
+
 /// A change written to a host's notebooks.
 pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String> {
     ask(
@@ -203,6 +226,8 @@ pub struct Books {
     pub key: String,
     pub books: Vec<Notebook>,
     was: BTreeMap<String, (String, BTreeMap<String, String>)>,
+    #[serde(default)]
+    attempted: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(skip)]
     sending: BTreeSet<String>,
     dropping: BTreeSet<String>,
@@ -214,10 +239,45 @@ pub struct Books {
 pub struct Outgoing {
     pub id: String,
     pub change: NotebookChange,
+    pub previous: Option<BTreeMap<String, String>>,
     pub now: Option<(String, BTreeMap<String, String>)>,
 }
 
 impl Books {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn restore(path: &std::path::Path) -> std::io::Result<(Vec<Self>, Option<std::path::PathBuf>)> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], None)),
+            Err(e) => return Err(e),
+        };
+        if let Ok(books) = serde_json::from_slice(&bytes) {
+            return Ok((books, None));
+        }
+        let aside = path.with_extension(format!("unreadable-{}.json", jiff::Timestamp::now().as_nanosecond()));
+        std::fs::rename(path, &aside)?;
+        Ok((vec![], Some(aside)))
+    }
+
+    pub fn attempting(&mut self, o: &Outgoing) {
+        if let Some((_, pages)) = &o.now {
+            self.attempted.entry(o.id.clone()).or_insert_with(|| pages.clone());
+        }
+    }
+
+    pub fn discard(&mut self, id: &str) -> bool {
+        if self.sending.contains(id) { return false; }
+        self.dropping.remove(id);
+        self.attempted.remove(id);
+        self.was.remove(id);
+        self.books.retain(|n| n.id != id);
+        true
+    }
+
+    pub fn pending_ids(&self) -> impl Iterator<Item = &String> {
+        self.dropping.iter().chain(self.books.iter().filter(|n| self.dirty(&n.id)).map(|n| &n.id))
+    }
+
     pub fn sending(&self) -> bool {
         !self.sending.is_empty()
     }
@@ -229,6 +289,7 @@ impl Books {
         for host in hosts.filter(|h| h.unsent()) {
             let mut save = Self::new(&host.key);
             save.dropping = host.dropping.clone();
+            save.attempted = host.attempted.clone();
             for book in host.books.iter().filter(|n| host.dirty(&n.id)) {
                 save.books.push(book.clone());
                 if let Some(base) = host.was.get(&book.id) {
@@ -342,7 +403,7 @@ impl Books {
             if self.sending.insert(id.clone()) {
                 let change =
                     NotebookChange { id: id.clone(), name: None, pages: None, was: None, new: None, drop: Some(Some(true)) };
-                out.push(Outgoing { id, change, now: None });
+                out.push(Outgoing { id, change, previous: None, now: None });
             }
         }
         for n in &self.books {
@@ -367,7 +428,7 @@ impl Books {
             if had.is_none() {
                 change.new = Some(Some(true));
             }
-            out.push(Outgoing { id: n.id.clone(), change, now: Some((n.name.clone(), n.pages.clone())) });
+            out.push(Outgoing { id: n.id.clone(), change, previous: self.attempted.get(&n.id).cloned(), now: Some((n.name.clone(), n.pages.clone())) });
         }
         for o in &out {
             self.sending.insert(o.id.clone());
@@ -382,6 +443,7 @@ impl Books {
         if !ok {
             return;
         }
+        self.attempted.remove(id);
         match now {
             Some(now) => {
                 self.was.insert(id.to_owned(), now);

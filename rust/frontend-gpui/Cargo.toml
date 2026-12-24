@@ -56,6 +56,7 @@ baude-bundled-themes = { path = "../bundled-themes" }
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL", "NSValue", "NSProcessInfo"] }
 objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }

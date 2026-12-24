@@ -51,6 +51,8 @@ mod chat_select;
 mod revert;
 mod desktop_tell;
 mod desktop_toast;
+#[cfg(target_os = "macos")]
+mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -1559,6 +1561,11 @@ impl Shell {
         // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
+            #[cfg(target_os = "macos")]
+            {
+                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), cx);
+            }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)

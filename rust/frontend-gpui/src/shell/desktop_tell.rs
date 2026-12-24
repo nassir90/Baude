@@ -1,8 +1,8 @@
 //! Desktop notifications (widgets.desktop_notify, windowsignal.tell_desktop, GTK's Shell::tell_desktop): a chat
 //! opened in this window whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the
 //! desktop. client_core::notify watches and words them; this posts them: macOS's Notification Center through
-//! osascript (as Python's fallback), Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on
-//! its Open brings the window up with the chat (not macOS's).
+//! Baude's own notifier (notifier), Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on it
+//! brings the window up with the chat.
 
 use client_core::{copy::say, notify, prefs::GeneralSettings, state::HostItem};
 use gpui::{AnyWindowHandle, App, AppContext, Context, WeakEntity};
@@ -53,23 +53,9 @@ impl Shell {
     }
 
     fn post_notification(&mut self, title: String, body: String, item: HostItem, cx: &mut Context<Self>) {
-        use std::process::{Command, Stdio};
         // (a scene's: said on stderr, never posted, so a render doesn't announce on the desktop)
         if self.scene_still {
             eprintln!("notification: {title} — {body} ({})", notify::Watch::key(&item));
-            return;
-        }
-        if cfg!(target_os = "macos") {
-            // (waited for off the window's thread: a child never waited for stays a zombie till Baude's gone)
-            if let Ok(mut child) = Command::new("osascript")
-                .args(["-e", &notify::macos_script(&title, &body)])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                std::thread::spawn(move || child.wait());
-            }
             return;
         }
         if cfg!(windows) {
@@ -83,6 +69,25 @@ impl Shell {
             Some(bot.picture.as_ref()?.as_ref()?.to_string())
         });
         let face = stamp.and_then(|stamp| self.bot_pictures.get(&(item.host.clone(), item.id.clone(), stamp)).cloned());
+        // (scene::render_image stores BGRA for GPUI.)
+        let face = face.and_then(|face| {
+            let size = face.size(0);
+            let mut rgba = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, face.as_bytes(0)?.to_vec())?;
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            Some(rgba)
+        });
+        // (macOS shows Baude's logo itself: the picture goes without it)
+        #[cfg(target_os = "macos")]
+        super::notifier::post(super::notifier::Post { title, body, chat: item, picture: face.and_then(|face| notify::picture(face, None)) }, self.window, cx);
+        #[cfg(not(target_os = "macos"))]
+        self.notify_send(title, body, item, face, cx);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn notify_send(&mut self, title: String, body: String, item: HostItem, face: Option<image::RgbaImage>, cx: &mut Context<Self>) {
+        use std::process::{Command, Stdio};
         // (elsewhere: notify-send, waited on for its Open; one per chat, a newer one taking its place (its hint))
         let open = say("common.open", &[]);
         let accent = self.area.settings.accent().map(str::to_owned);
@@ -91,15 +96,8 @@ impl Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let id = client_core::app_list::BAUDE_DESKTOP_ID;
-            let logo = face.and_then(|face| {
-                // scene::render_image stores BGRA for GPUI.
-                let size = face.size(0);
-                let mut rgba = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, face.as_bytes(0)?.to_vec())?;
-                for pixel in rgba.pixels_mut() {
-                    pixel.0.swap(0, 2);
-                }
-                notify::picture(rgba, Some(&client_core::app_list::baude_logo(accent.as_deref())))
-            }).or_else(|| client_core::app_list::notification_logo(accent.as_deref()).ok().flatten());
+            let logo = face.and_then(|face| notify::picture(face, Some(&client_core::app_list::baude_logo(accent.as_deref()))))
+                .or_else(|| client_core::app_list::notification_logo(accent.as_deref()).ok().flatten());
             let icon = logo.as_ref().and_then(|f| f.path().to_str()).unwrap_or(id);
             let clicked = Command::new("notify-send")
                 .args([format!("--icon={icon}"), format!("--hint=string:desktop-entry:{id}")])
@@ -134,7 +132,7 @@ impl Shell {
     }
 
     /// A notification clicked: the window brought up with its chat.
-    fn open_told(weak: &WeakEntity<Self>, handle: AnyWindowHandle, item: HostItem, cx: &mut App) {
+    pub(super) fn open_told(weak: &WeakEntity<Self>, handle: AnyWindowHandle, item: HostItem, cx: &mut App) {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.activate_window();
             let _ = weak.update(cx, |this, cx| {

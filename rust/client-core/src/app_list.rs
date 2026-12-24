@@ -119,6 +119,64 @@ pub fn place() -> String {
     )
 }
 
+/// Parsed only by each app's own option loop, so an argument value or the
+/// command after Multiplex's -- can never install or remove anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LauncherCommand {
+    Install,
+    Uninstall,
+}
+
+impl LauncherCommand {
+    pub fn consume(arg: &str, action: &mut Option<Self>) -> Result<bool, String> {
+        let next = match arg {
+            "--install" => Self::Install,
+            "--uninstall" => Self::Uninstall,
+            _ => return Ok(false),
+        };
+        if action.is_some_and(|prior| prior != next) {
+            return Err("Use --install or --uninstall, not both".into());
+        }
+        *action = Some(next);
+        Ok(true)
+    }
+
+    pub fn help() -> String {
+        let place = place();
+        let line = |key| say(key, &[("where", place.as_str().into())]);
+        format!("  --install    {}\n  --uninstall  {}", line("install.install_help"), line("install.uninstall_help"))
+    }
+
+    pub fn run(self) -> io::Result<()> {
+        use crate::prefs::GeneralSettings as _;
+        let paths = match self {
+            Self::Install => {
+                let settings = crate::state::Settings::load_default().ok();
+                install_all(settings.as_ref().and_then(|s| s.accent()))?
+            }
+            Self::Uninstall => uninstall_all()?,
+        };
+        if self == Self::Uninstall && paths.is_empty() {
+            println!("{}", say("install.not_installed", &[]));
+        }
+        let key = if self == Self::Install { "install.installed" } else { "install.removed" };
+        for path in paths {
+            println!("{}", say(key, &[("path", path.display().to_string().as_str().into())]));
+        }
+        Ok(())
+    }
+
+    pub fn exit_code(self, app: &str) -> std::process::ExitCode {
+        match self.run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{app}: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -492,6 +550,34 @@ fn built_in_checkout(program: &Path) -> bool {
     })
 }
 
+// The previous Python launchers (baudelib/bins.py) had no marker. A
+// root= line alone is common in unrelated shell scripts.
+fn our_command(name: &str, script: &str) -> bool {
+    if script.starts_with(&format!("{MARK} {name}\n")) {
+        return true;
+    }
+    let Some(rest) = script.strip_prefix("#!/bin/sh\nroot=") else { return false };
+    let Some((_, line)) = rest.split_once('\n') else { return false };
+    let line = line.trim_end();
+    if !line.starts_with("exec ") || line.contains('\n') {
+        return false;
+    }
+    if name == "baude" {
+        line.ends_with(r#"import baude; sys.exit(baude.main())' "$root" "$@""#)
+    } else {
+        let module = name.replace('-', "_");
+        line.ends_with(&format!(r#" "$root/{module}.py" "$@""#))
+    }
+}
+
+fn command_available(path: &Path, name: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_file() && fs::read_to_string(path).is_ok_and(|s| our_command(name, &s))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// The commands written (bins.install), each running a Rust binary: from the programs in from (this app's folder,
 /// else a package just installed), a companion that isn't there taken from the site's installed packages. A file
 /// there Baude didn't write is left; a command running a checkout's own build that's still there isn't moved onto a
@@ -520,16 +606,12 @@ fn install_bins_from(from: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     for (name, runs) in BINS {
         let path = folder.join(name);
         // (only Baude's own launchers written over: a binary, a link, or anyone else's script left as it is)
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            let ours = !meta.file_type().is_symlink()
-                && fs::read_to_string(&path).is_ok_and(|t| t.starts_with(MARK) || t.starts_with("#!/bin/sh\nroot="));
-            if !ours {
-                continue;
-            }
-            // (a package's app leaves a command that runs your checkout's build, while that's there)
-            if packaged && wrapper_target(&path).is_some_and(|t| t.is_file() && built_in_checkout(&t)) {
-                continue;
-            }
+        if !command_available(&path, name)? {
+            continue;
+        }
+        // A package leaves an existing command running a checkout's build.
+        if packaged && wrapper_target(&path).is_some_and(|t| t.is_file() && built_in_checkout(&t)) {
+            continue;
         }
         let run = match runs {
             Runs::Beside(bin) => match exe(bin) {
@@ -714,23 +796,13 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
         }
         return Ok(paths);
     }
-    let exec: Vec<String> = command
-        .iter()
-        .map(|a| {
-            if field_code(a) {
-                a.clone()
-            } else {
-                exec_quote(a)
-            }
-        })
-        .collect();
     let mut lines = vec![
         "[Desktop Entry]".to_owned(),
         "Type=Application".to_owned(),
         format!("Name={}", app.name),
     ];
     lines.extend(app.entry.iter().map(|l| (*l).to_owned()));
-    lines.push(format!("Exec={}", exec.join(" ")));
+    lines.push(format!("Exec={}", desktop_exec(command)));
     lines.push(format!("Icon={}", app.id));
     lines.push("Terminal=false".to_owned());
     lines.push(format!("StartupWMClass={}", app.id));
@@ -756,23 +828,100 @@ pub fn refresh_bins() -> io::Result<Vec<PathBuf>> {
     install_bins()
 }
 
+fn launcher_command(app: &App) -> Vec<String> {
+    let mut args = vec![command(app.command[0]).display().to_string()];
+    args.extend(app.command[1..].iter().map(|arg| (*arg).to_owned()));
+    args
+}
+
+fn desktop_exec(command: &[String]) -> String {
+    let exec: Vec<String> = command
+        .iter()
+        .map(|a| {
+            if field_code(a) {
+                a.clone()
+            } else {
+                exec_quote(a)
+            }
+        })
+        .collect();
+    exec.join(" ")
+}
+
+fn our_desktop(app: &App, text: &str) -> bool {
+    let is = |key: &str, value: &str| {
+        text.lines().find_map(|line| line.strip_prefix(key)) == Some(value)
+    };
+    text.starts_with("[Desktop Entry]\n")
+        && is("Icon=", app.id)
+        && is("StartupWMClass=", app.id)
+        && is("Exec=", &desktop_exec(&launcher_command(app)))
+}
+
+// Check the whole suite before changing any entry. An application with the
+// same name, a symlink or an icon without its desktop entry may belong to
+// someone else.
+fn check_launcher(app: &App, paths: &[PathBuf]) -> io::Result<()> {
+    let mut desktop = false;
+    for (index, path) in paths.iter().enumerate() {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let ours = if cfg!(target_os = "macos") {
+            metadata.is_dir() && our_bundle(path, app.id)
+        } else if index == 0 {
+            desktop = metadata.is_file() && fs::read_to_string(path).is_ok_and(|s| our_desktop(app, &s));
+            desktop
+        } else {
+            desktop && metadata.is_file()
+        };
+        if !ours {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                format!("{} is not a Baude launcher", path.display())));
+        }
+    }
+    Ok(())
+}
+
+fn check_launchers() -> io::Result<()> {
+    for app in &APPS {
+        check_launcher(app, &launchers(app, app.small.is_some()))?;
+    }
+    Ok(())
+}
+
+fn our_bundle(path: &Path, id: &str) -> bool {
+    fs::read_to_string(path.join("Contents/Info.plist")).is_ok_and(|plist| {
+        plist.split_once("<key>CFBundleIdentifier</key>")
+            .is_some_and(|(_, value)| value.trim_start().starts_with(&format!("<string>{id}</string>")))
+    })
+}
+
 /// Every app in the list, with the commands they start, logos in the accent: the paths written.
 pub fn install_all(accent: Option<&str>) -> io::Result<Vec<PathBuf>> {
-    let mut written = install_bins()?;
-    let bins = bins_folder();
+    check_launchers()?;
     for app in &APPS {
-        let mut command = vec![bins.join(app.command[0]).display().to_string()];
-        command.extend(app.command[1..].iter().map(|a| (*a).to_owned()));
-        written.extend(install_one(app, &app_logo(app, accent), &command)?);
+        let path = command(app.command[0]);
+        if !command_available(&path, app.command[0])? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                format!("{} is not a Baude command", path.display())));
+        }
+    }
+    let mut written = install_bins()?;
+    for app in &APPS {
+        written.extend(install_one(app, &app_logo(app, accent), &launcher_command(app))?);
     }
     Ok(written)
 }
 
 /// Every app taken out of the list (the commands in ~/.local/bin stay): the paths that were there.
 pub fn uninstall_all() -> io::Result<Vec<PathBuf>> {
+    check_launchers()?;
     let mut gone = vec![];
     for app in &APPS {
-        let there: Vec<PathBuf> = launchers(app, true)
+        let there: Vec<PathBuf> = launchers(app, app.small.is_some())
             .into_iter()
             .filter(|p| p.exists())
             .collect();
@@ -801,15 +950,10 @@ pub fn redraw_logos(accent: Option<&str>) {
     for app in APPS.iter().filter(|app| app.follows_accent) {
         let svg = app_logo(app, accent);
         let paths = launchers(app, false);
-        if !paths[0].exists() {
+        if !paths[0].exists() || check_launcher(app, &paths).is_err() {
             continue;
         }
         if cfg!(target_os = "macos") {
-            let plist =
-                fs::read_to_string(paths[0].join("Contents/Info.plist")).unwrap_or_default();
-            if !plist.contains(&format!("<string>{}</string>", app.id)) {
-                continue;
-            }
             let drawn = paths[0].join(format!("Contents/Resources/{}.drawn", app.name));
             if fs::read_to_string(&drawn).is_ok_and(|h| h == sha1_hex(&svg)) {
                 continue;
@@ -838,6 +982,57 @@ pub(crate) static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_options_are_explicit_and_mutually_exclusive() {
+        for (flag, command, conflict) in [
+            ("--install", LauncherCommand::Install, "--uninstall"),
+            ("--uninstall", LauncherCommand::Uninstall, "--install"),
+        ] {
+            let mut action = None;
+            assert!(!LauncherCommand::consume("--installer", &mut action).unwrap());
+            assert_eq!(action, None);
+            assert!(LauncherCommand::consume(flag, &mut action).unwrap());
+            assert!(LauncherCommand::consume(flag, &mut action).unwrap());
+            assert_eq!(action, Some(command));
+            assert!(LauncherCommand::consume(conflict, &mut action).is_err());
+            assert!(LauncherCommand::help().contains(flag));
+        }
+    }
+
+    #[test]
+    fn only_a_matching_bundle_identifier_belongs_to_the_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let id = crate::record::APP_ID;
+        assert!(!our_bundle(path, id));
+        let contents = path.join("Contents");
+        fs::create_dir(&contents).unwrap();
+        let plist = contents.join("Info.plist");
+        fs::write(&plist, format!("<key>CFBundleName</key><string>{id}</string>")).unwrap();
+        assert!(!our_bundle(path, id));
+        fs::write(&plist, format!("<key>CFBundleIdentifier</key>\n  <string>{id}</string>")).unwrap();
+        assert!(our_bundle(path, id));
+        assert!(!our_bundle(path, BAUDE_DESKTOP_ID));
+    }
+
+    #[test]
+    fn launcher_identity_includes_its_command() {
+        let _one = ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let app = &APPS[1];
+        let entry = format!("[Desktop Entry]\nIcon={}\nStartupWMClass={}\nExec=", app.id, app.id);
+        assert!(our_desktop(app, &format!("{entry}{}", desktop_exec(&launcher_command(app)))));
+        assert!(!our_desktop(app, &format!("{entry}/another/record")));
+        let script = "#!/bin/sh\nroot=/opt/mine\nexec python \"$root/my-tool.py\" \"$@\"\n";
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("record");
+        fs::write(&path, script).unwrap();
+        assert!(!command_available(&path, "record").unwrap());
+        let old = script.replace("my-tool", "record");
+        assert!(our_command("record", &old));
+        assert!(!our_command("emission", &old));
+        assert!(our_command("baude", "#!/bin/sh\nroot=/x\nexec python -c 'import baude; sys.exit(baude.main())' \"$root\" \"$@\"\n"));
+    }
 
     fn program(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -1,6 +1,11 @@
 {
   "description": "A Bot's memory, on the side panel's Memory page (Baude's) and the Android app's: its notes, read and saved.",
   "messages": {
+    "doc_conflict": "The Bot changed this page too. Your edit is saved on this phone.",
+    "phone_version": "Your unsent version",
+    "host_version": "Version on the host",
+    "take_host": "Use host version",
+    "keep_phone": "Keep my version",
     "title": "Memory",
     "cant_connect": "Can't connect to the host.",
     "couldnt_load": "Couldn't load the memory.",

@@ -737,6 +737,25 @@ mod plain_write_tests {
     use super::*;
 
     #[test]
+    fn deleted_page_refuses_stale_edit_and_legacy_no_base_still_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let meta = crate::shared::owner();
+        let path = docs_folder(&bot_dir(temp.path(), &meta)).unwrap().join("Plan.md");
+        let mut write = wire::BotDocs {
+            action: wire::BotDocsAction::Write, session: meta.id.clone(), path: Some("Plan.md".into()),
+            was: Some("original".into()), text: Some("mine".into()), ..Default::default()
+        };
+        fs::write(&path, "original").unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(bot_docs(temp.path(), &meta, &write).is_err());
+        assert!(!path.exists());
+        fs::write(&path, "host").unwrap();
+        write.was = None;
+        bot_docs(temp.path(), &meta, &write).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+    }
+
+    #[test]
     fn plain_writes_merge_independent_lines_and_reject_stale_documents() {
         let temp = tempfile::tempdir().unwrap();
         let meta = crate::shared::owner();

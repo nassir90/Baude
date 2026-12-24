@@ -33,4 +33,50 @@ class DocsTest {
         assertEquals(text to text, decidedText(seen, text, pending, 0, true, true))
         assertEquals(seen to seen, decidedText(seen, text, pending, 0, false, true))
     }
+
+    private fun edited(revision: String?): DocPageState = DocPageState().apply {
+        accept(DocVersion("one\ntwo", "one\ntwo", revision))
+        text = "mine\ntwo"
+        seen = text
+        edits++
+    }
+
+    @Test fun baseMovesOnlyWhenHostIsKnown() {
+        val page = edited("1")
+        assertEquals("one\ntwo", page.base)
+        page.accept(DocVersion(page.text, page.seen, "2"))
+        assertEquals("mine\ntwo", page.base)
+        assertEquals("2", page.revision)
+        assertEquals(0, page.edits)
+    }
+
+    @Test fun independentChangesRebaseBeforeRetry() {
+        for (revision in listOf(null, "2")) {
+            val page = edited(revision)
+            page.reconcile(DocVersion("one\nhost", "one\nhost", revision))
+            assertEquals("mine\nhost", page.text)
+            assertEquals("one\nhost", page.base)
+            assertEquals(null, page.conflict)
+            assertEquals(1, page.edits)
+        }
+    }
+
+    @Test fun refusalSurvivesRecreationAndEitherChoice() {
+        for (mine in listOf(true, false)) for (revision in listOf(null, "2")) {
+            val page = edited(revision)
+            val host = DocVersion("host\ntwo", "host\ntwo", revision)
+            page.reconcile(host)
+            assertEquals(host, page.conflict)
+            val restored = DocPageState()
+            restored.restore(page.draft())
+            restored.reconcile(host)
+            assertEquals(host, restored.conflict)
+            assertEquals("mine\ntwo", restored.text)
+            restored.reconcile(host, mine)
+            assertEquals(null, restored.conflict)
+            assertEquals(host.text, restored.base)
+            assertEquals(if (mine) "mine\ntwo" else host.text, restored.text)
+            assertEquals(if (mine) 1 else 0, restored.edits)
+        }
+    }
 }

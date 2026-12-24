@@ -61,7 +61,55 @@ private fun docChange(kind: String): String = when (kind) {
     else -> Wording.BotMemory.docEdited
 }
 
+data class DocVersion(val text: String, val seen: String, val revision: String?,
+                      val change: String? = null, val from: String? = null)
+
 class DocPageState {
+    var conflict by mutableStateOf<DocVersion?>(null)
+    var baseSeen = ""
+
+    fun accept(v: DocVersion) {
+        base = v.text
+        baseSeen = v.seen
+        text = v.text
+        seen = v.seen
+        revision = v.revision
+        change = v.change
+        from = v.from
+        ready = true
+        conflict = null
+        edits = 0
+    }
+
+    fun reconcile(host: DocVersion, chooseMine: Boolean? = null) {
+        if (chooseMine == false || (host.text == text && host.seen == seen)) return accept(host)
+        val merged = if (chooseMine == true) text else merge3(base, text, host.text)
+        val accepted = when {
+            chooseMine == true -> seen
+            host.revision == null -> merged
+            else -> merge3(baseSeen, seen, host.seen)
+        }
+        if (merged == null || accepted == null ||
+            (chooseMine == null && (host.change == "removed" || host.change == "moved"))) {
+            conflict = host
+            return
+        }
+        accept(host)
+        text = merged
+        seen = accepted
+        edits = 1
+    }
+
+    fun draft() = listOf(base, baseSeen, text, seen, revision.orEmpty())
+
+    fun restore(fields: List<String>) {
+        if (fields.size != 5) return
+        accept(DocVersion(fields[0], fields[1], fields[4].ifEmpty { null }))
+        text = fields[2]
+        seen = fields[3]
+        edits = 1
+    }
+
     var base = ""
     var seen by mutableStateOf("")
     var text by mutableStateOf("")
@@ -83,6 +131,18 @@ class DocsState(val hostId: String, val sid: String) {
     var marks by mutableStateOf<Map<String, String>>(emptyMap())
     var doc by mutableStateOf<String?>(null)
     private val opened = HashMap<String, DocPageState>()
+    private val drafts by lazy {
+        val key = android.net.Uri.encode(hostId) + ":" + android.net.Uri.encode(sid)
+        Mesh.app.getSharedPreferences("doc-drafts-" + java.util.UUID.nameUUIDFromBytes(key.toByteArray()), 0)
+    }
+
+    private fun keep(at: String, page: DocPageState) {
+        val edit = drafts.edit()
+        if (page.edits == 0) edit.remove(at)
+        else edit.putString(at, org.json.JSONArray(page.draft()).toString())
+        edit.apply()
+    }
+
     private var review = false
     private var listing = 0
 
@@ -108,7 +168,7 @@ class DocsState(val hostId: String, val sid: String) {
             val (p, f) = docPages((0 until got.length()).map { got.getJSONObject(it) }
                 .map { DocEntry(it.optString("path"), it.optBoolean("directory")) } +
                 byPath.filterValues { it == "removed" }.keys.map { DocEntry(it, false) })
-            pages = p
+            pages = docPages((p + drafts.all.keys).map { DocEntry(pagePath(it), false) }).first
             files = f
             marks = byPath.mapKeys { it.key.removeSuffix(".md").replace('/', ':') }
         }
@@ -123,27 +183,60 @@ class DocsState(val hostId: String, val sid: String) {
 
     fun refresh(said: (String) -> Unit) {
         val at = doc ?: return
-        val page = opened.getOrPut(at) { DocPageState() }
-        if (page.edits > 0 || page.saving) return
+        val page = opened.getOrPut(at) {
+            DocPageState().also { state ->
+                drafts.getString(at, null)?.let {
+                    val data = org.json.JSONArray(it)
+                    state.restore(List(data.length()) { i -> data.getString(i) })
+                }
+            }
+        }
+        if (page.saving) return
+        if (page.edits > 0) {
+            recover(at, page, said, true)
+            return
+        }
         if (at !in files && !review) { page.ready = true; return }
         val asked = ++page.reading
         val msg = JSONObject().put("action", "read").put("path", pagePath(at))
         if (review) msg.put("review", true)
         ask(msg) { r ->
             if (asked != page.reading || page.edits > 0 || page.saving) return@ask
-            if (r.optString("op") == "bot_docs") took(page, r)
+            if (r.optString("op") == "bot_docs") page.accept(version(r))
             else said(Wording.BotMemory.couldntLoadDoc(why = error(r)))
         }
     }
 
-    private fun took(page: DocPageState, r: JSONObject) {
-        page.text = r.optString("text")
-        page.base = page.text
-        page.seen = r.optString("seen", page.text)
-        page.revision = r.optString("revision").takeIf { it.isNotEmpty() }
-        page.change = r.optString("change").takeUnless { r.isNull("change") }
-        page.from = r.optString("from").takeUnless { r.isNull("from") }
-        page.ready = true
+    private fun version(r: JSONObject): DocVersion {
+        val text = r.optString("text")
+        return DocVersion(text, r.optString("seen", text), r.optString("revision").takeIf { !r.isNull("revision") && it.isNotEmpty() },
+            r.optString("change").takeUnless { r.isNull("change") }, r.optString("from").takeUnless { r.isNull("from") })
+    }
+
+    private fun recover(at: String, page: DocPageState, said: (String) -> Unit, retry: Boolean) {
+        page.saving = true
+        val read = JSONObject().put("action", "read").put("path", pagePath(at))
+        if (review || page.revision != null) read.put("review", true)
+        ask(read) { r ->
+            page.saving = false
+            if (r.optString("op") != "bot_docs") {
+                said(Wording.BotMemory.couldntLoadDoc(why = error(r)))
+                return@ask
+            }
+            val host = version(r)
+            page.reconcile(host)
+            keep(at, page)
+            if (retry && page.conflict == null && page.edits > 0) write(at, page, said, null, false)
+        }
+    }
+
+    fun choose(mine: Boolean, said: (String) -> Unit) {
+        val at = doc ?: return
+        val page = current ?: return
+        if (page.saving) return
+        page.reconcile(page.conflict ?: return, mine)
+        keep(at, page)
+        if (mine) save(said) else list()
     }
 
     fun edit(now: String) {
@@ -152,6 +245,7 @@ class DocsState(val hostId: String, val sid: String) {
         page.text = editedText(page.seen, page.text, now)
         page.seen = now
         page.edits++
+        keep(doc ?: return, page)
     }
 
     fun decide(index: Int, accept: Boolean, all: Boolean, said: (String) -> Unit) {
@@ -165,12 +259,18 @@ class DocsState(val hostId: String, val sid: String) {
         page.text = text
         if (seen == text) doc?.let { marks = marks - it }
         page.edits++
+        keep(doc ?: return, page)
         save(said)
     }
 
     fun save(said: (String) -> Unit, decision: Boolean? = null) {
         val at = doc ?: return
         val page = current ?: return
+        write(at, page, said, decision, true)
+    }
+
+    private fun write(at: String, page: DocPageState, said: (String) -> Unit, decision: Boolean?, retry: Boolean) {
+        if (page.conflict != null) return
         if ((!page.ready || page.edits == 0) && decision == null || page.saving) return
         val msg = JSONObject().put("action", "write").put("path", pagePath(at)).put("text", page.text)
         if (page.revision == null) msg.put("was", page.base)
@@ -182,17 +282,14 @@ class DocsState(val hostId: String, val sid: String) {
         ask(msg) { r ->
             page.saving = false
             if (r.optString("op") == "bot_docs") {
-                page.edits = 0
-                took(page, r)
+                page.accept(version(r))
+                keep(at, page)
                 list()
             } else {
-                val why = error(r)
-                said(Wording.BotMemory.couldntSave(why = why))
-                if (why == Wording.HostErrors.docChanged && page.revision != null && page.edits == 0) {
-                    page.edits = 0
-                    page.ready = false
-                    if (doc == at) refresh(said)
-                    list()
+                if (page.edits > 0 && retry) recover(at, page, said, true)
+                else {
+                    said(Wording.BotMemory.couldntSave(why = error(r)))
+                    if (page.edits == 0 && doc == at) refresh(said)
                 }
             }
         }
@@ -246,6 +343,26 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
                 tree -> DocTree(d, memoryMark) { p -> d.open(p, say); tree = false }
                 d.doc == null -> MemoryText(m)
                 page == null || !page.ready -> StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.title)
+                page.conflict != null -> {
+                    val other = page.conflict ?: return@Box
+                    val c = LocalBaude.current
+                    Column(Modifier.fillMaxSize().padding(16.dp)) {
+                        Text(Wording.BotMemory.docConflict, style = Type.title, color = c.fg)
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            for ((label, value) in listOf(Wording.BotMemory.phoneVersion to page.text,
+                                Wording.BotMemory.hostVersion to other.text)) {
+                                Text(label, style = Type.bold, color = c.dim, modifier = Modifier.padding(top = 20.dp))
+                                Text(value, style = Type.body, color = c.fg, modifier = Modifier.padding(vertical = 8.dp))
+                            }
+                        }
+                        if (!page.saving) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                                BarButton(Wording.BotMemory.takeHost) { d.choose(false, say) }
+                                BarButton(Wording.BotMemory.keepPhone) { d.choose(true, say) }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     val status = page.structural?.let { kind ->
                         page.from?.let { Wording.BotMemory.docMovedFrom(path = it) } ?: docChange(kind)

@@ -233,6 +233,9 @@ impl ChatFind {
             }
             self.at = self.at.filter(|(at, nth)| self.said.get(*at).is_some_and(|s| *nth < s.count));
         }
+        if self.from_view && was_len == 0 && len > 0 {
+            self.settle(window, cx);
+        }
         if self.searching && (changed || was_more != more_before) {
             self.searching = false;
             self.step(false, window, cx);
@@ -329,6 +332,10 @@ impl ChatFind {
         self.settling = left;
         let view = self.scroller.view();
         if self.from_view {
+            // (still being read: picked once there's something to pick from, see read)
+            if self.said.is_empty() {
+                return;
+            }
             self.from_view = false;
             self.passing = true;
             let top = self.places.borrow().iter().find(|(_, b)| b.bottom() > view.top()).map(|(i, _)| *i);

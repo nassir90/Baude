@@ -698,7 +698,7 @@ impl Shell {
         {
             let text = self.meta.scene_ask.remove(0);
             self.aside = Some(super::Aside::Meta);
-            self.meta_say(None, text, cx);
+            self.meta_say(Some(meta::new_id()), text, cx);
         }
         // (a new conversation's first message shown at once, while it's started and till its transcript's there)
         if self.meta.blocks.is_empty()

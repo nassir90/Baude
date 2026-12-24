@@ -68,8 +68,13 @@ def run(root, binary, url):
             sock = None
             until(ready)
             until(lambda: js("location.href"), lambda v: v == url)
+            def both_tabs():
+                return [(t["url"], t["selected"]) for t in ask("tabs")["tabs"]]
+
+            expected_tabs = [(url, True), (url + "map", False)]
             if launch:
-                print("Restored page", flush=True)
+                until(both_tabs, lambda tabs: tabs == expected_tabs)
+                print("Restored both tabs and the first selection", flush=True)
                 break
             ask("click", x=40, y=21, css=True)
             until(lambda: js("document.activeElement.tagName"), lambda v: v == "TEXTAREA")
@@ -90,6 +95,20 @@ def run(root, binary, url):
                 assert (shot["width"], shot["height"]) == (w, h)
                 assert base64.b64decode(shot["image"]).startswith(bytes.fromhex("ffd8"))
                 print("Viewport and JPEG", w, h, flush=True)
+            first = ask("tabs")["tabs"][0]["tab"]
+            ask("new_tab", url=url + "map")
+            until(lambda: js("location.href"), lambda v: v == url + "map")
+            ask("select_tab", tab=first)
+            until(both_tabs, lambda tabs: tabs == expected_tabs)
+
+            def saved():
+                for path in root.rglob("*.open"):
+                    data = json.loads(path.read_text())
+                    if data.get("urls") == [url, url + "map"] and data.get("selected") == 0:
+                        return True
+                return False
+
+            until(saved)
         finally:
             if proc.poll() is None:
                 proc.terminate()

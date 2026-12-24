@@ -1,4 +1,4 @@
-//! ☰ → Kubernetes (kubeview.KubeView, GTK's resources::kube): a cluster's objects as Freelens lays them out, on the
+//! ☰ → Kubernetes (GTK's resources::kube): a cluster's objects as Freelens lays them out, on the
 //! frame Docker uses. The bar: the host's kubeconfig context and the namespaces shown (any set of them; a namespace
 //! clicked shows only it). The sidebar: Freelens' categories, folded away by a click on their heading (remembered),
 //! kinds the cluster doesn't serve dimmed, those only some clusters have listed only where they're served, Nodes only

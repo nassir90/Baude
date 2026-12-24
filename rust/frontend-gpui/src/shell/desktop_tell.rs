@@ -1,7 +1,7 @@
-//! Desktop notifications (widgets.desktop_notify, windowsignal.tell_desktop, GTK's Shell::tell_desktop): a chat
+//! Desktop notifications (GTK's Shell::tell_desktop): a chat
 //! opened in this window whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the
 //! desktop. client_core::notify watches and words them; this posts them: macOS's Notification Center through
-//! osascript (as Python's fallback), Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on
+//! osascript, Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on
 //! its Open brings the window up with the chat (not macOS's).
 
 use client_core::{copy::say, notify, prefs::GeneralSettings, state::HostItem};

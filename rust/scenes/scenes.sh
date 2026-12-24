@@ -3,7 +3,7 @@
 # fake claude (rust/testkit's fake-claude), the Rust daemon on a socket of its own, seeded with fixture.json's chats
 # (seed-scenes); each scene drawn by the app (--snapshot: GPUI's own frame, BAUDE_SNAPSHOT_RENDER), in light and
 # dark, under Default and each theme package given. Writes OUT/<scene>-<theme>-<mode>-gpui.png. Only the processes it
-# starts are stopped. No Python.
+# starts are stopped.
 #
 #   rust/scenes/scenes.sh OUT [PACKAGE.baudetheme ...]
 #

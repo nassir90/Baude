@@ -9,20 +9,6 @@
     "Sending while the chat's host isn't reached (the phone)"
   ],
   "code": [
-    "chatparts.py:QueuedTurn",
-    "windowproc.py:WindowProc.queue_message",
-    "windowproc.py:WindowProc.queue_send",
-    "windowproc.py:WindowProc.send_at_turn",
-    "windowdrafts.py:WindowDrafts.move_foreground",
-    "windowproc.py:WindowProc.queue_edit",
-    "windowproc.py:WindowProc.queue_drop",
-    "windowproc.py:WindowProc.flush_queue",
-    "windowproc.py:WindowProc.queue_state",
-    "windowproc.py:WindowProc.put_queue",
-    "windowdrafts.py:WindowDrafts.keep_draft",
-    "windowdrafts.py:WindowDrafts.take_draft",
-    "windowdrafts.py:WindowDrafts.send_left_queues",
-    "windowdrafts.py:WindowDrafts.left_turn_ended",
     "Queue.kt:QueuedRow",
     "Queue.kt:Queue.sendLeft",
     "Mesh.kt:Mesh.sendQueued",
@@ -30,9 +16,6 @@
     "Queue.kt:Queue.putBackTried",
     "Queue.kt:Queue.taken",
     "Queue.kt:Queue.refused",
-    "baudelib/hostqueue.py:change",
-    "baudelib/hostqueue.py:turn_over",
-    "windowdrafts.py:WindowDrafts.host_queue_in",
     "Mesh.kt:Mesh.queueIn"
   ],
   "copy": [
@@ -175,11 +158,6 @@
       "name": "in history",
       "shows": "A message Claude Code recorded as sent mid-turn (queued_command) is drawn in a reopened chat as an ordinary sent message (UserTurn)."
     }
-  ],
-  "scenes": [
-    "46-queue-kept",
-    "46b-queue-sent-elsewhere",
-    "46c-queue-while-opening"
   ],
   "decisions": [
     {

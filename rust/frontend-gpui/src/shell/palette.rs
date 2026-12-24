@@ -1,5 +1,5 @@
-//! ⌘K (pickers.RefPalette) and the @ list over the box (metalook.RefCompleter, widgets.PickList), as GTK's
-//! palette.rs: the same names (client_core::ref_search), each drawn by the one row both use (ref_row: widgets.RefRow),
+//! ⌘K and the @ list over the box, as GTK's
+//! palette.rs: the same names (client_core::ref_search), each drawn by the one row both use (ref_row),
 //! so they never drift apart.
 
 use std::rc::Rc;
@@ -154,7 +154,7 @@ impl Shell {
 
     /// The box's keys while the @ list is up: Up/Down/Page move the pick, Tab or Enter take it, Esc leaves it.
     /// ⌘Enter / Ctrl+Enter always sends, and Enter's a new line while what's typed after the @ is more than a word,
-    /// till the arrows move to a pick (chatinput.ChatRefCompleter).
+    /// till the arrows move to a pick.
     pub(super) fn at_keys(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         // (an undo or redo puts back what it puts back: bullets not made again over it)
         el.capture_action(cx.listener(|this, _: &gpui_kit::input::Undo, _, _| this.undoing = true))
@@ -270,7 +270,7 @@ impl Shell {
     }
 }
 
-/// The / list over the chat's box (chatinput.SlashCompleter, client_core::slash): while the word the caret's at the
+/// The / list over the chat's box (client_core::slash): while the word the caret's at the
 /// end of is a /word (the prompt's first, or a / just typed at a word's start, not in code nor a path), the commands
 /// that fit it, Baude's own and then the agent's (its host's), each with its other names, arguments and what it does.
 pub(super) struct SlashList {

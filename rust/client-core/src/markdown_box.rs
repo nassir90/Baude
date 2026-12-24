@@ -1,4 +1,4 @@
-//! How a message box's Markdown reads as it's typed (composerview.ComposerMarkdown), for every head's boxes (a chat's,
+//! How a message box's Markdown reads as it's typed, for every head's boxes (a chat's,
 //! an Inbox ask's reply, Meta's, a side question's): each line's look (a code block's, a quote's, a heading's, a list
 //! item's) and its marks (`code`, **bold**, *italic*, [links](…), addresses, @names, a list's marker, and the markup
 //! itself, shown on the line being typed on and hidden elsewhere). A list's "- " is a real bullet while it's written
@@ -56,7 +56,7 @@ pub struct LineMarks {
 /// What the compose scenes type into a box: a bit of every look.
 pub const SAMPLE: &str = "# Release plan for **Friday**\nAsk @juniper about the [release notes](https://example.com/notes) and run `cargo test` first.\n- check the *login* fix\n  - and the settings page\n> the build is green on staging\n```\nlet ok = deploy(\"prod\");\n```\n";
 
-/// The bullet at a level: • at the top, ◦ one in, alternating further down (markdownview.bullet_for).
+/// The bullet at a level: • at the top, ◦ one in, alternating further down.
 pub fn bullet_for(depth: usize) -> char {
     if depth % 2 == 0 { '•' } else { '◦' }
 }
@@ -73,7 +73,7 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://[^\s<>(
 static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@[\w][\w.\-]*[\w]|@[\w]").expect("a regex"));
 
 /// Where the code blocks are in text being written, of its lines: (first line, last line, closed), in order
-/// (markdownview.fence_spans, ``` only). A fence a later bare one closes goes to it. One nothing closes has only the
+/// (``` only). A fence a later bare one closes goes to it. One nothing closes has only the
 /// lines right after it, up to a blank one, never the rest of the text. With an odd number, one's left over: the one
 /// on the line being typed on (typing), as it's the new one; else the one that leaves the fewest lines in code, so a
 /// fence typed above blocks that were there doesn't turn them inside out.
@@ -148,7 +148,7 @@ fn depth(lead: &str) -> usize {
     lead.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>() / 2
 }
 
-/// *italic* spans in a line (Python's (?<![\w*])\*(?!\s)[^*\n]+(?<!\s)\*(?![\w*]), its look-around by hand).
+/// *italic* spans in a line: (?<![\w*])\*(?!\s)[^*\n]+(?<!\s)\*(?![\w*]), its look-around by hand.
 fn italics(line: &str) -> Vec<Range<usize>> {
     let b = line.as_bytes();
     let word = |i: usize| line[i..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');

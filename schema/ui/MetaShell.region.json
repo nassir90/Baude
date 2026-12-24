@@ -7,13 +7,6 @@
     "Ctrl+/ (Control on macOS too) from anywhere in the window; again, or Esc, closes it and puts the focus back where it was",
     "With Meta's page shown in the main area, Ctrl+/ focuses Meta's box there"
   ],
-  "code": [
-    "metashell.py:MetaShell",
-    "metashell.py:MetaShell.open",
-    "metashell.py:MetaShell.put_back",
-    "metachat.py:MetaChat.busy_listeners",
-    "baudewindow.py:BaudeWindow.__init__"
-  ],
   "copy": [],
   "parts": [
     {
@@ -62,11 +55,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "98d-meta-shell",
-    "98e-meta-shell-working",
-    "98f-meta-shell-done",
-    "98g-meta-shell-form"
   ]
 }

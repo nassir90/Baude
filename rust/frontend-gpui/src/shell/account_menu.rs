@@ -1,4 +1,4 @@
-//! The chat header's subscription picker (windowdrafts.sync_accounts, GTK's account dropdown): for a chat on Claude's,
+//! The chat header's subscription picker (GTK's account dropdown): for a chat on Claude's,
 //! Codex's or Antigravity's model whose host has more than one subscription for it, each by its name, the chat's own
 //! picked, disabled ones dimmed; picking another goes on with the chat under it (accounts' use), said in a toast.
 //! What it lists is client-core's (account_picker), the same as GTK's; a host's subscriptions asked for every

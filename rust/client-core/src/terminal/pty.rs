@@ -34,7 +34,7 @@ pub trait Pty: Send {
     fn hang_up(&self);
 }
 
-/// The environment a terminal's program starts with (multiplexterm.Terminal.spawn's).
+/// The environment a terminal's program starts with.
 pub fn terminal_env() -> HashMap<String, String> {
     let mut env: HashMap<String, String> = std::env::vars().collect();
     env.insert("TERM".into(), "xterm-256color".into());

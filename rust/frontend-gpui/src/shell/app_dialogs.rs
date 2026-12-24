@@ -1,4 +1,4 @@
-//! The dialogs over the GPUI window (as the Python app's): Changelog, Mesh (Update, Rename, Remove), Waiting For,
+//! The dialogs over the GPUI window: Changelog, Mesh (Update, Rename, Remove), Waiting For,
 //! Send Feedback (its Capture bar and Mark regions), Bot Settings, a chat's Access, Add Subscription and the account
 //! forms with their sign-in card, the alerts; ☰'s app section (Restart Baude, Restart Daemon, Quit Baude, Copy
 //! Transcript for an Issue, Open in Record, Read-only session); the toasts.
@@ -117,7 +117,7 @@ impl Shell {
     }
 
     /// Tab (forward) or Shift+Tab: with a dialog open, the next of its own stops in its tab order, round from the
-    /// last to the first (libadwaita's dialogs, widgets.dialog_tabs); else the window's next stop, as Root's Tab.
+    /// last to the first (libadwaita's dialogs); else the window's next stop, as Root's Tab.
     pub(super) fn dialog_tab(
         &mut self,
         forward: bool,
@@ -334,7 +334,7 @@ impl Shell {
     }
 
     /// Add Host…: another machine's host by where ssh goes, which runs Baude's host there; kept from then on, reached or
-    /// not (windowremote.ask_add_host).
+    /// not.
     pub(super) fn ask_add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = cx.new(|cx| gpui_kit::input::InputState::new(window, cx).placeholder(say("new_session.host_placeholder", &[])));
         cx.subscribe(&entry, |_, _, _: &gpui_kit::input::InputEvent, cx| cx.notify()).detach();
@@ -880,7 +880,7 @@ impl Shell {
             .unwrap_or_default();
         let name = bot_settings::first_name(bot.as_ref(), title);
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
-        // (the name focused as it opens, as Python's entry.grab_focus())
+        // (the name focused as it opens)
         entry.update(cx, |s, cx| s.focus(window, cx));
         let has_picture = bot
             .as_ref()

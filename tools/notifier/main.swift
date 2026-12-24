@@ -1,6 +1,6 @@
 // Baude's notifier on macOS: posts Baude's and Record's notifications through Notification Center as an app of their
 // own (its name and logo on the banner, an Open button, a Bot's picture attached), where osascript's are credited to
-// Script Editor. Built by baudelib/notifier.py and signed by tools/macos-sign.sh.
+// Script Editor. Signed by tools/macos-sign.sh. Nothing builds it yet: the Rust apps still post with osascript.
 //
 // Run with --serve by the app it posts for, it reads one JSON object a line on stdin and writes one a line on stdout:
 //   in:  {"op": "post", "key", "title", "body", "open_label", "picture"?: a PNG's path, "app"?: a bundle id,

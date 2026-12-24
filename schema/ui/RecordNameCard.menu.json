@@ -7,11 +7,6 @@
     "rest the pointer on an @name in notes",
     "rest the pointer on a name linked in a chat read or in Meta's replies"
   ],
-  "code": [
-    "recordhosts.py:RecordHosts.hover_ref",
-    "recordhosts.py:RecordHosts.ref_card",
-    "recordreader.py:on_name_hover"
-  ],
   "copy": [],
   "phone": {
     "does": "A long-press reveals the same controls",

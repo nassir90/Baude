@@ -9,18 +9,6 @@
     "Opening a chat: each message of yours in its history",
     "A message sent to the open chat from elsewhere (another window, the phone, another machine, a Bot's task): appears as its agent is given it. Sent while a turn runs, a Claude Code chat's appears at once, where Claude takes it into that turn; a Codex, pi or Apple chat's appears after that turn's reply, as the turn answering it starts. Baude and the phone show it in the same place (the phone as the chat's transcript records it)"
   ],
-  "code": [
-    "windowdrafts.py:WindowDrafts.user_bubble",
-    "windowproc.py:WindowProc.send_text",
-    "chatparts.py:UserTurn",
-    "chatparts.py:UserTurn.show_revert",
-    "chatinput.py:attachment_widget",
-    "windowdrafts.py:WindowDrafts.revert_to",
-    "windowdrafts.py:WindowDrafts.commit_revert",
-    "windowdrafts.py:WindowDrafts.cancel_revert",
-    "baudelib/transcripts.py:_command_text",
-    "recordreader.py:Reader._add"
-  ],
   "copy": [
     "chat_turns",
     "images"
@@ -172,10 +160,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "32-user-bubble",
-    "02-turn-complete",
-    "51b-resumed-after-writing"
   ]
 }

@@ -63,11 +63,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-/** The accounts a host keeps, as its accounts answer last said them (hostaccounts):
+/** The accounts a host keeps, as its accounts answer last said them:
  * Compose state. */
 class HostAccounts(val hostId: String) {
     val accounts = mutableStateOf<List<Msg.Account>>(emptyList())
-    val defaults = mutableStateOf<Map<String, String>>(emptyMap()) // (the account a new chat takes, by provider: accounts.selected)
+    val defaults = mutableStateOf<Map<String, String>>(emptyMap()) // (the account a new chat takes, by provider)
     val error = mutableStateOf<String?>(null)
     val loaded = mutableStateOf(false)
     val usage = mutableStateMapOf<String, Usage>() // (each subscription's, by usage key: an account's id, "" Claude's CLI's own sign-in, CODEX_CLI Codex's, ANTIGRAVITY_CLI Antigravity's)
@@ -87,7 +87,7 @@ class HostAccounts(val hostId: String) {
      * its chats' turns last said them (a setup token's): when (seconds since 1970). */
     class Usage(val limits: List<Limit>?, val said: String?, val asOf: Long? = null, val tracked: Tracked? = null)
 
-    /** An Antigravity subscription's tracked usage (accounts.antigravity_usage): the context its most recently active
+    /** An Antigravity subscription's tracked usage: the context its most recently active
      * chat last reported (used, of its window's size), and the cost its chats reported in USD, where said. */
     class Tracked(val used: Long?, val size: Long?, val cost: Double?) {
         companion object {
@@ -185,8 +185,8 @@ class HostAccounts(val hostId: String) {
 
     companion object {
         const val USAGE_S = 30 // (how often a shown page reads its subscriptions' usage again)
-        const val CODEX_CLI = "codex" // (Codex's CLI's own sign-in's usage key, as its host says it: accounts.CODEX_CLI)
-        const val ANTIGRAVITY_CLI = "antigravity" // (Antigravity's CLI's own sign-in's: accounts.ANTIGRAVITY_CLI)
+        const val CODEX_CLI = "codex" // (Codex's CLI's own sign-in's usage key, as its host says it)
+        const val ANTIGRAVITY_CLI = "antigravity" // (Antigravity's CLI's own sign-in's)
         val PROVIDERS = listOf("claude" to Wording.Report.claude, "codex" to Wording.Programs.codex,
             "antigravity" to Wording.Programs.antigravity)
 
@@ -199,7 +199,7 @@ class HostAccounts(val hostId: String) {
 fun subscriptionHosts(): List<String> =
     (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct().filter { it != "phone" }
 
-/** Subscriptions' Hosts filter, Group By and Sort By, kept (subscriptionpage.Page's settings: subscription_hosts,
+/** Subscriptions' Hosts filter, Group By and Sort By, kept (settings' subscription_hosts,
  * subscription_view, subscription_sort):
  * hosts null, the host picked beside New session; "all", every one; else those picked. */
 object SubscriptionPrefs {
@@ -242,7 +242,7 @@ private fun HostLoad(h: HostAccounts) {
     }
 }
 
-/** Settings → Subscriptions (subscriptionpage.Page), Settings' second page: Group By (Host / Provider) with the Hosts
+/** Settings → Subscriptions, Settings' second page: Group By (Host / Provider) with the Hosts
  * filter (All hosts and a tick for each host; the host picked beside New session till others are picked: kept), Sort By
  * (Most Left / Resets Soonest; the one on tapped again, neither: by name), Add Subscription… (its kind and its host
  * picked next); then the shown hosts' subscriptions as a ledger (Ledger): a row each, its limits as context bars with
@@ -386,7 +386,7 @@ private class Entry(val host: HostAccounts, val provider: String, val key: Strin
     fun exhausted() = exhausted(limits, provider)
 }
 
-/** The subscriptions of the hosts shown as a ledger (subscriptionpage.Page.groups): each host's (byProvider false,
+/** The subscriptions of the hosts shown as a ledger: each host's (byProvider false,
  * named when there's more than one), each provider's, or one list (view "none"), a row each, sorted (sort: "usage" by its week's use,
  * "reset" by its first reset, "-" before it descending; else by name); the exhausted last, under Exhausted; a host's error at its place. */
 @Composable
@@ -437,7 +437,7 @@ private fun Ledger(hosts: List<HostAccounts>, view: String, sort: String?, open:
     }
 }
 
-/** A subscription's ledger row (subscriptionpage.HostSubscriptions.card): its provider's logo, its name, its host's tag
+/** A subscription's ledger row: its provider's logo, its name, its host's tag
  * (tagged: where the row isn't under its host's heading) and Disabled where it is, ⋮ (an account's "rename", "again",
  * "remove"; every row's "disable", "auto", "resume"); its limits under them, two to a line (LimitLines). */
 @Composable
@@ -468,7 +468,7 @@ private fun LedgerRow(e: Entry, tagged: Boolean, open: (String, Any?, String) ->
     }
 }
 
-/** Whose usage ⋮'s usage row shows (subscriptionpage.usage_account): (host, provider, account id, "" for the CLI's own
+/** Whose usage ⋮'s usage row shows: (host, provider, account id, "" for the CLI's own
  * sign-in; null for the one a new chat there takes): the chat's (host, sid), on a Claude, Codex or Antigravity model, the account
  * it actually runs under, its model's provider's, on its host; else, with no such chat, the account a new chat on the
  * default model (Claude's) takes on the host picked beside New session; null with no computer host. */
@@ -483,7 +483,7 @@ fun usageAccount(chat: Pair<String, String>?): Triple<String, String, String?>? 
     return Triple(hostId, "claude", null)
 }
 
-/** ⋮'s usage row (subscriptionpage.MenuUsage): the subscription the chat (host, sid) runs under (usageAccount), its
+/** ⋮'s usage row: the subscription the chat (host, sid) runs under (usageAccount), its
  * name, then its limits one to a line as its Subscriptions row has them (LimitLines), read as ⋮ opens (again once USAGE_S has passed, after an
  * answer or an error); the host's last reading greyed till then; till the host's first answer, Checking… over two
  * empty limits. Always as wide to the menu as the longest limit line a host can say needs at the phone's clock and
@@ -659,7 +659,7 @@ private fun send(host: HostAccounts, msg: Msg.Accounts, busy: (Boolean) -> Unit,
 }
 
 /** Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said so),
- * then that kind's own Add (subscriptionpage.Page.pick_kind). */
+ * then that kind's own Add. */
 @Composable
 private fun PickKind(host: HostAccounts, hosts: List<String>, moved: (String) -> Unit, done: () -> Unit, picked: (String) -> Unit) {
     val c = LocalBaude.current
@@ -810,7 +810,7 @@ private fun RemoveAccount(host: HostAccounts, a: Msg.Account, done: () -> Unit) 
     )
 }
 
-/** Codex's sign-in run on a host (codex login, by hostaccounts' sign_in), on a connection of its own: a new account's
+/** Codex's sign-in run on a host (codex login), on a connection of its own: a new account's
  * (id null: named name, added once it's signed in) or an account's (id); the browser's (method browser, the default)
  * or the device code's (device). Its state as the host says it (login, a ChatLogin: signing in, with the page to open,
  * and the device code's code to enter there, once codex has said them; signed in, as who; failed, with why); null till
@@ -942,7 +942,7 @@ internal fun CodexSignIn(host: HostAccounts, id: String?, name: String?, done: (
 
 /** An Add account dialog's choice of how the account signs in, as three segments: Login (first), Token (a token or API
  * key's box under it, the button Add account, usable once something's typed) and Folder (an existing signed-in folder
- * on the host: its box under it) (subscriptionpage._Source); Antigravity's (token false) Login and Folder only
+ * on the host: its box under it); Antigravity's (token false) Login and Folder only
  * (add_antigravity's). tab: 0, 1 or 2. */
 @Composable
 private fun SignInTabs(tab: Int, enabled: Boolean, token: Boolean = true, pick: (Int) -> Unit) {
@@ -1029,7 +1029,7 @@ private fun CodexCard(login: CodexLogin, name: String, again: () -> Unit) {
     }
 }
 
-/** claude auth login run on a host with a Claude account's own folder (hostaccounts' sign_in), on a connection of its
+/** claude auth login run on a host with a Claude account's own folder, on a connection of its
  * own: a new account's (id null: named name, added once it's signed in) or an account's (id); agy's Google sign-in the
  * same way for an Antigravity account (provider antigravity: _antigravity_sign_in). Signing in (active): the
  * page to open (url) as the host passes it on, a code that page shows sent to it on the same connection (paste), and

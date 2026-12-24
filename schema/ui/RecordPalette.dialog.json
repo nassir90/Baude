@@ -6,14 +6,6 @@
   "opens": [
     "key Ctrl+K (Cmd+K on macOS), from anywhere in the window"
   ],
-  "code": [
-    "pickers.py:RefPalette",
-    "recordhosts.py:RecordHosts.open_palette",
-    "recordhosts.py:RecordHosts.open_item",
-    "recordui.py:Spaces",
-    "recordui.py:NotesNames",
-    "recordui.py:ChatNames"
-  ],
   "parts": [
     {
       "name": "search box and table",

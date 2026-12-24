@@ -206,7 +206,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
         return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
     }
     match program(model) {
-        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        // (Claude's: always: one with no claude here starts, and its turn says what's missing)
         "claude" => true,
         "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
@@ -217,7 +217,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
                     listed.is_empty() || listed.iter().any(|m| model == Some(m.value.as_str()))
                 })
         }
-        // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
+        // (one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
         // one the host lists, as found now)
         _ => model.is_some_and(|m| crate::agentproxy::can_run_here(m) || listed(server, m)),
     }
@@ -227,7 +227,7 @@ fn listed(server: &Server, model: &str) -> bool {
     server.claude_models().iter().any(|m| m.value == model)
 }
 
-/// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
+/// Whether a model's program takes a message mid-turn.
 pub(crate) fn steers(model: Option<&str>) -> bool {
     program(model) != "apple"
 }
@@ -241,7 +241,7 @@ fn failure_said(issue: Failure) -> String {
     }
 }
 
-/// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
+/// What the host itself gives a chat: value, from sender.
 pub(crate) fn take_input(
     server: &mut Server,
     sid: &str,
@@ -264,7 +264,7 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
-/// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
+/// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
     start(server, 0, s, &msg).map(drop).map_err(failure_said)
@@ -1232,10 +1232,10 @@ fn session_request(
             ) else {
                 return Ok(None);
             };
-            let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+            let checkout = server.checkout.clone();
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
-                let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
+                let got = peek_cached(&host, &sid, &shown, &browser, &checkout);
                 crate::server::send_on(&tx, Outgoing::from(wire::PeekReply {
                     req: crate::server::req_of(&request),
                     session: sid,
@@ -1536,12 +1536,12 @@ fn save_draft(
     }
 }
 
-/// What a transcript links or names, read as far as its last whole line (Python's Session.linked_files), kept per chat
+/// What a transcript links or names, read as far as its last whole line, kept per chat
 /// and read on from where it was.
 static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+/// What linked_files kept for chats that are gone, let go of.
 pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
     LINKED
         .lock()
@@ -1568,7 +1568,7 @@ fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> 
     entry.2.clone()
 }
 
-/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names (Python's has_linked_file).
+/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names.
 fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
     let (norm, resolved) = (crate::fileuri::normpath(path), real(path));
     if linked.contains(&norm) || linked.contains(&resolved) {
@@ -2627,7 +2627,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 server.session_event(&session, exited, true, None);
             }
             if at_turn && !server.stopped && session.deleting.is_none() {
-                // (its turn over, stopped outright: what was queued at it sent now, hostqueue.exited)
+                // (its turn over, stopped outright: what was queued at it sent now)
                 let held = std::mem::take(&mut session.queue_held);
                 session.queue_left = held && queued(&session);
                 if !held && queued(&session) {
@@ -3163,7 +3163,7 @@ fn write_queue(
 }
 
 /// peek's browser frame at most this big, waited for this long; given every head that asks this soon after; its
-/// terminal's last lines, cut to this wide (serverrun's PEEK_*).
+/// terminal's last lines, cut to this wide.
 const PEEK_W: u32 = 240;
 const PEEK_H: u32 = 150;
 const PEEK_WAIT: Duration = Duration::from_secs(3);
@@ -3193,7 +3193,6 @@ fn peek_cached(
     peeks: &BTreeMap<String, crate::state::Peek>,
     browser: &baude_wire::types::BotRef,
     checkout: &Path,
-    python: &str,
 ) -> PeekData {
     let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
     {
@@ -3217,9 +3216,9 @@ fn peek_cached(
             },
         );
     }
-    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    // (the entry let go of even if peek panics, then the panic goes on)
     let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        peek(peeks, browser, checkout, python)
+        peek(peeks, browser, checkout)
     }));
     let out = peeked.as_ref().map_or_else(|_| PeekData::default(), Clone::clone);
     let mut server = host.lock().unwrap();
@@ -3244,7 +3243,7 @@ fn peek_cached(
 
 /// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
 /// never started for this) and the last lines of the terminal it's at.
-fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
+fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path) -> PeekData {
     let mut out = PeekData::default();
     if peeks.contains_key("browser")
         && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(&browser.id))
@@ -3256,7 +3255,6 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
             &crate::phones::Free::from([("op".to_owned(), "read".into()), ("terminal".to_owned(), terminal.into())]),
             None,
             checkout,
-            python,
         )
     {
         let text = screen.get("screen").and_then(Value::as_str).unwrap_or_default();
@@ -3324,7 +3322,7 @@ const DOING_KEEP: usize = 2;
 /// Whether one of a turn's agents is at its browser's tools once msg has come, was being whether it was before: a
 /// call of Emission's begun (its block started, as it's streamed; or come whole), and it is; another tool's call, or
 /// text, begun, and it isn't. streamed: text come whole is what was streamed already, not looked at. Thinking, and the
-/// rest, leave it as it was (serverstate.turn_acting).
+/// rest, leave it as it was.
 fn turn_acting(said: &crate::agentmsg::Said, was: bool, streamed: bool) -> bool {
     let stream = said.is("stream_event");
     let blocks: Vec<&crate::agentmsg::Block> = if stream {
@@ -3347,7 +3345,7 @@ fn turn_acting(said: &crate::agentmsg::Said, was: bool, streamed: bool) -> bool 
 }
 
 /// Whether any of a turn's agents (its own, and its subagents: said's parent_tool_use_id) is at Emission's tools,
-/// once said has come; by (whose call's begun) kept for it (serverstate.note_acting).
+/// once said has come; by (whose call's begun) kept for it.
 fn note_acting(by: &mut BTreeMap<Option<String>, bool>, said: &crate::agentmsg::Said, streamed: bool) -> bool {
     let who = said.parent().map(str::to_owned);
     if turn_acting(said, by.get(&who).copied().unwrap_or(false), streamed) {
@@ -3402,7 +3400,7 @@ pub(crate) fn subscription_off(meta: &crate::meta::SessionMeta) -> bool {
 }
 
 /// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
-/// (send_ready), every head's banner saying so (hostqueue.paused).
+/// (send_ready), every head's banner saying so.
 fn queue_paused(dir: &Path, session: &Session) -> bool {
     crate::accounts::subscription(&session.meta).is_some_and(|key| {
         baude_accounts::disabled(&key)
@@ -3410,7 +3408,7 @@ fn queue_paused(dir: &Path, session: &Session) -> bool {
     })
 }
 
-/// Its queue sent now, or kept for its subscription to be back (hostqueue.wait_or_send).
+/// Its queue sent now, or kept for its subscription to be back.
 fn wait_or_send(server: &mut Server, session: &mut Session) {
     if queue_paused(&server.dir, session) {
         session.meta.queue_paused = true;
@@ -3472,7 +3470,7 @@ pub(crate) fn ready_back(
 }
 
 /// Each chat's queue that waited for its subscription sent, now it's back (back: ready_back's): as at a turn's end,
-/// where no turn's going (hostqueue.send_ready, each look).
+/// where no turn's going (each look).
 pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
     for id in back {
         let Some(mut s) = server.sessions.remove(&id) else {
@@ -3485,7 +3483,7 @@ pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
     }
 }
 
-/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).
+/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going.
 pub(crate) fn send_left(server: &mut Server) {
     let ids: Vec<String> = server
         .sessions
@@ -3673,7 +3671,7 @@ fn ask_timeout(session: &Session) -> Option<Duration> {
 }
 
 /// What a session's agent asked and wasn't answered, gone with its turn or itself: its questions' asks in the Inbox
-/// stopped too (Python's asks_gone).
+/// stopped too.
 fn asks_gone(server: &mut Server, session: &mut Session) {
     let sid = session.session_id().to_owned();
     for (rid, held) in std::mem::take(&mut session.asks) {
@@ -3685,7 +3683,7 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
 }
 
 /// How long one who answers a chat's asks, their connection dropped, is waited for still (a head reconnecting as its
-/// host restarts): no ask of the chat is answered for them meanwhile (P612; serversessions' ANSWERER_BACK_S).
+/// host restarts): no ask of the chat is answered for them meanwhile (P612).
 const ANSWERER_BACK: Duration = Duration::from_secs(120);
 
 /// Whether someone's there to answer a chat's asks: attached to answer them, or gone less than ANSWERER_BACK ago.

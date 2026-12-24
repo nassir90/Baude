@@ -31,7 +31,7 @@ class Refused(baudetask.Refused):
 
 
 def runtime_dir():
-    """Where this user's host process listens (as baudelib.wire.runtime_dir has it)."""
+    """Where this user's host process listens."""
     if os.environ.get("BAUDE_RUNTIME_DIR"):
         return os.environ["BAUDE_RUNTIME_DIR"]
     if os.environ.get("XDG_RUNTIME_DIR"):

@@ -1,7 +1,7 @@
-//! Settings → Show in Applications (baudelib.applist, bins): Baude, Record, Emission and Multiplex in the platform's
+//! Settings → Show in Applications: Baude, Record, Emission and Multiplex in the platform's
 //! list of apps together, for this user: on macOS ~/Applications/NAME.app each, elsewhere a .desktop entry and the
 //! logo in the user's hicolor theme. Each starts its command in ~/.local/bin, written as they're installed. Baude's
-//! and Record's logos take the accent picked (icons.logo), redrawn as it changes.
+//! and Record's logos take the accent picked, redrawn as it changes.
 
 use std::{
     fs, io,
@@ -211,7 +211,7 @@ pub fn installed() -> bool {
     APPS.iter().all(|app| launchers(app, false)[0].exists())
 }
 
-/// The apps' logos (pre-Sayonara's, schema/icons/apps), built in: an app installed from the site has no checkout
+/// The apps' logos (schema/icons/apps), built in: an app installed from the site has no checkout
 /// to read them from.
 const LOGOS: [(&str, &str); 7] = [
     ("baude", include_str!("../../../schema/icons/apps/baude.svg")),
@@ -238,7 +238,7 @@ pub fn show_logo(icon: &str) {
 }
 
 /// An app's logo (schema/icons/apps/<icon>.svg) with its tile (its first rect's fill) in the accent; as drawn for
-/// None or a name that isn't an accent's (icons.logo).
+/// None or a name that isn't an accent's.
 pub fn logo(icon: &str, accent: Option<&str>) -> String {
     let drawn = icon_svg(icon);
     let Some(hex) = accent.and_then(accent_hex) else {
@@ -372,7 +372,7 @@ pub fn command(name: &str) -> PathBuf {
     bins_folder().join(name)
 }
 
-/// ~/.local/bin, or BAUDE_BINS (bins.folder).
+/// ~/.local/bin, or BAUDE_BINS.
 fn bins_folder() -> PathBuf {
     std::env::var_os("BAUDE_BINS")
         .filter(|f| !f.is_empty())
@@ -550,7 +550,7 @@ fn command_available(path: &Path, name: &str) -> io::Result<bool> {
     }
 }
 
-/// The commands written (bins.install), each running a Rust binary: from the programs in from (this app's folder,
+/// The commands written, each running a Rust binary: from the programs in from (this app's folder,
 /// else a package just installed), a companion that isn't there taken from the site's installed packages. A file
 /// there Baude didn't write is left; a command running a checkout's own build that's still there isn't moved onto a
 /// package's by a package's app (a checkout build of yours stays what your commands run); a git worktree writes none
@@ -793,7 +793,7 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
 }
 
 /// The commands in ~/.local/bin (baude, record, emission, multiplex, the daemon's) written again from this app's
-/// programs, as it starts: those Baude wrote (or none there), never another's. Pre-Sayonara's bins.refresh: a
+/// programs, as it starts: those Baude wrote (or none there), never another's: a
 /// companion's always found (the daemon starts Emission through emission on the PATH), the apps never said not to
 /// be installed (owner, 2026-12-14). Its errors aren't the start's: said back, not raised.
 pub fn refresh_bins() -> io::Result<Vec<PathBuf>> {

@@ -1,4 +1,4 @@
-//! An ask (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
+//! An ask (schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
 //! card, cut a few lines down, or opened in a tab of its own with who it's from and ⋯ (History, and Remove on a
 //! stopped one), the thread written under it, and a box that writes to whoever asked.
 
@@ -21,7 +21,7 @@ use crate::{
     widgets::{Icon, IconButton},
 };
 
-/// How much of an ask's body the list shows before More (inboxview.CUT), in px.
+/// How much of an ask's body the list shows before More, in px.
 const CUT: i32 = 160;
 
 #[derive(Clone, Copy)]
@@ -343,7 +343,7 @@ pub fn AskView(
     }
 }
 
-/// A form's field as a setting row (widgets.field_row): text, a number, a switch, or one of its choices.
+/// A form's field as a setting row: text, a number, a switch, or one of its choices.
 #[component]
 fn FieldRow(
     field: TaskField,
@@ -531,7 +531,7 @@ pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
     .into_any()
 }
 
-/// The box at an ask's foot (composerview's Composer): what's written goes to whoever asked (inbox_say), with
+/// The box at an ask's foot: what's written goes to whoever asked (inbox_say), with
 /// what's attached; its send button's tooltip says to whom.
 #[component]
 fn AskBox(
@@ -570,7 +570,7 @@ fn AskBox(
     view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send draft=Some(whose)/> }
 }
 
-/// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts
+/// Forward…: every Bot in the mesh, narrowed by a search over their names and hosts
 /// (every word matched), the first lit as it opens and moved with ↑ ↓, a message to go with it, and Forward (or
 /// Enter on the lit Bot).
 #[component]

@@ -60,6 +60,7 @@ pub trait SignalHost: Sized + 'static {
             show_ref(self, surface, cx);
         }
     }
+    fn has_signal_page(&self) -> bool { false }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
     /// How long the chat's history is, and the history as Signal's reader reads it (chat_events).
     fn signal_history_len(&self) -> usize;
@@ -202,6 +203,8 @@ fn chat_id() -> String {
 /// What the page keeps while another is shown: its filter, the card shown, the scenes' asks done.
 #[derive(Default)]
 pub struct State {
+    pub picked_place: Option<core::glossary::Place>,
+    opened_definition: Option<(String, core::Ref)>,
     picks: client_core::ref_search::Picks,
     looking: Option<String>,
     tables: Option<(Option<String>, Vec<client_core::db_view::Target>)>,
@@ -256,6 +259,8 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     });
     if changed {
         cancel_pick(shell, cx);
+        shell.signal_state().picked_place = None;
+        shell.signal_state().opened_definition = None;
         set_signal(shell, None, None, false, cx);
     }
     for ask in shell.signal_scene() {
@@ -1313,7 +1318,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
         (folder, surface, pick)
     });
     cx.spawn_in(window, async move |weak, cx| {
-        let (folder, surface, pick) = lookup.await;
+        let (folder, surface, (place, pick)) = lookup.await;
         let _ = weak.update_in(cx, |this, window, cx| {
             let state = this.signal_state();
             if !state.picks.finish(id) { return; }
@@ -1323,6 +1328,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                 return;
             }
             enter(cx.entity_id());
+            this.signal_state().picked_place = Some(place);
             match pick {
                 Destination::Kubernetes { context, namespace, resource, name } => {
                     this.open_kube(host, Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
@@ -1543,8 +1549,8 @@ fn names_popover_of<H: SignalHost>(
             })),
         );
     }
-    if project.is_none() {
-        if card.schema {
+    if project.is_none() || shell.has_signal_page() {
+        if project.is_none() && card.schema {
             let (name, at) = (surface.to_owned(), with(|w| w.pointer));
             head = head.child(
                 icon_btn(
@@ -1558,6 +1564,7 @@ fn names_popover_of<H: SignalHost>(
                 })),
             );
         }
+        let saved = project.as_ref().map(|(root, r)| (root.clone(), (*r).clone()));
         head = head
             .child(
                 icon_btn(
@@ -1565,9 +1572,14 @@ fn names_popover_of<H: SignalHost>(
                     "adwaita/view-refresh-symbolic.svg",
                     card.again_tip.clone(),
                 )
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = current() {
                         s.refresh(std::slice::from_ref(&surface_a));
+                    } else if let (Some(folder), Some(place)) = (this.signal_cwd(), this.signal_place()) {
+                        let name = surface_a.clone();
+                        cx.background_executor().spawn(async move {
+                            Signal::for_place(&folder, place, true).refresh(&[name]);
+                        }).detach();
                     }
                     with(|w| w.pop = None);
                     cx.notify();
@@ -1581,6 +1593,7 @@ fn names_popover_of<H: SignalHost>(
                 )
                 .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     with(|w| w.pop = None);
+                    this.signal_state().opened_definition = saved.clone();
                     show_ref(this, &surface_b, cx);
                 })),
             );
@@ -2282,13 +2295,18 @@ fn card_view<H: SignalHost>(
             move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.signal_state().card = None;
+                    this.signal_state().opened_definition = None;
                     cx.notify();
                 });
             }
         },
     );
     let _ = shell;
-    let Some(card) = current().and_then(|s| page::card(&s, surface)) else {
+    let Some(card) = current().and_then(|s| page::card(&s, surface)).or_else(|| {
+        shell.signal_state().opened_definition.as_ref()
+            .filter(|(_, r)| r.surface == surface)
+            .map(|(root, r)| page::card_of(r, root))
+    }) else {
         return column().child(header).into_any_element();
     };
     let mut body = column()

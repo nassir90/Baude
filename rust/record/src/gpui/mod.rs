@@ -3676,8 +3676,10 @@ impl Record {
                         let value = t.value().to_string();
                         let end = value.split('\n').take(line + 1).map(|l| l.len() + 1).sum::<usize>().saturating_sub(1);
                         t.set_cursor(end.min(value.len()), window, cx);
-                        t.focus(window, cx);
                     });
+                    // (after the window's own first focus, which is put off to the end of this draw)
+                    let text = text.clone();
+                    window.defer(cx, move |window, cx| text.update(cx, |t, cx| t.focus(window, cx)));
                 }
                 // (title:TEXT: TEXT typed over the page's title, as a hand would (its row and tab follow it: P247-1))
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("title:")) {

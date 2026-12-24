@@ -717,6 +717,7 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
     let comments = &pending["asks"][0]["comments"];
     let send = |i: usize| json!({"op":"inbox_send_now","ask":ask,"comment":comments[i]["id"]});
     assert_denied(&mut owner, send(0), "shell");
+    assert_denied(&mut owner, send(1), "shell");
     allowed(&mut owner, send(2));
     let first = received(&log, &["owner-part"]);
     assert!(!first.contains("member-part"), "{first}");
@@ -730,10 +731,10 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
     owner.choose(sid, "plan");
     assert_eq!(owner.reply("plan")["subtype"], "success");
     allowed(&mut owner, send(0));
-    let remaining = other.listing(sid);
-    assert!(!remaining["delivery_hold"].is_string());
-    allowed(&mut owner, send(1));
+    // Send now joins all newly permitted comments on the ask.
     let both = received(&log, &["member-part", "other-part"]);
+    assert_eq!(both.matches("member-part").count(), 1);
+    assert_eq!(both.matches("other-part").count(), 1);
     assert_eq!(both.matches("owner-part").count(), 1);
     assert!(other.listing(sid)["delivery_hold"].is_null());
 }

@@ -433,16 +433,22 @@ impl Shell {
     }
 
     /// One chat moved to its host's trash: where it went said if there was no trash there to take it, and the open
-    /// chat, if it was this one, left for a new one in its folder.
+    /// chat, if it was this one, left for a new one on its host in its folder, with what's written in its box.
     fn trash_one(&mut self, item: HostItem, cx: &mut Context<Self>) {
-        let title = self.network.read(|app| app.session(&item).map(client_core::desktop::chat_title)).unwrap_or_default();
+        let (title, cwd) = self
+            .network
+            .read(|app| app.session(&item).map(|c| (client_core::desktop::chat_title(c), c.cwd.clone().flatten())))
+            .unwrap_or_default();
         self.host_answers(item, "delete", cx, |c, id| async move { c.trash_chat(&id).await }, move |this, item, kept, cx| {
+            if this.view.selected_chat.as_ref() == Some(item) {
+                let picked = this.new_host.replace(item.host.clone());
+                this.new_carries = Some(item.clone());
+                this.start(cwd.or_else(|| this.cwd.clone()), cx);
+                this.new_host = picked;
+            }
+            // (after the start, which takes the last failure away)
             if let Some(folder) = kept {
                 this.failure = Some(say("chat_notes.no_trash", &[("name", title.into()), ("folder", folder.into())]));
-            }
-            if this.view.selected_chat.as_ref() == Some(item) {
-                let cwd = this.cwd.clone();
-                this.start(cwd, cx);
             }
         });
     }

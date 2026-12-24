@@ -1,5 +1,6 @@
 mod passages;
 pub use passages::PassageMarks;
+mod corner;
 mod format;
 mod hooks;
 mod inline;
@@ -10,6 +11,7 @@ mod text_view;
 mod utils;
 
 use gpui::App;
+pub use corner::CodeCorner;
 pub use style::*;
 pub use text_view::*;
 pub use shared_text::SharedText;

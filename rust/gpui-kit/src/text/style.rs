@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, FontWeight, Hsla, ParentElement as _, Pixels, Rems, StyleRefinement, Styled as _, div, linear_color_stop,
-    linear_gradient, px, rems,
+    App, FontWeight, Hsla, Pixels, Rems, StyleRefinement, px, rems,
 };
 
 use crate::{ActiveTheme as _, highlighter::HighlightTheme};
@@ -27,23 +26,6 @@ pub fn heading_scale(level: u8, cx: &App) -> f32 {
 /// Code's shade, inline and in blocks.
 pub fn code_shade(cx: &App) -> gpui::Hsla {
     cx.theme().foreground.opacity(0.06)
-}
-
-/// How far a code block's corner fades in over, px.
-const CORNER_FADE: f32 = 14.;
-
-/// What's over a code block's top right corner (its language, Copy): filled as the block is where it's on `on`, so a
-/// long line runs under it, not through it, and faded in from the left.
-pub fn code_corner(on: Hsla, radius: Pixels, cx: &App) -> Div {
-    let fill = on.blend(code_shade(cx));
-    let fade = linear_gradient(90., linear_color_stop(fill.opacity(0.), 0.), linear_color_stop(fill, 1.));
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .flex()
-        .child(div().w(px(CORNER_FADE)).bg(fade))
-        .child(div().absolute().top_0().bottom_0().right_0().left(px(CORNER_FADE)).rounded_tr(radius).bg(fill))
 }
 
 /// TextViewStyle used to customize the style for [`TextView`]. The default is how everything that's read looks, the

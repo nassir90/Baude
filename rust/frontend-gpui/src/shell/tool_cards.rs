@@ -961,7 +961,6 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
     div()
         .relative()
         .w_full()
-        .group(SharedString::from(format!("code-group:{key:x}")))
         .child(
             div()
                 .id(SharedString::from(format!("code:{key:x}")))
@@ -976,22 +975,20 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
                 .child(inner),
         )
         .child(
-            gpui_kit::text::code_corner(on, px(m.code), cx)
-                .opacity(0.)
-                .group_hover(SharedString::from(format!("code-group:{key:x}")), |s| s.opacity(1.))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("copy-code:{key:x}")))
-                        .relative()
-                        .pt(px(6.))
-                        .pr(px(8.))
-                        .pl(px(4.))
-                        .pb(px(3.))
-                        .cursor_pointer()
-                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.copy", &[])).build(window, cx))
-                        .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
-                ),
+            gpui_kit::text::CodeCorner::new(
+                on,
+                px(m.code),
+                div()
+                    .id(SharedString::from(format!("copy-code:{key:x}")))
+                    .pt(px(6.))
+                    .pr(px(8.))
+                    .pl(px(4.))
+                    .pb(px(3.))
+                    .cursor_pointer()
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.copy", &[])).build(window, cx))
+                    .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
+            ),
         )
         .into_any_element()
 }

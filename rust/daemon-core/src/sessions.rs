@@ -1064,14 +1064,15 @@ fn session_request(
             ]);
             // (its conversation's earlier copies too: left, they'd be listed as chats of their own)
             paths.extend(crate::plain_chats::copies(session.meta.agent_id()));
-            let (mut trashed, mut kept_in) = (Vec::new(), None);
+            let mut trashed: Vec<(PathBuf, Trashed)> = Vec::new();
             for path in paths.into_iter().filter(|p| p.exists()) {
                 match trash(&path) {
-                    Ok(Trashed { to, kept_in: folder }) => {
-                        trashed.push(to);
-                        kept_in = folder.or(kept_in);
-                    }
+                    Ok(there) => trashed.push((path, there)),
                     Err(issue) => {
+                        // (all of it or none: the chat stays, so what went before this does too)
+                        for (path, there) in trashed.iter().rev() {
+                            put_back(there, path);
+                        }
                         return Ok(Some(fail_out(
                             req_of(msg),
                             format!("{} couldn't be moved to the trash: {issue}", path.display()),
@@ -1083,7 +1084,8 @@ fn session_request(
             server.session_event(session, wire::Deleted { session: sid.clone(), ..Default::default() }, false, None);
             *deleted = true;
             server.dirty = true;
-            let trashed = trashed.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            let kept_in = trashed.iter().find_map(|(_, there)| there.kept_in.clone());
+            let trashed = trashed.iter().map(|(_, there)| there.to.to_string_lossy().into_owned()).collect();
             Outgoing::from(wire::Deleted {
                 req,
                 session: sid,
@@ -1738,6 +1740,20 @@ struct Trashed {
     kept_in: Option<PathBuf>,
 }
 
+/// What was trashed moved back to where it was.
+fn put_back(there: &Trashed, path: &Path) {
+    if let Err(issue) = move_to(&there.to, path) {
+        eprintln!("{} couldn't be put back from {}: {issue}", path.display(), there.to.display());
+        return;
+    }
+    // (freedesktop's note of where it came from, beside files/)
+    if let (Some(name), Some(base)) = (there.to.file_name(), there.to.parent().and_then(Path::parent))
+        && there.kept_in.is_none()
+    {
+        let _ = fs::remove_file(base.join("info").join(format!("{}.trashinfo", name.to_string_lossy())));
+    }
+}
+
 /// path moved into folder, whatever disk it's on, under a name nothing there has.
 fn keep_in(path: &Path, folder: &Path) -> io::Result<Trashed> {
     mkdir(folder)?;
@@ -1745,29 +1761,43 @@ fn keep_in(path: &Path, folder: &Path) -> io::Result<Trashed> {
         .map(|n| folder.join(numbered(path, n)))
         .find(|to| to.symlink_metadata().is_err())
         .expect("a name no file has");
-    if fs::rename(path, &to).is_err() {
-        // (another disk: copied whole, and only then removed)
-        if let Err(issue) = copy_all(path, &to) {
-            let _ = if to.is_dir() { fs::remove_dir_all(&to) } else { fs::remove_file(&to) };
-            return Err(issue);
-        }
-        if path.symlink_metadata()?.is_dir() { fs::remove_dir_all(path)? } else { fs::remove_file(path)? }
-    }
+    move_to(path, &to)?;
     Ok(Trashed { to, kept_in: Some(folder.to_path_buf()) })
 }
 
-/// A file or a folder and all in it copied (a link in it: what it leads to, if that's a file).
+/// A file or a folder moved to a path nothing has. On another disk it's copied whole, and only then removed.
+fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let folder = from.symlink_metadata()?.is_dir();
+    if let Err(issue) = copy_all(from, to) {
+        let _ = if folder { fs::remove_dir_all(to) } else { fs::remove_file(to) };
+        return Err(issue);
+    }
+    if folder {
+        // (some of it may be gone by the time one can't be removed: the copy stays)
+        return fs::remove_dir_all(from);
+    }
+    fs::remove_file(from).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
+}
+
+/// A file or a folder and all in it copied, a link in it as a link.
 fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
-    if !from.is_dir() {
+    let kind = from.symlink_metadata()?.file_type();
+    #[cfg(unix)]
+    if kind.is_symlink() {
+        return std::os::unix::fs::symlink(fs::read_link(from)?, to);
+    }
+    if !kind.is_dir() {
         return fs::copy(from, to).map(drop);
     }
     mkdir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        let linked = entry.file_type()?.is_symlink();
-        if !linked || entry.path().is_file() {
-            copy_all(&entry.path(), &to.join(entry.file_name()))?;
-        }
+        copy_all(&entry.path(), &to.join(entry.file_name()))?;
     }
     Ok(())
 }
@@ -4116,6 +4146,18 @@ mod deleted_to_trash {
     }
 
     #[test]
+    fn whats_trashed_can_be_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, base) = (dir.path().join("a.jsonl"), dir.path().join("Trash"));
+        fs::write(&chat, "a").unwrap();
+        let to = trash_in(&chat, &base, PathBuf::new()).unwrap();
+        assert!(!chat.exists() && base.join("info/a.jsonl.trashinfo").exists());
+        put_back(&Trashed { to, kept_in: None }, &chat);
+        assert_eq!(fs::read_to_string(&chat).unwrap(), "a");
+        assert!(!base.join("info/a.jsonl.trashinfo").exists());
+    }
+
+    #[test]
     fn with_no_trash_to_take_it_its_kept_in_baudes_own() {
         let dir = tempfile::tempdir().unwrap();
         let keep = dir.path().join("baude/trash");
@@ -4129,7 +4171,11 @@ mod deleted_to_trash {
         // (another disk: a folder copied whole)
         fs::create_dir_all(dir.path().join("a/b")).unwrap();
         fs::write(dir.path().join("a/b/c"), "c").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("gone", dir.path().join("a/b/link")).unwrap();
         copy_all(&dir.path().join("a"), &keep.join("a")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(keep.join("a/b/link")).unwrap(), Path::new("gone"));
         assert_eq!(fs::read_to_string(keep.join("a/b/c")).unwrap(), "c");
     }
 }

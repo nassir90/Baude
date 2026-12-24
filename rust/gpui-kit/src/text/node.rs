@@ -319,9 +319,6 @@ impl Paragraph {
 thread_local! {
     /// Each code block's scroll, by the block, so a capped block keeps where it's scrolled to as the page redraws.
     static CODE_SCROLLS: std::cell::RefCell<HashMap<usize, gpui::ScrollHandle>> = std::cell::RefCell::default();
-    /// Whether a block's first line runs under its corner, as last laid out: the corner's then shown only while the
-    /// pointer's on the block (its lines wrap, so they can't be scrolled out from under it).
-    static CODE_COVERED: std::cell::RefCell<HashMap<usize, bool>> = std::cell::RefCell::default();
 }
 
 #[derive(Debug, Clone)]
@@ -458,31 +455,13 @@ impl CodeBlock {
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
-                        let covered = CODE_COVERED.with_borrow(|all| all.get(&key).copied().unwrap_or(false));
-                        let group = SharedString::from(format!("codeblock:{key:x}"));
-                        let code = Arc::clone(&self.state);
-                        this.group(group.clone()).child(
-                            super::style::code_corner(
+                        this.child(
+                            super::corner::CodeCorner::new(
                                 style.over.map_or(cx.theme().list, |fill| cx.theme().list.blend(fill)),
                                 cx.theme().radius,
-                                cx,
+                                div().pt_2().pr_2().pl(px(4.)).pb(px(3.)).child(actions(&self, window, cx)),
                             )
-                            .when(covered, |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
-                            .on_children_prepainted(move |parts, window, _| {
-                                let Some(corner) = parts.first() else { return };
-                                let ends = code.lock().ok().and_then(|code| code.first_line_end);
-                                let now = ends.is_some_and(|x| x > corner.left());
-                                let was = CODE_COVERED.with_borrow_mut(|all| {
-                                    if all.len() > 512 {
-                                        all.clear();
-                                    }
-                                    all.insert(key, now)
-                                });
-                                if was.unwrap_or(false) != now {
-                                    window.refresh();
-                                }
-                            })
-                            .child(div().relative().pt_2().pr_2().pl(px(4.)).pb(px(3.)).child(actions(&self, window, cx))),
+                            .over(self.state.clone()),
                         )
                     }),
             )

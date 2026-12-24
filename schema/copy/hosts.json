@@ -27,6 +27,7 @@
     "no_commands": "{$host} has no Baude commands yet: run `baude-daemon install` there",
     "reconnecting": "Reconnecting…",
     "waits_for": "Sent once {$host} is back",
+    "pending_notes": "Record kept unsent notebook changes on this device and will retry when connected.",
     "not_saved": "{$host} didn't save the change: {$why}"
   }
 }

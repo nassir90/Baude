@@ -296,6 +296,8 @@ pub struct Record {
     hosted: hosted::Books,
     /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
     parked: Vec<hosted::Books>,
+    recovering: bool,
+    flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
     wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
     wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
@@ -401,7 +403,16 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let hosted = hosted::Books::new(&store.host);
+        let mut parked: Vec<hosted::Books> = match std::fs::read(Self::pending_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                eprintln!("Record: unreadable pending notebooks: {e}");
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
+        let recovering = !parked.is_empty();
+        let hosted = parked.iter().position(|b| b.key == store.host)
+            .map(|at| parked.remove(at)).unwrap_or_else(|| hosted::Books::new(&store.host));
         let settings = client_core::state::SettingsFile::open_default().ok();
         let res_settings = settings.as_ref().map(|f| f.current()).unwrap_or_default();
         let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
@@ -480,7 +491,9 @@ impl Record {
             handle: Some(window.window_handle()),
             export_rows: Vec::new(),
             hosted,
-            parked: Vec::new(),
+            parked,
+            recovering,
+            flushed: false,
             wrote_tx,
             wrote_rx,
             bot_rows: Vec::new(),
@@ -547,6 +560,16 @@ impl Record {
             .detach();
         }
         me.watch_edits(cx);
+        if recovering {
+            window.defer(cx, |window, cx| {
+                window.push_notification(toast_of(say("hosts.pending_notes", &[])), cx);
+            });
+        }
+        cx.on_app_quit(|this, _| {
+            this.finish_saves();
+            async {}
+        }).detach();
+        cx.on_release(|this, _| this.finish_saves()).detach();
         if let Some(previous) = launch.previous_build.clone() {
             #[cfg(feature = "snapshot")]
             let snapshot = launch.snapshot.is_some();
@@ -1142,7 +1165,9 @@ impl Record {
     /// nothing more to send let go of.
     fn writes_back(&mut self, cx: &mut App) {
         let mut said = Vec::new();
+        let mut changed = false;
         while let Ok((key, id, now, wrote)) = self.wrote_rx.try_recv() {
+            changed |= wrote.is_ok();
             if let Some(b) = self.books_of(&key) {
                 b.wrote(&id, now, wrote.is_ok());
             }
@@ -1174,6 +1199,9 @@ impl Record {
             }
         }
         self.parked.retain(|b| b.unsent());
+        if changed && self.recovering {
+            let _ = self.keep_pending();
+        }
     }
 
     /// A host's notebooks as held here (the one shown, or one left with writes still to go), by its key.
@@ -1273,6 +1301,47 @@ impl Record {
                 let _ = taken.send(ok);
             }
         }
+    }
+
+    fn pending_path() -> std::path::PathBuf {
+        client_core::record::data_dir().join("pending-notebooks.json")
+    }
+
+    fn keep_pending(&mut self) -> std::io::Result<()> {
+        let hosts = std::iter::once(&self.hosted).chain(&self.parked);
+        self.recovering = hosted::Books::keep(&Self::pending_path(), hosts)?;
+        Ok(())
+    }
+
+    fn finish_saves(&mut self) {
+        if self.flushed { return; }
+        if let Err(e) = self.flush_saves() {
+            eprintln!("Record: could not keep notebook edits: {e}");
+        }
+    }
+
+    // The host connections run on the independent Tokio runtime. Share one deadline across
+    // all hosts and any edits made while an earlier revision was being sent.
+    fn flush_saves(&mut self) -> std::io::Result<()> {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        self.store.save()?;
+        self.save_hosted();
+        while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
+            let Some(left) = until.checked_duration_since(std::time::Instant::now()) else { break };
+            let Ok((key, id, now, wrote)) = self.wrote_rx.recv_timeout(left) else { break };
+            if let Some(b) = self.books_of(&key) {
+                b.wrote(&id, now, wrote.is_ok());
+                if wrote.is_ok() && b.dirty(&id) {
+                    self.save_hosted();
+                }
+            }
+        }
+        self.keep_pending()?;
+        if self.recovering {
+            eprintln!("Record: {}", say("hosts.pending_notes", &[]));
+        }
+        self.flushed = true;
+        Ok(())
     }
 
     fn save_now(&mut self) {
@@ -2166,7 +2235,6 @@ impl Record {
     /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
-        self.save_now();
         let Some(program) = client_core::app_update::companion_restart("record") else {
             return self.toast("no executable", window, cx);
         };
@@ -2175,7 +2243,11 @@ impl Record {
         if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
             command.env(crate::PREVIOUS_BUILD, version);
         }
+        if let Err(e) = self.flush_saves() {
+            return self.toast(e.to_string(), window, cx);
+        }
         let error = client_core::restart::exec_command(&mut command);
+        self.flushed = false;
         self.toast(error.to_string(), window, cx);
     }
 

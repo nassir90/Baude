@@ -9,7 +9,7 @@ use client_core::{
     record::meta as record_meta,
     wire::types::{Edit, EditReply, EditStatus, Edits, EditsReply},
 };
-use gpui::{Context, div, prelude::*, px};
+use gpui::{Context, div, prelude::*};
 use gpui::{Entity, Focusable, Pixels, Window};
 use gpui_kit::{ActiveTheme, input::InputState};
 
@@ -307,6 +307,7 @@ impl Record {
         use gpui_kit::input::{Insert, RopeExt as _};
         let state = input.read(cx);
         let edits = self.edits.iter().filter(|e| e.page == page && Some(&e.notebook) == self.current.as_ref());
+        if self.edits.is_empty() && !state.has_review_space() { return vec![]; }
         let text = state.value();
         let mut spans = Vec::new();
         let mut controls = Vec::new();
@@ -329,10 +330,13 @@ impl Record {
             if at.is_none() { shown.gone = Some(true); }
             let pos = state.text().offset_to_point(anchor);
             let below = whole || replacement.contains('\n') || at.is_none();
-            let green = if below { format!("\n{replacement}") } else { replacement.to_string() };
+            // The break belongs to the preceding row. Keep its trailing space clear.
+            if below {
+                spans.push((pos.row, Insert { at: pos.column, text: "\n".into(), style: Default::default() }));
+            }
             let first = spans.len();
-            if !green.is_empty() {
-                spans.push((pos.row, Insert { at: pos.column, text: green.into(),
+            if !replacement.is_empty() {
+                spans.push((pos.row, Insert { at: pos.column, text: replacement.to_owned().into(),
                     style: gpui::HighlightStyle { background_color: Some(bg), ..Default::default() } }));
             }
             // Non-breaking spaces reserve room for the controls in the same shaped line.

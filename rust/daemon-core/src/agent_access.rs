@@ -100,6 +100,21 @@ pub(crate) fn refusal(req: Req, cap: &str) -> baude_wire::types::Error {
     reply
 }
 
+/// Use the host’s member directory, never the sender label supplied by the
+/// comment. Keep the original generic wording for unattributed work.
+fn inbox_hold(writer: &Writer, cap: &str, mesh: &crate::mesh::Mesh, own: &str, name: &str) -> String {
+    if let Writer::Member(member) = writer {
+        let member = crate::state::tidy(&mesh.name(own, name, &member.id), 80);
+        if !member.is_empty() {
+            return say_with(
+                "agent_access.inbox_member",
+                &[("member", member.into()), ("why", reason(cap).into())],
+            );
+        }
+    }
+    held_reason("agent_access.inbox", cap)
+}
+
 /// Recompute from retained work, including on reconnect and access changes.
 /// The member identities remain private to the host.
 pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String> {
@@ -113,8 +128,8 @@ pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String
     {
         held.push(held_reason("agent_access.queue", cap));
     }
-    if let Some(cap) = server.inbox.held_for(server, session) {
-        held.push(held_reason("agent_access.inbox", cap));
+    if let Some((writer, cap)) = server.inbox.held_for(server, session) {
+        held.push(inbox_hold(writer, cap, &server.mesh, server.id(), server.name()));
     }
     if let Some(cap) = session
         .meta
@@ -134,4 +149,29 @@ pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String
         held.push(held_reason("agent_access.autofix", cap));
     }
     (!held.is_empty()).then(|| held.join(". "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_inbox_reply_names_the_member_from_the_host_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(
+            dir.path().join("links.json"),
+            serde_json::json!({"found":[{"id":id,"name":"Studio Laptop"}]}).to_string(),
+        ).unwrap();
+        let mesh = crate::mesh::Mesh::load(dir.path(), false).unwrap();
+        let writer = Writer::Member(StartedBy { id: id.into(), verified: true });
+        assert_eq!(
+            inbox_hold(&writer, "shell", &mesh, "local", "Here"),
+            "Inbox reply from Studio Laptop on hold. Shell access is required"
+        );
+        assert_eq!(
+            inbox_hold(&Writer::Unknown, "shell", &mesh, "local", "Here"),
+            "Inbox reply on hold. Shell access is required"
+        );
+    }
 }

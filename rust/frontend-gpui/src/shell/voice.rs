@@ -27,7 +27,7 @@ impl Drop for VoiceLease {
 #[derive(Default)]
 pub(super) struct Voice {
     pub(super) draft_target: Option<gpui::EntityId>,
-    draft_menu: Option<gpui::EntityId>,
+    pub(super) draft_menu: Option<gpui::EntityId>,
     lease: Option<VoiceLease>,
     background: Option<client_core::voice_route::BackgroundHistory>,
     active: Option<client_core::voice_route::Active>,
@@ -109,11 +109,6 @@ impl Voice {
         } else {
             self.dictation_owner.as_ref().filter(|_| !self.dictating_meta && self.draft_target.is_none())
         }
-    }
-
-    fn cancel_on_blur(&self) -> bool {
-        (self.dictating_meta || self.draft_target.is_some())
-            && !self.dictation.as_ref().is_some_and(|d| d.finishing())
     }
 
     fn widget_can_send(&self) -> bool {
@@ -416,8 +411,18 @@ impl Shell {
             Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
                 .any(|e| e.entity_id() == id && focused(e)),
             None if self.voice.dictating_meta => focused(&self.meta.input),
-            None => focused(&self.composer),
+            None => self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
+                && self.voice.dictation_owner == self.box_key() && focused(&self.composer),
         }
+    }
+
+    /// Only unhandled Escape reaches here, after the focused view and shell layers.
+    pub(super) fn escape_dictation(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.voice.dictation.is_none() || !self.dictation_focused(window, cx) {
+            return false;
+        }
+        self.voice.clear_dictation();
+        true
     }
 
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -433,9 +438,7 @@ impl Shell {
         }
         // (Space, or Shift+Space: a hold that dictates and sends by itself after a pause)
         let plain = gpui::Modifiers { shift: false, ..key.modifiers } == gpui::Modifiers::default();
-        if key.key == "escape" && self.voice.draft_menu.take().is_some() {
-            cx.notify();
-        } else if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
+        if key.key == "enter" && !key.modifiers.shift && !key.modifiers.alt
             && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
             // (Enter, or the send key, while dictating: what's in the box sent once the last words are in)
             if let Some(d) = self.voice.dictation.as_mut() { d.send(); }
@@ -450,9 +453,6 @@ impl Shell {
             // (Space in the box being dictated into: held, sent; Shift+Space held, sent now; let go too soon, nothing)
             if let Some(d) = self.voice.dictation.as_mut() { d.press_send(key.modifiers.shift); }
             self.voice.space_down = true;
-        } else if key.key == "escape" && self.voice.dictation.is_some() {
-            self.voice.clear_dictation();
-            cx.notify();
         } else if key.key != "space" || !plain
             // (a dictation stopped and finishing its last words isn't the box's: its Space types)
             || !((self.voice.dictation.as_ref().is_some_and(|d| !d.finishing()) && self.dictation_focused(window, cx))
@@ -568,6 +568,42 @@ impl Shell {
         false
     }
 
+    /// Regression scene for #729. Exercise the real key dispatch and editor poller
+    /// with a synthetic partial, without opening a microphone or sending anything.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_escape_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        self.voice.dictation = baude_voice::Dictation::scene("listening");
+        self.voice.dictation_owner = self.box_key();
+        self.watch_dictation(composer.clone(), window, cx);
+        cx.spawn_in(window, async move |owner, cx| {
+            let _ = owner.update_in(cx, |shell, window, cx| {
+                composer.update(cx, |input, cx| input.focus(window, cx));
+                let image = super::lightbox::Shown {
+                    data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                    name: "flow.png".into(), path: None, url: None, media: None,
+                };
+                shell.open_picture(&image, None, window, cx);
+            });
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            });
+            let _ = owner.update(cx, |shell, _| {
+                let recording = shell.voice.dictation.as_mut().expect("Escape cancelled dictation");
+                assert!(recording.listening());
+                recording.preview.partial("Still recording".into());
+            });
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = owner.update(cx, |shell, cx| {
+                assert!(shell.lightbox.is_none());
+                assert!(shell.voice.dictation.as_ref().is_some_and(|d| d.listening()));
+                assert_eq!(composer.read(cx).value().as_ref(), "Still recording");
+                eprintln!("voice:escape-image passed");
+            });
+        }).detach();
+    }
+
     pub(super) fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gesture) = &self.voice.dictation else { return };
         let mut ready = false;
@@ -594,11 +630,10 @@ impl Shell {
                             || this.attachments.get(&owner).is_some_and(|a| !a.is_empty()));
                         let pending = if editor { false } else if meta { this.meta.starting || this.meta.resuming } else { this.pending };
                         let foreground = window.is_window_active();
-                        // A pending key gesture needs its original focus. An established
-                        // recording outlives window deactivation, including input-only boxes.
+                        // Only the initial hold needs focus. The editor still owns its
+                        // recording under a menu, image, page or another application.
                         let cancel = blocked || this.voice.call.is_some()
-                            || (!active.recording() && !active.needs_input() && (!foreground || !focused || moved))
-                            || (foreground && !focused && this.voice.cancel_on_blur());
+                            || (!active.recording() && !active.needs_input() && (!foreground || !focused || moved));
                         if moved && !cancel && active.listening() {
                             this.move_dictation(owner, None, cx);
                         } else if moved || cancel {
@@ -1389,15 +1424,13 @@ mod tests {
     }
 
     #[test]
-    fn meta_finishes_after_blur_and_only_its_own_submit_disarms_it() {
+    fn only_metas_own_submit_disarms_its_send() {
         let mut voice = Voice {
             dictating_meta: true,
             dictation: baude_voice::Dictation::scene("listening"),
             ..Default::default()
         };
-        assert!(voice.cancel_on_blur());
         voice.dictation.as_mut().unwrap().finish_and_send();
-        assert!(!voice.cancel_on_blur());
         voice.composer_submitted(false);
         assert!(voice.dictation.as_ref().unwrap().finishing_send());
         voice.composer_submitted(true);

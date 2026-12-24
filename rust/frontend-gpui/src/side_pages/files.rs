@@ -22,7 +22,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, press::OpensOnRightClick as _, thumbnail::{Visit, visible}, tooltip::Tooltip};
 
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
@@ -63,7 +63,7 @@ struct State {
     gallery_entries: Option<(String, Vec<Entry>, Vec<(Entry, f32, bool)>)>,
     reading: Option<String>,
     /// A row's menu open: its path, where it was asked for.
-    menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    menu: Option<gpui_kit::menu::MenuAt>,
     /// "Path copied", while it shows.
     copied: Option<std::time::Instant>,
     /// A picture clicked: its folder's pictures and the one clicked, opened in the large view as the window's next
@@ -847,9 +847,7 @@ fn render(
         None => tree_view(page, &root, metrics, cx),
     };
     let mut out = column().size_full().relative().child(head).child(body);
-    if let Some((path, at)) = page.state.menu.clone() {
-        out = out.child(menu(page, &path, at, cx));
-    }
+    out = out.children(page.state.menu.as_ref().map(gpui_kit::menu::MenuAt::view));
     if page
         .state
         .copied
@@ -990,13 +988,10 @@ fn tree_view(
                     }
                     cx.notify();
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                        this.state.menu = Some((p2.clone(), e.position));
-                        cx.notify();
-                    }),
-                ).into_any_element(),
+                .opens_on_right_click({
+                    let page = cx.entity();
+                    move |at, on, window, cx| page.update(cx, |this, cx| open_menu(this, &p2, at, on, window, cx))
+                }).into_any_element(),
             lines,
         ));
     }
@@ -1231,71 +1226,39 @@ fn gallery_view(
 }
 
 /// A row's menu (FilesPage.menu): Show as a gallery (a folder's), Copy Path, Open in your file manager.
-fn menu(
-    page: &mut FilesPage,
-    path: &str,
-    at: gpui::Point<gpui::Pixels>,
-    cx: &mut Context<FilesPage>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
+fn open_menu(page: &mut FilesPage, path: &str, at: gpui::Point<gpui::Pixels>, on: Option<gpui::Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut Context<FilesPage>) {
+    use gpui_kit::menu::{MenuAt, PopupMenuItem};
     let is_dir = if page.elsewhere.is_some() { page.state.items.get(path).is_some_and(|i| i.dir) } else { std::path::Path::new(path).is_dir() };
-    let mut items: Vec<(String, u8)> = Vec::new();
-    if is_dir {
-        items.push((Copy::show_gallery(), 0));
-    }
-    items.push((Copy::copy_path(), 1));
-    if page.elsewhere.is_none() {
-        items.push((Copy::file_manager(), 2));
-    }
-    let mut column_ = column().p(px(4.));
-    for (label, what) in items {
-        let p = path.to_owned();
-        column_ = column_.child(
-            flat(SharedString::from(format!("files-menu:{what}")))
-                .label(label)
-                .w_full()
-                .justify_start()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.menu = None;
-                    match what {
-                        0 => show_gallery(this, true, Some(p.clone()), true),
-                        1 => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(p.clone()));
-                            this.state.copied = Some(std::time::Instant::now());
-                            let weak = cx.entity().downgrade();
-                            cx.spawn(async move |_, cx| {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(2600))
-                                    .await;
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            })
-                            .detach();
-                        }
-                        _ => core::launch(&p, true),
-                    }
+    let here = page.elsewhere.is_none();
+    let (gallery, copy, copied, manager) = (path.to_owned(), path.to_owned(), cx.entity(), path.to_owned());
+    let shown = cx.entity();
+    let fill = move |menu: gpui_kit::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_kit::menu::PopupMenu>| {
+        menu.when(is_dir, |menu| {
+            menu.item(PopupMenuItem::new(Copy::show_gallery()).on_click(move |_, _, cx| {
+                shown.update(cx, |this, cx| {
+                    show_gallery(this, true, Some(gallery.clone()), true);
                     cx.notify();
-                })),
-        );
-    }
-    gpui::deferred(
-        gpui::anchored().position(at).child(
-            div()
-                .id("files-menu")
-                .occlude()
-                .min_w(px(180.))
-                .rounded(px(8.))
-                .bg(theme.popover)
-                .shadow_md()
-                .child(column_)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.state.menu = None;
-                    cx.notify();
-                })),
-        ),
-    )
-    .into_any_element()
+                });
+            }))
+        })
+        .item(PopupMenuItem::new(Copy::copy_path()).on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+            copied.update(cx, |this, cx| {
+                this.state.copied = Some(std::time::Instant::now());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(2600)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+                cx.notify();
+            });
+        }))
+        .when(here, |menu| {
+            menu.item(PopupMenuItem::new(Copy::file_manager()).on_click(move |_, _, _| core::launch(&manager, true)))
+        })
+    };
+    page.state.menu = Some(MenuAt::open(at, on, window, cx, fill, |page: &mut FilesPage| page.state.menu = None));
 }
-
 
 #[cfg(test)]
 fn files_window(cx: &mut gpui::TestAppContext, page: FilesPage) -> (gpui::Entity<FilesPage>, &mut gpui::VisualTestContext) {

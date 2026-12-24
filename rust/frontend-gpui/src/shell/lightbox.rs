@@ -620,8 +620,7 @@ impl Shell {
     pub(super) fn lightbox_left(&mut self, frame: Option<u64>) {
         let id = frame.unwrap_or(self.window.window_id().as_u64());
         self.lightbox.take_if(|l| l.window.window_id().as_u64() == id);
-        self.link_menu.take_if(|(.., over)| over.window_id().as_u64() == id);
-        self.sel_menu.take_if(|(_, over)| over.window_id().as_u64() == id);
+        self.row_menu_open.take_if(|m| m.over_id().as_u64() == id);
     }
 
     /// A press begins in window: what has its focus, before what's pressed takes it (focus_before).
@@ -632,12 +631,19 @@ impl Shell {
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
     /// One clicked in Files is opened by the next draw: kept for that (lightbox_view).
-    pub(super) fn press_ended(&mut self, window: &Window, cx: &mut Context<Self>) {
-        cx.defer_in(window, |this, _, cx| {
-            if !this.side.files.read(cx).opening() {
-                this.pressed_from = None;
-            }
+    pub(super) fn press_ended(shell: gpui::WeakEntity<Self>, cx: &mut gpui::App) {
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |this, cx| {
+                if !this.side.files.read(cx).opening() {
+                    this.pressed_from = None;
+                }
+            });
         });
+    }
+
+    /// The window's part that hears it (an element under an open menu wouldn't).
+    pub(super) fn hears_presses_end(shell: gpui::WeakEntity<Self>) -> impl gpui::IntoElement {
+        gpui_kit::press::any_release(move |_, cx| Self::press_ended(shell.clone(), cx))
     }
 
     /// What's shown and how far it's got (the voice:click-media scene).

@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use crate::{Selectable, StyledExt as _, actions::Cancel, v_flex};
+use crate::{Selectable, StyledExt as _, actions::Cancel, press::{self, PicksOnRelease as _}, v_flex};
 
 const CONTEXT: &str = "Popover";
 pub(crate) fn init(cx: &mut App) {
@@ -171,10 +171,7 @@ impl Popover {
             Anchor::BottomLeft => Anchor::TopLeft,
             Anchor::BottomRight => Anchor::TopRight,
             other => other.other_side_along(gpui::Axis::Vertical),
-        }) + Point {
-            x: px(0.),
-            y: -bounds.size.height,
-        }
+        })
     }
 }
 
@@ -315,7 +312,10 @@ impl RenderOnce for Popover {
             .child((trigger)(open, window, cx))
             .on_mouse_down(self.mouse_button, {
                 let state = state.clone();
-                move |_, window, cx| {
+                move |ev, window, cx| {
+                    if !open {
+                        press::begin_button(ev.position, trigger_bounds, window);
+                    }
                     state.update(cx, |state, cx| {
                         // We force set open to false to toggle it correctly.
                         // Because if the mouse down out will toggle open first.
@@ -338,6 +338,9 @@ impl RenderOnce for Popover {
                     |_, _, _, _| {},
                 )
                 .absolute()
+                // (over the trigger: left where it falls, it's measured one trigger lower)
+                .top_0()
+                .left_0()
                 .size_full(),
             );
 
@@ -362,6 +365,14 @@ impl RenderOnce for Popover {
                             .size_full()
                             .occlude()
                             .tab_group()
+                            .picks_on_release()
+                            .closes_on_release({
+                                let state = state.clone();
+                                move |window, cx| {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    cx.notify(parent_view_id);
+                                }
+                            })
                             .when(self.appearance, |this| this.popover_style(cx).p_3())
                             .map(|this| match self.anchor {
                                 Anchor::TopLeft | Anchor::TopRight => this.top_1(),

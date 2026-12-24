@@ -45,6 +45,7 @@ use gpui::{
     Subscription, Window, WindowOptions, div, prelude::*,
     px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{
     ActiveTheme, Root, Selectable, Sizable, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
@@ -4388,7 +4389,7 @@ impl Render for Record {
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .selected(self.menu_open)
-            .on_click(move |_, _, cx| {
+            .opens_on_press(self.menu_open, move |_, _, cx| {
                 menu_me.update(cx, |this, cx| {
                     // (a press that shut it, as it went down outside: not opened again)
                     let just_shut = this.menu_shut.is_some_and(|at| at.elapsed() < Duration::from_millis(250));

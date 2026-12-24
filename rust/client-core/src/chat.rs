@@ -248,7 +248,15 @@ impl ChatOptions {
 
     /// The mode it starts in, or is shown in before one's picked: the one picked, else its model's (default_mode).
     pub fn mode_or_default(&self) -> String {
-        self.mode.clone().unwrap_or_else(|| default_mode(self.model.as_deref()).into())
+        let model = self.model.as_deref();
+        let Some(mode) = self.mode.as_deref() else { return default_mode(model).into() };
+        // Codex and Antigravity map a stale mode from another program to Manual.
+        if matches!(mode_program(model), "codex" | "antigravity")
+            && !mode_keys(model).iter().any(|(value, _)| *value == mode)
+        {
+            return "default".into();
+        }
+        mode.to_owned()
     }
 
     /// Only a new chat takes the draft choices. A listed chat's missing
@@ -281,7 +289,7 @@ impl ChatOptions {
                 let model = (value != "default").then_some(value);
                 // (a model of another kind (Codex, Antigravity, Claude): a mode picked for the old one isn't one for
                 // it, and Auto means another thing there: the new one's own, unless one's picked again)
-                if permission_modes(model.as_deref()) != permission_modes(self.model.as_deref()) {
+                if mode_program(model.as_deref()) != mode_program(self.model.as_deref()) {
                     self.mode = None;
                 }
                 self.model = model;
@@ -1231,26 +1239,36 @@ mod status_tests {
     }
 }
 
+fn mode_program(model: Option<&str>) -> &'static str {
+    let value = model.unwrap_or_default();
+    // Preserve older unqualified Codex IDs. An explicit provider wins.
+    if !value.contains('/') && value.contains("-codex") {
+        "codex"
+    } else {
+        crate::models::program(value)
+    }
+}
+
 /// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
 pub fn default_mode(model: Option<&str>) -> &'static str {
-    if permission_modes(model).len() == 3 {
+    if mode_program(model) == "codex" {
         "default"
     } else {
         "auto"
     }
 }
 
-/// The permission modes a chat on this model can be in (baudelib.claude.MODES, fewer for Codex and Antigravity):
-/// (value, its words in schema/copy mode_effort).
-pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
-    let model = model.unwrap_or_default();
-    let modes: &[(&str, &str)] = if model.starts_with("codex/") || model.contains("-codex") {
+/// The program determines the available modes, even when another program's
+/// name occurs inside a model ID. Keep the keys untranslated until display.
+fn mode_keys(model: Option<&str>) -> &'static [(&'static str, &'static str)] {
+    let program = mode_program(model);
+    if program == "codex" {
         &[
             ("default", "manual"),
             ("auto", "auto"),
             ("bypassPermissions", "codex_bypass"),
         ]
-    } else if model.starts_with("antigravity/") {
+    } else if program == "antigravity" {
         &[
             ("default", "manual"),
             ("acceptEdits", "accept_edits"),
@@ -1267,11 +1285,20 @@ pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
             ("dontAsk", "dont_ask"),
             ("bypassPermissions", "bypass"),
         ]
-    };
-    modes
-        .iter()
-        .map(|(value, key)| (*value, say(&format!("mode_effort.{key}"), &[])))
-        .collect()
+    }
+}
+
+fn mode_label(key: &str) -> String {
+    say(&format!("mode_effort.{key}"), &[])
+}
+
+/// The closed picker needs only the current mode's label.
+pub fn permission_mode_label(model: Option<&str>, mode: &str) -> Option<String> {
+    mode_keys(model).iter().find(|(value, _)| *value == mode).map(|(_, key)| mode_label(key))
+}
+
+pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
+    mode_keys(model).iter().map(|(value, key)| (*value, mode_label(key))).collect()
 }
 
 /// An effort level's words (schema/copy mode_effort.effort_*); one it doesn't know, as it is.
@@ -1411,6 +1438,31 @@ mod child_tests {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn antigravity_mode_picker_follows_the_program() {
+        let model = "antigravity/demo-codex";
+        let modes = permission_modes(Some(model));
+        let values = modes.iter().map(|(value, _)| *value).collect::<Vec<_>>();
+        assert_eq!(values, ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+        for (mode, label) in &modes {
+            assert_eq!(permission_mode_label(Some(model), mode).as_ref(), Some(label));
+        }
+        let mut draft = ChatOptions::new_chat();
+        draft.apply(ChatSetting::Model(model.into()));
+        assert_eq!(draft.mode_or_default(), "auto");
+        draft.apply(ChatSetting::Mode("plan".into()));
+        draft.apply(ChatSetting::Model("antigravity/default".into()));
+        assert_eq!(draft.mode_or_default(), "plan");
+        draft.mode = Some("dontAsk".into());
+        assert_eq!(draft.mode_or_default(), "default");
+        draft.apply(ChatSetting::Model("codex/demo".into()));
+        assert_eq!(draft.mode, None);
+        assert_eq!(draft.mode_or_default(), "default");
+        assert!(permission_mode_label(Some("codex/demo"), "plan").is_none());
+        assert!(permission_mode_label(Some("openai/demo-codex"), "dontAsk").is_some());
+        assert_eq!(default_mode(Some("gpt-5-codex")), "default");
+    }
 
     /// BaudeInternal#697: a new chat's mode is its model's (Codex's Manual, Claude's Auto), not fixed before its
     /// model's picked; a model of another kind drops a mode picked for the old one.

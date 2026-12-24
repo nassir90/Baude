@@ -359,11 +359,11 @@ pub fn render_line<T: PageHost>(
     }
     let (mut size, mut weight, mut top) = (body, FontWeight::NORMAL, body * page_looks::LINE_SPACE);
     if let LineKind::Heading(n) = kind {
-        let heading = page_looks::heading(n);
-        let w = heading.weight;
+        let (above, _) = page_looks::heading_space(n);
+        let w = page_looks::heading(n).1;
         size = body * page_looks::heading_scale(n, cx);
         weight = w;
-        top = heading.above * body;
+        top = above * body;
         // (the heading's weight under the rest: its markup grey, at the text's weight)
         let past = map
             .iter()
@@ -526,7 +526,7 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
             _ => 0.,
         };
         if let LineKind::Heading(n) = kind {
-            after_heading = Some(page_looks::heading(n).below * body);
+            after_heading = Some(page_looks::heading_space(n).1 * body);
         }
         out.push(div().pt(px(pad)).child(el).into_any_element());
     }

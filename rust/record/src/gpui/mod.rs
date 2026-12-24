@@ -3843,7 +3843,7 @@ impl Record {
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
                 let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
-                let quote_style = || gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() };
+                let quote_style = || gpui_kit::text::TextViewStyle::default().quote_rule(quote_rule);
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c

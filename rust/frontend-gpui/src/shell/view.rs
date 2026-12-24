@@ -3748,34 +3748,16 @@ pub(super) fn transcript_item_beside(
     let theme = cx.theme().clone();
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
-        let code_bg = theme.foreground.opacity(0.06);
         let dim = theme.muted_foreground;
-        let mut style = TextViewStyle::default()
-            .paragraph_gap(gpui::rems(0.35))
-            .heading_font_size(move |level, _| {
-                px(match level {
-                    1 => 22.,
-                    2 => 18.,
-                    3 => 16.,
-                    _ => 15.,
-                })
-            });
-        style.is_dark = dark;
-        if dark {
-            style.highlight_theme =
-                gpui_kit::highlighter::HighlightTheme::default_dark().clone();
-        }
+        // (how it looks is every view's: gpui_kit's TextViewStyle)
         let mut refinement = gpui::StyleRefinement::default();
-        refinement.background = Some(code_bg.into());
-        // (code at the chat's size, its zoom too)
-        refinement.text.font_size = Some(px(metrics.mono).into());
         // (as tall as its lines, up to code_max; past that it scrolls inside)
         refinement.max_size.height = Some(px(metrics.code_max).into());
         refinement.overflow.y = Some(gpui::Overflow::Scroll);
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .style(style.code_block(refinement))
+            .style(TextViewStyle::default().code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));

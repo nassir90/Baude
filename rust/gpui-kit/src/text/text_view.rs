@@ -104,6 +104,7 @@ pub struct TextView {
     passages: Option<super::PassageMarks>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    look: Box<TextViewStyle>,
 }
 
 #[derive(PartialEq)]
@@ -215,7 +216,6 @@ enum InitState {
     Initializing {
         type_: TextViewType,
         text: SharedString,
-        style: Box<TextViewStyle>,
         highlight_theme: Arc<HighlightTheme>,
     },
     Initialized {
@@ -227,6 +227,8 @@ pub(crate) struct TextViewState {
     parent_entity: Option<EntityId>,
     tx: Option<smol::channel::Sender<Update>>,
     parsed_result: Option<Result<ParsedContent, SharedString>>,
+    /// The look it was last asked for in.
+    look: Option<TextViewStyle>,
     focus_handle: Option<FocusHandle>,
     /// The bounds of the text view
     pub(super) bounds: Bounds<Pixels>,
@@ -257,6 +259,7 @@ impl TextViewState {
             parent_entity: None,
             tx: None,
             parsed_result: None,
+            look: None,
             focus_handle: Some(focus_handle),
             bounds: Bounds::default(),
             selection_positions: (None, None),
@@ -414,7 +417,6 @@ impl TextView {
             InitState::Initializing {
                 type_,
                 text: text.clone(),
-                style: Default::default(),
                 highlight_theme: highlight_theme.clone(),
             }
         }
@@ -457,6 +459,7 @@ impl TextView {
             table_click: None,
             scrollable: false,
             code_block_actions: None,
+            look: Default::default(),
         }
     }
 
@@ -492,6 +495,7 @@ impl TextView {
             table_click: None,
             scrollable: false,
             code_block_actions: None,
+            look: Default::default(),
         }
     }
 
@@ -517,14 +521,7 @@ impl TextView {
 
     /// Set [`TextViewStyle`].
     pub fn style(mut self, style: TextViewStyle) -> Self {
-        if let Some(init_state) = &mut self.init_state {
-            match init_state {
-                InitState::Initializing { style: s, .. } => **s = style,
-                InitState::Initialized { tx } => {
-                    let _ = tx.try_send(Update::Style(Box::new(style)));
-                }
-            }
-        }
+        self.look = Box::new(style);
         self
     }
 
@@ -614,14 +611,22 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = (*self.look).clone();
+        style.is_dark = cx.theme().mode.is_dark();
+        style.highlight_theme = cx.theme().highlight_theme.clone();
+        // (parsed in another look than this one: a code block's colours are made as it's parsed)
+        if let Some(InitState::Initialized { tx }) = &self.init_state
+            && self.state.read(cx).look.as_ref() != Some(&style)
+        {
+            let _ = tx.try_send(Update::Style(Box::new(style.clone())));
+            self.state.update(cx, |state, _| state.look = Some(style.clone()));
+        }
         if let Some(InitState::Initializing {
             type_,
             text,
-            style,
             highlight_theme,
         }) = self.init_state.take()
         {
-            let style = *style;
             let highlight_theme = highlight_theme.clone();
             let code_block_actions = self.code_block_actions.clone();
             let (tx, rx) = smol::channel::unbounded::<Update>();
@@ -637,8 +642,10 @@ impl Element for TextView {
 
             self.state.update(cx, {
                 let tx = tx.clone();
+                let look = style.clone();
                 |state, _| {
                     state.parsed_result = Some(parsed_result);
+                    state.look = Some(look);
                     state.tx = Some(tx);
                 }
             });
@@ -694,6 +701,8 @@ impl Element for TextView {
             .track_focus(focus_handle)
             .size_full()
             .relative()
+            // (each line by its own size, a heading's too, whatever the list or panel it's in is set in)
+            .line_height(gpui::phi())
             .on_action({
                 let state = self.state.clone();
                 move |_: &input::Copy, _, cx| {

@@ -264,9 +264,8 @@ impl Shell {
                         .overflow_y_scroll()
                         .child(
                             gpui_kit::text::TextView::markdown("update-notes-text", notes.trim().to_owned(), window, cx).style(
-                                // (headings a step over its text, under the dialog's title; paragraphs as a reply's)
+                                // (headings a step over its text, under the dialog's title)
                                 gpui_kit::text::TextViewStyle::default()
-                                    .paragraph_gap(gpui::rems(0.35))
                                     .heading_font_size(|level, _| px(if level <= 2 { 16. } else { 15. })),
                             ),
                         ),

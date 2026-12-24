@@ -426,9 +426,13 @@ impl CodeBlock {
                             .id(("codeblock", key))
                             .p_3()
                             .rounded(cx.theme().radius)
-                            .bg(cx.theme().muted)
+                            .bg(cx.theme().foreground.opacity(0.06))
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(crate::scaled_code_size(cx.theme().mono_font_size))
+                            // (against the text around it, so it follows the text's zoom)
+                            .text_size(
+                                window.text_style().font_size.to_pixels(window.rem_size())
+                                    * (cx.theme().mono_font_size / cx.theme().font_size),
+                            )
                             .refine_style(&style.code_block)
                             .track_scroll(&handle)
                             .child(
@@ -1482,20 +1486,12 @@ impl Node {
                 .child(paragraph.render(node_cx, false, None, window, cx))
                 .into_any_element(),
             Node::Heading { level, children } => {
-                let (text_size, font_weight) = match level {
-                    1 => (rems(2.), FontWeight::BOLD),
-                    2 => (rems(1.5), FontWeight::SEMIBOLD),
-                    3 => (rems(1.25), FontWeight::SEMIBOLD),
-                    4 => (rems(1.125), FontWeight::SEMIBOLD),
-                    5 => (rems(1.), FontWeight::SEMIBOLD),
-                    6 => (rems(1.), FontWeight::MEDIUM),
-                    _ => (rems(1.), FontWeight::NORMAL),
+                let around = window.text_style().font_size.to_pixels(window.rem_size());
+                let font_weight = super::style::heading(*level).1;
+                let text_size = match node_cx.style.heading_font_size.as_ref() {
+                    Some(f) => f(*level, around),
+                    None => around * super::style::heading_scale(*level, cx),
                 };
-
-                let mut text_size = text_size.to_pixels(node_cx.style.heading_base_font_size);
-                if let Some(f) = node_cx.style.heading_font_size.as_ref() {
-                    text_size = (f)(*level, node_cx.style.heading_base_font_size);
-                }
 
                 h_flex()
                     .id(("h", *level as usize))

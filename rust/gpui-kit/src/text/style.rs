@@ -1,26 +1,40 @@
 use std::sync::Arc;
 
-use gpui::{Pixels, Rems, StyleRefinement, px, rems};
+use gpui::{App, FontWeight, Pixels, Rems, StyleRefinement, rems};
 
-use crate::highlighter::HighlightTheme;
+use crate::{ActiveTheme as _, highlighter::HighlightTheme};
 
-/// TextViewStyle used to customize the style for [`TextView`].
+/// A heading's size in px where the text around it is at the theme's own size, and its weight: every heading there is,
+/// a reply's, an ask's and a page's.
+pub fn heading(level: u8) -> (f32, FontWeight) {
+    match level {
+        0 | 1 => (22., FontWeight::BOLD),
+        2 => (18., FontWeight::SEMIBOLD),
+        3 => (16., FontWeight::SEMIBOLD),
+        4 | 5 => (15., FontWeight::SEMIBOLD),
+        _ => (15., FontWeight::MEDIUM),
+    }
+}
+
+/// A heading's size against the text's around it.
+pub fn heading_scale(level: u8, cx: &App) -> f32 {
+    heading(level).0 / f32::from(cx.theme().font_size)
+}
+
+/// TextViewStyle used to customize the style for [`TextView`]. The default is how everything that's read looks, the
+/// chat's replies first: change it here, not where a view's made. A size goes by the text the view's in, so it follows
+/// a zoom; whether it's dark is the theme's.
 #[derive(Clone)]
 pub struct TextViewStyle {
-    /// Gap of each paragraphs, default is 1 rem.
+    /// Gap of each paragraphs, default is 0.35 rem.
     pub paragraph_gap: Rems,
-    /// Base font size for headings, default is 14px.
-    pub heading_base_font_size: Pixels,
-    /// Function to calculate heading font size based on heading level (1-6).
-    ///
-    /// The first parameter is the heading level (1-6), the second parameter is the base font size.
-    /// The second parameter is the base font size.
+    /// Another size for headings than [`heading`]'s, by the level (1-6) and the size of the text around.
     pub heading_font_size: Option<Arc<dyn Fn(u8, Pixels) -> Pixels + Send + Sync + 'static>>,
-    /// Highlight theme for code blocks. Default: [`HighlightTheme::default_light()`]
-    pub highlight_theme: Arc<HighlightTheme>,
+    /// The theme's syntax colours: the view's own to set, as is_dark.
+    pub(crate) highlight_theme: Arc<HighlightTheme>,
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
-    pub is_dark: bool,
+    pub(crate) is_dark: bool,
     pub quote_rule: Option<gpui::Hsla>,
 }
 
@@ -28,7 +42,7 @@ impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
         self.quote_rule == other.quote_rule
             && self.paragraph_gap == other.paragraph_gap
-            && self.heading_base_font_size == other.heading_base_font_size
+            && self.is_dark == other.is_dark
             && self.highlight_theme == other.highlight_theme
     }
 }
@@ -36,8 +50,7 @@ impl PartialEq for TextViewStyle {
 impl Default for TextViewStyle {
     fn default() -> Self {
         Self {
-            paragraph_gap: rems(1.),
-            heading_base_font_size: px(14.),
+            paragraph_gap: rems(0.35),
             heading_font_size: None,
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
@@ -48,7 +61,7 @@ impl Default for TextViewStyle {
 }
 
 impl TextViewStyle {
-    /// Set paragraph gap, default is 1 rem.
+    /// Set paragraph gap, default is 0.35 rem.
     pub fn paragraph_gap(mut self, gap: Rems) -> Self {
         self.paragraph_gap = gap;
         self
@@ -62,9 +75,58 @@ impl TextViewStyle {
         self
     }
 
+    /// A quote's bar in this colour, at the theme's width.
+    pub fn quote_rule(mut self, colour: gpui::Hsla) -> Self {
+        self.quote_rule = Some(colour);
+        self
+    }
+
     /// Set style for code blocks.
     pub fn code_block(mut self, style: StyleRefinement) -> Self {
         self.code_block = style;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, relative};
+
+    use super::*;
+    use crate::text::TextView;
+
+    struct Page(f32);
+
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // (a panel with lines of its own, as Record's Meta and the Tasks page have)
+            div().w(px(400.)).text_size(px(self.0)).line_height(relative(1.)).child(
+                div().debug_selector(|| "view".into()).child(TextView::markdown("page", "# Heading", window, cx)),
+            )
+        }
+    }
+
+    /// A heading's in proportion to the text around it, on a line of its own height, not the panel's.
+    #[gpui::test]
+    fn a_heading_follows_the_text_around_it(cx: &mut TestAppContext) {
+        let mut tall = |size: f32| {
+            cx.update(crate::init);
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let page = cx.new(|_| Page(size));
+                crate::Root::new(page, window, cx)
+            });
+            cx.run_until_parked();
+            f32::from(cx.debug_bounds("view").expect("drawn").size.height)
+        };
+        let (small, large) = (tall(16.), tall(32.));
+        let line = 22. * 1.618;
+        assert!((large - small - line).abs() < 2., "{small} {large}");
+    }
+
+    #[test]
+    fn a_theme_change_is_another_look() {
+        let light = TextViewStyle::default();
+        assert!(light == light.clone());
+        assert!(light != TextViewStyle { is_dark: true, ..light.clone() }, "its code's colours are made again");
     }
 }

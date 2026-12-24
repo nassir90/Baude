@@ -1355,10 +1355,14 @@ impl Record {
 
     fn review_pending(&mut self, key: &str, id: &str, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_host(key.to_owned(), window, cx);
-        if let Some(n) = self.hosted.find(id) {
-            let text = n.pages.get(page).cloned();
+        if self.hosted.has(id) {
+            let text = self.hosted.review_text(id,page).cloned();
             self.show(Some(id), window, cx);
-            if text.is_some() { self.open_note(page, true, window, cx); }
+            if !page.is_empty() && text.is_some() { self.open_note(page, true, window, cx); }
+            else {
+                let key = if page.is_empty() { "hosts.review_rename" } else { "hosts.review_deletion" };
+                self.toast(say(key, &[("item", text.as_deref().unwrap_or(page).into())]), window, cx);
+            }
             if self.hosted.refusal(id, page).is_some() {
                 self.reviewed_draft = Some((key.into(), id.into(), page.into(), text));
             }
@@ -1369,14 +1373,14 @@ impl Record {
     fn ask_discard(&mut self, key: String, id: String, page: String, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host_name(&key);
         let Some(n) = self.hosted.find(&id) else { return };
-        let before = n.pages.get(&page).cloned();
+        let before = self.hosted.review_text(&id,&page).cloned();
         let name = n.name.clone();
         Self::ask_sure(
-            say("hosts.stop_retry", &[("page", page.as_str().into())]),
+            say(if page.is_empty() { "hosts.undo_rename" } else if before.is_none() { "hosts.undo_deletion" } else { "hosts.stop_retry" }, &[("page", page.as_str().into())]),
             say("hosts.stop_detail", &[("host", host.into()), ("name", name.into())]),
             say("hosts.discard_retry", &[]), window, cx,
             move |this, window, cx| {
-                if this.hosted.key != key || this.hosted.find(&id).and_then(|n| n.pages.get(&page)) != before.as_ref()
+                if this.hosted.key != key || this.hosted.review_text(&id,&page) != before.as_ref()
                     || !this.hosted.discard_page(&id, &page) {
                     return this.toast(say("hosts.review_again", &[]), window, cx);
                 }
@@ -4495,7 +4499,10 @@ impl Record {
                         && b.refusal(id, &page).is_some()
                         && self.reviewed_draft.as_ref().is_some_and(|(k, i, p, text)|
                             k == &key && i == id && p == &page && b.can_discard(id, &page, text));
-                    let args = [("name", n.name.as_str().into()), ("page", page.as_str().into())];
+                    let item = if page.is_empty() { say("hosts.rename_item",&[]) } else if !n.pages.contains_key(&page) {
+                        say("hosts.delete_item",&[("page",page.as_str().into())])
+                    } else { page.clone() };
+                    let args = [("name", n.name.as_str().into()), ("page", item.into())];
                     let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
                     let id = id.clone();
                     pending.push(menu_ui::item_row(format!("retry-{}", pending.len()), label, None, None, true, look, cx,

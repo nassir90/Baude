@@ -1,4 +1,4 @@
-//! The Kubernetes and database names in the catalogue, as lookupkube.py reads them: what a folder's manifests and
+//! The Kubernetes and database names in the catalogue: what a folder's manifests and
 //! Helm charts define (`manifest_objects`, `render`), the kubeconfig's contexts and the clusters k3d, kind and
 //! minikube made (`contexts`, `made_as`), the workloads running in local clusters (`running`), and the Postgres and
 //! ArangoDB databases running here, in Docker or a local cluster, with their tables (`db_names`). It reads files and

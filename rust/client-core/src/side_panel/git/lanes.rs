@@ -1,4 +1,4 @@
-//! The commit graph's lanes (gitread.git_lanes): where each row of a log (newest first) draws its dot and lines.
+//! The commit graph's lanes: where each row of a log (newest first) draws its dot and lines.
 
 /// One row's slice of the graph. Lines are (column, lane id), the id staying with a lane from its first commit to its
 /// last (its colour).

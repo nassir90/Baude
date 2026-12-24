@@ -1,4 +1,4 @@
-//! Emission, Baude's browser (emission.py): tabs of pages on a profile of their own (its cookies and logins), which a
+//! Emission, Baude's browser: tabs of pages on a profile of their own (its cookies and logins), which a
 //! Bot's browser tools drive through the profile's socket. `emission [URL] [--profile NAME | --bot ID [--name NAME]
 //! [--agent]] [--no-theme]`.
 

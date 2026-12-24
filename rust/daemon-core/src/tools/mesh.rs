@@ -278,7 +278,7 @@ fn said_of(rec: &AgentMsg) -> Option<(String, String, bool)> {
     Some((who.to_owned(), text, tool))
 }
 
-/// A message's text without the sender tag said_by put at its head (wire.unsaid).
+/// A message's text without the sender tag said_by put at its head.
 fn unsaid(text: &str) -> &str {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -422,7 +422,7 @@ pub(crate) struct Followed {
 }
 
 impl Mesh {
-    /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
+    /// A wait (waits_on's) followed to its end, as the call that made it would have: till the
     /// chat's turn is over, or (asks) a permission or question it waits on its user for.
     pub(crate) fn follow(
         &self, w: &crate::meta::WaitOn, asks: bool, resumed: bool, replaced: bool,
@@ -498,7 +498,7 @@ impl Mesh {
 
 impl Answered {
     /// What a chat's told of it: the answer (an error's said so), the permission or question it waits on, or what
-    /// became of it in a line (meshtools' shown, hostreports' answer_of).
+    /// became of it in a line.
     pub(crate) fn shown(&self) -> String {
         use crate::wording::say;
         if let Some(tool) = &self.asking {
@@ -550,7 +550,7 @@ impl Answered {
             && !matches!(self.error, Some(Failed::Ended(true)))
     }
 
-    /// How the turn it says ended (hostreports' over), or None if it hasn't.
+    /// How the turn it says ended, or None if it hasn't.
     pub(crate) fn over(&self) -> Option<wire::StoredSenderOver> {
         use wire::StoredSenderOver as Over;
         if matches!(self.answer, Some(Some(_))) {

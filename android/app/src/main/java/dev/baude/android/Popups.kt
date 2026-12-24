@@ -182,7 +182,7 @@ fun MenuChoice(label: String, on: Boolean, enabled: Boolean = true, textColor: C
 }
 
 /** A square check for each of a list of things and one over them all, as the Kubernetes page's Namespaces and home's ⋮
- * → Groups have them (Baude's pickers.CheckList): those checked are shown, in the order checked. Every one shown is
+ * → Groups have them: those checked are shown, in the order checked. Every one shown is
  * every one checked (null), the one over them checked too; tapping that one checks every one, or unchecks every one
  * (an empty list) while they all are. items: (key, label); pick(the keys shown, null for every one); onLongClick(key):
  * one pressed and held; heading: the one over them reads as a section heading (the menu's "Group by"), its check kept;

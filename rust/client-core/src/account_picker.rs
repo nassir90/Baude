@@ -1,4 +1,4 @@
-//! The chat header's subscription picker (windowdrafts.sync_accounts): for a chat on Claude's, Codex's or
+//! The chat header's subscription picker: for a chat on Claude's, Codex's or
 //! Antigravity's model whose host has more than one subscription for it, each one by its name (the CLI's own sign-in
 //! first; Antigravity's only when signed in), the chat's own picked, disabled ones dimmed, one since removed listed as
 //! that and picked till another is. Picking another goes on with the chat under it (accounts' use). What every head
@@ -55,7 +55,7 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
             choices.push(Choice { id: a.id.clone(), label: a.name.clone(), dimmed: false, gone: false });
         }
     }
-    // (disabled on its host, or its limits used up as its host last read them: greyed, as pre-Sayonara's were;
+    // (disabled on its host, or its limits used up as its host last read them: greyed;
     // still there to pick)
     let used_up = |key: &str| used_up(accounts, program, key);
     for c in &mut choices {

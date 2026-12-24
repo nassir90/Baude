@@ -51,7 +51,7 @@ impl Theme {
     }
 
     /// The picked choices' CSS (picked: settings.json's theme_options for this theme, {option id: choice id}), each
-    /// after the last, for after the theme's theme.css (themes.option_css).
+    /// after the last, for after the theme's theme.css.
     pub fn option_css(&self, picked: &std::collections::BTreeMap<String, String>) -> String {
         let Some(artwork) = self.artwork() else {
             return String::new();

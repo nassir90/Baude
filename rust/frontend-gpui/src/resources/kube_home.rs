@@ -1,4 +1,4 @@
-//! ☰ → Kubernetes' Home (kubehome.KubeHome, GTK's resources::kube_home): the whole stack's CPU and memory as the host
+//! ☰ → Kubernetes' Home (GTK's resources::kube_home): the whole stack's CPU and memory as the host
 //! adds them up (kube's summary): a card each with Requested, Used and Limits as bars against what the nodes can give
 //! pods (allocatable), and how they went (a history line, its values on hover); then the same by namespace, and by
 //! node on a cluster of more than one, each a table sorted by any column, the first few shown and the rest added up in

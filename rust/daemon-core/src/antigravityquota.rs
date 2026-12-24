@@ -1,4 +1,4 @@
-//! An Antigravity account's quota (baudelib/antigravityquota.py): read from the local Connect RPC of a language server
+//! An Antigravity account's quota: read from the local Connect RPC of a language server
 //! agy runs for that account, a running one's, else a disposable `agy acp`'s.
 
 use std::{

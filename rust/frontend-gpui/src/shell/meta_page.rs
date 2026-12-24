@@ -65,8 +65,6 @@ pub(super) struct MetaPage {
     /// The last conversation being taken up again, or a start being answered: no second one meanwhile.
     pub(super) resuming: bool,
     pub(super) starting: bool,
-    /// A message sent while resuming: sent once it's done.
-    send_after: bool,
     /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
     fresh: bool,
     /// The shell's echo of the last reply: which reply, and whether it's shown whole (Show more).
@@ -82,8 +80,6 @@ pub(super) struct MetaPage {
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
     /// start's prompt to the window that started it, as it doesn't a send's: network.said).
     first_said: Option<String>,
-    /// The box emptied as it's next drawn (a message sent from it after a resume, where there's no window to hand).
-    input_clear: bool,
     pub(super) pending: meta::PendingPrompt,
     shown_hint: String,
 }
@@ -107,6 +103,8 @@ impl MetaPage {
             // (several lines, as GTK's message box: Enter sends, Shift+Enter a new line (meta_composer's keys))
             InputState::new(window, cx)
                 .auto_grow(1, 8)
+                // (Markdown as it's typed, as the chat's box has it)
+                .styled(frontend_gpui::markdown_style::styler())
                 // (its first line: the rest is the tooltip's, and a box's placeholder is one line)
                 .placeholder(
                     say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
@@ -116,7 +114,7 @@ impl MetaPage {
                         .to_owned(),
                 )
         });
-        cx.subscribe_in(&input, window, |this: &mut Shell, _, event, window, cx| {
+        cx.subscribe_in(&input, window, |_: &mut Shell, _, event, _, cx| {
             // (Enter's sending is the box's keys' (meta_composer): a multi-line box's own Enter makes a new line)
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -140,7 +138,6 @@ impl MetaPage {
             call_running: false,
             resuming: false,
             starting: false,
-            send_after: false,
             fresh: false,
             echo: (String::new(), false),
             note: None,
@@ -148,7 +145,6 @@ impl MetaPage {
             marked: Vec::new(),
             dots: RefCell::default(),
             scene_ask: None,
-            input_clear: false,
             pending: Default::default(),
             shown_hint: String::new(),
             first_said: None,
@@ -318,7 +314,6 @@ impl Shell {
             return;
         }
         self.meta.fresh = true;
-        self.meta.send_after = false;
         if let Some(chat) = self.meta.chat() {
             self.network.read(|app| client_core::meta::remember_limit(app, &chat));
         }
@@ -337,31 +332,28 @@ impl Shell {
         cx.notify();
     }
 
-    /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
-    pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.voice.composer_submitted(true);
-        let text = self.meta.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.meta.starting {
-            return;
-        }
-        // ("clear" or "/clear": a new conversation, as Rotate, never sent)
-        if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
-            let input = self.meta.input.clone();
-            input.update(cx, |i, cx| i.set_value("", window, cx));
-            return self.meta_rotate(cx);
-        }
-        // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
-        if self.meta.resuming {
-            self.meta.send_after = true;
-            return;
-        }
-        let input = self.meta.input.clone();
-        input.update(cx, |i, cx| i.set_value("", window, cx));
-        self.meta_say(text, cx);
+    /// What couldn't be said to Meta back in its box, after what's there (a call's turns aren't: its microphone hears
+    /// nothing while there's something in it).
+    pub(super) fn meta_give_back(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.voice.meta || text.trim().is_empty() { return; }
+        let (input, handle) = (self.meta.input.clone(), self.window);
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| input.update(cx, |i, cx| {
+                let now = super::outgoing::after(&i.value(), &text);
+                i.set_value(now, window, cx);
+            }));
+        });
     }
 
-    /// text said to Meta (sent from its box, or asked by the meta:TEXT scene).
-    pub(super) fn meta_say(&mut self, text: String, cx: &mut Context<Self>) {
+    /// text couldn't be said to Meta: its message (id) let go of, its words back in the box.
+    fn meta_not_said(&mut self, id: Option<&str>, text: String, cx: &mut Context<Self>) {
+        if let Some(id) = id { self.outbox.take(id); }
+        self.meta_give_back(text, cx);
+    }
+
+    /// text said to Meta, its chat started with it (and the app's index) the first time: by the outbox, from its box or
+    /// a call (id: its message's there, on its way till this is answered), or the meta:TEXT scene.
+    pub(super) fn meta_say(&mut self, id: Option<String>, text: String, cx: &mut Context<Self>) {
         // (what's said shown at the end, the reply followed as it comes: as the chat's send)
         self.meta.list.set_follow_mode(gpui::FollowMode::Tail);
         self.meta.list.scroll_to_end();
@@ -376,11 +368,13 @@ impl Shell {
         if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
+            self.meta_not_said(id.as_deref(), text, cx);
             return cx.notify();
         };
         let network = self.network.clone();
         let Some(client) = network.client(&host) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
+            self.meta_not_said(id.as_deref(), text, cx);
             return cx.notify();
         };
         let start = match chat.is_none().then(|| {
@@ -389,6 +383,7 @@ impl Shell {
         }) {
             Some(Err(e)) => {
                 self.meta.note = Some(e);
+                self.meta_not_said(id.as_deref(), text, cx);
                 return cx.notify();
             }
             Some(Ok(start)) => Some(start),
@@ -411,6 +406,7 @@ impl Shell {
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         }
+        let (words, sent) = (text.clone(), id);
         let task = self.runtime.spawn(client_core::meta::say_to(client, network, start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
@@ -434,9 +430,17 @@ impl Shell {
                         this.meta.fresh = false;
                     }
                     Ok(Ok(None)) => {}
-                    Ok(Err(e)) => this.meta_failed(e),
-                    Err(e) => this.meta_failed(e.to_string()),
+                    Ok(Err(e)) => {
+                        this.meta_failed(e);
+                        this.meta_not_said(sent.as_deref(), words, cx);
+                    }
+                    Err(e) => {
+                        this.meta_failed(e.to_string());
+                        this.meta_not_said(sent.as_deref(), words, cx);
+                    }
                 }
+                if let Some(sent) = &sent { this.outbox.take(sent); }
+                this.pump(&client_core::outbox::To::Meta, cx);
                 this.refresh(cx);
             });
         })
@@ -471,13 +475,7 @@ impl Shell {
                     // (gone, or not this host's: let go of, so the next message starts a new conversation)
                     _ => this.save_setting(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last)),
                 }
-                if std::mem::take(&mut this.meta.send_after) {
-                    let text = this.meta.input.read(cx).value().trim().to_owned();
-                    if !text.is_empty() {
-                        this.meta.input_clear = true;
-                        this.meta_say(text, cx);
-                    }
-                }
+                this.pump(&client_core::outbox::To::Meta, cx);
                 this.refresh(cx);
             });
         })
@@ -506,7 +504,7 @@ impl Shell {
             && let Some(text) = self.meta.scene_ask.take()
         {
             self.aside = Some(super::Aside::Meta);
-            self.meta_say(text, cx);
+            self.meta_say(None, text, cx);
         }
         // (a new conversation's first message shown at once, while it's started and till its transcript's there)
         if self.meta.blocks.is_empty()
@@ -542,7 +540,8 @@ impl Shell {
         let mut blocks = blocks;
         // (its first message shown as said till the transcript has one of the user's)
         if let Some(first) = self.meta.first_said.clone() {
-            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(_))) {
+            // (that one itself: the next may be there before it)
+            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))) {
                 self.meta.first_said = None;
             } else {
                 blocks.insert(0, Arc::new(ChatBlock::User(first)));
@@ -828,6 +827,15 @@ impl Shell {
                     .child(client_core::chat::cost_text(self.meta.spent, Some(&model))),
             )
             .child(super::view::context_meter(context.as_ref(), Some(&model), "meta-context-meter", metrics, cx));
+        // (what's on its way to it, under what it's said: outgoing.rs)
+        let (said, last) = (self.outgoing_meta_blocks(), self.meta.blocks.len());
+        let going = {
+            let (skin, disclosed) = (Rc::clone(&self.skin), self.disclosed.clone());
+            let (asks, entity) = (Rc::new(super::tool_cards::Asks::default()), cx.entity().downgrade());
+            column().w_full().flex_shrink_0().children(said.into_iter().enumerate().map(|(i, block)| {
+                super::view::transcript_item(&skin, &block, last, super::view::SAID_KEYS + KEYS + i, &disclosed, &asks, &entity, metrics, dark, window, cx)
+            }).collect::<Vec<_>>())
+        };
         column()
             .flex_1()
             .when(self.quad.is_none(), |el| el.rounded(px(4.)).border_1().border_color(theme.border))
@@ -847,6 +855,7 @@ impl Shell {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                     .child(conversation),
             )
+            .child(going)
             .child(column()
                 .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
                 .children(shown)
@@ -877,15 +886,13 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 impl Shell{
     fn meta_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = self.caption(true).to_owned();
-        let clear = std::mem::take(&mut self.meta.input_clear);
-        if clear || prompt != self.meta.shown_hint {
+        if prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
             let hint = if prompt.is_empty() {
                 say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
                     .lines().next().unwrap_or_default().to_owned()
             } else { String::new() };
             self.meta.input.update(cx, |input,cx| {
-                if clear { input.set_value("", window, cx); }
                 input.set_placeholder(hint, window, cx);
             });
         }
@@ -899,13 +906,17 @@ impl Shell{
         });
         use gpui::{Animation, AnimationExt, relative};
         let theme = cx.theme().clone();
-        let working = !self.meta.pending.text().is_empty();
-        let show_prompt = working && !(self.voice.meta && self.voice.call.is_some()) && !self.voice.dictating_meta;
+        // (what's on its way to it, from the moment it's sent, dictation going on for the next or not; else what it's at)
+        let prompt = self.outgoing_meta().unwrap_or(self.meta.pending.text()).to_owned();
+        let working = !prompt.is_empty();
+        let show_prompt = working && !(self.voice.meta && self.voice.call.is_some());
+        // (dictation going on for the next: its box, and its words, under the one on its way)
+        let on = self.voice.dictating_into(None, true);
         let line = if show_prompt {
             let session = self.meta.chat().filter(|_| !self.meta.starting);
             row().w_full().h(px(38.)).gap(px(8.))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground)
-                    .child(self.meta.pending.text().to_owned()))
+                    .child(prompt))
                 .child(div().id("meta-shell-stop").size(px(28.)).flex_shrink_0().flex().items_center()
                     .justify_center().rounded(px(8.)).text_color(theme.danger)
                     .child(super::view::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
@@ -917,6 +928,7 @@ impl Shell{
         } else {
             self.meta_composer(window, cx)
         };
+        let next = (show_prompt && on).then(|| self.meta_composer(window, cx));
         let forms = self.meta_forms_pinned(cx);
         let echo = if !working && forms.is_empty() {
             reply.map(|text| self.meta_echo(text, window, cx))
@@ -949,6 +961,7 @@ impl Shell{
                     div().flex_shrink_0().text_color(theme.primary).child(say("meta_settings.title", &[]))
                 ))
                 .child(div().flex_1().min_w_0().child(line)))
+            .children(next)
             .into_any_element()
     }
 

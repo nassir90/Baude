@@ -47,6 +47,9 @@ const HOLD: Duration = Duration::from_secs(15);
 const TRY_ANOTHER: Duration = Duration::from_secs(6);
 /// A link heard from within this is one to go by, rather than one gone quiet (two pings missed).
 const LIVELY: Duration = Duration::from_secs(2 * constants::PING_S as u64 + 1);
+/// A link asked (Mesh::ask) as this machine's network changes is given this long to be heard from: one that's there
+/// answers at once, and has a ping of its own due within it.
+const ANSWERS: Duration = Duration::from_secs(constants::PING_S as u64 + 1);
 /// A link that's held this long says the network's back, for the others.
 const HOLDS: Duration = Duration::from_secs(3);
 /// A try at a link begun this lately goes on when there's news of the network: it's as good as a new one.
@@ -115,6 +118,9 @@ struct Tunnel {
 }
 
 impl Tunnel {
+    /// None that's ever opened (they're numbered from 1).
+    const NOWHERE: Tunnel = Tunnel { outgoing: true, serial: 0 };
+
     /// t and r as a frame of this tunnel carries them: t for one opened from the other end, r for one from here.
     fn ends(self) -> (Option<baude_wire::Integer>, Option<baude_wire::Integer>) {
         let serial = Some(baude_wire::Integer::from(self.serial as i64));
@@ -643,12 +649,20 @@ impl Mesh {
                 Self::reroute(&mut server);
                 continue;
             };
-            // (a link that says nothing for two pings from here went with the network it was on: not waited SILENT for)
-            let was: Vec<_> = server.mesh.links.values().map(|l| (l.out.clone(), l.close.clone())).collect();
+            // (a link that doesn't answer went with the network it was on: not waited SILENT for)
+            let was: Vec<_> = server
+                .mesh
+                .links
+                .iter()
+                .map(|(&token, link)| {
+                    server.mesh.ask(token);
+                    (link.out.clone(), link.close.clone())
+                })
+                .collect();
             tokio::spawn(async move {
-                tokio::time::sleep(LIVELY).await;
+                tokio::time::sleep(ANSWERS).await;
                 for (out, close) in was {
-                    if out.quiet() >= LIVELY {
+                    if out.quiet() >= ANSWERS {
                         let _ = close.send(true);
                     }
                 }
@@ -2242,6 +2256,12 @@ impl Mesh {
             server.info_dirty = true;
             Self::changed(server);
         }
+    }
+
+    /// Has a link's other end say something now, if it's there: a tunnel opened to nowhere, which a host of any version
+    /// closes at once.
+    fn ask(&self, link: u64) {
+        self.frame_to(link, Tunnel::NOWHERE, Frame::Open(wire::Open::default()));
     }
 
     fn frame_to(&self, link: u64, tunnel: Tunnel, frame: Frame) {

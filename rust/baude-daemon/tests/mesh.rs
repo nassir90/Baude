@@ -34,6 +34,8 @@ struct Way {
     down: PathBuf,
     open: Mutex<Vec<UnixStream>>,
     made: AtomicU64,
+    /// Its first connections this many carry nothing any more, and nobody's told.
+    stranded: AtomicU64,
     lanes: [Mutex<()>; 2],
 }
 
@@ -55,12 +57,17 @@ impl Way {
         }
     }
 
-    fn carry(self: &Arc<Self>, lane: usize, mut from: UnixStream, mut to: UnixStream) {
+    /// The network its connections were on gone from under them: they look alive, and new ones are made.
+    fn strand(&self) {
+        self.stranded.store(self.made.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    fn carry(self: &Arc<Self>, made: u64, lane: usize, mut from: UnixStream, mut to: UnixStream) {
         let way = self.clone();
         thread::spawn(move || {
             let mut buf = [0; 4096];
             while let Ok(n @ 1..) = from.read(&mut buf) {
-                while way.stalled.load(Ordering::Relaxed) {
+                while way.stalled.load(Ordering::Relaxed) || made < way.stranded.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(50));
                 }
                 let rate = way.rate.load(Ordering::Relaxed);
@@ -177,10 +184,10 @@ impl Lab {
             for near in listener.incoming() {
                 let Ok(near) = near else { return };
                 let Ok(far) = UnixStream::connect(&target) else { continue };
-                carrier.made.fetch_add(1, Ordering::Relaxed);
+                let made = carrier.made.fetch_add(1, Ordering::Relaxed);
                 carrier.open.lock().unwrap().extend([near.try_clone().unwrap(), far.try_clone().unwrap()]);
-                carrier.carry(0, near.try_clone().unwrap(), far.try_clone().unwrap());
-                carrier.carry(1, far, near);
+                carrier.carry(made, 0, near.try_clone().unwrap(), far.try_clone().unwrap());
+                carrier.carry(made, 1, far, near);
             }
         });
         self.ways.lock().unwrap().insert((from.into(), to.into()), way.clone());
@@ -588,6 +595,29 @@ fn a_change_of_network_is_acted_on_at_once() {
 fn a_wake_from_sleep_is_acted_on_soon() {
     let took = back_after(45, false, Then::Wakes);
     assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// A link that only looks alive (its connection's network went from under it, and it's told nothing) is let go of and
+/// made again soon after its machine is on another; one that's there is kept.
+#[test]
+fn a_link_that_only_looks_alive_is_made_again() {
+    let lab = Lab::new();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, false);
+    }
+    let dead = lab.link("a", "hub");
+    let fine = lab.link("a", "b");
+    let (made, kept) = (dead.made.load(Ordering::Relaxed), fine.made.load(Ordering::Relaxed));
+    dead.strand();
+    let began = Instant::now();
+    fs::write(lab.home("a").join("network"), "192.0.2.77\n").unwrap();
+    lab.until(30, "a new connection to hub", || dead.made.load(Ordering::Relaxed) > made);
+    let hub = lab.id("hub");
+    lab.until(10, "a reaches hub", || lab.hello("a", &hub).is_ok());
+    let took = began.elapsed();
+    println!("a link that only looked alive made again in {:.1} s", took.as_secs_f64());
+    assert!(took < Duration::from_secs(10), "{took:?}\n{}", lab.logs());
+    assert_eq!(fine.made.load(Ordering::Relaxed), kept, "the link that was there was let go of");
 }
 
 /// A link that takes longer to make than what's asked waits between looks: it's made, however often it's asked for.

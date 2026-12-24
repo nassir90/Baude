@@ -430,6 +430,7 @@ fn card(top: &str, sha: &str) -> Result<Said, Failure> {
         ct: Some(d.ct.into()),
         committer: Some(d.committer),
         message: Some(d.message),
+        co: Some(d.co),
         // (the wire's rows: [path, added, removed, its old name], any JSON in the schema)
         files: Some(
             d.files
@@ -463,6 +464,7 @@ fn pull(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
             at: Some(p.at.into()),
             base: Some(p.base),
             body: Some(p.body),
+            co: Some(p.co),
             repo: Some(Some(repo)),
             ..said("pull")
         },

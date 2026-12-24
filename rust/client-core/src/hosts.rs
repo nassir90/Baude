@@ -57,6 +57,10 @@ pub struct Remote {
     /// What this machine's host process says of it, when it is a member of the mesh.
     pub mesh: Option<Member>,
     pub client: Option<Client>,
+    /// Connected through the mesh, its own way being down.
+    pub by_mesh: bool,
+    /// Which connection this is, of all this app's made: what's attached is attached to one, gone with it.
+    pub connection: u64,
     pub tried: Option<crate::rt::Instant>,
     pub toggled: Option<crate::rt::Instant>,
     /// Other keys it was known by.
@@ -121,6 +125,8 @@ impl Remote {
             seen: 0.0,
             mesh: None,
             client: None,
+            by_mesh: false,
+            connection: 0,
             tried: None,
             toggled: None,
             was: BTreeSet::new(),
@@ -219,6 +225,19 @@ impl Remote {
         })
     }
 
+    /// Where to go to it now, for what has a connection of its own (a terminal, a sign-in): the way it's reached.
+    pub fn way(&self) -> Where {
+        match self.id().filter(|_| self.by_mesh) {
+            Some(id) => Where { via: WhereVia::Mesh, host: Some(id.to_owned()), ..Where::default() },
+            None => self.address.clone(),
+        }
+    }
+
+    /// Of this machine's host process: is a member linked to it, with none between?
+    fn straight(member: Option<&Member>) -> bool {
+        member.and_then(|m| m.hops.as_ref()?.as_i64()) == Some(1)
+    }
+
     pub fn alive(&self) -> bool {
         self.link == LinkState::Connected
     }
@@ -226,6 +245,7 @@ impl Remote {
     /// Its connection ended: what was attached or streaming is gone, what was listed stays.
     pub fn lost(&mut self, reason: String) {
         self.client = None;
+        self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
         self.state.attached.clear();
         self.state.mode_requests = Default::default();
@@ -459,6 +479,8 @@ pub struct HostBook {
     /// The host process here that has been asked to link to the hosts given by hand.
     linked_pid: Option<i64>,
     next_slot: u64,
+    /// How many connections have been made to hosts (Remote's connection).
+    pub(crate) connections: u64,
 }
 
 /// What a change to the mesh asks the caller to do over the connections.
@@ -581,6 +603,17 @@ impl HostBook {
         self.remotes
             .values()
             .find(|remote| remote.mine() && remote.alive())
+    }
+
+    /// A host this app goes to by a way of its own (ssh, a socket), as a member this machine's host process has in its
+    /// mesh now: what to go to it by while that way's down. None if it isn't one.
+    pub fn by_mesh(&self, remote: &Remote) -> Option<String> {
+        let id = remote.id().filter(|id| is_id(id))?;
+        (matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
+            && !remote.deactivated
+            && remote.mesh.as_ref().is_some_and(|member| member.id == id)
+            && self.here_alive().is_some())
+        .then(|| id.to_owned())
     }
 
     /// A host given by where it is, known by its id once it has said who it is. By hand: kept from now on,
@@ -846,6 +879,11 @@ impl HostBook {
 
         let listed: BTreeSet<_> = members.iter().map(|member| member.id.as_str()).collect();
         for remote in self.remotes.values_mut() {
+            // (this machine's host process had a link to it and hasn't now: this app's own went the same way, maybe)
+            let now = members.iter().find(|m| remote.id().unwrap_or(&remote.key) == m.id);
+            if Remote::straight(remote.mesh.as_ref()) && !Remote::straight(now) && remote.alive() && !remote.by_mesh {
+                out.wake.push(remote.key.clone());
+            }
             if remote.mesh.is_some()
                 && !listed.contains(remote.key.as_str())
                 && !remote.id().is_some_and(|id| listed.contains(id))
@@ -913,10 +951,12 @@ impl HostBook {
                 continue;
             };
             let back = remote.mesh.is_none();
+            // (linked to again: its own way from this app may be back too)
+            let own = remote.by_mesh && !Remote::straight(remote.mesh.as_ref()) && Remote::straight(Some(&member));
             remote.mesh = Some(member);
             // (listed again: it's reached from this machine, however this app goes to it)
             let mesh = remote.address.via == WhereVia::Mesh;
-            if !remote.alive()
+            if own || !remote.alive()
                 && !remote.deactivated
                 && (back || mesh && remote.tried.is_none_or(|at| at.elapsed() > MESH_RETRY))
             {
@@ -1123,6 +1163,43 @@ mod mesh_tests {
         book.remotes.get_mut(THERE).unwrap().toggled = Some(crate::rt::Instant::now());
         book.remotes.get_mut(HERE).unwrap().state.info = listed();
         assert!(book.meshed(HERE).wake.is_empty(), "deactivated");
+    }
+
+    /// A host with a way of its own can be reached by the mesh while this machine's host process lists it; one it had a
+    /// link to and has no more is checked on.
+    #[test]
+    fn a_host_with_its_own_way_is_offered_the_mesh_too() {
+        let info = |members: serde_json::Value| -> Option<Info> {
+            Some(serde_json::from_value(serde_json::json!({"id": HERE, "mesh": {"members": members}})).unwrap())
+        };
+        let at = |hops: i64| info(serde_json::json!([{"id": THERE, "name": "there", "hops": hops}]));
+        let mut book = HostBook::default();
+        let mut here = Remote::new(1, HERE.into(), Where { via: WhereVia::Local, ..Where::default() }, FoundBy::Local);
+        here.state.link = LinkState::Connected;
+        book.remotes.insert(HERE.into(), here);
+        let mut there = Remote::new(2, THERE.into(), ssh_where("me@there").unwrap(), FoundBy::Hand);
+        there.state.info = Some(serde_json::from_value(serde_json::json!({"id": THERE})).unwrap());
+        there.state.link = LinkState::Connected;
+        book.remotes.insert(THERE.into(), there);
+        let hear = |book: &mut HostBook, info: Option<Info>| {
+            book.remotes.get_mut(HERE).unwrap().state.info = info;
+            let wake = book.meshed(HERE).wake;
+            (!wake.is_empty(), book.by_mesh(&book.remotes[THERE]).is_some())
+        };
+        assert_eq!(hear(&mut book, at(1)), (false, true));
+        assert_eq!(hear(&mut book, at(1)), (false, true), "nothing new");
+        assert_eq!(hear(&mut book, at(2)), (true, true), "its link lost, there's another way");
+        assert_eq!(hear(&mut book, at(2)), (false, true), "said once");
+        assert_eq!(hear(&mut book, at(1)), (false, true));
+        assert_eq!(hear(&mut book, info(serde_json::json!([]))), (true, false), "gone");
+        book.remotes.get_mut(THERE).unwrap().by_mesh = true;
+        assert_eq!(hear(&mut book, at(2)), (false, true));
+        assert_eq!(hear(&mut book, at(1)), (true, true), "linked to again: its own way tried");
+        book.remotes.get_mut(THERE).unwrap().deactivated = true;
+        assert!(book.by_mesh(&book.remotes[THERE]).is_none(), "deactivated");
+        book.remotes.get_mut(THERE).unwrap().deactivated = false;
+        book.remotes.get_mut(HERE).unwrap().lost("gone".into());
+        assert!(book.by_mesh(&book.remotes[THERE]).is_none(), "no host process here to go by");
     }
 
     /// Only a link this machine's host process has, wants and hasn't made is one to have it try.

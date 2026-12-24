@@ -782,10 +782,26 @@ impl TextElement {
             // (an insert's line break ends its row: nothing to draw)
             window.text_system().shape_line(text.replace('\n', " ").into(), font_size, &runs, None)
         };
+        // (the runs of a stretch of the source, code's in its own font)
+        let source_runs = |part: Range<usize>| -> Vec<TextRun> {
+            let Some((family, code)) = &block.code else { return runs_for_range(runs, offset, &part) };
+            let mut out = Vec::new();
+            let mut at = part.start;
+            for range in code.iter().map(|r| r.start.max(part.start)..r.end.min(part.end)).filter(|r| r.start < r.end) {
+                out.extend(runs_for_range(runs, offset, &(at..range.start)));
+                out.extend(runs_for_range(runs, offset, &range).into_iter().map(|mut run| {
+                    run.font.family = family.clone();
+                    run
+                }));
+                at = range.end;
+            }
+            out.extend(runs_for_range(runs, offset, &(at..part.end)));
+            out
+        };
         match layout.map().cloned() {
             None => {
                 for range in &item.wrapped_lines {
-                    rows.push(shape(line[range.clone()].to_owned(), runs_for_range(runs, offset, range), window));
+                    rows.push(shape(line[range.clone()].to_owned(), source_runs(range.clone()), window));
                 }
             }
             Some((map, drawn)) => {
@@ -798,7 +814,7 @@ impl TextElement {
                             row_runs.push(insert_run(base, map.style(n), part.len()));
                         } else {
                             let from = piece.source.start + (part.start - piece.drawn.start);
-                            row_runs.extend(runs_for_range(runs, offset, &(from..from + part.len())));
+                            row_runs.extend(source_runs(from..from + part.len()));
                         }
                     }
                     rows.push(shape(map.text()[range.clone()].to_owned(), row_runs, window));

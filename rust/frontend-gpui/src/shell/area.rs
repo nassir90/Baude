@@ -410,6 +410,20 @@ impl Shell {
         frontend_gpui::resources::ResourcesHost::res_call_host(self, remote, request, cx, then);
     }
 
+    /// Shell layers are separate from gpui-kit's dialog and notification layers.
+    pub(super) fn over_browser(&self) -> bool {
+        cfg!(target_os = "macos") && (!self.area.toasts.is_empty()
+            || !self.area.overlays.is_empty()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.lightbox.is_some()
+            || self.pane_picker.is_some()
+            || self.row_menu_open.is_some()
+            || self.link_menu.is_some()
+            || self.sel_menu.is_some()
+            || self.side.signal.over_browser())
+    }
+
     pub(super) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.toast_with(text, None, 3, cx);
     }

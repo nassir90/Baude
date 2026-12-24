@@ -37,7 +37,9 @@ pub fn render(
     let dock_width = shell.panel_width_now() - 2. * frontend_gpui::side_pages::PANEL_INSET;
     let scene = shell.side.scene.clone();
     let skin = skin.clone();
+    let over = shell.over_browser();
     pane.update(cx, |pane, cx| {
+        pane.shell_overlay = over;
         pane.skin = Some(skin);
         pane.metrics = Some(metrics);
         pane.dock_width = dock_width;

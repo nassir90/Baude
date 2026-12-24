@@ -91,22 +91,6 @@ impl Shell {
         held.push(Held::of(Attachment { name: "release-checklist.pdf".into(), media_type: "application/pdf".into(), data: b"%PDF-1.4\n%scene\n".to_vec() }));
     }
 
-    /// What's attached to an ask's box, as sent with its reply.
-    pub(super) fn ask_attachments_of(&self, ask: &HostItem) -> (Vec<Attachment>, Vec<u64>) {
-        let held = self.ask_attachments.get(ask).map(Vec::as_slice).unwrap_or_default();
-        (held.iter().map(Held::attachment).collect(), held.iter().map(|h| h.id).collect())
-    }
-
-    /// Sent with an ask's reply: those that went taken off its box.
-    pub(super) fn ask_attachments_sent(&mut self, ask: &HostItem, sent: &[u64]) {
-        if let Some(held) = self.ask_attachments.get_mut(ask) {
-            held.retain(|h| !sent.contains(&h.id));
-            if held.is_empty() {
-                self.ask_attachments.remove(ask);
-            }
-        }
-    }
-
     /// The box's +: files picked in a dialog, attached.
     pub(super) fn attach_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tray = Tray::Chat(self.box_key());
@@ -237,16 +221,6 @@ impl Shell {
             });
         }
         cx.notify();
-    }
-
-    /// Sent: those of chat's that went taken off (any attached since stay).
-    pub(super) fn attachments_sent(&mut self, chat: &Option<HostItem>, sent: &[u64]) {
-        if let Some(held) = self.attachments.get_mut(chat) {
-            held.retain(|h| !sent.contains(&h.id));
-            if held.is_empty() {
-                self.attachments.remove(chat);
-            }
-        }
     }
 
     /// The chips over the box, while anything's attached: an image's thumbnail (clicked, the large view stepping

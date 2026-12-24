@@ -778,6 +778,13 @@ impl Record {
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
+        // (meta-draft:TEXT: TEXT in Meta's box, not sent)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
+            let text = text.replace("\\n", "\n");
+            me.right_open = true;
+            me.right_page = 0;
+            me.meta.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         // (changelog, mesh: ☰'s dialogs, Baude's (Mesh once the network knows its hosts); maximise: Maximise the Chat:
         // C-780)
         for ask in ["changelog", "mesh", "maximise"] {

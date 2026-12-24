@@ -330,6 +330,7 @@ pub fn render_line<T: PageHost>(
     let to_shown = |at: usize| map.iter().find(|(i, _)| *i >= at).map_or(shown.len(), |(_, s)| *s);
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut links: Vec<(Range<usize>, LinkTo)> = Vec::new();
+    let mut code: Vec<(Range<usize>, SharedString)> = Vec::new();
     for (range, look) in spans {
         let r = to_shown(range.start)..to_shown(range.end);
         if r.is_empty() {
@@ -337,6 +338,9 @@ pub fn render_line<T: PageHost>(
         }
         if matches!(look, Look::Hidden) || matches!(look, Look::Markup) && !caret_line {
             continue;
+        }
+        if *look == Look::Code {
+            code.push((r.clone(), theme.mono_font_family.clone()));
         }
         let style = page_looks::style(*look, cx);
         highlights.push((r, style));
@@ -373,7 +377,10 @@ pub fn render_line<T: PageHost>(
     }
     highlights.sort_by_key(|(r, _)| r.start);
     let highlights = merge_highlights(highlights);
-    let styled = StyledText::new(SharedString::from(shown.clone())).with_highlights(highlights);
+    let styled = StyledText::new(SharedString::from(shown.clone())).with_highlights(highlights).with_font_family_overrides({
+        code.sort_by_key(|(r, _)| r.start);
+        code
+    });
     // (where a click on it lands, in the line as written: line_at)
     this.page_lines().drawn.borrow_mut().insert(index, (styled.layout().clone(), map.clone(), shown.clone()));
     let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();

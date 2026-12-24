@@ -103,12 +103,6 @@ fn convert(
 fn cairo_rows_are_tight_straight_rgba() {
     let edge = [0xffff0000u32, 0].into_iter().flat_map(u32::to_ne_bytes).collect();
     assert_eq!(convert(edge, 2, 1, 8, true, Some((1, 1))).unwrap().rgba, [255, 0, 0, 128]);
-    let surface = gtk3::cairo::ImageSurface::create(gtk3::cairo::Format::Rgb30, 2, 1).unwrap();
-    let ctx = gtk3::cairo::Context::new(&surface).unwrap();
-    ctx.set_source_rgb(1.0, 0.0, 0.0);
-    ctx.paint().unwrap();
-    assert_eq!(fallback(&surface, Some((1, 1))).unwrap().rgba, [255, 0, 0, 255]);
-
     let words = [0x80004080u32, 0xdeadbeef, 0x00000000, 0xdeadbeef];
     let bytes = words.into_iter().flat_map(u32::to_ne_bytes).collect::<Vec<_>>();
     let image = convert(bytes.clone(), 1, 2, 8, true, None).unwrap();
@@ -118,4 +112,15 @@ fn cairo_rows_are_tight_straight_rgba() {
     let small = convert(bytes, 1, 2, 8, false, Some((1, 1))).unwrap();
     assert_eq!((small.width, small.height), (1, 1));
     assert!(convert(vec![0; 7], 1, 2, 4, true, None).is_err());
+}
+
+#[test]
+#[ignore = "requires a GTK display, run under xvfb-run"]
+fn rgb30_uses_gdk_conversion() {
+    gtk3::init().unwrap();
+    let surface = gtk3::cairo::ImageSurface::create(gtk3::cairo::Format::Rgb30, 2, 1).unwrap();
+    let ctx = gtk3::cairo::Context::new(&surface).unwrap();
+    ctx.set_source_rgb(1.0, 0.0, 0.0);
+    ctx.paint().unwrap();
+    assert_eq!(fallback(&surface, Some((1, 1))).unwrap().rgba, [255, 0, 0, 255]);
 }

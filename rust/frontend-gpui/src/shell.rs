@@ -251,6 +251,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (w, h) = s.strip_prefix("resize:")?.split_once('x')?;
                 Some(gpui::size(gpui::px(w.parse().ok()?), gpui::px(h.parse().ok()?)))
             });
+            let frames_asked = launch.scene.iter().find_map(|s| {
+                let mut n = s.strip_prefix("frames:")?.split(':');
+                let count = n.next()?.parse().ok()?;
+                Some((count, point(px(n.next()?.parse().ok()?), px(n.next()?.parse().ok()?))))
+            });
             let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
             let first_kept = first.clone();
             let mut launch = launch;
@@ -290,7 +295,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (the magnifying glass over pictures that open large, as GTK's shows: gpui_kit::text::PICTURE_CURSOR)
             client_core::macos_cursor::glass_for_vertical_ibeam();
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, browser_window, resize, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, browser_window, resize, frames_asked, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -318,8 +323,11 @@ fn snapshot_once_settled(
     frame_scene: bool,
     browser_window: bool,
     resize: Option<gpui::Size<gpui::Pixels>>,
+    frames_asked: Option<(usize, gpui::Point<gpui::Pixels>)>,
     cx: &mut App,
 ) {
+    #[cfg(not(feature = "snapshot"))]
+    let _ = frames_asked;
     let ready = path.with_extension("ready");
     let _ = std::fs::remove_file(&ready);
     cx.spawn(async move |cx| {
@@ -378,6 +386,10 @@ fn snapshot_once_settled(
         if std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_none() && cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
             return cx.update(|cx|cx.quit());
         }
+        #[cfg(feature = "snapshot")]
+        if let Some(asked) = frames_asked {
+            let _ = cx.update_window(any, |_, window, cx| time_frames(asked, window, cx));
+        }
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
         match drawn {
             Ok(Ok(image)) => {
@@ -391,6 +403,33 @@ fn snapshot_once_settled(
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// frames:N:X:Y (a scene): N frames drawn with the wheel turning over the window's X, Y, each timed; what they took is
+/// said on stdout, for a page's cost to be compared before and after a change.
+#[cfg(feature = "snapshot")]
+fn time_frames((count, at): (usize, gpui::Point<gpui::Pixels>), window: &mut Window, cx: &mut App) {
+    let mut took: Vec<f64> = (0..count.max(1))
+        .map(|n| {
+            // (down for the first half, then up again)
+            let by = if n < count / 2 { -90. } else { 90. };
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.refresh();
+            let start = std::time::Instant::now();
+            window.draw(cx).clear(cx);
+            start.elapsed().as_secs_f64() * 1000.
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    let part = |p: f64| took[((took.len() - 1) as f64 * p) as usize];
+    println!("frames: {} drawn, p50 {:.2} ms, p95 {:.2} ms, worst {:.2} ms", took.len(), part(0.5), part(0.95), part(1.));
 }
 
 #[cfg(feature = "snapshot")]
@@ -1370,6 +1409,10 @@ impl Shell {
             shell.voice.dictating_meta = meta;
             shell.voice.dictation = Some(gesture);
             shell.scene_busy = !meta && launch.chat.is_some();
+            if shell.voice.dictation.as_ref().is_some_and(|d| d.listening()) {
+                shell.voice.dictation_owner = shell.box_key();
+                shell.watch_dictation(shell.composer.clone(), window, cx);
+            }
         }
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {

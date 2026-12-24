@@ -506,36 +506,40 @@ fun TaskNoteLine(json: String) {
     }
 }
 
-/** A chat's lines as items: runs of two or more calls as a group, a lone call as a card, every other line as line
- * draws it. A mesh call's card, or an Inbox ask's (ASKS_PERSON),
- * isn't grouped; it ends a run. */
+/** The items a chat's lines are drawn as, in order (drawn): each one's first line's place in lines, and its calls (null:
+ * it's a line of its own). A run of calls is one item; a mesh call's card, or an Inbox ask's (ASKS_PERSON), isn't in one
+ * (never folded away), and ends it. */
+inline fun eachItem(lines: List<Line>, calls: ChatCalls, item: (Int, List<Call>?) -> Unit) {
+    var i = 0
+    while (i < lines.size) {
+        val from = i++
+        val run = callAt(lines, calls, from)?.let { arrayListOf(it) }
+        if (run != null && !alone(run[0])) while (true) {
+            run.add(callAt(lines, calls, i)?.takeIf { !alone(it) } ?: break)
+            i++
+        }
+        item(from, run)
+    }
+}
+
+fun callAt(lines: List<Line>, calls: ChatCalls, i: Int): Call? = lines.getOrNull(i)?.takeIf { it.kind == "call" }?.let { calls.byId[it.text] }
+
+fun alone(call: Call): Boolean = call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON
+
+/** A chat's lines as items (eachItem): runs of two or more calls as a group, a lone call as a card, every other line as
+ * line draws it. Each is keyed by its first line, so that what's in view stays there, and a fling goes on, as more's put
+ * above it (Mesh.readEarlier). */
 fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> Ask? = { null }, answer: @Composable (Ask) -> Unit = {},
                         view: ((Call) -> Unit)? = null, background: ((Call) -> Unit)? = null,
                         line: @Composable (Line) -> Unit) {
-    var i = 0
     val keyed = HashSet<String>()
-    while (i < lines.size) {
-        val l = lines[i]
-        val call = if (l.kind == "call") calls.byId[l.text] else null
-        if (call == null) {
-            item(key = summaryKey(l)?.takeIf { keyed.add(it) }) { line(l) } // (a summary keyed, once: SummaryPin)
-            i++
-            continue
+    eachItem(lines, calls) { from, run ->
+        val l = lines[from]
+        when {
+            run == null -> item(key = summaryKey(l)?.takeIf { keyed.add(it) } ?: l.key) { line(l) } // (a summary's its own, once: SummaryPin)
+            run.size >= 2 -> item(key = l.key) { ToolGroup(run, calls, asking, answer, view, background) }
+            else -> item(key = l.key) { ToolCard(run[0], asking(run[0]), answer, view, background) }
         }
-        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
-            item { ToolCard(call, asking(call), answer, view, background) }
-            i++
-            continue
-        }
-        val run = ArrayList<Call>()
-        while (i < lines.size && lines[i].kind == "call") {
-            val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
-            run.add(next)
-            i++
-        }
-        if (run.size >= 2) item { ToolGroup(run, calls, asking, answer, view, background) }
-        else item { ToolCard(run[0], asking(run[0]), answer, view, background) }
     }
 }
 
@@ -543,28 +547,8 @@ fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> A
  * calls.opened) when that item is a group. */
 fun itemOf(lines: List<Line>, calls: ChatCalls, id: String): Pair<Int, String?>? {
     var item = 0
-    var i = 0
-    while (i < lines.size) {
-        val call = if (lines[i].kind == "call") calls.byId[lines[i].text] else null
-        if (call == null) {
-            item++
-            i++
-            continue
-        }
-        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
-            if (call.id == id) return item to null
-            item++
-            i++
-            continue
-        }
-        val run = ArrayList<Call>()
-        while (i < lines.size && lines[i].kind == "call") {
-            val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
-            run.add(next)
-            i++
-        }
-        if (run.any { it.id == id }) return item to (if (run.size >= 2) run.first().id else null)
+    eachItem(lines, calls) { _, run ->
+        if (run != null && run.any { it.id == id }) return item to run.first().id.takeIf { run.size >= 2 }
         item++
     }
     return null

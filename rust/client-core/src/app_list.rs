@@ -57,8 +57,8 @@ const APPS: [App; 4] = [
     },
     App {
         name: "Emission",
-        id: "dev.baude.Emission",
-        icon: "emission",
+        id: crate::emission::APP_ID,
+        icon: crate::emission::ICON,
         follows_accent: false,
         command: &["emission", "%u"],
         category: "public.app-category.productivity",
@@ -1121,6 +1121,17 @@ mod tests {
             std::env::remove_var("BAUDE_LAUNCHERS");
             std::env::remove_var("BAUDE_APPS_DIR");
         }
+    }
+
+    #[test]
+    fn emission_keeps_its_own_window_and_launcher_icon() {
+        let app = APPS.iter().find(|app| app.id == "dev.baude.Emission").unwrap();
+        let svg = logo(crate::emission::ICON, None);
+        assert_ne!(svg, baude_logo(None));
+        assert_eq!(app_logo(app, Some("red")), svg);
+        assert!(icon_png(&svg, 128, false).is_some());
+        assert!(icon_png(&svg, 128, true).is_some());
+        assert!(icon_png(&logo(app.small.unwrap(), None), 16, false).is_some());
     }
 
     #[test]

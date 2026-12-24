@@ -94,6 +94,9 @@ import kotlinx.coroutines.flow.first
 
 // ------------------------------------------------------------------------------------------------------ a chat --
 
+private const val AHEAD = 12 // (rows: what's before a chat's first line is asked for with this many left above, a page of it more or less)
+private const val KEYED_FAR = 100 // (rows: how far a LazyColumn looks for the row that was first in view, by its key)
+
 /** A chat's page: what it and you have said, what it did, and a box to write in (files too: pictures and PDFs as
  * Baude sends them, text files in the message). stop: the button that ends a turn while it runs and nothing's
  * written; foot: what's under the box; over: what's drawn over the conversation (its list, its sides' padding). */
@@ -311,16 +314,19 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         follow = false
         list.animateScrollToItem(found.first + earlierRows(chat))
     }
-    LaunchedEffect(chat) { // (scrolled up to its first lines, its host up: what's before them read and put above, readEarlier)
+    LaunchedEffect(chat) { // (scrolled up near its first lines, its host up: what's before them read and put above, readEarlier)
         androidx.compose.runtime.snapshotFlow {
             Mesh.tick.value
             val up = Mesh.conn(chat.hostId)?.state == "up"
-            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < 3) chat.lines.size else -1
+            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < AHEAD) chat.lines.size else -1
         }.collect { if (it >= 0) Mesh.readEarlier(chat) }
     }
     androidx.compose.runtime.DisposableEffect(chat) { // (what's read before put above: what's on screen stays there)
-        chat.prepended = { n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
+        chat.prepended = prepended@{ n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
             val top = if (had) 1 else 0
+            // (the list keeps it there by its key, a fling going on, where it's not moved far; asked to, a fling's cut short.
+            // Its very first line's key may go: a call that's now in a run begun above it)
+            if (list.firstVisibleItemIndex > top && n < KEYED_FAR) return@prepended
             val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= top }
             if (first != null && (n > 0 || top != earlierRows(chat))) list.requestScrollToItem(first.index - top + earlierRows(chat) + n, -first.offset)
         }
@@ -377,7 +383,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
                 Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
             }
-            if (taken == null) items(chat.stream.parts.filter { it.text.isNotBlank() }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
+            if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
                 if (part.kind == "text") SelectionContainer { Prose(part.text) }
                 else SelectionContainer { Thinking(part.text) }
             }
@@ -1102,7 +1108,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
         r.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
         null
-    } ?: return null to "$name couldn't be read"
+    } ?: return null to unreadable(name)
     if (mime.startsWith("image/")) {
         val (type, data) = prepare(bytes, mime) ?: return null to "$name isn't a picture this phone can read"
         return Picked(name, type, data) to null
@@ -1112,9 +1118,13 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
     return Picked(name, mime, bytes) to null
 }
 
+/** Why a file isn't attached: it's gone, or not as it was. */
+internal fun unreadable(name: String) = "$name couldn't be read"
+
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
- * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
-private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
+ * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has
+ * see-through parts stays a PNG if that's small enough; a photo is a JPEG. */
+internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
         when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
@@ -1132,9 +1142,9 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     var bmp = decodeAt(bytes, MAX_EDGE, ::maxOf) ?: return null // (a 50 MP photo isn't held whole)
     if (turn != 0f) {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
-            android.graphics.Matrix().apply { postRotate(turn) }, true)
+            android.graphics.Matrix().apply { postRotate(turn) }, false)
     }
-    if (bmp.hasAlpha()) {
+    if (mediaType(bytes)?.first == "image/png" || seeThrough(bmp)) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         if (png.size() <= MAX_BYTES) return "image/png" to png.toByteArray()
     }
@@ -1148,6 +1158,16 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
         if (jpg.size() <= MAX_BYTES) return "image/jpeg" to jpg.toByteArray()
     }
     return null
+}
+
+/** Has it a see-through pixel? (hasAlpha says only that it could.) */
+internal fun seeThrough(b: android.graphics.Bitmap): Boolean {
+    if (!b.hasAlpha()) return false
+    val row = IntArray(b.width)
+    return (0 until b.height).any { y ->
+        b.getPixels(row, 0, b.width, 0, y, b.width, 1)
+        row.any { it ushr 24 != 255 }
+    }
 }
 
 private const val MAX_EDGE = WireConstants.IMAGE_EDGE_MAX

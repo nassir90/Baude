@@ -7,7 +7,7 @@ use gpui::{
     EntityInputHandler as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo};
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo, state::{Backspace, Delete}};
 use crate::actions::SelectRight;
 
 struct Page {
@@ -272,6 +272,46 @@ fn another_themes_colours_are_asked_for(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     input.read_with(cx, |i, _| assert_eq!(i.text_wrapper.blocks[1].mark, super::LineMark::Shade(other)));
+}
+
+/// A quote's "> ", drawn as its bar: never in the caret's way, and taken whole.
+#[gpui::test]
+fn the_caret_is_never_before_the_mark_a_line_starts_with(cx: &mut TestAppContext) {
+    let (input, cx) = shown(cx, |window, cx| {
+        InputState::new(window, cx).auto_grow(1, 9).default_value("one\n> two\n> \nend").page_layout(|text, _, _| {
+            text.split('\n')
+                .map(|line| {
+                    let mut out = PageLine::default();
+                    out.spans.lead(if line.starts_with("> ") { 2 } else { 0 });
+                    out
+                })
+                .collect()
+        })
+    });
+    // one 0..3, > two 4..9, "> " 10..12, end 13..16
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(3, w, cx);
+        i.right(&MoveRight, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 6, "from the line above: by its first letter");
+    act(&input, cx, |i, w, cx| i.home(&super::MoveHome, w, cx));
+    assert_eq!(caret(&input, cx), 6);
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert_eq!(caret(&input, cx), 12, "an empty quote: past its mark");
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(6, w, cx);
+        i.left(&MoveLeft, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 3, "back to the end of the line above");
+    act(&input, cx, |i, w, cx| i.delete(&Delete, w, cx));
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "onetwo\n> \nend", "the line below, without its mark");
+    act(&input, cx, |i, w, cx| {
+        i.undo(&Undo, w, cx);
+        i.set_cursor(6, w, cx);
+        i.backspace(&Backspace, w, cx);
+    });
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "one\ntwo\n> \nend", "its mark taken whole");
+    assert_eq!(caret(&input, cx), 4);
 }
 
 /// Text being composed (Japanese, an accent held) on a line below one with hidden markup: marked where it is in the

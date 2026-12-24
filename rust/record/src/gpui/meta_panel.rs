@@ -689,7 +689,6 @@ impl Record {
                     div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
                         .bg(theme.foreground.opacity(0.06))
                         .child(TextView::markdown(id, text.clone(), window, cx)
-                            .style(gpui_kit::text::TextViewStyle::default().quote_rule(quote_rule))
                             .selectable(true)),
                 ).into_any_element(),
                 ChatBlock::Reply(text) => {

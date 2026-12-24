@@ -853,7 +853,7 @@ impl InputState {
     /// The cursor put at byte `offset` (a char boundary; past the end, the end), nothing selected.
     pub fn set_cursor(&mut self, offset: usize, _: &mut Window, cx: &mut Context<Self>) {
         // (a char's boundary: callers give one; past the end, the end)
-        let offset = offset.min(self.text.len());
+        let offset = self.past_lead(offset.min(self.text.len()), true);
         self.selected_range = (offset..offset).into();
         self.update_preferred_column();
         self.pause_blink_cursor(cx);
@@ -1082,7 +1082,8 @@ impl InputState {
     }
 
     pub(super) fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.past_hidden(self.previous_boundary(self.cursor()), false), cx);
+        let to = self.past_hidden(self.previous_boundary(self.cursor()), false);
+        self.select_to(self.past_lead(to, false), cx);
     }
 
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
@@ -1288,7 +1289,8 @@ impl InputState {
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx)
+            let lead = self.lead_behind().map(|lead| lead.start);
+            self.select_to(lead.unwrap_or_else(|| self.previous_boundary(self.cursor())), cx)
         }
         self.replace_text_in_range(None, "", window, cx);
         self.pause_blink_cursor(cx);
@@ -1296,7 +1298,9 @@ impl InputState {
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx)
+            // (the line below brought up without the mark it starts with)
+            let to = self.next_boundary(self.cursor());
+            self.select_to(self.past_lead(to, true), cx)
         }
         self.replace_text_in_range(None, "", window, cx);
         self.pause_blink_cursor(cx);
@@ -1315,6 +1319,9 @@ impl InputState {
         }
 
         let mut offset = self.start_of_line();
+        if self.lead_behind().is_none() {
+            offset = self.past_lead(offset, true);
+        }
         if offset == self.cursor() {
             offset = offset.saturating_sub(1);
         }
@@ -1364,7 +1371,13 @@ impl InputState {
             return;
         }
 
-        let offset = self.previous_start_of_word();
+        let offset = match self.lead_behind() {
+            Some(lead) => lead.start,
+            None => {
+                let word = self.previous_start_of_word();
+                self.past_lead(word, true)
+            }
+        };
         self.replace_text_in_range_silent(
             Some(self.range_to_utf16(&(offset..self.cursor()))),
             "",

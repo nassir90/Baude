@@ -539,6 +539,15 @@ impl TextWrapper {
         }
     }
 
+    /// Where the line an offset's on starts, and how long the mark it starts with is (LineSpans::lead).
+    pub(super) fn lead(&self, offset: usize) -> (usize, usize) {
+        if self.blocks.is_empty() {
+            return (0, 0);
+        }
+        let row = self.text.offset_to_point(offset).row;
+        (self.text.line_start_offset(row), self.blocks.get(row).map_or(0, |b| b.spans.lead_len()))
+    }
+
     /// The hidden stretch of the page an offset is inside.
     pub(super) fn hidden_around(&self, offset: usize) -> Option<Range<usize>> {
         self.page_layout.as_ref()?;

@@ -3843,8 +3843,6 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
-                let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
-                let quote_style = || gpui_kit::text::TextViewStyle::default().quote_rule(quote_rule);
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -3865,7 +3863,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                            .style(quote_style()).selectable(true).passage_marks(marks.clone()),
+                                            .selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3875,11 +3873,11 @@ impl Record {
                             let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .style(quote_style()).selectable(true).passage_marks(marks.clone())
+                                    .selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).style(quote_style()).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3889,7 +3887,7 @@ impl Record {
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .style(quote_style()).selectable(true).passage_marks(marks.clone()),
+                                    .selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()

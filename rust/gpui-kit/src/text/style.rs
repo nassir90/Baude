@@ -40,13 +40,11 @@ pub struct TextViewStyle {
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
     pub(crate) is_dark: bool,
-    pub quote_rule: Option<gpui::Hsla>,
 }
 
 impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
-        self.quote_rule == other.quote_rule
-            && self.paragraph_gap == other.paragraph_gap
+        self.paragraph_gap == other.paragraph_gap
             && self.is_dark == other.is_dark
             && self.highlight_theme == other.highlight_theme
     }
@@ -60,7 +58,6 @@ impl Default for TextViewStyle {
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
             is_dark: false,
-            quote_rule: None,
         }
     }
 }
@@ -77,12 +74,6 @@ impl TextViewStyle {
         F: Fn(u8, Pixels) -> Pixels + Send + Sync + 'static,
     {
         self.heading_font_size = Some(Arc::new(f));
-        self
-    }
-
-    /// A quote's bar in this colour, at the theme's width.
-    pub fn quote_rule(mut self, colour: gpui::Hsla) -> Self {
-        self.quote_rule = Some(colour);
         self
     }
 

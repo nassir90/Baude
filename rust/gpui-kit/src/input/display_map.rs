@@ -41,9 +41,21 @@ pub struct Insert {
 pub struct LineSpans {
     hidden: Vec<Range<usize>>,
     inserts: Vec<Insert>,
+    lead: usize,
 }
 
 impl LineSpans {
+    /// The line's first bytes are a mark that's drawn some other way (a quote's `> `, as its bar): hidden, and the
+    /// caret is never in or before it. Backspace after it takes it all.
+    pub fn lead(&mut self, len: usize) {
+        self.lead = len;
+        self.hide(0..len);
+    }
+
+    pub(super) fn lead_len(&self) -> usize {
+        self.lead
+    }
+
     /// Bytes of the line not drawn. Ranges may overlap or touch.
     pub fn hide(&mut self, range: Range<usize>) {
         if !range.is_empty() {

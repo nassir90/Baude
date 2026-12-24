@@ -147,10 +147,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
     androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat) } } // (left: saved now)
-    val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState() }
     var revealed by remember(chat) { mutableStateOf<String?>(null) } // (the message whose revert button's shown)
     val placeKey = if (chat.sender == null) "${chat.hostId}/${chat.sid}" else null // (a host's chat's place is kept)
     val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
+    // (at its end from the first: begun at its top, the first messages are drawn too, and thrown away. An index past the
+    // last is the last, and it's kept till there are lines)
+    val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState(if (left == null) PAST_LAST else 0) }
     var follow by remember(chat) { mutableStateOf(left == null) }
     var placed by remember(chat) { mutableStateOf(left == null) } // (put back where it was left, or never left)
     val bench = butterBenchProbe(list) // (ButterBench, if asked: on the list, writing each layout of it)
@@ -619,6 +621,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     }
 }
+
+/** An index past any chat's last item (not Int.MAX_VALUE: the list adds to it). */
+private const val PAST_LAST = 1_000_000
 
 /** How many times a conversation's been composed (ConversationSkipsTest: not as you type). */
 internal var conversationsDrawn = 0

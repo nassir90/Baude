@@ -1,13 +1,14 @@
 //! The dock under the log: a commit's files as tabs, each one's diff with its lines numbered and coloured as code, and
-//! what the commit says.
+//! what the commit says; or a pull request, and what it says.
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use client_core::{
     copy::say,
+    links,
     side_panel::{
         diff::{Colours, Diff, Kind, Row},
-        git::{self as core, CardView, FileChange, GitView, Pane, Tab, text},
+        git::{self as core, CardView, FileChange, GitView, Pane, PullView, Tab, text},
     },
 };
 use gpui::{
@@ -15,6 +16,8 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder, px,
     relative, uniform_list,
 };
+
+use gpui_kit::text::TextView;
 
 use super::{GitPage, Look, Menu, act, popover, tip_of};
 use crate::{
@@ -43,13 +46,9 @@ pub struct DiffView {
 }
 
 pub fn dock(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<AnyElement> {
-    let card = page.state.view.card.clone()?;
-    let theme = &look.theme;
-    let pane = match card.pane() {
-        Pane::Reading => widgets::empty(say("git.reading_commit", &[]), theme).into_any_element(),
-        Pane::Said(said) => widgets::empty(said, theme).into_any_element(),
-        Pane::Commit => said(page, &card, look, window, cx),
-        Pane::File(diff, at) => file(page, diff, at, look, window, cx),
+    let parts = match page.state.view.pull.clone() {
+        Some(pull) => vec![pull_title(&pull, look, cx), pull_said(&pull, look, window, cx)],
+        None => commit(page, look, window, cx)?,
     };
     let edge = div()
         .id("git-dock-edge")
@@ -60,18 +59,102 @@ pub fn dock(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Conte
         .h(px(8.))
         .cursor_row_resize()
         .on_drag(EdgeDrag, |_, _, _, cx| cx.new(|_| Nothing));
-    let tabs = card.card.is_some().then(|| tabs(page, &card, look, window, cx));
-    let dock = widgets::boxed_list(&look.skin, look.metrics, theme)
-        .size_full()
-        .overflow_hidden()
-        // (a line's colour clear of the round corners: only what's square is clipped)
-        .pb(px(8.))
-        .child(title(&card, look, cx))
-        .children(tabs)
-        .child(div().flex_1().min_h_0().child(pane));
+    // (a line's colour clear of the round corners: only what's square is clipped)
+    let dock = widgets::boxed_list(&look.skin, look.metrics, &look.theme).size_full().overflow_hidden().pb(px(8.)).children(parts);
     // (level with the log's rows)
     let around = div().relative().flex_none().h(relative(page.state.share)).pt(px(4.)).pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.));
     Some(around.child(dock).child(edge).into_any_element())
+}
+
+/// A commit's part of the dock: its title, its tabs, what the one shown has.
+fn commit(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<Vec<AnyElement>> {
+    let card = page.state.view.card.clone()?;
+    let theme = &look.theme;
+    let pane = match card.pane() {
+        Pane::Reading => widgets::empty(say("git.reading_commit", &[]), theme).into_any_element(),
+        Pane::Said(said) => widgets::empty(said, theme).into_any_element(),
+        Pane::Commit => said(page, &card, look, window, cx),
+        Pane::File(diff, at) => file(page, diff, at, look, window, cx),
+    };
+    let tabs = card.card.is_some().then(|| tabs(page, &card, look, window, cx));
+    let pane = div().flex_1().min_h_0().child(pane).into_any_element();
+    Some([Some(title(&card, look, cx)), tabs, Some(pane)].into_iter().flatten().collect())
+}
+
+fn close(cx: &mut Context<GitPage>) -> gpui_kit::button::Button {
+    flat("git-dock-close")
+        .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
+        .tooltip(say("common.close", &[]))
+        .on_click(act(cx, |view| {
+            view.close_dock();
+            Vec::new()
+        }))
+}
+
+/// A page on GitHub, opened in the browser.
+fn github(url: &str) -> gpui_kit::button::Button {
+    let open = url.to_owned();
+    flat("git-github")
+        .icon(gpui_kit::Icon::empty().path("links/external.svg"))
+        .tooltip(format!("{}\n{url}", say("git.github_link", &[])))
+        .on_click(move |_, _, cx| cx.open_url(&open))
+}
+
+/// A pull request's title, whole; its number, its page on GitHub, the dock's ×; under them where it stands, who opened
+/// it and when.
+fn pull_title(view: &PullView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+    let theme = &look.theme;
+    let tall = look.line + 9.;
+    let line = (look.metrics.body * 1.4).round();
+    let number = look.pull("git-dock-pull", &view.pull, text::pr_title(&view.pull, view.repo.as_deref()), cx);
+    let title = div().line_height(px(line)).font_weight(FontWeight::BOLD).child(view.pull.title.clone());
+    // (on the line of its own a narrow panel leaves it)
+    let (beside, under) = if look.roomy { (Some(title.py(px((tall - line) / 2.))), None) } else { (None, Some(title.pr(px(7.)).pb(px(4.)))) };
+    column()
+        .flex_none()
+        .pl(px(12.))
+        .pr(px(5.))
+        .pb(px(7.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(row().flex_none().h(px(tall)).child(number))
+                .child(div().flex_1().min_w_0().children(beside))
+                .child(row().flex_none().h(px(tall)).gap(px(8.)).child(github(&view.pull.url)).child(close(cx))),
+        )
+        .children(under)
+        .child(div().pr(px(7.)).text_size(px(look.metrics.caption)).text_color(theme.muted_foreground).child(view.about()))
+        .into_any_element()
+}
+
+/// What a pull request says, as a chat's replies are drawn.
+fn pull_said(view: &PullView, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+    let empty = |said| widgets::empty(said, &look.theme).into_any_element();
+    let pane = match &view.page {
+        None => empty(say("git.reading_pull", &[])),
+        Some(Err(why)) => empty(why.clone()),
+        Some(Ok(page)) if page.body.trim().is_empty() => empty(say("git.pull_no_body", &[])),
+        Some(Ok(page)) => {
+            let id = format!("git-pull-said:{}", view.pull.url);
+            div()
+                .id(gpui::SharedString::from(format!("{id}:scroll")))
+                .size_full()
+                .overflow_y_scroll()
+                .px(px(12.))
+                .py(px(10.))
+                .child(markdown(id, links::githubs_pictures_only(&page.body), window, cx))
+                .into_any_element()
+        }
+    };
+    div().flex_1().min_h_0().child(pane).into_any_element()
+}
+
+fn markdown(id: String, said: String, window: &mut Window, cx: &mut Context<GitPage>) -> TextView {
+    TextView::markdown(gpui::SharedString::from(id), said, window, cx).selectable(true)
 }
 
 /// The commit's title, who made it and how long ago, its page on GitHub, the dock's ×.
@@ -79,25 +162,13 @@ fn title(view: &CardView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement 
     let muted = look.theme.muted_foreground;
     let small = || div().text_size(px(look.metrics.caption)).text_color(muted);
     let line = row().flex_none().h(px(look.line + 9.)).pl(px(12.)).pr(px(5.)).gap(px(8.)).whitespace_nowrap();
-    let close = flat("git-dock-close")
-        .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
-        .tooltip(say("common.close", &[]))
-        .on_click(act(cx, |view| {
-            view.close_dock();
-            Vec::new()
-        }));
+    let close = close(cx);
     let Some(card) = &view.card else {
         return line.child(div().flex_1()).child(close).into_any_element();
     };
     let sha = card.sha[..card.sha.len().min(7)].to_owned();
     let by = format!("{} · {}", card.author, text::time_ago(card.at, text::now()));
-    let github = card.url.clone().map(|url| {
-        let open = url.clone();
-        flat("git-github")
-            .icon(gpui_kit::Icon::empty().path("links/external.svg"))
-            .tooltip(format!("{}\n{url}", say("git.github_link", &[])))
-            .on_click(move |_, _, cx| cx.open_url(&open))
-    });
+    let github = card.url.as_deref().map(github);
     line.child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(GitView::card_title(card).0))
         // (who and when give way before the title does)
         .child(small().flex_1().flex_basis(px(0.)).min_w_0().truncate().child(by))
@@ -115,13 +186,13 @@ fn counts(f: &FileChange, look: &Look) -> AnyElement {
 }
 
 /// How wide words are at a size.
-fn wide(said: &str, size: f32, window: &Window) -> f32 {
+pub fn wide(said: &str, size: f32, window: &Window) -> f32 {
     let run = window.text_style().to_run(said.len());
     f32::from(window.text_system().layout_line(said, px(size), &[run], None).width)
 }
 
-/// How wide the dock is.
-fn across(page: &GitPage, look: &Look) -> f32 {
+/// How wide the dock and the log are.
+pub fn across(page: &GitPage, look: &Look) -> f32 {
     page.width - look.end - if look.wide { super::branches::SIDE } else { 0. }
 }
 
@@ -234,7 +305,7 @@ fn file_list(view: &CardView, look: &Look, cx: &mut Context<GitPage>) -> AnyElem
 }
 
 /// What the commit says: its message, who and when, what in the chat made it, how much it changed, where it is.
-fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &Window, cx: &mut Context<GitPage>) -> AnyElement {
+fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let Some(card) = &view.card else { return div().into_any_element() };
     let small = || div().text_size(px(look.metrics.caption));
     let (title, rest) = GitView::card_title(card);
@@ -244,7 +315,7 @@ fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &Window, cx: &
         body = body.child(div().font_weight(FontWeight::BOLD).child(title));
     }
     if !rest.is_empty() {
-        body = body.child(div().child(rest));
+        body = body.child(div().w_full().flex_none().child(markdown(format!("git-commit-said:{}", card.sha), links::message_markdown(&rest), window, cx)));
     }
     let when = GitView::card_when(card);
     body = body.child(small().children(when.iter().enumerate().map(|(n, line)| div().child(look.words(("git-when", n), line)))));
@@ -272,13 +343,13 @@ fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &Window, cx: &
         body = body.child(div().flex().child(show));
     }
     let pull = |(n, (p, tip)): (usize, (core::Pull, String))| {
-        let title = p.title.clone();
-        row().w_full().gap(px(8.)).child(look.pull(("git-card-pull", n), &p, tip)).child(div().flex_1().min_w_0().truncate().child(title))
+        let number = row().flex_none().h(px(look.line)).child(look.pull(("git-card-pull", n), &p, tip, cx));
+        div().flex().items_start().w_full().gap(px(8.)).child(number).child(look.title(p.title.clone(), 3))
     };
-    let pulls = page.state.view.card_prs(card);
+    let pulls: Vec<_> = page.state.view.card_prs(card).into_iter().enumerate().map(pull).collect();
     body.child(look.words("git-total", &GitView::card_total(card)))
         .child(small().text_color(look.theme.muted_foreground).child(GitView::card_on(card)))
-        .children(pulls.into_iter().enumerate().map(pull))
+        .children(pulls)
         .child(small().text_color(look.theme.muted_foreground).font_family(look.theme.mono_font_family.clone()).child(card.sha.clone()))
         .into_any_element()
 }

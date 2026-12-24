@@ -1,5 +1,5 @@
-//! The branches to choose from and the pull requests the chat touches: a picker's list and a line of pills over the
-//! log, or a column beside it.
+//! The branches to choose from and the pull requests the chat touches: a picker's list and the pull requests' names
+//! over the log, or a column beside it.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
-    div, point, prelude::FluentBuilder, px, uniform_list,
+    div, point, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::{GitPage, Look, Menu, State, popover, send, tip_of};
@@ -159,52 +159,57 @@ fn pulls_scroll(state: &mut State) -> &gpui::ScrollHandle {
     &state.pulls
 }
 
-/// The pull requests as a line of pills, their names said by their tooltips, after what's to go before them; past two
-/// lines it scrolls.
-pub fn pills(state: &mut State, lists: &Lists, before: Option<AnyElement>, look: &Look) -> Option<AnyElement> {
-    let pill = |(n, (p, tip)): (usize, &(_, String))| look.pull(("git-pull", n), p, tip.clone());
-    let line = |scroll| {
-        div()
-            .id("git-pulls")
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .gap(px(5.))
-            .pl(px(10.))
-            .pr(px(look.end))
-            .pb(px(6.))
-            .max_h(px(look.line * 2.2))
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .items_center()
-    };
-    let any = before.is_some() || !lists.pulls.is_empty();
-    any.then(|| line(pulls_scroll(state)).children(before).children(lists.pulls.iter().enumerate().map(pill)).into_any_element())
+/// The pull requests, each its number and its name (three lines of it at most): a click shows what it says in the dock.
+fn pulls(state: &mut State, lists: &Lists, look: &Look, cx: &mut Context<GitPage>) -> Option<gpui::Stateful<gpui::Div>> {
+    if lists.pulls.is_empty() {
+        return None;
+    }
+    let docked = state.view.pull.as_ref().map(|p| p.pull.number);
+    let hovered = look.hovered();
+    // (every name starts where the widest number leaves off)
+    let digits = lists.pulls.iter().map(|(p, _)| p.number.to_string().len()).max().unwrap_or(0) as f32;
+    let numbers = 22. + look.metrics.caption * (1. + digits * 0.62);
+    let mut rows = column().id("git-pulls").overflow_y_scroll().track_scroll(pulls_scroll(state));
+    for (n, (p, tip)) in lists.pulls.iter().enumerate() {
+        let number = row().flex_none().h(px(look.line)).min_w(px(numbers)).child(look.pull(("git-pull", n), p, tip.clone(), cx));
+        rows = rows.child(
+            div()
+                .id(("git-pull-row", n))
+                .flex()
+                .flex_none()
+                .items_start()
+                .w_full()
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .map(|el| if docked == Some(p.number) { el.bg(look.picked()) } else { el.hover(move |el| el.bg(hovered)) })
+                .tooltip(tip_of(tip.clone()))
+                .child(number)
+                .child(look.title(p.title.clone(), 3))
+                .on_click(super::open_pull(p, cx)),
+        );
+    }
+    Some(rows)
+}
+
+/// The pull requests over the log, in a panel without a column for them: up to a third of the page, then they scroll.
+pub fn over(state: &mut State, lists: &Lists, look: &Look, cx: &mut Context<GitPage>) -> Option<AnyElement> {
+    let rows = pulls(state, lists, look, cx)?;
+    Some(rows.flex_none().max_h(relative(0.3)).pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.)).pb(px(6.)).into_any_element())
 }
 
 /// The column beside the log: the branches, and under them the pull requests with their names.
 pub fn side(state: &mut State, lists: &Arc<Lists>, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let scroll = pulls_scroll(state).clone();
-    let hovered = look.hovered();
-    let pull = |(n, (p, tip)): (usize, &(client_core::side_panel::git::Pull, String))| {
-        let url = p.url.clone();
-        look.row(("git-pull-row", n))
-            .cursor_pointer()
-            .hover(move |el| el.bg(hovered))
-            .tooltip(tip_of(tip.clone()))
-            .child(look.pull(("git-pull", n), p, tip.clone()))
-            .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
-            .on_click(move |_, _, cx| cx.open_url(&url))
-    };
-    let pulls = (!lists.pulls.is_empty()).then(|| {
-        let rows = column().id("git-pulls").overflow_y_scroll().track_scroll(&scroll).max_h(px(look.line * 8.5));
+    let pulls = pulls(state, lists, look, cx).map(|rows| {
         column()
             .flex_none()
+            .max_h(relative(0.5))
             .pt(px(6.))
             .border_t_1()
             .border_color(look.theme.border)
-            .child(heading(say("lookup.pull_requests", &[]), look))
-            .child(rows.children(lists.pulls.iter().enumerate().map(pull)))
+            .child(heading(say("lookup.pull_requests", &[]), look).flex_none())
+            .child(rows.min_h_0())
     });
     column()
         .flex_none()

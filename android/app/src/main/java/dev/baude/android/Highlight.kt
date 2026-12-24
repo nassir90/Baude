@@ -864,10 +864,12 @@ private fun markdownLang() = Lang(
 // ---------------------------------------------------------------------------------------------------------------
 // Which lexer
 
+/** The languages by name and by file extension, each made as it's first used (their rules are slow to make). */
 private class Registry {
-    val byName = HashMap<String, Lang>()
-    val byExt = HashMap<String, Lang>()
-    fun put(lang: Lang, names: String, exts: String) {
+    val byName = HashMap<String, Lazy<Lang>>()
+    val byExt = HashMap<String, Lazy<Lang>>()
+    fun put(make: () -> Lang, names: String, exts: String) {
+        val lang = lazy(make)
         for (n in names.split(' ').filter { it.isNotEmpty() }) byName[n] = lang
         for (x in exts.split(' ').filter { it.isNotEmpty() }) byExt[x] = lang
     }
@@ -875,38 +877,38 @@ private class Registry {
 
 private val registry: Registry by lazy {
     Registry().apply {
-        put(pythonLang(), "py python python3 pyi", "py pyi pyw")
-        put(shellLang(), "bash sh shell zsh ksh", "sh bash zsh ksh bashrc zshrc profile bash_profile zprofile")
-        put(cLikeLang(C_SPEC), "c h", "c h")
-        put(cLikeLang(CPP_SPEC), "cpp c++ cc cxx hpp hxx", "cpp cc cxx hpp hh hxx")
-        put(cLikeLang(JAVA_SPEC), "java", "java")
-        put(cLikeLang(KOTLIN_SPEC), "kotlin kt kts", "kt kts")
-        put(cLikeLang(JS_SPEC), "js javascript mjs cjs jsx", "js mjs cjs jsx")
-        put(cLikeLang(TS_SPEC), "ts typescript tsx", "ts tsx")
-        put(cLikeLang(GO_SPEC), "go golang", "go")
-        put(cLikeLang(RUST_SPEC), "rust rs", "rs")
-        put(cLikeLang(SWIFT_SPEC), "swift", "swift")
-        put(cLikeLang(CSHARP_SPEC), "cs csharp c#", "cs")
-        put(cLikeLang(DART_SPEC), "dart", "dart")
-        put(cLikeLang(SCALA_SPEC), "scala", "scala sc")
-        put(jsonLang(), "json jsonc json5", "json jsonc json5")
-        put(yamlLang(), "yaml yml", "yaml yml")
-        put(tomlLang(false), "toml", "toml")
-        put(tomlLang(true), "ini cfg properties", "ini cfg conf properties editorconfig")
-        put(htmlLang(), "html xml xhtml svg", "html htm xhtml xml svg xsd xsl plist")
-        put(cssLang(false), "css", "css")
-        put(cssLang(true), "scss less", "scss less")
-        put(sqlLang(), "sql", "sql")
-        put(diffLang(), "diff patch udiff", "diff patch")
-        put(markdownLang(), "md markdown", "md markdown")
+        put({ pythonLang() }, "py python python3 pyi", "py pyi pyw")
+        put({ shellLang() }, "bash sh shell zsh ksh", "sh bash zsh ksh bashrc zshrc profile bash_profile zprofile")
+        put({ cLikeLang(C_SPEC) }, "c h", "c h")
+        put({ cLikeLang(CPP_SPEC) }, "cpp c++ cc cxx hpp hxx", "cpp cc cxx hpp hh hxx")
+        put({ cLikeLang(JAVA_SPEC) }, "java", "java")
+        put({ cLikeLang(KOTLIN_SPEC) }, "kotlin kt kts", "kt kts")
+        put({ cLikeLang(JS_SPEC) }, "js javascript mjs cjs jsx", "js mjs cjs jsx")
+        put({ cLikeLang(TS_SPEC) }, "ts typescript tsx", "ts tsx")
+        put({ cLikeLang(GO_SPEC) }, "go golang", "go")
+        put({ cLikeLang(RUST_SPEC) }, "rust rs", "rs")
+        put({ cLikeLang(SWIFT_SPEC) }, "swift", "swift")
+        put({ cLikeLang(CSHARP_SPEC) }, "cs csharp c#", "cs")
+        put({ cLikeLang(DART_SPEC) }, "dart", "dart")
+        put({ cLikeLang(SCALA_SPEC) }, "scala", "scala sc")
+        put({ jsonLang() }, "json jsonc json5", "json jsonc json5")
+        put({ yamlLang() }, "yaml yml", "yaml yml")
+        put({ tomlLang(false) }, "toml", "toml")
+        put({ tomlLang(true) }, "ini cfg properties", "ini cfg conf properties editorconfig")
+        put({ htmlLang() }, "html xml xhtml svg", "html htm xhtml xml svg xsd xsl plist")
+        put({ cssLang(false) }, "css", "css")
+        put({ cssLang(true) }, "scss less", "scss less")
+        put({ sqlLang() }, "sql", "sql")
+        put({ diffLang() }, "diff patch udiff", "diff patch")
+        put({ markdownLang() }, "md markdown", "md markdown")
     }
 }
 
 private fun langFor(path: String, lang: String): Lang? {
-    if (lang.isNotEmpty()) return registry.byName[lang.lowercase()]
+    if (lang.isNotEmpty()) return registry.byName[lang.lowercase()]?.value
     val file = path.substringAfterLast('/').substringAfterLast('\\')
     if (file.isEmpty() || '.' !in file && file.lowercase() !in registry.byExt) return null
-    return registry.byExt[file.substringAfterLast('.').lowercase()]
+    return registry.byExt[file.substringAfterLast('.').lowercase()]?.value
 }
 
 // ---------------------------------------------------------------------------------------------------------------

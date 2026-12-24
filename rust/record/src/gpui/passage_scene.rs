@@ -146,6 +146,23 @@ impl Record {
         let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!("no note") };
         let input = note.text.clone();
         let raw = input.read(cx).value();
+        if mode == "proposal" {
+            let start = raw.find("| North |").unwrap();
+            assert!(input.read(cx).table_preview_at(start));
+            *note.marks.borrow_mut() = vec![("North".into(), Some(start + 2))];
+            input.update(cx, |_, cx| cx.notify());
+            cx.spawn_in(window, async move |_, cx| {
+                for _ in 0..12 {
+                    frame(cx).await;
+                    let revealed = cx.update(|_, cx| !input.read(cx).table_preview_at(start)).unwrap();
+                    if revealed { break; }
+                }
+                assert!(!cx.update(|_, cx| input.read(cx).table_preview_at(start)).unwrap());
+                assert_eq!(cx.update(|_,cx| input.read(cx).value()).unwrap(), raw);
+                eprintln!("Page check passed proposal");
+            }).detach();
+            return;
+        }
         if mode == "anchor" {
             let scroll = self.note_scroll.clone();
             cx.spawn_in(window, async move |weak, cx| {

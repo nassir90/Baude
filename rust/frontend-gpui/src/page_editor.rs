@@ -45,6 +45,14 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
 /// through in red), set by its page as its edits come and go.
 pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>)>>>;
 
+fn changed_passages(text: &str, marks: &Marks) -> Vec<std::ops::Range<usize>> {
+    marks.borrow().iter().filter_map(|(passage, near)| {
+        let shown = client_core::markdown_box::with_bullets(passage);
+        let (at, found) = client_core::record::meta::place_near(text, &shown, *near)?;
+        Some(at..at + found.len())
+    }).collect()
+}
+
 /// A page's box (new_input's) that marks each passage near its proposed position, and draws empty's links (to
 /// pages with nothing on them) grey.
 pub fn new_input_marked<T>(
@@ -57,19 +65,17 @@ pub fn new_input_marked<T>(
 ) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
     let base = crate::markdown_style::page_styler_with(Some(empty));
+    let changes = marks.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
         let danger = gpui_kit::ActiveTheme::theme(cx).danger;
-        for (passage, near) in marks.borrow().iter() {
-            let shown = client_core::markdown_box::with_bullets(passage);
-            if let Some((at, found)) = client_core::record::meta::place_near(text, &shown, *near) {
-                let style = gpui::HighlightStyle {
-                    background_color: Some(danger.opacity(0.18)),
-                    strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
-                    ..Default::default()
-                };
-                out.push((at..at + found.len(), style));
-            }
+        for range in changed_passages(text, &marks) {
+            let style = gpui::HighlightStyle {
+                background_color: Some(danger.opacity(0.18)),
+                strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
+                ..Default::default()
+            };
+            out.push((range, style));
         }
         out
     });
@@ -79,6 +85,10 @@ pub fn new_input_marked<T>(
             .searchable(true)
             .outer_scroll(scroll)
             .page_layout(page_layout)
+            .page_changes(move |input| {
+                if changes.borrow().is_empty() { Vec::new() }
+                else { changed_passages(&input.value(), &changes) }
+            })
             .styled(styler)
             .default_value(shown)
     })

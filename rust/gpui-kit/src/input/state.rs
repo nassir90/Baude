@@ -342,6 +342,7 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) styler: Option<Styler>,
+    pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
 
@@ -449,6 +450,7 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             styler: None,
+            page_changes: None,
             format_paste: None,
         }
     }
@@ -457,6 +459,12 @@ impl InputState {
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Keep a rendered table from covering tracked changes in its source.
+    pub fn page_changes(mut self, ranges: impl Fn(&InputState) -> Vec<Range<usize>> + 'static) -> Self {
+        self.page_changes = Some(Rc::new(ranges));
         self
     }
 

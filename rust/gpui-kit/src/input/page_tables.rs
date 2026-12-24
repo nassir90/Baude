@@ -45,6 +45,11 @@ pub(super) fn parse(text: &str) -> Vec<Preview> {
 }
 
 impl InputState {
+    /// Whether this byte is displayed inside a formatted table instead of editable text.
+    pub fn table_preview_at(&self, byte: usize) -> bool {
+        self.text_wrapper.tables.iter().any(|table| table.shown && table.bytes.contains(&byte))
+    }
+
     pub(super) fn page_tables(
         &mut self,
         window: &mut Window,
@@ -57,9 +62,18 @@ impl InputState {
         let selection = self.selection_range();
         let line = window.line_height();
         let editor = cx.weak_entity();
+        let changes = self.page_changes.as_ref().map(|get| get(self)).unwrap_or_default();
+        let matches = self.search_panel.as_ref().and_then(|panel| {
+            panel.read(cx).matcher().map(|m| m.matched_ranges.clone())
+        });
         let wrapper = &mut self.text_wrapper;
         for table in &mut wrapper.tables {
-            table.shown = if selection.is_empty() {
+            let overlaps = |range: &Range<usize>| range.start < table.bytes.end && range.end > table.bytes.start;
+            table.shown = if changes.iter().any(overlaps)
+                || matches.as_ref().is_some_and(|ranges| ranges.iter().any(overlaps))
+            {
+                false
+            } else if selection.is_empty() {
                 !focused || selection.start < table.bytes.start || selection.start > table.bytes.end
             } else {
                 selection.end <= table.bytes.start || selection.start >= table.bytes.end

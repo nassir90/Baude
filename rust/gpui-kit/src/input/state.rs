@@ -349,6 +349,8 @@ pub struct InputState {
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) menu_prefix: Option<MenuPrefix>,
     pub(super) styler: Option<Styler>,
+    page_inserts: Option<Rc<std::cell::RefCell<Vec<(usize, super::Insert)>>>>,
+    page_delta: Option<(Range<usize>,usize)>,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
@@ -499,6 +501,8 @@ impl InputState {
             inline_completion: InlineCompletion::default(),
             menu_prefix: None,
             styler: None,
+            page_delta: None,
+            page_inserts: None,
             page_changes: None,
             format_paste: None,
         }
@@ -519,6 +523,12 @@ impl InputState {
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Only for showing text: Tab passes over it.
+    pub fn shown_only(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(false);
         self
     }
 
@@ -843,6 +853,81 @@ impl InputState {
         let range_utf16 = self.range_to_utf16(&range);
         <Self as EntityInputHandler>::replace_text_in_range(self, Some(range_utf16), &text, window, cx);
         self.selected_range = (self.selected_range.end..self.selected_range.end).into();
+    }
+
+    pub fn page_delta(&self, before: &str) -> Option<Range<usize>> {
+        let (range, len) = self.page_delta.as_ref()?;
+        (*len == before.len()).then(|| range.clone())
+    }
+
+    /// Extra spans for the page layout, addressed by source line and byte.
+    pub fn set_page_inserts(&mut self, spans: Vec<(usize, super::Insert)>, cx: &mut Context<Self>) {
+        if let Some(current) = &self.page_inserts {
+            if *current.borrow() == spans { return; }
+            current.replace(spans);
+        } else {
+            if spans.is_empty() { return; }
+            let Some(layout) = self.text_wrapper.page_layout.clone() else { return };
+            let current = Rc::new(std::cell::RefCell::new(spans));
+            self.page_inserts = Some(current.clone());
+            self.text_wrapper.page_layout = Some(Rc::new(move |text, shown, cx| {
+                let mut lines = layout(text, shown, cx);
+                for (row, insert) in current.borrow().iter() {
+                    if let Some(line) = lines.get_mut(*row) {
+                        line.spans.insert(insert.at, insert.text.clone(), insert.style);
+                    }
+                }
+                lines
+            }));
+        }
+        self.refresh_page_layout(cx);
+    }
+
+    pub fn has_review_space(&self) -> bool {
+        self.page_inserts.as_ref().is_some_and(|s| !s.borrow().is_empty())
+    }
+
+    /// The shaped fragments of a page insert, relative to the input's content.
+    pub fn insert_bounds(&self, index: usize) -> Vec<Bounds<Pixels>> {
+        let Some(layout) = &self.last_layout else { return vec![] };
+        let Some(extra) = &self.page_inserts else { return vec![] };
+        let extra = extra.borrow();
+        let Some((row, insert)) = extra.get(index) else { return vec![] };
+        let row = *row;
+        let Some(block) = self.text_wrapper.blocks.get(row) else { return vec![] };
+        let n = block.spans.inserts().iter().filter(|s| s.at <= insert.at).count()
+            .saturating_sub(extra[index..].iter().filter(|(r,s)| *r == row && s.at == insert.at).count());
+        let Some(line) = layout.line(row) else { return vec![] };
+        let Some((map, rows)) = line.map() else { return vec![] };
+        let top: Pixels = self.text_wrapper.lines.iter().take(row).map(|l| l.height(layout.line_height)).sum();
+        let mut result = Vec::new();
+        for (i, range) in rows.iter().enumerate() {
+            let Some(run) = line.wrapped_lines.get(i) else { continue };
+            for (piece, part) in map.drawn_in(range) {
+                if piece.kind != super::Kind::Insert(n) { continue; }
+                let x = run.x_for_index(part.start - range.start);
+                let right = run.x_for_index(part.end - range.start);
+                let y = line.row_top(i, layout.line_height);
+                result.push(Bounds::new(point(line.left(i)+x,top+y),
+                    gpui::size(right-x,line.row_top(i+1,layout.line_height)-y)));
+            }
+        }
+        result
+    }
+
+    pub fn reveal_review(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.scroll_to(at, None, cx);
+    }
+
+    pub fn reveal_cursor(&mut self, cx: &mut Context<Self>) {
+        self.scroll_to(self.cursor(), None, cx);
+    }
+
+    /// Apply a reviewed change separately from typing before and after it.
+    pub fn apply_review(&mut self, range: Range<usize>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.break_group();
+        self.replace_range(range, text, window, cx);
+        self.history.break_group();
     }
 
     /// Where the text at byte `offset` was last drawn (window coordinates): a line's height tall, no wider.
@@ -2333,6 +2418,9 @@ impl EntityInputHandler for InputState {
             }
         }
 
+        if self.page_changes.is_some() {
+            self.page_delta = Some((range.clone(), old_text.len()));
+        }
         self.push_history(&old_text, &range, &new_text);
         self.history.end_grouping();
         if let Some(diagnostics) = self.mode.diagnostics_mut() {

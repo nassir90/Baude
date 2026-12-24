@@ -87,7 +87,7 @@ if [ -n "${PICTURES:-}" ]; then "$seed" --pictures "$BAUDE_RUNTIME_DIR/host.sock
 # servers.json; a process it starts goes in pids to be stopped)
 [ -n "${SCENE_SETUP:-}" ] && source "$SCENE_SETUP"
 proj=$HOME/projects/sessions-proj
-size=1250x760
+size=${SIZE:-1250x760}
 
 shot() {  # scene theme mode [args for the app]
     local scene=$1 theme=$2 mode=$3 base

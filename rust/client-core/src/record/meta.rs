@@ -321,6 +321,70 @@ pub struct PagesChange {
     pub moved: BTreeMap<String, String>,
 }
 
+/// Changes visible for the current Meta turn, scoped to one notebook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageMark<'a> {
+    Added,
+    Edited,
+    Moved,
+    Removed(&'a str),
+}
+
+pub fn page_marks<'a>(book: &Notebook, changes: impl IntoIterator<Item = &'a PagesChange>) -> BTreeMap<String, PageMark<'a>> {
+    use PageMark::*;
+    let changes: Vec<_> = changes.into_iter().filter(|c| c.before.contains_key(&book.id)).collect();
+    if changes.is_empty() { return BTreeMap::new(); }
+    // Recover each operation's result even when the name was reused.
+    let mut present: std::collections::BTreeSet<&str> = book.pages.keys().map(String::as_str).collect();
+    let mut deleted = std::collections::BTreeSet::new();
+    for (i, change) in changes.iter().enumerate().rev() {
+        for (page, was) in &change.before[&book.id] {
+            if was.is_some() {
+                if present.insert(page) && !change.moved.contains_key(page) {
+                    deleted.insert((i,page));
+                }
+            } else {
+                present.remove(page.as_str());
+            }
+        }
+    }
+    let mut marks = BTreeMap::new();
+    for (i,change) in changes.into_iter().enumerate() {
+        let Some(before) = change.before.get(&book.id) else { continue };
+        let mut moved = BTreeMap::new();
+        for (old, new) in &change.moved {
+            let previous = marks.remove(old);
+            if before.contains_key(new) {
+                moved.insert(new.clone(), if previous == Some(Added) { Added } else { Moved });
+            }
+        }
+        for (name, was) in before {
+            if change.moved.contains_key(name) || moved.contains_key(name) { continue; }
+            let mark = match (was, marks.get(name)) {
+                (None, Some(Removed(_))) => Edited,
+                (None, _) => Added,
+                (Some(_), Some(Added | Moved)) => continue,
+                (Some(_), _) => Edited,
+            };
+            marks.insert(name.clone(), mark);
+        }
+        marks.extend(moved);
+        if change.moved.is_empty() {
+            for (name, was) in before {
+                if deleted.contains(&(i,name)) && let Some(text) = was {
+                    if marks.get(name) == Some(&Added) {
+                        marks.remove(name);
+                    } else {
+                        marks.insert(name.clone(), Removed(text.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    marks.retain(|name, mark| book.pages.contains_key(name) != matches!(mark, Removed(_)));
+    marks
+}
+
 impl PagesChange {
     /// Its pages put back as they were before, in the notebook (of those it changed).
     pub fn undo(&self, notebook: &mut Notebook) {
@@ -639,6 +703,50 @@ pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
         }
     }
     out
+}
+
+/// Keep the originally matched occurrence. Once its contents are changed,
+/// another identical phrase elsewhere cannot become the target of Tab.
+pub fn track_edit(edit: &mut wire::Edit, before: &str, after: &str, change: Option<std::ops::Range<usize>>) {
+    if edit.old.is_empty() || edit.gone == Some(true) || before == after { return; }
+    let Some((at, matched)) = place_near(before, &edit.old, proposal_offset(edit)) else {
+        edit.gone = Some(true);
+        return;
+    };
+    let changed = change.unwrap_or_else(|| {
+        let common = before.chars().zip(after.chars()).take_while(|(a,b)| a==b)
+            .map(|(a,_)| a.len_utf8()).sum::<usize>();
+        let tail = before[common..].chars().rev().zip(after[common..].chars().rev())
+            .take_while(|(a,b)| a==b).map(|(a,_)| a.len_utf8()).sum::<usize>();
+        common..before.len()-tail
+    });
+    let pos = if changed.end <= at {
+        at.saturating_add_signed(after.len() as isize - before.len() as isize)
+    } else if changed.start >= at + matched.len() {
+        at
+    } else {
+        edit.gone = Some(true);
+        return;
+    };
+    if after.get(pos..pos+matched.len()) != Some(&matched) {
+        edit.gone = Some(true);
+    } else {
+        edit.start = Some((after[..pos].chars().count() as i64).into());
+    }
+}
+
+pub fn adds_lines(edit: &wire::Edit) -> bool {
+    edit.old.ends_with('\n') && edit.new.len() > edit.old.len() && edit.new.starts_with(&edit.old)
+}
+
+/// Display bullets and pasted Markdown list markers have equal character
+/// counts but different byte widths. Locate in Markdown, then map both ends.
+pub fn shown_range(text: &str, old: &str, near: Option<usize>) -> Option<std::ops::Range<usize>> {
+    let source = crate::markdown_box::to_markdown(text);
+    let (at, matched) = place_near(&source, old, near)?;
+    if source == text { return Some(at..at + matched.len()); }
+    let byte = |pos| text.char_indices().nth(source[..pos].chars().count()).map_or(text.len(), |(n,_)| n);
+    Some(byte(at)..byte(at + matched.len()))
 }
 
 pub fn proposal_offset(edit: &wire::Edit) -> Option<usize> {
@@ -1016,6 +1124,27 @@ mod tests {
     }
 
     #[test]
+    fn page_marks_follow_moves_and_preserve_deleted_text_for_review() {
+        use PageMark::*;
+        let mut n = book(&[("Home", "hello"), ("Draft", "private"), ("Plan", "today")]);
+        let changes = [
+            add_page(&mut n, "Log", "day").unwrap(),
+            edit_page(&mut n, "Log", "day", "night").unwrap(),
+            edit_page(&mut n, "Home", "hello", "hey").unwrap(),
+            move_pages(&mut n, &["Plan".into()], "Log").unwrap(),
+            delete_page(&mut n, "Draft").unwrap(),
+        ];
+        let marks = page_marks(&n, &changes);
+        assert_eq!(marks["Log"], Added);
+        assert_eq!(marks["Home"], Edited);
+        assert_eq!(marks["Log:Plan"], Moved);
+        assert!(!marks.contains_key("Plan"));
+        assert_eq!(marks["Draft"], Removed("private"));
+        assert!(!n.pages.contains_key("Draft"));
+        assert!(page_marks(&n, []).is_empty());
+    }
+
+    #[test]
     fn pages_added_edited_deleted_and_undone() {
         let mut n = book(&[("Home", "hi"), ("Plans", "one two")]);
         let added = add_page(&mut n, " Plans : Q1 ", "goals").unwrap();
@@ -1131,6 +1260,21 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn proposals_do_not_follow_duplicate_words_and_accept_pasted_bullets() {
+        let mut e = wire::Edit { old: "Tuesday".into(), ..Default::default() };
+        track_edit(&mut e, "Tuesday\nTuesday", "é Tuesday\nTuesday", Some(0..0));
+        assert_eq!(proposal_offset(&e),Some(2));
+        track_edit(&mut e, "é Tuesday\nTuesday", "é Friday\nTuesday",Some(3..10));
+        assert_eq!(e.gone,Some(true));
+        for text in ["- a\n- b", "• a\n- b", "• a\n• b"] {
+            assert_eq!(shown_range(text,"- a\n- b",None), Some(0..text.len()));
+        }
+        e.old="A\n".into();
+        e.new="A\nB\n".into();
+        assert!(adds_lines(&e));
     }
 
     #[test]

@@ -45,6 +45,7 @@ mod attachments;
 mod resources_host;
 mod bookmarks;
 mod chat_login;
+mod composer_corner;
 mod chat_select;
 mod revert;
 mod desktop_tell;
@@ -722,6 +723,9 @@ struct Shell {
     /// drawn (in whichever well shows it), after anything typed.
     put_in_box: Option<(Option<HostItem>, String)>,
     chat_focus: gpui::FocusHandle,
+    /// What had the focus as the mouse went down, kept only till the click it makes is done: a press on a picture gives
+    /// the focus to the transcript, or to the window, before the click opens anything (focus_before).
+    pressed_from: Option<gpui::WeakFocusHandle>,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
     /// The menu-cycle[:N] scene (C-13): every menu opened and closed N times over, a frame each; its step, how many
@@ -1243,6 +1247,7 @@ impl Shell {
             sidebar_drag: None,
             put_in_box: None,
             chat_focus: cx.focus_handle(),
+            pressed_from: None,
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
                 // (drag:X,Y, one point: a double-click there, its word selected)
@@ -1420,6 +1425,8 @@ impl Shell {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
+            } else if scene == "voice:click-media" {
+                shell.scene_click_media(window, cx);
             }
         }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
@@ -1434,6 +1441,10 @@ impl Shell {
                 shell.voice.dictation_owner = shell.box_key();
                 shell.watch_dictation(shell.composer.clone(), window, cx);
             }
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:wrap-")) {
+            shell.wrap_scene(state, window, cx);
         }
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
@@ -1452,7 +1463,7 @@ impl Shell {
             shell.voice.menu = true;
             shell.scene_busy = true;
         }
-        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed") || s.starts_with("voice:wrap-meta-"));
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();

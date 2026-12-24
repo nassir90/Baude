@@ -35,9 +35,7 @@ pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>)>>>;
 
 fn changed_passages(text: &str, marks: &Marks) -> Vec<std::ops::Range<usize>> {
     marks.borrow().iter().filter_map(|(passage, near)| {
-        let shown = client_core::markdown_box::with_bullets(passage);
-        let (at, found) = client_core::record::meta::place_near(text, &shown, *near)?;
-        Some(at..at + found.len())
+        client_core::record::meta::shown_range(text, passage, *near)
     }).collect()
 }
 

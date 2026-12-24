@@ -341,3 +341,35 @@ fn an_input_with_no_page_layout_has_no_map(cx: &mut TestAppContext) {
         assert_eq!(line.size(px(20.)).height, w.lines[0].lines_len() as f32 * px(20.));
     });
 }
+
+#[gpui::test]
+fn review_controls_follow_their_own_insert_and_leave_no_bytes(cx: &mut TestAppContext) {
+    let put = Spans::default();
+    let mut list = LineSpans::default();
+    list.insert(0, "• ", HighlightStyle::default());
+    *put.borrow_mut() = vec![(0, list)];
+    let source = "Tuesday at noon\nBring a map";
+    let (input, cx) = page(source, &put, cx);
+    let insert = |at, text: &'static str| (0, super::Insert { at, text: text.into(), style: HighlightStyle::default() });
+    let before = at(&input, cx, 16);
+    act(&input, cx, |i, _, cx| i.set_page_inserts(vec![
+        insert(7, "Wednesday"), insert(7, "   "), insert(15, "\n"), insert(15, "After lunch"),
+    ], cx));
+    input.read_with(cx, |i, _| {
+        let green = i.insert_bounds(0)[0];
+        let buttons = i.insert_bounds(1)[0];
+        assert!(green.size.width > buttons.size.width && buttons.size.width > px(0.));
+        assert_eq!(green.right(), buttons.left());
+        assert_eq!(green.top(), buttons.top());
+        assert!(i.insert_bounds(3)[0].top() > green.top());
+    });
+    assert!(at(&input, cx, 16).top() > before.top());
+    act(&input, cx, |i, w, cx| {
+        i.select_all_text(cx);
+        i.copy(&Copy, w, cx);
+        i.set_page_inserts(vec![], cx);
+    });
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(source));
+    assert_eq!(at(&input, cx, 16), before);
+    assert!(input.read_with(cx, |i, _| i.insert_bounds(0).is_empty()));
+}

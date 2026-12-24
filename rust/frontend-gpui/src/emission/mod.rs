@@ -27,7 +27,7 @@ use crate::{assets::Assets, theme as gpui_theme};
 use client_core::{
     copy::say,
     emission::{
-        AGENT_IDLE_S, APP_ID, POLL_MS,
+        AGENT_IDLE_S, APP_ID, ICON, POLL_MS,
         address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
@@ -202,7 +202,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
-            client_core::app_list::show_logo("emission");
+            client_core::app_list::show_logo(ICON);
             gpui_kit::init(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
@@ -237,6 +237,9 @@ pub fn run(launch: Launch) -> ExitCode {
                 },
                 move |window, cx| {
                     window.set_window_title("Emission");
+                    // Only a standalone Emission owns the native window. A hosted page keeps Baude's icon.
+                    #[cfg(target_os = "linux")]
+                    crate::accent::WindowLogo::default().sync(ICON, None, window);
                     let view = cx.new(|cx| {
                         // (the system's light or dark changed while it's open: the theme's other half drawn)
                         if let Some(package) = follow {

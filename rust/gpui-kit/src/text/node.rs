@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight, Half,
     HighlightStyle, InteractiveElement as _, IntoElement, ListState, ObjectFit,
     ParentElement, SharedString, SharedUri, StatefulInteractiveElement, Styled, StyledImage as _,
-    Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
 use ropey::Rope;
@@ -651,6 +651,7 @@ impl Paragraph {
         let children = &self.children;
 
         let mut child_nodes: Vec<AnyElement> = vec![];
+        let mut missing = Vec::new();
 
         let mut text = String::new();
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
@@ -668,6 +669,8 @@ impl Paragraph {
                 // (Baude: a source fetched only if it's the web's; a local file read from disk; anything else, a
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
+                let mut pending = None;
+                let mut local = None;
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
                     // (only what the app allows asked of the web: set_web_image_filter)
                     WEB_IMAGE_OK.get().is_none_or(|ok| ok(&url)).then(|| image.url.clone().into())
@@ -678,12 +681,40 @@ impl Paragraph {
                     });
                     // (one that isn't there drawn as its alt text, not logged as a failed load)
                     // (and only one the app allows read: set_local_image_filter)
-                    (path.starts_with('/')
-                        && std::path::Path::new(&path).is_file()
-                        && local_image_ok(std::path::Path::new(&path)))
-                    .then(|| std::path::PathBuf::from(path).into())
+                    pending = PENDING.with_borrow(|all| all.get(std::path::Path::new(&path)).cloned());
+                    local = path.starts_with('/').then(|| std::path::PathBuf::from(path));
+                    local.clone().map(Into::into)
                 };
-                let Some(source) = source else {
+                // Keep the text inline until the local picture is actually available.
+                // An invisible prepaint probe uses the same visibility gate as a loaded image.
+                let unavailable = local.as_ref().is_some_and(|path| {
+                    let key = (_window.window_handle().window_id(), path.clone());
+                    let available = pending.is_none() && LOCAL_STATUS.with_borrow(|entries| {
+                        entries.get(&key).is_some_and(|(_, ok)| *ok)
+                    });
+                    if !available {
+                        let path = path.clone();
+                        missing.push(crate::thumbnail::visible(picture_key(&url), move |visit, window, cx| {
+                            if let Some(ask) = pending {
+                                ask(cx);
+                            } else {
+                                check_local(&path, visit, window, cx);
+                            }
+                            div().into_any_element()
+                        }).absolute().inset_0().size_full().into_any_element());
+                    }
+                    !available
+                });
+                let web_key = (_window.window_handle().window_id(), picture_key(&url));
+                let web_failed = local.is_none() && FAILED_WEB.with_borrow(|failed| {
+                    failed.get(&web_key).is_some_and(|ticket| ticket.current())
+                });
+                if web_failed {
+                    // Keep the failed visit alive while its inline alternative is visible.
+                    missing.push(crate::thumbnail::visible(web_key.1, |_, _, _| div().into_any_element())
+                        .absolute().inset_0().size_full().into_any_element());
+                }
+                if unavailable || web_failed || source.is_none() {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
                     let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
@@ -719,12 +750,50 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
+                let src = url.clone();
+                let known = remembered_size(&src);
                 child_nodes.push(
-                    img(source)
+                    div()
                         .id(ix)
-                        .object_fit(ObjectFit::Contain)
+                        .when_some(known, |d, size| d.w(size.width).aspect_ratio(size.width / size.height))
+                        .when(known.is_none(), |d| d.w_full().h(px(20.)))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
+                        .child(
+                            crate::thumbnail::visible(picture_key(&src), move |visit, window, cx| {
+                                if let Some(path) = local.as_ref() {
+                                    check_local(path, visit.clone(), window, cx);
+                                }
+                                let Some(source) = source else { return div().into_any_element() };
+                                match crate::thumbnail::resolve(source, window, cx) {
+                                    None => crate::thumbnail::loading(cx)(),
+                                    Some(Err(_)) => {
+                                        if let Some(path) = local {
+                                            local_status(path, visit, false, window, cx);
+                                            div().into_any_element()
+                                        } else {
+                                            FAILED_WEB.with_borrow_mut(|failed| {
+                                                failed.retain(|_, ticket| ticket.current());
+                                                failed.insert(web_key, visit);
+                                            });
+                                            let view = window.current_view();
+                                            cx.defer(move |cx| cx.notify(view));
+                                            div().into_any_element()
+                                        }
+                                    }
+                                    Some(Ok(data)) => {
+                                        let mut probe = gpui::img(data.clone()).into_any_element();
+                                        let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MaxContent,gpui::AvailableSpace::MaxContent),window,cx);
+                                        if known != Some(size) && size.height > px(0.) {
+                                            remember_size(src, size);
+                                            let view = window.current_view();
+                                            cx.defer(move |cx| cx.notify(view));
+                                        }
+                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).into_any_element()
+                                    }
+                                }
+                            }).size_full(),
+                        )
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
                         .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
                             let url = url.clone();
@@ -832,7 +901,10 @@ impl Paragraph {
                 .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
         }
 
-        div().id(span.unwrap_or_default()).children(child_nodes)
+        div().id(span.unwrap_or_default())
+            // Even ![](path) needs a non-empty hit area for its invisible probe.
+            .when(child_nodes.is_empty() && !missing.is_empty(), |d| d.min_h(px(1.)).min_w(px(1.)))
+            .children(child_nodes).children(missing)
     }
 }
 
@@ -1524,19 +1596,87 @@ pub fn set_web_image_filter(ok: fn(&str) -> bool) {
 static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::sync::OnceLock::new();
 
 /// Whether a Markdown picture may read path, the answer kept per path (asked as every frame's drawn).
-fn local_image_ok(path: &std::path::Path) -> bool {
-    let Some(ok) = LOCAL_IMAGE_OK.get() else { return true };
-    thread_local!(static SEEN: std::cell::RefCell<HashMap<std::path::PathBuf, bool>> = std::cell::RefCell::default());
-    SEEN.with_borrow_mut(|seen| {
-        if seen.len() > 512 {
-            seen.clear();
+thread_local!(static IMAGE_SIZES: std::cell::RefCell<HashMap<String,gpui::Size<gpui::Pixels>>> = Default::default());
+fn picture_key(src: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    ("markdown-picture", src).hash(&mut hash);
+    hash.finish()
+}
+
+fn remembered_size(src: &str) -> Option<gpui::Size<gpui::Pixels>> {
+    IMAGE_SIZES.with_borrow(|sizes| sizes.get(src).copied())
+}
+fn remember_size(src: String, size: gpui::Size<gpui::Pixels>) {
+    IMAGE_SIZES.with_borrow_mut(|sizes| {
+        if sizes.len() >= 4096 { sizes.clear(); }
+        sizes.insert(src, size);
+    });
+}
+
+#[test]
+fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
+    for w in [44., 74.] {
+        remember_size(format!("badge-{w}"), gpui::size(px(w), px(20.)));
+    }
+    assert_eq!(remembered_size("badge-44"), Some(gpui::size(px(44.), px(20.))));
+    assert_eq!(remembered_size("badge-74"), Some(gpui::size(px(74.), px(20.))));
+}
+
+// Keep the last presentation on re-entry. Recheck existence off-thread once
+// per visit, including successful visits, so deletion doesn't leave a broken block.
+thread_local!(static FAILED_WEB: std::cell::RefCell<HashMap<(gpui::WindowId, u64), crate::thumbnail::Visit>> = Default::default());
+type LocalKey = (gpui::WindowId, std::path::PathBuf);
+thread_local!(static LOCAL_STATUS: std::cell::RefCell<HashMap<LocalKey, (crate::thumbnail::Visit, bool)>> = Default::default());
+
+fn check_local(path: &std::path::PathBuf, visit: crate::thumbnail::Visit, window: &mut Window, cx: &mut App) {
+    let key = (window.window_handle().window_id(), path.clone());
+    if LOCAL_STATUS.with_borrow(|entries| entries.get(&key).is_some_and(|(last, _)| last.same(&visit))) {
+        return;
+    }
+    if let Some(ok) = window.use_asset::<AllowedPicture>(path, cx) {
+        local_status(path.clone(), visit, ok, window, cx);
+    }
+}
+
+fn local_status(path: std::path::PathBuf, visit: crate::thumbnail::Visit, ok: bool, window: &mut Window, cx: &mut App) {
+    let key = (window.window_handle().window_id(), path.clone());
+    let changed = LOCAL_STATUS.with_borrow_mut(|entries| {
+        if entries.len() >= 4096 { entries.retain(|_, (ticket, _)| ticket.current()); }
+        entries.insert(key, (visit, ok)).is_some_and(|(_, last)| last) != ok
+    });
+    let view = window.current_view();
+    cx.defer(move |cx| {
+        cx.remove_asset::<AllowedPicture>(&path);
+        if !ok {
+            cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(path.into()));
         }
-        *seen.entry(path.to_owned()).or_insert_with(|| ok(path))
-    })
+        if changed { cx.notify(view); }
+    });
+}
+
+struct AllowedPicture;
+impl gpui::Asset for AllowedPicture {
+    type Source = std::path::PathBuf;
+    type Output = bool;
+    fn load(path: Self::Source, _: &mut App) -> impl std::future::Future<Output=bool> + Send + 'static {
+        async move { LOCAL_IMAGE_OK.get().is_none_or(|ok| ok(&path)) && path.is_file() }
+    }
 }
 
 /// Which files on this machine a Markdown picture may read (Baude: only an Inbox ask's kept picture, whoever's text
 /// names it: client_core::inboxask::is_kept_picture). Unset: any.
 pub fn set_local_image_filter(ok: fn(&std::path::Path) -> bool) {
     let _ = LOCAL_IMAGE_OK.set(ok);
+}
+
+type Pending = std::rc::Rc<dyn Fn(&mut App)>;
+thread_local!(static PENDING:std::cell::RefCell<HashMap<std::path::PathBuf,Pending>>=Default::default());
+/// A listed Inbox attachment that is not local yet. Only the visible slot
+/// requests it. This never grants access to the eventual local file.
+pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) + 'static, cx: &mut App) {
+    PENDING.with_borrow_mut(|all| all.insert(path.clone(), std::rc::Rc::new(ask)));
+    cx.defer(move |_| {
+        PENDING.with_borrow_mut(|all| all.remove(&path));
+    });
 }

@@ -11,7 +11,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use gpui_kit::{ActiveTheme, Sizable};
 
@@ -979,12 +979,11 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .mt(px(UNDER_LINE))
         .mb(px(CARD_H - CARD_V))
         .rounded(px(4.))
-        .overflow_hidden()
         .border_1()
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .h(px(h * scale))
-        .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
@@ -1009,12 +1008,11 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
             let el = div()
                     .id(SharedString::from(key.clone()))
                     .rounded(px(4.))
-                    .overflow_hidden()
                     .border_1()
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()

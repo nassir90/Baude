@@ -223,7 +223,7 @@ impl Signal {
         let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
         let found = std::thread::scope(|s| {
             let client = &host.client;
-            s.spawn(|| {
+            s.spawn(move || {
                 host.runtime.block_on(scan(target, Duration::from_secs(10), |req| async move {
                     client.call::<_, DatabasesReply>(&req).await.ok()
                 }))

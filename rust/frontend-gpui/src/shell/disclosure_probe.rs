@@ -43,6 +43,7 @@ pub(super) fn call(id: &str, image: bool, ended: bool) -> Arc<ChatBlock> {
         failed: false,
         ended,
         interrupted: false,
+        background: None,
     }))
 }
 

@@ -148,7 +148,7 @@ impl Record {
         ] {
             self.meta.blocks.push(ChatBlock::Tool(client_core::history::ToolCall {
                 id: name.into(), name: format!("mcp__app__{name}"), input: args, description: name.into(),
-                body: String::new(), output: Some(reply.into()), images: vec![], failed: false, ended: true, interrupted: false,
+                body: String::new(), output: Some(reply.into()), images: vec![], failed: false, ended: true, interrupted: false, background: None,
             }));
         }
     }

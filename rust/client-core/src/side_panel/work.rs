@@ -315,9 +315,31 @@ fn backgrounded() -> &'static Regex {
     })
 }
 
+/// What a call's result says it started in the background: the task's id, and the file a command writes to (none for a
+/// subagent). None if it didn't.
+pub fn started(result: &str) -> Option<(String, Option<String>)> {
+    if let Some(m) = backgrounded().captures(result) {
+        return Some((m[1].to_owned(), Some(m[2].trim_end_matches('.').to_owned())));
+    }
+    let agent = result.contains("Async agent launched").then(|| agent_id().captures(result)).flatten()?;
+    Some((agent[1].to_owned(), None))
+}
+
 fn agent_id() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| Regex::new(r"agentId: (\w+)").unwrap())
+}
+
+/// Whether a chat's listing says its agent still runs a background task.
+pub fn runs(task: &str, agent: bool, listing: &Session) -> bool {
+    if listing.state == Some(SessionState::Stopped) {
+        return false;
+    }
+    match &listing.running_tasks {
+        Some(running) => running.iter().any(|id| id == task),
+        // (an older host, without running_tasks: at least a command missing from commands has ended)
+        None => agent || listing.commands.iter().flatten().any(|c| c.id == task),
+    }
 }
 
 /// Tags parsed from a `<task-notification>` block.
@@ -336,7 +358,7 @@ pub struct TaskNotification {
 pub fn task_notification(text: &str) -> Option<TaskNotification> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?s)^\s*<task-notification>(.*?)</task-notification>").unwrap()
+        Regex::new(r"(?s)^\s*<task-notification>(.*?)(?:</task-notification>|\z)").unwrap()
     });
     let body = re.captures(text)?.get(1)?.as_str().to_owned();
     let tag = |name: &str| {
@@ -590,37 +612,22 @@ impl Work {
     /// A tool result that says its call went on in the background (task_from_result): a task of its own.
     fn from_result(&mut self, tool_use_id: &str, call: &Call, text: &str, from_file: bool) {
         let cf = call.fields.clone();
-        let (tid, info) = if let Some(m) = backgrounded().captures(text) {
-            let tid = m[1].to_owned();
-            let description = cf
-                .description
-                .filter(|d| !d.is_empty())
-                .or(cf.command);
-            (
-                tid,
-                TaskFields {
-                    task_type: Some("local_bash".into()),
-                    output_file: Some(m[2].trim_end_matches('.').to_owned()),
-                    description,
-                    ..TaskFields::default()
-                },
-            )
-        } else if text.contains("Async agent launched")
-            && let Some(m) = agent_id().captures(text)
-        {
-            let tid = m[1].to_owned();
-            (
-                tid,
-                TaskFields {
-                    task_type: Some("local_agent".into()),
-                    description: cf.description,
-                    subagent_type: cf.subagent_type,
-                    prompt: cf.prompt,
-                    ..TaskFields::default()
-                },
-            )
+        let Some((tid, output_file)) = started(text) else { return };
+        let info = if output_file.is_some() {
+            TaskFields {
+                task_type: Some("local_bash".into()),
+                output_file,
+                description: cf.description.filter(|d| !d.is_empty()).or(cf.command),
+                ..TaskFields::default()
+            }
         } else {
-            return;
+            TaskFields {
+                task_type: Some("local_agent".into()),
+                description: cf.description,
+                subagent_type: cf.subagent_type,
+                prompt: cf.prompt,
+                ..TaskFields::default()
+            }
         };
         if self.index.contains_key(&tid) {
             return;
@@ -699,25 +706,9 @@ impl Work {
         if task.status != "running" {
             return &task.status;
         }
-        let Some(listing) = listing else {
-            return if task.from_file {
-                "interrupted"
-            } else {
-                "running"
-            };
-        };
-        let alive = if listing.state == Some(SessionState::Stopped) {
-            false
-        } else if let Some(running) = &listing.running_tasks {
-            running.contains(&task.task_id)
-        } else {
-            // (an older host, without running_tasks: at least a command missing from commands has ended)
-            task.is_agent()
-                || listing
-                    .commands
-                    .iter()
-                    .flatten()
-                    .any(|c| c.id == task.task_id)
+        let alive = match listing {
+            Some(listing) => runs(&task.task_id, task.is_agent(), listing),
+            None => !task.from_file,
         };
         if alive { "running" } else { "interrupted" }
     }
@@ -1341,9 +1332,9 @@ impl Part {
     }
 }
 
-/// The last 4000 bytes of a process's output (read_tail), through its host (read_file), else from this machine.
+/// The last 6000 bytes of a process's output, through its host (read_file), else from this machine.
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
-    const LIMIT: u64 = 4000;
+    const LIMIT: u64 = 6000;
     if let Some(client) = client {
         let read = async |offset: u64, limit: u64| -> Result<File, Error> {
             let ask = ReadFile {

@@ -1062,6 +1062,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     };
     let edit = call(
         "scene-edit",
@@ -1541,6 +1542,7 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
         failed: false,
         ended: output.is_some(),
         interrupted: false,
+        background: None,
     };
     let done = call(
         "mesh-done",
@@ -1597,6 +1599,7 @@ pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     })
 }
 
@@ -1619,6 +1622,7 @@ pub(super) fn question_block() -> history::ChatBlock {
         failed: false,
         ended: false,
         interrupted: false,
+        background: None,
     })
 }
 

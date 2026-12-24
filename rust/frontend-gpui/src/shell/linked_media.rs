@@ -1033,6 +1033,7 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             failed: false,
             ended: true,
             interrupted: false,
+            background: None,
             images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::from(d) }).collect(),
         }))
     };

@@ -305,7 +305,7 @@ mod tests {
         let call = |id: &str, path: &str, images: usize, failed: bool| {
             Arc::new(ChatBlock::Tool(ToolCall {
                 id: id.into(), name: "Read".into(), input: serde_json::json!({"file_path": path}), description: String::new(),
-                body: String::new(), output: None, failed, ended: true, interrupted: false,
+                body: String::new(), output: None, failed, ended: true, interrupted: false, background: None,
                 images: vec![ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) }; images],
             }))
         };

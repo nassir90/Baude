@@ -63,6 +63,13 @@ pub async fn list(host: &str, client: &Client, folder: &Path) -> Result<Listing,
     Ok(items)
 }
 
+/// What host last said path is, if its folder's been listed lately.
+pub fn known(host: &str, path: &Path) -> Option<Item> {
+    let (folder, name) = (path.parent()?.to_owned(), path.file_name()?.to_string_lossy());
+    let listed = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+    listed.get(&(host.to_owned(), folder))?.1.iter().find(|i| *i.name == *name).cloned()
+}
+
 /// Those of paths that are on host, each folder of theirs listed once (if it hasn't been just now).
 pub async fn there(host: &str, client: &Client, paths: &[PathBuf]) -> HashMap<PathBuf, Item> {
     let mut out = HashMap::new();

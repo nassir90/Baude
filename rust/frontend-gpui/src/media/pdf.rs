@@ -47,7 +47,9 @@ fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, wide: f32) -> Option<i
     let (w, h) = page.render_dimensions();
     // (no taller than a picture can be: one page as long as a roll)
     let scale = (wide / w.max(1.)).min(16_000. / h.max(1.));
-    let settings = PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
+    // (whole pixels, and a hair over: it cuts off what's short of one)
+    let whole = |n: f32| ((n * scale).round().max(1.) + 0.01) / n.max(1.);
+    let settings = PixmapSettings { x_scale: whole(w), y_scale: whole(h), bg_color: WHITE };
     let made = hayro::render(page, cache, &InterpreterSettings::default(), &RenderSettings::default(), &settings);
     let (w, h) = (u32::from(made.width()), u32::from(made.height()));
     image::RgbaImage::from_raw(w, h, made.data_as_u8_slice().to_vec())

@@ -4,13 +4,14 @@
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
 use client_core::{copy::say, linked_media::{Kind, clock}};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, StatefulInteractiveElement, Styled, WeakEntity, canvas, div, prelude::FluentBuilder, px, relative,
+    Point, StatefulInteractiveElement, Styled, Task, WeakEntity, canvas, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::{sound, video};
@@ -48,9 +49,12 @@ enum State {
     Failed,
 }
 
+/// Gives the file to be played, brought here if it's a host's.
+type Bring = dyn Fn(&mut App) -> Task<Result<PathBuf, String>>;
+
 /// A file played.
 pub struct Playing {
-    path: PathBuf,
+    bring: Rc<Bring>,
     kind: Kind,
     state: State,
     /// Told to play (it may still be opening).
@@ -78,9 +82,10 @@ pub fn hush(cx: &mut App) {
 }
 
 impl Playing {
-    pub fn new(path: &Path, kind: Kind, told: Duration) -> Self {
+    /// bring: gives the file, as it's first played. told: how long it is, if that's known.
+    pub fn new(kind: Kind, told: Duration, bring: impl Fn(&mut App) -> Task<Result<PathBuf, String>> + 'static) -> Self {
         Self {
-            path: path.to_owned(),
+            bring: Rc::new(bring),
             kind,
             state: State::Idle,
             on: false,
@@ -91,8 +96,9 @@ impl Playing {
         }
     }
 
-    pub fn playing(&self) -> bool {
-        self.on
+    /// How long it is, as its preview says.
+    pub fn told(&mut self, length: Duration) {
+        self.told = length;
     }
 
     pub fn failed(&self) -> bool {
@@ -170,22 +176,29 @@ impl Playing {
             Video(video::Opened),
         }
         self.state = State::Opening;
-        let (path, kind) = (self.path.clone(), self.kind);
-        let opened = cx.background_spawn(async move {
-            if kind == Kind::Video {
-                video::open(&path).map(Opened::Video)
-            } else {
-                sound::open(&path).map(|read| {
-                    Opened::Sound(Box::new(move |path| Ok(Box::new(sound::Sound::new(path, read)?) as Box<dyn Plays>)))
-                })
-            }
-        });
+        let kind = self.kind;
+        let brought = (Rc::clone(&self.bring))(cx);
         cx.spawn(async move |weak, cx| {
-            let opened = opened.await;
+            let opened = match brought.await {
+                Ok(path) => {
+                    let read = path.clone();
+                    let opened = cx.background_spawn(async move {
+                        if kind == Kind::Video {
+                            video::open(&read).map(Opened::Video)
+                        } else {
+                            sound::open(&read).map(|sound| {
+                                Opened::Sound(Box::new(move |path| Ok(Box::new(sound::Sound::new(path, sound)?) as Box<dyn Plays>)))
+                            })
+                        }
+                    });
+                    opened.await.map(|o| (path, o))
+                }
+                Err(why) => Err(why),
+            };
             let _ = weak.update(cx, |this, cx| {
-                let ready = opened.and_then(|o| match o {
-                    Opened::Sound(made) => made(&this.path),
-                    Opened::Video(v) => Ok(Box::new(video::Video::new(&this.path, v)?) as Box<dyn Plays>),
+                let ready = opened.and_then(|(path, o)| match o {
+                    Opened::Sound(made) => made(&path),
+                    Opened::Video(v) => Ok(Box::new(video::Video::new(&path, v)?) as Box<dyn Plays>),
                 });
                 match ready {
                     Ok(mut ready) => {
@@ -204,7 +217,7 @@ impl Playing {
     }
 
     fn fail(&mut self, why: &str) {
-        eprintln!("{}: not played: {why}", self.path.display());
+        eprintln!("a linked file not played: {why}");
         self.on = false;
         self.state = State::Failed;
     }

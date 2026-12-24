@@ -57,6 +57,7 @@ mod inbox;
 mod jump;
 mod task_field;
 mod lightbox;
+mod linked_media;
 mod main_tabs;
 pub(crate) mod docs_pane;
 mod host_pages;
@@ -1579,7 +1580,8 @@ impl Shell {
             if self.frame.local.as_deref() == Some(c.host.as_str()) {
                 folder.clone().map(md_links::Base::Here)
             } else {
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
+                let home = self.network.read(|app| app.hosts.remotes.get(&c.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
+                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
             }
         })
     }

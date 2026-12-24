@@ -4,7 +4,7 @@
 //! then Warnings, Pending requests and Running, each a heading that folds.
 
 use client_core::{
-    copy::{Arg, say},
+    copy::say,
     inbox::{self, AskRef, ChatRef, Filters, Warning},
     rt,
     wire::types::InboxAskStatus,
@@ -380,6 +380,7 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
     let network = shell().network;
     let view = shell().view;
     let note = RwSignal::new(None::<String>);
+    let (sends, host) = (network.clone(), item.host.clone());
     let client = move || network.client(&item.host);
     let session = row.chat.id.clone();
     let answers = row.permission.clone().map(|ask| ask.request_id).map(|request| {
@@ -395,10 +396,10 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         }
     });
     let cut = (pending && row.permission.is_none() && row.chat.cut.as_ref().is_some_and(Option::is_some)).then(|| {
-        let (client, session) = (client.clone(), session.clone());
+        let session = session.clone();
         view! {
             <button type="button" class="flat" on:click=move |_| {
-                let (network, host, session) = (network.clone(), host.clone(), session.clone());
+                let (network, host, session) = (sends.clone(), host.clone(), session.clone());
                 spawn_local(async move {
                     let (id, words) = (client_core::queue::message("").id, say("cut_short.message", &[]));
                     let sent = client_core::resend::Sent { host: &host, id: &id, again: false, needs_once: false };

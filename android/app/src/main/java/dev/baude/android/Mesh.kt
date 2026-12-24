@@ -1906,6 +1906,9 @@ object Mesh {
 /** A file you picked to send. */
 class Picked(val name: String, val mime: String, val bytes: ByteArray) {
     fun base64(): String = Base64.getEncoder().encodeToString(bytes)
+
+    /** Its bytes' SHA-1: the name they're kept on disk by (Queue). */
+    val sum: String by lazy { hexSha1(bytes) }
 }
 
 /** Files' content blocks as a message carries them: each image, and each PDF (a document); others aren't blocks (a

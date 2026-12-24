@@ -130,46 +130,76 @@ object Queue {
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var dir: File
 
-    private fun file(key: String) = File(dir, java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
-        .joinToString("") { "%02x".format(it) } + ".json")
+    private fun file(key: String) = File(dir, hexSha1(key.toByteArray()) + ".json")
 
-    private fun filesJson(files: List<Picked>) = org.json.JSONArray(files.map {
-        JSONObject().put("name", it.name).put("mime", it.mime).put("data", it.base64()) })
+    // (a draft's files are each a file of their own, by what's in it, written once: the draft's saved at every pause in
+    // typing, and its pictures were made base64 and written again each time)
+    private val attached get() = File(dir, "files")
+    private val named = HashMap<String, Set<String>>() // (a draft's file: those its files are in)
 
-    private fun filesOf(a: org.json.JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it).let { x ->
-        Picked(x.optString("name"), x.optString("mime"), java.util.Base64.getDecoder().decode(x.optString("data"))) } }
+    private fun filesJson(files: List<Picked>, names: MutableSet<String>) = org.json.JSONArray(files.map {
+        val f = File(attached, it.sum)
+        if (names.add(it.sum) && !f.exists()) {
+            attached.mkdirs()
+            File(attached, it.sum + ".new").apply { writeBytes(it.bytes) }.renameTo(f)
+        }
+        JSONObject().put("name", it.name).put("mime", it.mime).put("file", it.sum) })
+
+    private fun filesOf(a: org.json.JSONArray?, names: MutableSet<String>) = a.list().mapNotNull { x ->
+        val name = x.optString("file")
+        val bytes = if (name.isEmpty()) java.util.Base64.getDecoder().decode(x.optString("data")) // (as they were kept before)
+            else File(attached, name).takeIf { it.exists() }?.readBytes() ?: return@mapNotNull null
+        if (name.isNotEmpty()) names.add(name)
+        Picked(x.optString("name"), x.optString("mime"), bytes)
+    }
+
+    /** The files draft f names now; those no draft names any more go. */
+    private fun names(f: File, now: Set<String>) {
+        val was = (if (now.isEmpty()) named.remove(f.name) else named.put(f.name, now)).orEmpty()
+        for (n in was - now) if (named.values.none { n in it }) File(attached, n).delete()
+    }
 
     private fun write(key: String, d: Mesh.Draft?) {
         val f = file(key)
         if (d == null || d.empty) {
             f.delete()
+            names(f, emptySet())
             return
         }
-        val o = JSONObject().put("key", key).put("text", d.text).put("files", filesJson(d.files))
+        val names = HashSet<String>()
+        val o = JSONObject().put("key", key).put("text", d.text).put("files", filesJson(d.files, names))
             .put("queued", org.json.JSONArray(d.queue.map { q -> JSONObject().put("text", q.text)
-                .put("files", filesJson(q.files)).put("offline", q.offline).put("tried", q.tried)
+                .put("files", filesJson(q.files, names)).put("offline", q.offline).put("tried", q.tried)
                 .apply { q.uuid?.let { put("uuid", it) }; q.failed?.let { put("failed", it) } } }))
             .put("hold", d.hold).put("dirty", d.dirty).put("epoch", d.epoch).put("base", d.base).apply { d.upto?.let { put("upto", it) } }
         File(dir, f.name + ".new").apply { writeText(o.toString()) }.renameTo(f)
+        names(f, names)
     }
 
     /** (the app started) The drafts kept on disk read back, each by its chat's key; those of hosts that are gone stay. */
     fun loadDrafts(filesDir: File) {
         dir = File(filesDir, "drafts").apply { mkdirs() }
+        named.clear()
+        var all = true
         for (f in dir.listFiles().orEmpty()) {
             if (!f.name.endsWith(".json")) continue
+            val names = HashSet<String>()
             try {
                 val o = JSONObject(f.readText())
                 val queued = o.optJSONArray("queued")
                 val queue = (0 until (queued?.length() ?: 0)).map { queued!!.getJSONObject(it).let { q ->
-                    Queued(q.optString("text"), filesOf(q.optJSONArray("files")), q.optString("uuid").ifBlank { null },
+                    Queued(q.optString("text"), filesOf(q.optJSONArray("files"), names), q.optString("uuid").ifBlank { null },
                         q.optBoolean("offline"), q.optBoolean("tried"), q.optString("failed").ifBlank { null }) } }
-                Mesh.drafts[o.getString("key")] = Mesh.Draft(o.optString("text"), filesOf(o.optJSONArray("files")), queue,
+                Mesh.drafts[o.getString("key")] = Mesh.Draft(o.optString("text"), filesOf(o.optJSONArray("files"), names), queue,
                     if (o.has("upto")) o.optInt("upto") else null, o.optBoolean("hold"), o.optBoolean("dirty"),
                     o.optLong("epoch"), o.optString("base"))
+                if (names.isNotEmpty()) named[f.name] = names
             } catch (_: Exception) {
+                all = false
             }
         }
+        if (all) for (f in attached.listFiles().orEmpty()) if (named.values.none { f.name in it }) f.delete() // (the app
+        // ended before it was named, or let go of)
     }
 
     /** A chat's draft kept: in memory (for when it's opened again) and on disk. */

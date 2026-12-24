@@ -106,6 +106,25 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
     (std::iter::once(none.clone()).chain(books).collect::<Vec<_>>().join("\n"), none)
 }
 
+/// A window keeps one Meta conversation. Implicit page targets are only valid
+/// while the notebook from the most recent message is still open.
+#[derive(Clone, Default)]
+pub struct NotebookContext(Option<String>);
+
+impl NotebookContext {
+    pub fn changed(&self, current: Option<&str>) -> bool {
+        self.0.as_deref() != current
+    }
+
+    pub fn target(&self, current: Option<&str>) -> Option<&str> {
+        self.0.as_deref().filter(|id| Some(*id) == current)
+    }
+
+    pub fn sent(&mut self, current: Option<String>) {
+        self.0 = current;
+    }
+}
+
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
 pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
     let full = crate::meta::fresh_prompt(settings, said, told);
@@ -848,6 +867,52 @@ mod tests {
         assert!(place("a b a", "a").unwrap_err().contains("2 times"));
         assert_eq!(place("abc", ""), Ok((3, String::new())));
         assert_eq!(place("x foo y", " foo "), Ok((1, " foo ".into())));
+    }
+
+    #[test]
+    fn make_and_move_without_an_open_notebook() {
+        let mut source = book(&[("Plans", "draft")]);
+        let Ran::Made(mut destination, _) = run(
+            "add_notebook", serde_json::json!({"name":"Archive"}), &mut [&mut source], None, "a1",
+        ).unwrap() else { panic!("expected a new notebook") };
+        let before = destination.pages.clone();
+        let Ran::Pages(change, _) = run(
+            "move_pages",
+            serde_json::json!({"from_notebook":"Work","to_notebook":"Archive","pages":["Plans"]}),
+            &mut [&mut source, &mut destination], None, "a2",
+        ).unwrap() else { panic!("expected a page move") };
+        assert!(!source.pages.contains_key("Plans"));
+        assert_eq!(destination.pages["Plans"], "draft");
+        change.undo(&mut source);
+        change.undo(&mut destination);
+        assert_eq!(source.pages["Plans"], "draft");
+        assert_eq!(destination.pages, before);
+    }
+
+    #[test]
+    fn notebook_switch_requires_fresh_context_before_implicit_edits() {
+        let mut context = NotebookContext::default();
+        context.sent(Some("a".into()));
+        assert_eq!(context.target(Some("a")), Some("a"));
+        let mut next = book(&[("Home", "unchanged")]);
+        next.id = "b".into();
+        assert!(context.changed(Some("b")));
+        let args = serde_json::json!({"page":"Home"});
+        assert!(run("delete_page", args, &mut [&mut next], context.target(Some("b")), "a1").is_err());
+        assert_eq!(next.pages["Home"], "unchanged");
+        let (full, brief) = notebook_said("here", &next, |_| String::new(), Err("no chat"));
+        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        assert!(prompt.contains("unchanged"));
+        assert_eq!(said_of(&prompt), "Continue");
+        context.sent(Some("b".into()));
+        assert!(!context.changed(Some("b")));
+        assert!(context.changed(None));
+        let (full, brief) = none_open_said("here", &[&next]);
+        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        assert!(prompt.contains("<no-notebook-open "));
+        assert_eq!(said_of(&prompt), "Continue");
+        context.sent(None);
+        assert!(!context.changed(None));
     }
 
     #[test]

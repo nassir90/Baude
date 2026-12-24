@@ -105,8 +105,6 @@ pub struct DocsPane {
     empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
-    /// That was by a change decided here: it can be undone.
-    decided: bool,
     /// The page the box shows (its notebook's host and session, its name), and its Markdown as the core last had it.
     given: Option<(DocsTarget, String)>,
     given_text: String,
@@ -176,7 +174,6 @@ impl DocsPane {
             _editor_sub: None,
             empty: Default::default(),
             editor_stale: false,
-            decided: false,
             given: None,
             given_text: String::new(),
             held: false,
@@ -444,8 +441,6 @@ impl DocsPane {
     }
 
     fn decide(&mut self, accept: bool, all: bool, cx: &mut Context<Self>) {
-        // (a whole page put in or taken away isn't undone in its box, which would leave it empty, or back)
-        self.decided = self.core.current().is_some();
         let asks = self.core.decide(accept, all, Instant::now());
         self.send(asks, cx);
         self.after(cx);
@@ -537,7 +532,7 @@ impl DocsPane {
                     this.held = true;
                 }
             }));
-            (self.editor_stale, self.decided, self.held) = (false, false, false);
+            (self.editor_stale, self.held) = (false, false);
             (self.given, self.given_text) = (page, kept);
             self.editor = Some(editor.clone());
             return editor;
@@ -551,13 +546,12 @@ impl DocsPane {
         if std::mem::take(&mut self.editor_stale) || !same {
             let kept = self.core.tracked().kept.clone();
             if same {
-                page_editor::change_text(&editor, &kept, self.decided, window, cx);
+                page_editor::change_text(&editor, &kept, window, cx);
             } else {
                 page_editor::set_text(&editor, &kept, window, cx);
                 editor.update(cx, |e, _| e.forget_history());
             }
             (self.given, self.given_text) = (page, kept);
-            self.decided = false;
         }
         editor
     }

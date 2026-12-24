@@ -283,7 +283,8 @@ impl Tracked {
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         let grown = text.len() as isize - range.len() as isize;
         // (lines put in after a passage that stays: written in there, they go on being put in after it)
-        for p in self.proposals.iter_mut().filter(|p| p.adds()) {
+        // (put in right before it, it's the passage that moves: below)
+        for p in self.proposals.iter_mut().filter(|p| p.adds() && !(range.is_empty() && range.start == p.start)) {
             let passage = p.start..p.start + p.old.len();
             if passage.start <= range.start && range.end <= passage.end && self.kept.get(passage) == Some(p.old.as_str()) {
                 let mut old = p.old.clone();
@@ -782,6 +783,14 @@ mod tests {
         assert_eq!(page.written(), "one\nmore\nnew\ntwo\n");
         page.decide(0, true);
         assert_eq!(page.kept, "one\nmore\nnew\ntwo\n");
+        // (letter by letter, from the start of an empty line or any other)
+        for (was, now) in [("a\n\nend\n", "a\n\nnew\nend\n"), ("a\nb\nend\n", "a\nb\nnew\nend\n")] {
+            let mut page = Tracked::new(was, now);
+            for (n, c) in ["h", "e", "y"].iter().enumerate() {
+                page.replace(2 + n..2 + n, c);
+            }
+            assert_eq!(page.written(), now.replacen("a\n", "a\nhey", 1));
+        }
         // (its own line joined to the next: nowhere to go, as a passage that's gone)
         let mut page = Tracked::new("one\ntwo\n", "one\nnew\ntwo\n");
         page.replace(3..4, "");

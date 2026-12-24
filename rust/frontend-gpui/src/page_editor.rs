@@ -119,9 +119,9 @@ pub fn new_input_changed<T>(
 }
 
 /// A page's box given its Markdown as it's become with the page open: only what differs is put in, so the caret and
-/// the page keep their place. undoable: a decision made here; else it's somebody else's doing, and nothing before it can
-/// be undone either.
-pub fn change_text(input: &Entity<InputState>, text: &str, undoable: bool, window: &mut Window, cx: &mut App) {
+/// the page keep their place. Nothing before it can be undone: that'd save the page without what's been decided, or
+/// without what somebody else wrote.
+pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
     let next = shown(text);
     let now = input.read(cx).value().to_string();
     if now == next {
@@ -134,9 +134,7 @@ pub fn change_text(input: &Entity<InputState>, text: &str, undoable: bool, windo
         let caret = if caret >= range.end { caret + put.len() - range.len() } else { caret.min(range.start) };
         i.apply_review(range, put.to_owned(), window, cx);
         i.set_cursor(caret, window, cx);
-        if !undoable {
-            i.forget_history();
-        }
+        i.forget_history();
     });
 }
 
@@ -150,7 +148,7 @@ fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
 
 /// A page's Markdown as its box holds it: real bullets, and a line's end one character, as the box makes it.
 fn shown(text: &str) -> String {
-    client_core::markdown_box::with_bullets(&text.replace("\r\n", "\n"))
+    client_core::markdown_box::with_bullets(&text.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n"))
 }
 
 /// A page's Markdown now its box holds value, kept being what it was: a line that wasn't touched as it was written, to
@@ -158,20 +156,32 @@ fn shown(text: &str) -> String {
 pub fn written_over(kept: &str, value: &str) -> String {
     let markdown = client_core::markdown_box::to_markdown(value);
     let (was, now): (Vec<&str>, Vec<&str>) = (kept.split('\n').collect(), value.split('\n').collect());
-    let before = shown(kept);
-    let before: Vec<&str> = before.split('\n').collect();
-    let head = before.iter().zip(&now).take_while(|(a, b)| a == b).count();
-    let tail = before[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    // (a line's the same whatever its bullet's drawn as: whether it's one goes by the fences over it, and those by
+    // what's typed)
+    let same = |was: &str, now: &str| {
+        let parts = |line: &str| {
+            let words = line.trim_start_matches(' ');
+            let item = words.strip_prefix(['-', '•', '◦']).filter(|rest| rest.starts_with(' '));
+            (line.len() - words.len(), item.is_some(), item.unwrap_or(words).to_owned())
+        };
+        parts(was.strip_suffix('\r').unwrap_or(was)) == parts(now)
+    };
+    let head = was.iter().zip(&now).take_while(|(a, b)| same(a, b)).count();
+    let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
     let ends = if kept.contains("\r\n") { "\r" } else { "" };
     let mut lines: Vec<String> = markdown.split('\n').map(str::to_owned).collect();
     let last = lines.len() - 1;
     for (n, line) in lines.iter_mut().enumerate() {
-        if n < head {
-            *line = was[n].to_owned();
-        } else if n >= now.len() - tail {
-            *line = was[was.len() - (now.len() - n)].to_owned();
-        } else if n < last && !line.ends_with(ends) {
+        let from = if n < head { Some(n) } else { (now.len() - n <= tail).then(|| was.len() - (now.len() - n)) };
+        if let Some(from) = from {
+            *line = was[from].to_owned();
+        }
+        // (a line written in ended as the page's are, and the last, if it's another than it was, as the last was)
+        let was_last = from == Some(was.len() - 1);
+        if n < last && (from.is_none() || was_last) && !line.ends_with(ends) {
             line.push_str(ends);
+        } else if n == last && !was_last && !was[was.len() - 1].ends_with('\r') && line.ends_with('\r') {
+            line.pop();
         }
     }
     lines.join("\n")
@@ -419,6 +429,10 @@ mod tests {
         assert_eq!(written_over("a\r\nb\r\nc", "a\nb and\nnew\nc"), "a\r\nb and\r\nnew\r\nc");
         assert_eq!(written_over("- a\n- b", "• a\n• c\n• b"), "- a\n- c\n- b");
         assert_eq!(written_over("a\nb\nc", "a\nc"), "a\nc");
+        assert_eq!(written_over("a\r\nb", "a"), "a");
+        // (a fence opened over a list, typed on in: the list's as it was)
+        assert_eq!(written_over("x\n- a\n- b", "```\n• a\n• b"), "```\n- a\n- b");
+        assert_eq!(written_over("```\n- a\n- b", "```rust\n• a\n• b"), "```rust\n- a\n- b");
         assert_eq!(written_over("", "new"), "new");
         assert_eq!(written_over("gone", ""), "");
     }

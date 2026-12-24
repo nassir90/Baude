@@ -424,6 +424,67 @@ impl Shell {
         .detach();
     }
 
+    /// `select-edge` and `select-edge:frame` (#753), in a long chat, in the Baude window or one of its own: a selection
+    /// dragged to the chat's top, then its bottom, and held still there: the chat scrolls on that way, the selection with
+    /// it, till it's let go of. The Baude window's pointer is in the middle of its own all the while.
+    pub(in crate::shell) fn scene_select_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the long chat", |shell, _, _| shell.shown.len() > 100 && shell.list.viewport_bounds().size.height > px(300.)).await;
+            hands.cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mut view = gpui::Bounds::default();
+            hands.until("halfway down it", |shell, _, _| {
+                shell.list.set_follow_mode(gpui::FollowMode::Normal);
+                shell.list.scroll_to(gpui::ListOffset { item_ix: 60, offset_in_item: px(0.) });
+                view = shell.list.viewport_bounds();
+                true
+            }).await;
+            if hands.framed(main) {
+                let _ = hands.cx.update(|_, cx| {
+                    main.update(cx, |_, window, cx| {
+                        let position = gpui::point(window.viewport_size().width / 2., window.viewport_size().height / 2.);
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                    })
+                });
+            }
+            let button = MouseButton::Left;
+            let held = |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() });
+            for (edge, y, up) in [("top", view.top() + px(10.), true), ("bottom", view.bottom() - px(10.), false)] {
+                let middle = view.center();
+                hands.event(PlatformInput::MouseMove(MouseMoveEvent { position: middle, ..Default::default() }));
+                hands.event(PlatformInput::MouseDown(MouseDownEvent { position: middle, button, click_count: 1, ..Default::default() }));
+                hands.event(held(gpui::point(middle.x, middle.y + if up { px(-40.) } else { px(40.) })));
+                let mut from = 0;
+                hands.until("the drag selecting", |shell, _, _| {
+                    from = shell.list.logical_scroll_top().item_ix;
+                    shell.chat_sel.as_ref().is_some_and(|s| s.selects())
+                }).await;
+                hands.event(held(gpui::point(middle.x, y)));
+                hands
+                    .until(&format!("held at the {edge}, the chat scrolls on"), |shell, _, _| {
+                        let now = shell.list.logical_scroll_top().item_ix;
+                        if up { now + 8 <= from } else { now >= from + 8 }
+                    })
+                    .await;
+                hands.until("what's scrolled past selected too", |shell, _, _| shell.sel_span().is_some_and(|(a, b)| a.0.abs_diff(b.0) > 12)).await;
+                if up {
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.event(PlatformInput::MouseUp(MouseUpEvent { position: gpui::point(middle.x, y), button, click_count: 1, ..Default::default() }));
+                let mut stopped = 0.;
+                hands.until("let go of", |shell, _, _| { stopped = f32::from(shell.list.scroll_px_offset_for_scrollbar().y); true }).await;
+                hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                hands.until("the scrolling stopped", |shell, _, _| (f32::from(shell.list.scroll_px_offset_for_scrollbar().y) - stopped).abs() < 1.).await;
+                eprintln!("select-edge: the {edge}");
+            }
+            eprintln!("select-edge passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// `voice:files-picture` (#747): a picture clicked in the Files page beside the chat, opened large at the next draw, and
     /// left with Escape: the box dictated into has its keys again, and what's said there goes on into it.
     pub(in crate::shell) fn scene_files_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {

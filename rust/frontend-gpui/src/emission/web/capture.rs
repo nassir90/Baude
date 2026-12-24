@@ -4,19 +4,7 @@ use super::{Fut, Picture, wry};
 use image::RgbaImage;
 
 pub(super) fn picture(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<Picture, String>> {
-    let capture = viewport(view);
-    Box::pin(async move {
-        let mut pixels = capture.await?;
-        if let Some((w, h)) = within
-            && (pixels.width() > w || pixels.height() > h)
-        {
-            pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(w.max(1), h.max(1)).into_rgba8();
-        }
-        Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() })
-    })
-}
-
-fn viewport(view: &wry::WebView) -> Fut<Result<RgbaImage, String>> {
+    use gtk3::cairo::Format;
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
     use wry::WebViewExtUnix;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -30,13 +18,71 @@ fn viewport(view: &wry::WebView) -> Fut<Result<RgbaImage, String>> {
         if w <= 0 || h <= 0 {
             return Err("The browser viewport is empty".into());
         }
-        // GDK handles Cairo's native byte order and premultiplied alpha.
-        let buf = gtk3::gdk::pixbuf_get_from_surface(&image, 0, 0, w, h).ok_or("Could not read the browser surface")?;
-        let buf = if buf.has_alpha() { buf } else { buf.add_alpha(false, 0, 0, 0).map_err(|e| e.to_string())? };
-        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-        for row in buf.read_pixel_bytes().chunks(buf.rowstride() as usize) {
-            rgba.extend_from_slice(&row[..w as usize * 4]);
-        }
-        RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or_else(|| "Incomplete browser surface".into())
+        let alpha = match image.format() {
+            Format::ARgb32 => true,
+            Format::Rgb24 => false,
+            other => return Err(format!("Unsupported browser surface format {other:?}")),
+        };
+        // Map only on GTK's thread. Hand off one owned copy, never the WebKit
+        // surface or its borrowed bytes. Both supported formats use 32-bit words.
+        let stride = image.stride() as usize;
+        let mut bytes = Vec::new();
+        image.with_data(|data| bytes.extend_from_slice(data)).map_err(|e| e.to_string())?;
+        client_core::lines::runtime()
+            .spawn_blocking(move || convert(bytes, w as u32, h as u32, stride, alpha, within))
+            .await
+            .map_err(|e| e.to_string())?
     })
+}
+
+fn convert(
+    mut bytes: Vec<u8>,
+    w: u32,
+    h: u32,
+    stride: usize,
+    alpha: bool,
+    within: Option<(u32, u32)>,
+) -> Result<Picture, String> {
+    let row = w as usize * 4;
+    if stride < row || bytes.len() < stride * h as usize {
+        return Err("Incomplete browser surface".into());
+    }
+    if stride != row {
+        for y in 1..h as usize {
+            bytes.copy_within(y * stride..y * stride + row, y * row);
+        }
+    }
+    bytes.truncate(row * h as usize);
+    for pixel in bytes.chunks_exact_mut(4) {
+        let [a, r, g, b] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+        let rgba = match (alpha, a) {
+            (false, _) | (_, 255) => [r, g, b, 255],
+            (_, 0) => [0; 4],
+            (_, a) => {
+                let straight = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                [straight(r), straight(g), straight(b), a]
+            }
+        };
+        pixel.copy_from_slice(&rgba);
+    }
+    let mut pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Incomplete browser surface")?;
+    if let Some((mw, mh)) = within
+        && (w > mw || h > mh)
+    {
+        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
+    }
+    Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() })
+}
+
+#[test]
+fn cairo_rows_are_tight_straight_rgba() {
+    let words = [0x80004080u32, 0xdeadbeef, 0x00000000, 0xdeadbeef];
+    let bytes = words.into_iter().flat_map(u32::to_ne_bytes).collect::<Vec<_>>();
+    let image = convert(bytes.clone(), 1, 2, 8, true, None).unwrap();
+    assert_eq!(image.rgba, [0, 128, 255, 128, 0, 0, 0, 0]);
+    let opaque = convert(bytes.clone(), 1, 2, 8, false, None).unwrap();
+    assert_eq!(opaque.rgba, [0, 64, 128, 255, 0, 0, 0, 255]);
+    let small = convert(bytes, 1, 2, 8, false, Some((1, 1))).unwrap();
+    assert_eq!((small.width, small.height), (1, 1));
+    assert!(convert(vec![0; 7], 1, 2, 4, true, None).is_err());
 }

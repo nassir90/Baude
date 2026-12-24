@@ -111,6 +111,41 @@ struct Asked {
     name: String,
 }
 
+impl Asked {
+    fn verdict(&self, answer: PermissionAnswer) -> Verdict {
+        if answer.behavior == "allow" {
+            Verdict::Allow {
+                input: Some(tools::from_claude(
+                    &self.name,
+                    answer.updated_input.as_ref(),
+                    &self.was,
+                )),
+            }
+        } else {
+            Verdict::Deny {
+                message: answer
+                    .message
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| "The user said no to this.".into()),
+            }
+        }
+    }
+}
+
+#[test]
+fn restricted_denial_gives_pi_only_the_host_message() {
+    let asked = Asked { dialog: "d1".into(), name: "Bash".into(), was: serde_json::json!({}) };
+    let msg = crate::sessions::restricted_denial(&serde_json::json!("p1"));
+    let Incoming::ControlResponse { response } = serde_json::from_value(msg).unwrap() else { panic!() };
+    assert_eq!(response.request_id, "p1");
+    assert_eq!(response.subtype, "success");
+    let verdict = asked.verdict(response.response.unwrap());
+    assert_eq!(
+        serde_json::to_value(verdict).unwrap(),
+        serde_json::json!({"behavior":"deny","message":"Permission to use this tool was declined."})
+    );
+}
+
 struct Pi {
     stdin: Option<mpsc::UnboundedSender<Vec<u8>>>,
     child: Child,
@@ -1327,22 +1362,7 @@ impl Chat {
         let Some(asked) = self.asks.remove(rid) else {
             return;
         };
-        let verdict = if answer.behavior == "allow" {
-            Verdict::Allow {
-                input: Some(tools::from_claude(
-                    &asked.name,
-                    answer.updated_input.as_ref(),
-                    &asked.was,
-                )),
-            }
-        } else {
-            Verdict::Deny {
-                message: answer
-                    .message
-                    .filter(|m| !m.is_empty())
-                    .unwrap_or_else(|| "The user said no to this.".into()),
-            }
-        };
+        let verdict = asked.verdict(answer);
         self.answer(asked.dialog, Some(verdict));
     }
 

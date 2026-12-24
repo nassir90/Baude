@@ -3785,6 +3785,18 @@ mod tests {
 
     // (each expected value is codex.py's own answer for the same input)
     #[test]
+    fn restricted_denial_declines_the_codex_request() {
+        let mut adapter = wire(start("codex/default", None));
+        let mut io = Io::default();
+        let params = serde_json::from_value(json!({"command":"ls", "itemId":"c1"})).unwrap();
+        adapter.approval(&mut io, "item/commandExecution/requestApproval", RpcId::Num(51), params);
+        assert_eq!(io.emit.last().unwrap()["request_id"], 51);
+        adapter.input(crate::sessions::restricted_denial(&json!(51)), &mut io);
+        assert_eq!(io.write, vec![json!({"id":51,"result":{"decision":"decline"}})]);
+        assert!(adapter.asks.is_empty());
+    }
+
+    #[test]
     fn settings_controls_at_the_agent_boundary() {
         let mut adapter = wire(start("codex/default", None));
         for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {

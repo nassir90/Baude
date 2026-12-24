@@ -237,7 +237,12 @@ impl Render for Shell {
             if let Some(ch) = text.get(*at).copied() {
                 *at += 1;
                 let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                if cfg!(feature = "snapshot") && ch == '\t' {
+                    composer.update(cx, |input, cx| input.focus(window, cx));
+                    window.dispatch_action(Box::new(gpui_kit::input::IndentInline), cx);
+                } else {
+                    composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                }
                 window.request_animation_frame();
             } else {
                 self.scene_at = None;

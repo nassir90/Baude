@@ -838,6 +838,7 @@ pub enum Destination {
     Kubernetes { context: Option<String>, namespace: Option<String>, resource: String, name: String },
     Context(String),
     Database(crate::db_view::Target),
+    Problem(String),
     Folder(String),
     Link(Click),
 }
@@ -933,12 +934,13 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                 if let Some(host) = host {
                     reader.set_host(Some(host));
                 }
-                if let Some((table, column)) = reader.locate_db(target.table.as_deref(), target.column.as_deref()) {
+                let found = reader.find_table(target.table.as_deref(), target.column.as_deref());
+                if let Err(reason) = found { return Destination::Problem(reason); }
+                if let Ok(Some(table)) = found {
                     target.container = table.container;
                     target.database = table.database;
                     target.schema = table.schema;
                     target.table = Some(table.name);
-                    target.column = column;
                 } else {
                     if let Some(loc) = r.locations.iter().find(|l| matches!(l.role.as_str(), "table" | "column")) {
                         let (path, line, how) = super::locate(&root, loc);
@@ -967,22 +969,6 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
         Click::Card | Click::Popover | Click::Schema => Destination::Link(Click::Explain(r)),
         _ => Destination::Link(click),
     }
-}
-
-/// A real result with no direct viewer is different from an unknown name.
-pub fn detail_notice(r: &Ref) -> String {
-    let key = if r.status == "ambiguous" && r.locations.len() > 1 {
-        "references.choose_location"
-    } else if r.data.cluster_only == Some(true) {
-        "references.cluster_only"
-    } else if r.kind == "pr" && r.data.url.as_deref().is_none_or(str::is_empty) {
-        "references.no_issue_link"
-    } else if r.kind == "file" && r.locations.len() == 1 {
-        "references.source_gone"
-    } else {
-        "references.show_detail"
-    };
-    crate::copy::say(key, &[("name", r.surface.as_str().into())])
 }
 
 fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
@@ -1266,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn palette_preserves_choices_and_explains_known_names_without_links() {
+    fn palette_preserves_choices_and_cards_without_links() {
         use super::super::glossary::{Glossary, place};
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_str().unwrap();
@@ -1281,13 +1267,12 @@ mod tests {
             glossary.save(&Ref::new(kind, kind, "resolved"), true, None);
         }
         drop(glossary);
-        for (name, reason) in [("parse", "several definitions"), ("tool", "details"), ("skill", "details"), ("pr", "web address")] {
+        for name in ["parse", "tool", "skill", "pr"] {
             let Destination::Link(Click::Explain(r)) = destination(folder, name) else { panic!("{name} lost its card") };
             if name == "parse" {
                 assert_eq!(card_of(&r, folder).places.len(), 2);
             }
-            assert!(detail_notice(&r).contains(reason));
-            assert!(!detail_notice(&r).contains("not found"));
+            assert_eq!(card_of(&r, folder).surface, name);
         }
         assert!(matches!(destination(folder, "absent"), Destination::Link(Click::Nothing)));
     }

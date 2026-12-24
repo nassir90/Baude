@@ -255,8 +255,11 @@ pub trait KubeOps: ResCore {
         }
         if let Some(reason) = kube_view::unavailable_context(&k.contexts, asked.as_deref(), &place, &mut k.rows) {
             k.scene = None;
-            let gone = if names == 0 { None } else { asked };
-            return self.kube_clear_context(gone, reason, cx);
+            if names == 0 && asked.is_none() && k.context.is_none() && k.removed.is_none() {
+                k.frame.body = Body::Empty;
+                return k.frame.say(reason);
+            }
+            return self.kube_clear_context(asked, reason, cx);
         }
         // (the one shown was removed: no other is picked for you)
         if asked.is_none() && let Some(gone) = k.removed.clone() {
@@ -398,7 +401,8 @@ pub trait KubeOps: ResCore {
         k.custom.clear();
         k.namespaces.clear();
         let previous = k.context.take().or_else(|| name.clone());
-        k.removed = name;
+        let heading = kube_view::context_heading(k.none_yet, name.is_some(), &reason);
+        k.removed = name.filter(|_| !k.none_yet);
         k.server.clear();
         k.sections.clear();
         k.generation += 1;
@@ -409,7 +413,11 @@ pub trait KubeOps: ResCore {
         // (its logs' and shells' tabs: what they ran is stopped, and they say so)
         let terms = previous.map(|old| k.frame.dock.gone(&old, &say("kube.removed_state", &[]))).unwrap_or_default();
         k.frame.read();
-        k.frame.body = Body::Own("removed");
+        k.frame.body = match heading {
+            None => Body::Empty,
+            Some(title) if k.none_yet => Body::Error { title, why: String::new(), fix: String::new(), said: String::new(), more: false },
+            Some(_) => Body::Own("removed"),
+        };
         k.frame.say(reason);
         self.res_close_terms(terms, cx);
         cx.notify();

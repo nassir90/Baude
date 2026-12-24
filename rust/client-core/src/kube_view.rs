@@ -178,6 +178,12 @@ pub fn ns_summary(shown: Option<&[String]>) -> String {
     }
 }
 
+/// The ordinary empty view only has a status line. Explicit requests
+/// for inexistent contexts also explain what happened in the body.
+pub fn context_heading(empty: bool, asked: bool, status: &str) -> Option<String> {
+    if empty { asked.then(|| status.to_owned()) } else { Some(say("kube.removed", &[])) }
+}
+
 /// An unavailable target invalidates the old list, even if the entire
 /// kubeconfig disappeared. Keep the two explanations distinct.
 pub fn unavailable_context(
@@ -395,6 +401,10 @@ mod tests {
         assert!(rows.is_empty());
         assert!(none.contains(&say("kube.no_kubeconfig", &[])));
         assert!(!none.contains("removed"));
+        assert_eq!(context_heading(true, true, &none), Some(none));
+        let plain = unavailable_context(&[], None, "", &mut rows).unwrap();
+        assert_eq!(context_heading(true, false, &plain), None);
+        assert_eq!(context_heading(false, true, &gone), Some(say("kube.removed", &[])));
     }
 
     #[test]

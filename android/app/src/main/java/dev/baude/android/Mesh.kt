@@ -50,7 +50,12 @@ fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
  * of it says so). said: what a "call", "result", "use", "link" or "task" of a transcript tells, as its record has it
  * (never made text to be read again); pictures: what a "result" returned with it. */
 data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList(),
-                val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList())
+                val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList()) {
+    /** Its row's in a list (drawn): no other line's. */
+    val key: Long = made.incrementAndGet()
+
+    private companion object { val made = java.util.concurrent.atomic.AtomicLong() }
+}
 
 /** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"). */
 class Sent(val kind: String, val name: String, val mime: String, val picture: HeldPicture?)
@@ -1321,8 +1326,9 @@ object Mesh {
         }
     }
 
-    /** The part of the chat's transcript before what's read (up to window of it), read and put before its lines, as
-     * the desktop's history reads further back as it's scrolled up (transcripts.HistoryIndex). */
+    /** The part of the chat's transcript before what's read (up to window of it), read (from what LinkCache kept, if it
+     * has it, else from its host) and put before its lines, as the desktop's history reads further back as it's scrolled
+     * up (transcripts.HistoryIndex). */
     fun readEarlier(chat: Chat, window: Long = TAIL, tries: Int = 0) {
         if (chat.readingEarlier || chat.start <= 0) return
         val c = conns[chat.hostId] ?: return
@@ -1331,6 +1337,11 @@ object Mesh {
         val until = chat.start
         val from = (until - window).coerceAtLeast(0)
         var got = ByteArray(0)
+        fun then(what: () -> Unit) = main.post { if (chat.era == era) what() }
+        fun read(begin: Long, bytes: ByteArray, cutFirst: Boolean) { // (its whole lines start at begin; off the main thread)
+            val lines = parse(bytes, cutFirst)
+            then { earlierRead(chat, begin, lines) }
+        }
         fun again(wait: Long) { // (not read: asked again once its host is up, later each time it fails while up)
             main.postDelayed({
                 when {
@@ -1350,23 +1361,34 @@ object Mesh {
                 val next = reply.next?.toLong() ?: at
                 val n = minOf(bytes.size.toLong(), until - at).toInt() // (whole lines: the last may go past until)
                 got = if (got.isEmpty() && n == bytes.size) bytes else got + bytes.copyOf(n)
-                if (ok && next in (at + 1) until until) step(next)
-                else main.post { if (chat.era != era) return@post; if (ok) earlierRead(chat, from, until, window, got) else again(1000L shl minOf(tries, 4)) }
+                val skip = if (from == 0L) 0 else got.indexOf(JsonBytes.NL).let { if (it < 0) got.size else it + 1 }
+                when {
+                    !ok -> then { again(1000L shl minOf(tries, 4)) }
+                    next in (at + 1) until until -> step(next)
+                    from > 0 && skip == got.size -> then { // (a line longer than it: more of it)
+                        chat.readingEarlier = false
+                        readEarlier(chat, window * 4)
+                    }
+                    else -> {
+                        LinkCache.keepBefore(chat.hostId, chat.sid, from + skip, got, skip)
+                        read(from + skip, got, cutFirst = from > 0)
+                    }
+                }
             }
         }
-        step(from)
+        LinkCache.before(chat.hostId, chat.sid, until, window) { kept -> // (read here before: not asked for again)
+            if (chat.era != era) return@before
+            if (kept != null) read(kept.first, kept.second, cutFirst = false) else step(from)
+        }
     }
 
-    /** What's before the chat's lines, read (readEarlier): taken as a chat of its own would take it, then put before
-     * them, with what was waiting on it (a rewind's cut, a result's call) settled. */
-    private fun earlierRead(chat: Chat, from: Long, until: Long, window: Long, bytes: ByteArray) {
+    /** What's before the chat's lines, read (readEarlier), from begin in its transcript: taken as a chat of its own would
+     * take it, then put before them, with what was waiting on it (a rewind's cut, a result's call) settled. */
+    private fun earlierRead(chat: Chat, begin: Long, lines: List<Line>) {
         chat.readingEarlier = false
-        val nl = bytes.indexOf('\n'.code.toByte())
-        val begin = if (from == 0L) 0L else if (nl < 0) until else from + nl + 1
-        if (begin >= until && from > 0) return readEarlier(chat, window * 4) // (a line longer than it: more of it)
         val part = Chat(chat.hostId, chat.sid)
         part.start = begin // (its own results and rewinds that go back before it kept, as the chat's are)
-        take(part, parse(bytes, cutFirst = from > 0))
+        take(part, lines)
         if (chat.rewound.isNotEmpty()) { // (a rewind after it back into it, or before it: what's after its record goes)
             val found = chat.rewound.mapNotNull { part.ends[it] }
             val keep = if (found.size < chat.rewound.size) 0 else found.min()

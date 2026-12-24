@@ -307,10 +307,13 @@ internal class SubagentFeed(val agent: Subagent) {
     }
 
     /** Lines to display: the subagent's prompt first (replacing the duplicate first user record in its file). */
+    private var prompt: Line? = null
+
     fun shownLines(): List<Line> {
         val parsed = lines.toList()
         val first = parsed.indexOfFirst { it.kind == "you" } // (the file's first user record: the task's prompt, drawn instead)
-        return if (agent.prompt.isBlank()) parsed else listOf(Line("you", agent.prompt)) +
+        val told = prompt?.takeIf { it.text == agent.prompt } ?: Line("you", agent.prompt).also { prompt = it } // (one row as it's drawn again)
+        return if (agent.prompt.isBlank()) parsed else listOf(told) +
             if (first >= 0 && parsed.take(first).none { it.kind == "bot" || it.kind == "call" || it.kind == "thinking" })
                 parsed.filterIndexed { i, _ -> i != first } else parsed
     }

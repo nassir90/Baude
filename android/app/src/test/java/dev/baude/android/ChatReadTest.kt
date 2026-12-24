@@ -43,12 +43,22 @@ class ChatReadTest {
     private fun listed() { Mesh.sessions["h"] = listOf(Msg.Session.from(JSONObject().put("id", "s").put("state", "idle").put("size", transcript.size))) }
     private fun reads() = asked.filter { it.first.optString("op") == "transcript" }.map { it.first.optLong("offset") }
 
-    /** The last transcript asked for answered as a host does (state.rs's read_lines): whole lines, a MiB at most. */
+    private var answered = 0
+
+    /** The last transcript asked for answered as a host does (state.rs's read_lines): whole lines, a MiB at most, or one
+     * that's longer. */
     private fun answer() {
         val (msg, then) = asked.last { it.first.optString("op") == "transcript" }
+        answered = asked.size
         val at = msg.optInt("offset").let { if (it > transcript.size) 0 else it }
-        var end = minOf(transcript.size, at + msg.optInt("limit", 1 shl 20))
-        while (end > at && transcript[end - 1] != '\n'.code.toByte()) end--
+        val limit = msg.optInt("limit", 1 shl 20)
+        var most = at
+        var end = at
+        while (end == at && most < transcript.size) {
+            most = minOf(transcript.size, most + limit)
+            end = most
+            while (end > at && transcript[end - 1] != '\n'.code.toByte()) end--
+        }
         then(JSONObject().put("op", "transcript").put("offset", at).put("next", end).put("size", transcript.size)
             .put("data", Base64.getEncoder().encodeToString(transcript.copyOfRange(at, end))))
         shadowOf(Looper.getMainLooper()).idle()
@@ -132,5 +142,88 @@ class ChatReadTest {
         assertEquals(2, reads().size)
         assertTrue(chat.loaded.value)
         assertFalse(chat.reading)
+    }
+
+    private fun parts() = asked.filter { it.first.has("limit") }.map { it.first.optLong("offset") }
+
+    /** What LinkCache's asked of it done, and what it told the main thread. */
+    private fun kept() {
+        val io = LinkCache::class.java.getDeclaredField("io").apply { isAccessible = true }.get(LinkCache) as java.util.concurrent.ExecutorService
+        io.submit {}.get()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** All that's before what's read of chat read, a part at a time: how many of them its host was asked for. */
+    private fun toItsStart(chat: Chat): Int {
+        val before = parts().size
+        var goes = 0
+        while (chat.earlier.value) {
+            check(goes++ < 50) { "never at its start: ${chat.start}" }
+            Mesh.readEarlier(chat)
+            kept()
+            while (asked.size > answered) { answer(); kept() }
+        }
+        return parts().size - before
+    }
+
+    @Test fun whatsReadFurtherUpIsKeptAndNotAskedForAgain() {
+        transcript = rows(0, 2_000)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        assertEquals(5, toItsStart(chat))
+        assertEquals((0 until 2_000).toList(), shown(chat))
+        assertEquals(chat.lines.size, chat.lines.map { it.key }.toSet().size)
+        Mesh.closeAll()
+        transcript += rows(2_000, 2_010)
+        listed()
+        val again = Mesh.openChat("h", "s")
+        kept()
+        answer()
+        assertEquals(0, toItsStart(again))
+        assertEquals((0 until 2_010).toList(), shown(again))
+    }
+
+    @Test fun aLineLongerThanAPartIsReadWhole() {
+        transcript = rows(0, 5) + row(5, 900_000) + rows(6, 500)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        toItsStart(chat)
+        assertEquals((0 until 500).toList(), shown(chat))
+        Mesh.closeAll()
+        val again = Mesh.openChat("h", "s")
+        kept()
+        answer()
+        assertEquals(0, toItsStart(again))
+        assertEquals((0 until 500).toList(), shown(again))
+    }
+
+    @Test fun onlyWhatEndsWhereWhatsKeptStartsIsPutBeforeIt() {
+        fun before(until: Long, most: Long): Pair<Long, String>? {
+            var got: Pair<Long, ByteArray>? = null
+            LinkCache.before("h", "k", until, most) { got = it }
+            kept()
+            return got?.let { it.first to String(it.second) }
+        }
+        LinkCache.keep("h", "k", 100, "eleven\ntwelve\n".toByteArray(), 0, fresh = true)
+        LinkCache.keepBefore("h", "k", 80, "elsewhere\n".toByteArray(), 0) // (ends at 90)
+        LinkCache.keepBefore("h", "k", 96, "cut\nten\n".toByteArray(), 4)
+        assertEquals(96L to "ten\neleven\n", before(107, 1_000))
+        assertEquals(100L to "eleven\n", before(107, 9))
+        assertEquals(96L to "ten\neleven\n", before(107, 3)) // (its last line longer than what is asked for: more of it)
+        assertEquals(null, before(96, 1_000))
+        assertEquals(null, before(115, 1_000))
+    }
+
+    @Test fun itemsAreCountedAsTheyreDrawn() {
+        val chat = Chat("h", "s")
+        fun call(id: String, name: String) { chat.calls.byId[id] = Call(id, name, JSONObject()); chat.lines.add(Line("call", id)) }
+        chat.lines.add(Line("you", "Hello"))
+        call("a", "Bash"); call("b", "Read"); call("ask", "mcp__chat__ask_user"); call("c", "Bash"); call("told", "mcp__mesh__message_chat")
+        chat.lines.add(Line("bot", "Done"))
+        assertEquals(listOf(0, 1, 1, 2, 3, 4, 5), chat.lines.indices.map { itemIndex(chat, it) })
+        assertEquals(1 to "a", itemOf(chat.lines, chat.calls, "b"))
+        assertEquals(3 to null, itemOf(chat.lines, chat.calls, "c"))
     }
 }

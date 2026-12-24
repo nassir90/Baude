@@ -175,6 +175,59 @@ object LinkCache {
         }
     }
 
+    /** The part of a chat's transcript that ends at until, most bytes of it at most (more, if its last line's longer),
+     * if it's kept: where it starts, a line's start, and its whole lines (null: not kept), told off the main thread. */
+    fun before(hostId: String, sid: String, until: Long, most: Long, then: (Pair<Long, ByteArray>?) -> Unit) {
+        val key = "$hostId/$sid"
+        val f = file(key) ?: return then(null)
+        io.execute {
+            then(try {
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val h = head(r, key) ?: return@use null
+                    if (until <= h.start || until > h.start + r.length() - h.body) return@use null
+                    var size = most
+                    while (true) {
+                        val from = maxOf(h.start, until - size)
+                        val got = ByteArray((until - from).toInt())
+                        r.seek(h.body + from - h.start)
+                        r.readFully(got)
+                        if (got.last() != JsonBytes.NL || got.contains(0)) return@use null
+                        val cut = if (from == h.start) 0 else got.indexOf(JsonBytes.NL) + 1
+                        if (cut < got.size) return@use from + cut to if (cut == 0) got else got.copyOfRange(cut, got.size)
+                        size *= 4
+                    }
+                    @Suppress("UNREACHABLE_CODE") null
+                }
+            } catch (_: Exception) {
+                null
+            })
+        }
+    }
+
+    /** What's before what's kept of a chat's transcript (bytes from skip on, whole lines, which start at at in it), kept
+     * before it, if it ends where that starts and there's room (MOST). */
+    fun keepBefore(hostId: String, sid: String, at: Long, bytes: ByteArray, skip: Int) {
+        val key = "$hostId/$sid"
+        val f = file(key) ?: return
+        val size = bytes.size - skip
+        if (size <= 0 || size > MOST) return
+        io.execute {
+            try {
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val h = head(r, key) ?: return@use
+                    if (at + size != h.start || r.length() - h.body + size > MOST) return@use
+                    replace(f) { out ->
+                        out.write(headLine(key, at))
+                        out.write(bytes, skip, size)
+                        r.seek(h.body)
+                        java.io.FileInputStream(r.fd).copyTo(out, 1 shl 16)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** A kept chat's file cut to its last MOST bytes, from a line's start. */
     private fun trim(f: File, key: String) = java.io.RandomAccessFile(f, "r").use { r ->
         val h = head(r, key) ?: return@use

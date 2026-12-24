@@ -805,6 +805,8 @@ struct Shell {
     scene_lightbox: bool,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
+    #[cfg(feature = "snapshot")]
+    scene_next_turn: bool,
     /// The "exhausted" scene: Context Exhausted over the box whatever the chat's usage.
     scene_exhausted: bool,
     /// The "end-lines" scene: cut short, and resuming in an hour, at the chat's end.
@@ -1299,6 +1301,8 @@ impl Shell {
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
+            #[cfg(feature = "snapshot")]
+            scene_next_turn: launch.scene.iter().any(|s| s == "next-turn"),
             scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
             scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
             continuing: None,

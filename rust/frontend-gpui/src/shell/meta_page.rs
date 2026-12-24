@@ -60,6 +60,7 @@ pub(super) struct MetaPage {
     drawn: u64,
     /// What it's cost, as its transcript last said.
     spent: Option<f64>,
+    call_running: bool,
     /// The last conversation being taken up again, or a start being answered: no second one meanwhile.
     pub(super) resuming: bool,
     pub(super) starting: bool,
@@ -135,6 +136,7 @@ impl MetaPage {
             blocks: Rc::default(),
             drawn: u64::MAX,
             spent: None,
+            call_running: false,
             resuming: false,
             starting: false,
             send_after: false,
@@ -322,6 +324,7 @@ impl Shell {
         self.meta.link.chat.borrow_mut().take();
         self.meta.first_said = None;
         self.meta.spent = None;
+        self.meta.call_running = false;
         self.meta.shown = Shown::None;
         self.meta.note = None;
         self.meta.blocks = Rc::default();
@@ -541,6 +544,7 @@ impl Shell {
         };
         self.meta.drawn = size;
         self.meta.spent = history.cost;
+        self.meta.call_running = history.has_unanswered_call();
         // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
         let blocks: Vec<Arc<ChatBlock>> = history
             .blocks
@@ -810,7 +814,7 @@ impl Shell {
             .and_then(|s| s.model.clone().flatten())
             .unwrap_or_else(|| client_core::meta_settings::model(&self.area.settings));
         let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| model.clone(), |m| m.label.clone());
-        let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref()));
+        let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref(), self.meta.call_running));
         self.tick_dots(dots, cx);
         let context = session.as_ref().and_then(|s| s.context.clone().flatten());
         let status = row()

@@ -3179,10 +3179,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model = self.requested_model();
         let meter = context_meter(context, model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
-        let selected = self.view.selected_chat.clone();
-        let shown = self
-            .network
-            .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
+        let call_running = self.history.has_unanswered_call();
+        let shown = self.network.read(|app| {
+            self.dots.borrow_mut().read(app, self.view.selected_chat.as_ref(), call_running)
+        });
+        #[cfg(feature = "snapshot")]
+        let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
         let status = row()

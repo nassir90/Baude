@@ -7,7 +7,18 @@ name: Web check
 on:
   push:
     branches: [main]
-    paths: &paths ["rust/**", "schema/**", ".github/workflows/web-check.yml"]
+    # (rust/, and what its crates compile in from beside it: include_str!, include_bytes! and build scripts)
+    paths: &paths
+      - rust/**
+      - schema/**
+      - fonts/**
+      - themes/**
+      - vendor/**
+      - pi-claude/**
+      - tools/**
+      - site/docs/tasks.md
+      - tests/parity/fixtures/gallery/docs/flow.png
+      - .github/workflows/web-check.yml
   pull_request:
     paths: *paths
 

@@ -376,7 +376,7 @@ mod tests {
     }
     #[test]
     fn whats_masked_is_nobodys_mistake() {
-        let source = "Skip the \x60code\x60 the end is is here.";
+        let source = "Skip the \x60code\x60 the end is is here for all.";
         let masked = masked(source);
         let shown = |words: std::ops::Range<usize>| about_whats_written(&masked, words, source);
         let at = |s: &str| source.find(s).unwrap();

@@ -1125,7 +1125,6 @@ pub fn run_facts(run: &Run) -> String {
         .join(" · ")
 }
 
-
 /// Has every chat the run started said how its first turn finished, or is the run over long enough ago that its page
 /// stops looking?
 pub fn all_reported(run: &Run, log: &[LogLine], now: f64) -> bool {

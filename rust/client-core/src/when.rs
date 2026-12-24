@@ -82,8 +82,8 @@ pub fn resets_in(resets: Option<f64>) -> Option<String> {
     Some(say("subscriptions.resets_in", &[("time", span.into())]))
 }
 
-/// Whether the desktop shows the time of day on a 24-hour clock: GNOME's own setting where it has one, else the
-/// locale's (en_US: 12-hour).
+/// Whether the desktop shows the time of day on a 24-hour clock: the Mac's setting, GNOME's own where it has one,
+/// else the locale's (en_US: 12-hour).
 #[cfg(target_arch = "wasm32")]
 pub fn clock_24h() -> bool {
     // (the browser's language: en-US says 12-hour)
@@ -94,12 +94,22 @@ pub fn clock_24h() -> bool {
         .is_some_and(|l| l.starts_with("en-US"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "macos")]
+pub fn clock_24h() -> bool {
+    use objc2_foundation::{NSDateFormatter, NSLocale, NSString};
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // ("j": the hour as this Mac writes one, Language & Region's 24-hour switch counted; an "a" in it is AM/PM)
+    *ANSWER.get_or_init(|| {
+        NSDateFormatter::dateFormatFromTemplate_options_locale(&NSString::from_str("j"), 0, Some(&NSLocale::currentLocale()))
+            .is_none_or(|format| !format.to_string().contains('a'))
+    })
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
 pub fn clock_24h() -> bool {
     static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ANSWER.get_or_init(|| {
-        if !cfg!(target_os = "macos")
-            && let Ok(out) = std::process::Command::new("gsettings")
+        if let Ok(out) = std::process::Command::new("gsettings")
                 .args(["get", "org.gnome.desktop.interface", "clock-format"])
                 .output()
             && out.status.success()
@@ -235,6 +245,6 @@ mod tests {
         let noon = 1_588_593_600.;
         assert_eq!(clock_ahead(noon, noon), clock_time(noon));
         let later = noon + 2. * 86400.;
-        assert_eq!(clock_ahead(later, noon), format!("Wed {}", clock_time(later)));
+        assert_eq!(clock_ahead(later, noon), format!("{} {}", &day_name(later)[..3], clock_time(later)));
     }
 }

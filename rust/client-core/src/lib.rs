@@ -71,8 +71,8 @@ pub mod left;
 pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notify;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod size;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod slash;
 pub mod host_ask;
 pub mod host_filter;

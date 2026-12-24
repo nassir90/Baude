@@ -4,8 +4,6 @@
 /// How a size is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bytes {
-    /// A file's: 1.5 MB, by 1024.
-    File,
     /// Kubernetes' own: 1.5GiB, by 1024.
     Iec,
     /// What's stored or downloaded, as the system's own file manager counts it: 12 KB, 1.5 GB, by 1000.
@@ -25,11 +23,12 @@ pub fn scale(n: f64, style: Bytes) -> (String, &'static str) {
     let n = n.max(0.);
     let (base, units): (f64, [&'static str; 5]) = match style {
         Bytes::Change if n < K * 10. => return (format!("{:.1}", n / K), "kB"),
-        Bytes::Change | Bytes::Image if n < K * K => return (format!("{:.0}", n / K), "kB"),
+        // (under a kB is still 1 kB; what would round to 1024 is said as the next unit's 1.0)
+        Bytes::Image if n > 0. && n < K => return ("1".into(), "kB"),
+        Bytes::Change | Bytes::Image if n < K * K - K / 2. => return (format!("{:.0}", n / K), "kB"),
         Bytes::Image => return (format!("{:.1}", n / (K * K)), "MB"),
-        Bytes::Memory | Bytes::Change if n < K * K * K => return (format!("{:.0}", n / (K * K)), "MB"),
+        Bytes::Memory | Bytes::Change if n < K * K * K - K * K / 2. => return (format!("{:.0}", n / (K * K)), "MB"),
         Bytes::Memory | Bytes::Change => return (format!("{:.1}", n / (K * K * K)), "GB"),
-        Bytes::File => (K, ["B", "KB", "MB", "GB", "TB"]),
         Bytes::Iec => (K, ["B", "KiB", "MiB", "GiB", "TiB"]),
         Bytes::Decimal => (1000., ["bytes", "KB", "MB", "GB", "TB"]),
     };
@@ -81,8 +80,6 @@ mod tests {
             let (number, unit) = scale(n, style);
             format!("{number} {unit}")
         };
-        assert_eq!(said(512., Bytes::File), "512 B");
-        assert_eq!(said(1536., Bytes::File), "1.5 KB");
         assert_eq!(said(999., Bytes::Decimal), "999 bytes");
         assert_eq!(said(1500., Bytes::Decimal), "1.5 KB");
         assert_eq!(said(12_400., Bytes::Decimal), "12 KB");
@@ -92,9 +89,10 @@ mod tests {
         assert_eq!(said(2_576_980_378., Bytes::Memory), "2.4 GB");
         assert_eq!(said(600., Bytes::Change), "0.6 kB");
         assert_eq!(said(86_016., Bytes::Change), "84 kB");
-        assert_eq!(said(1_048_575., Bytes::Image), "1024 kB");
-        assert_eq!(said(1_048_576., Bytes::Image), "1.0 MB");
-        assert_eq!(said(-5., Bytes::File), "0 B");
+        assert_eq!(said(1_048_575., Bytes::Image), "1.0 MB");
+        assert_eq!((said(0., Bytes::Image), said(300., Bytes::Image)), ("0 kB".into(), "1 kB".into()));
+        assert_eq!(said(1_073_741_823., Bytes::Memory), "1.0 GB");
+        assert_eq!(said(-5., Bytes::Decimal), "0 bytes");
         assert_eq!((iec(Some(1_288_490_189.)), iec(Some(12.)), iec(None)), ("1.2GiB".into(), "12B".into(), "N/A".into()));
     }
 

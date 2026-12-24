@@ -11,7 +11,7 @@ pub fn said(n: Option<f64>, style: Bytes) -> String {
     let (number, unit) = baude_units::scale(n, style);
     match (style, unit) {
         (Bytes::Iec, _) => number + unit,
-        (Bytes::File | Bytes::Decimal, _) => format!("{number} {unit}"),
+        (Bytes::Decimal, _) => format!("{number} {unit}"),
         (_, "kB") => say("images.size_kb", &[("kb", number.into())]),
         (_, "GB") => say("telemetry.size_gb", &[("gb", number.into())]),
         _ => say("images.size_mb", &[("mb", number.into())]),

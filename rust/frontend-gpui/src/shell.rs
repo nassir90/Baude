@@ -443,7 +443,13 @@ fn open_shell(
             focus: !hidden,
             titlebar: Some(TitleBar::title_bar_options()),
             window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("baude".into()),
+            // Wayland resolves the installed icon by desktop ID. X11's
+            // embedded browser locates its parent by the existing WM_CLASS.
+            app_id: Some(if cx.compositor_name() == "Wayland" {
+                client_core::app_list::BAUDE_DESKTOP_ID.into()
+            } else {
+                "baude".into()
+            }),
             ..Default::default()
         },
         |window, cx| {

@@ -9,6 +9,7 @@ pub mod text;
 
 use std::{
     collections::{BTreeMap, HashMap},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -409,7 +410,7 @@ pub struct ChatGit {
     pub opened_for: Option<(Vec<String>, bool)>,
     pub commit: Option<String>,
     pub count: usize,
-    pub scroll: f64,
+    pub scrolled: ScrolledTo,
 }
 
 /// Chats whose page is kept as it was left, at most (GIT_KEPT_CHATS): the one left longest ago goes first.
@@ -551,7 +552,58 @@ pub struct CardView {
 pub struct DiffView {
     pub title: String,
     pub note: String,
-    pub text: Option<String>,
+    pub text: Option<Arc<DiffText>>,
+}
+
+/// A diff's text, its lines found once.
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
+pub struct DiffText {
+    text: String,
+    lines: Vec<std::ops::Range<usize>>,
+    /// The longest line.
+    pub widest: usize,
+}
+
+/// What a line of a diff is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Added,
+    Removed,
+    Hunk,
+    Plain,
+}
+
+impl DiffText {
+    pub fn new(text: String) -> Self {
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            lines.push(at..at + line.trim_end_matches('\n').len());
+            at += line.len();
+        }
+        let widest = (0..lines.len()).max_by_key(|&n| lines[n].len()).unwrap_or(0);
+        Self { text, lines, widest }
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn line(&self, n: usize) -> (&str, DiffLine) {
+        let line = &self.text[self.lines[n].clone()];
+        let kind = match line.as_bytes() {
+            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => DiffLine::Plain,
+            [b'+', ..] => DiffLine::Added,
+            [b'-', ..] => DiffLine::Removed,
+            [b'@', b'@', ..] => DiffLine::Hunk,
+            _ => DiffLine::Plain,
+        };
+        (line, kind)
+    }
 }
 
 /// A commit or branch named elsewhere (a Signal link): hover lights its row.
@@ -578,6 +630,21 @@ pub struct LogRow {
     pub meta: Line,
     pub tip: String,
     pub who: String,
+}
+
+/// The log as drawn: its rows, and how many lanes across they take.
+#[derive(Debug, Default)]
+pub struct Log {
+    pub rows: Vec<LogRow>,
+    pub cols: usize,
+}
+
+/// Where a log's scrolled to: the row at its top, and how far into it (px).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScrolledTo {
+    pub row: usize,
+    pub into: f32,
 }
 
 /// A row of the branch list: its label, whether the chat touched it (the rule after the last of those) and whether
@@ -628,11 +695,11 @@ pub struct GitView {
     then: Option<String>,
     /// The row a link in the chat points at, lit.
     pub hover: Option<String>,
-    view_wanted: Option<(Option<String>, usize, f64)>,
+    view_wanted: Option<(Option<String>, usize, ScrolledTo)>,
     /// Where the log was scrolled when its chat was left: scrolled back once it's drawn (the frontend takes it).
-    pub scroll_wanted: Option<f64>,
+    pub scroll_wanted: Option<ScrolledTo>,
     /// Where the log is scrolled (the frontend says, for keep).
-    pub scroll: f64,
+    pub scroll: ScrolledTo,
     /// The pull requests' list's scroll goes back to its top (another chat or checkout).
     pub pulls_top: bool,
     pulls_for: Option<(Option<String>, Option<String>, Option<String>)>,
@@ -644,6 +711,10 @@ pub struct GitView {
     went: Option<u64>,
     /// Goes up with every change: what the frontends hash to skip a redraw.
     pub generation: u64,
+    /// The log as last laid out, and the minute it was (its rows say how long ago): till what it shows changes.
+    log: Option<(i64, Arc<Log>)>,
+    /// Whether whose pictures are to be read has been asked since what's shown last changed.
+    pictured: bool,
 }
 
 impl GitView {
@@ -690,6 +761,8 @@ impl GitView {
 
     fn changed(&mut self) {
         self.generation += 1;
+        self.log = None;
+        self.pictured = false;
     }
 
     /// The open chat (None: none): another chat's page as it was left there, or a new one's (the branches it touched,
@@ -761,7 +834,7 @@ impl GitView {
             opened_for: self.opened_for.clone(),
             commit: card,
             count,
-            scroll,
+            scrolled: scroll,
         }
     }
 
@@ -780,7 +853,7 @@ impl GitView {
             .map(|(sha, c)| (sha, Some(c)))
             .collect();
         self.opened_for = kept.opened_for;
-        self.view_wanted = Some((kept.commit, kept.count, kept.scroll));
+        self.view_wanted = Some((kept.commit, kept.count, kept.scrolled));
         self.scroll_wanted = None;
         self.page = None;
         self.failed = None;
@@ -874,7 +947,7 @@ impl GitView {
     ) -> Vec<Ask> {
         self.follow = false;
         self.pinned = folder;
-        self.view_wanted = Some((None, 0, 0.));
+        self.view_wanted = Some((None, 0, ScrolledTo::default()));
         self.scroll_wanted = None;
         if rev.is_some() || sha.is_some() {
             self.revs = rev.map(|r| vec![r]);
@@ -895,21 +968,19 @@ impl GitView {
             Some(_) if top.is_none() => None,
             Some(GitRef::Commit { sha, repo }) if !sha.is_empty() && !other(repo) => self
                 .shown_commits()
-                .into_iter()
                 .find(|c| c.sha.starts_with(sha.as_str()))
-                .map(|c| c.sha),
+                .map(|c| c.sha.clone()),
             Some(GitRef::Branch { name, repo }) if !other(repo) => {
                 let name = name
                     .trim_start_matches("refs/heads/")
                     .trim_start_matches("refs/remotes/");
                 self.shown_commits()
-                    .into_iter()
                     .find(|c| {
                         c.refs.iter().any(|r| {
                             r.trim_start_matches("HEAD -> ").trim_start_matches("tag: ") == name
                         })
                     })
-                    .map(|c| c.sha)
+                    .map(|c| c.sha.clone())
             }
             Some(_) => None,
         };
@@ -917,7 +988,7 @@ impl GitView {
             return false;
         }
         self.hover = lit;
-        self.changed();
+        self.generation += 1;
         true
     }
 
@@ -1179,11 +1250,11 @@ impl GitView {
             }
             Doing::Diff => {
                 if let Some(diff) = &mut self.diff {
-                    diff.text = Some(match reply {
+                    diff.text = Some(Arc::new(DiffText::new(match reply {
                         GitReply::Git(r) => r.text.or(r.error).unwrap_or_default(),
                         GitReply::Error(e) => e,
                         GitReply::Autofix(_) => String::new(),
-                    });
+                    })));
                 }
                 Vec::new()
             }
@@ -1207,7 +1278,7 @@ impl GitView {
         }
     }
 
-    fn page_read(&mut self, page: PageRead, fresh: bool) -> Vec<Ask> {
+    fn page_read(&mut self, mut page: PageRead, fresh: bool) -> Vec<Ask> {
         self.failed = None;
         if page.missing.is_some() {
             self.shown = Shown::Missing;
@@ -1227,7 +1298,7 @@ impl GitView {
             return Vec::new();
         }
         self.revs = Some(page.picked.clone());
-        self.commits = page.commits.clone();
+        self.commits = std::mem::take(&mut page.commits);
         self.more = page.more;
         if page.prs.is_some() {
             self.pulls = page.prs.clone();
@@ -1307,69 +1378,66 @@ impl GitView {
     }
 
     /// The commits as the log draws them: in a branch's history (first parent only), a merge's own under it once
-    /// it's opened: (as drawn, the commit, a merge in the branch's own line).
-    fn shown_rows(&self) -> Vec<(Commit, Commit, bool)> {
+    /// it's opened: (the commit, the parents it's drawn with, a merge in the branch's own line).
+    fn shown_rows(&self) -> impl Iterator<Item = (&Commit, &[String], bool)> {
         let every = self.page.as_ref().is_some_and(|p| p.every);
-        let mut shown = Vec::new();
-        for c in &self.commits {
-            if every || c.parents.len() < 2 {
-                shown.push((c.clone(), c.clone(), false));
-            } else if let Some(Some(merged)) = self.opened.get(&c.sha) {
-                shown.push((c.clone(), c.clone(), true));
-                shown.extend(merged.iter().map(|m| (m.clone(), m.clone(), false)));
-            } else {
-                let mut drawn = c.clone();
-                drawn.parents.truncate(1);
-                shown.push((drawn, c.clone(), true));
-            }
+        self.commits.iter().flat_map(move |c| {
+            let merge = !every && c.parents.len() > 1;
+            let merged = self.opened.get(&c.sha).filter(|_| merge).and_then(Option::as_ref);
+            let parents = if merge && merged.is_none() { &c.parents[..1] } else { &c.parents[..] };
+            let own = merged.into_iter().flatten().map(|m| (m, m.parents.as_slice(), false));
+            std::iter::once((c, parents, merge)).chain(own)
+        })
+    }
+
+    fn shown_commits(&self) -> impl Iterator<Item = &Commit> {
+        self.shown_rows().map(|(c, _, _)| c)
+    }
+
+    /// The log laid out: kept till what it shows changes, or its rows' times would say another minute.
+    pub fn log(&mut self) -> Arc<Log> {
+        let now = text::now();
+        if let Some((minute, log)) = &self.log
+            && *minute == now / 60
+        {
+            return Arc::clone(log);
         }
-        shown
+        let log = Arc::new(self.lay_out(now));
+        self.log = Some((now / 60, Arc::clone(&log)));
+        log
     }
 
-    fn shown_commits(&self) -> Vec<Commit> {
-        self.shown_rows().into_iter().map(|(_, c, _)| c).collect()
-    }
-
-    /// The log's rows, and how many lanes across they take.
-    pub fn rows(&self) -> (Vec<LogRow>, usize) {
-        let shown = self.shown_rows();
-        let lanes = lanes::lanes(
-            shown
-                .iter()
-                .map(|(drawn, _, _)| (drawn.sha.as_str(), drawn.parents.as_slice())),
-        );
+    fn lay_out(&self, now: i64) -> Log {
+        let lanes = lanes::lanes(self.shown_rows().map(|(c, parents, _)| (c.sha.as_str(), parents)));
         let cols = lanes::columns(&lanes);
         let page = self.page.as_ref();
-        let own: std::collections::HashSet<&str> = page
-            .map(|p| p.own.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let theirs: std::collections::HashSet<&str> = page
-            .map(|p| p.theirs.iter().map(String::as_str).collect())
-            .unwrap_or_default();
+        let set = |shas: fn(&PageRead) -> &Vec<String>| -> std::collections::HashSet<&str> {
+            page.map(|p| shas(p).iter().map(String::as_str).collect()).unwrap_or_default()
+        };
+        let (own, theirs) = (set(|p| &p.own), set(|p| &p.theirs));
         let heads = text::pull_heads(self.pulls.as_deref().unwrap_or_default());
         let repo = page.and_then(|p| p.repo.as_deref());
-        let now = text::now();
-        let rows = shown
-            .into_iter()
+        let rows = self
+            .shown_rows()
             .zip(lanes)
-            .map(|((_, c, merge), lane)| {
+            .map(|((c, _, merge), lane)| {
                 let made = self.made(&c.sha).cloned();
                 LogRow {
-                    line: text::commit_line(&c, made.is_some(), &heads, repo),
-                    meta: text::commit_meta(&c, now),
-                    tip: text::commit_tip(&c, made.as_ref()),
-                    who: text::commit_who(&c),
+                    line: text::commit_line(c, made.is_some(), &heads, repo),
+                    meta: text::commit_meta(c, now),
+                    tip: text::commit_tip(c, made.as_ref()),
+                    who: text::commit_who(c),
                     opened: merge && self.opened.contains_key(&c.sha),
                     dim: theirs.contains(c.sha.as_str()),
                     own: own.contains(c.sha.as_str()),
                     merge,
                     lane,
                     made,
-                    commit: c,
+                    commit: c.clone(),
                 }
             })
             .collect();
-        (rows, cols)
+        Log { rows, cols }
     }
 
     /// Where a log row's text starts, after its lane and picture (the pull requests' list's gutter).
@@ -1682,11 +1750,13 @@ impl GitView {
     }
 
     /// The authors of what's shown whose pictures are to be read now: (email, URL), each asked once.
-    pub fn pictures_wanted(&self) -> Vec<(String, String)> {
+    pub fn pictures_wanted(&mut self) -> Vec<(String, String)> {
+        if std::mem::replace(&mut self.pictured, true) {
+            return Vec::new();
+        }
         let mut seen = std::collections::HashSet::new();
         avatars::wanted(
             self.shown_commits()
-                .into_iter()
                 .filter(|c| !c.email.is_empty() && seen.insert(c.email.to_lowercase()))
                 .map(|c| {
                     let email = c.email.to_lowercase();
@@ -1779,7 +1849,8 @@ mod tests {
         let asks = v.load(false, None);
         let token = asks[0].token.clone();
         v.took(token, page);
-        let (rows, cols) = v.rows();
+        let log = v.log();
+        let (rows, cols) = (&log.rows, log.cols);
         assert_eq!(rows.len(), 3);
         assert!(rows[0].merge && !rows[0].opened);
         assert_eq!(
@@ -1792,12 +1863,36 @@ mod tests {
             asks[0].token.clone(),
             wire_reply(r#"{"op": "git", "commits": [{"sha": "s", "parents": ["a"]}]}"#),
         );
-        let (rows, cols) = v.rows();
+        let log = v.log();
+        let (rows, cols) = (&log.rows, log.cols);
         assert_eq!(rows.len(), 4);
         assert!(rows[0].opened);
         assert_eq!(cols, 2);
         let branches = v.branch_rows(None);
         assert!(branches[1].rule_before && branches[0].picked && !branches[1].picked);
+    }
+
+    #[test]
+    fn the_log_is_laid_out_once() {
+        let mut v = view();
+        let token = v.load(false, None)[0].token.clone();
+        v.took(token, wire_reply(r#"{"op": "git", "top": "/r", "folder": "/r", "commits": [{"sha": "abc"}]}"#));
+        let log = v.log();
+        // (the pointer over a link in the chat lights a row, and moves nothing)
+        assert!(v.hover(Some(GitRef::Commit { sha: "abc".into(), repo: None })));
+        assert!(Arc::ptr_eq(&log, &v.log()) || text::now() % 60 == 0);
+        v.load(false, None);
+        assert!(!Arc::ptr_eq(&log, &v.log()));
+    }
+
+    #[test]
+    fn a_diffs_lines() {
+        let diff = DiffText::new("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+newer\n same\n\n".into());
+        let kinds: Vec<_> = (0..diff.len()).map(|n| diff.line(n).1).collect();
+        use DiffLine::*;
+        assert_eq!(kinds, [Plain, Plain, Hunk, Removed, Added, Plain, Plain]);
+        assert_eq!((diff.line(diff.widest).0, diff.line(6).0), ("@@ -1 +1 @@", ""));
+        assert!(DiffText::new(String::new()).is_empty());
     }
 
     #[test]

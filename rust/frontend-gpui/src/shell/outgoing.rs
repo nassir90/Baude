@@ -514,6 +514,7 @@ impl Shell {
     pub(super) fn give_back(&mut self, m: Message<Parts>, why: Option<String>, cx: &mut Context<Self>) {
         let Message { to, text, with: Parts { attachments, reply, .. }, .. } = m;
         cx.notify();
+        let nothing = text.trim().is_empty();
         let owner = match (to, reply) {
             (To::Chat(chat), _) => Some(chat),
             (To::New, _) => None,
@@ -552,7 +553,7 @@ impl Shell {
         match (shown, owner) {
             (Some(well), owner) => {
                 if why.is_some() { self.with_well(well, |this| this.failure = why); }
-                self.put_in_box.push(PutBack { owner, text, message: true });
+                if !nothing { self.put_in_box.push(PutBack { owner, text, message: true }); }
             }
             (None, Some(chat)) => {
                 if let Some(why) = why { self.toast(why, cx); }
@@ -594,17 +595,28 @@ impl Shell {
         }
     }
 
-    /// What's still waiting to go to a chat (None: a new one), as text: kept with its draft over a restart.
-    pub(super) fn unsent_with(&self, owner: Option<&HostItem>, draft: &str) -> String {
-        let to = owner.cloned().map_or(To::New, To::Chat);
-        self.outbox.iter().filter(|m| m.to == to && m.waiting()).fold(draft.to_owned(), |all, m| after(&all, &m.text))
+    /// What's written for a new chat not there yet, then what's in its box.
+    pub(super) fn unsent_new(&self, draft: &str) -> String {
+        let sent = self.outbox.iter().filter(|m| m.to == To::New).fold(String::new(), |all, m| after(&all, &m.text));
+        after(&sent, draft)
     }
 
-    /// The chats with something still waiting to go to them.
-    pub(super) fn unsent_chats(&self) -> impl Iterator<Item = &HostItem> {
-        self.outbox.iter().filter(|m| m.waiting()).filter_map(|m| match &m.to {
-            To::Chat(chat) => Some(chat),
-            _ => None,
-        })
+    /// The window closing, or the app quitting, on messages not given to their chats yet (their last words still
+    /// coming): given to them now, as they were heard.
+    pub(super) fn send_unsent(&mut self) {
+        for m in std::mem::take(&mut self.outbox).into_waiting() {
+            let To::Chat(chat) = m.to else { continue };
+            let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
+            let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
+            let Some(client) = self.network.client(&chat.host) else { continue };
+            if (text.is_empty() && attached.is_empty()) || client_core::slash::local(&text).is_some() { continue; }
+            self.runtime.spawn(async move {
+                if attached.is_empty() {
+                    let _ = client.queue_add(&chat.id, client_core::queue::message_as(m.id, &text)).await;
+                } else {
+                    let _ = client.send_chat_as(&chat.id, &m.id, &text, &attached).await;
+                }
+            });
+        }
     }
 }

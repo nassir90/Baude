@@ -689,6 +689,15 @@ impl Shell {
                     });
                 }
             }
+            // (what was said after the release sent too, the same way: each message goes once, in order)
+            let _ = cx.update(|window, cx| { window.dispatch_event(space(true), cx); });
+            wait(cx, 500).await;
+            let _ = cx.update(|window, cx| { window.dispatch_event(space(false), cx); });
+            wait(cx, 2500).await;
+            let _ = owner.update(cx, |s, cx| {
+                eprintln!("send-timing in the end: {:?}, box {:?}, still going {}",
+                    s.scene_drawn(cx), s.composer.read(cx).value(), s.outbox.iter().count());
+            });
             eprintln!("send-timing done");
         }).detach();
     }

@@ -134,6 +134,11 @@ impl<T> Outbox<T> {
         Some(self.0.remove(at))
     }
 
+    /// Everything not given to its host yet, the outbox let go of.
+    pub fn into_waiting(self) -> impl Iterator<Item = Message<T>> {
+        self.0.into_iter().filter(Message::waiting)
+    }
+
     /// The new chat's there: what was written for it goes to it. One given to start it (Outbox::next) is its first
     /// message, still to be sent.
     pub fn started(&mut self, chat: &HostItem) {

@@ -3716,10 +3716,10 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
 }
 
-#[allow(clippy::too_many_arguments)]
 /// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.
 const SAID_KEYS: usize = 1 << 47;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,

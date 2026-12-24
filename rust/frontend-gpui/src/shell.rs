@@ -1040,7 +1040,11 @@ impl Shell {
             && !launch.scene.iter().any(|s| s == "host-hold")
             && !launch.open.as_deref().is_some_and(|s| s.starts_with("databases:sample"));
         // A native close bypasses the toolbar and Escape handlers.
-        cx.on_release(|this, cx| this.res_release(cx)).detach();
+        cx.on_release(|this, cx| {
+            this.send_unsent();
+            this.res_release(cx)
+        })
+        .detach();
         let skin = Rc::new(skin::Skin::new(
             &package,
             &side_panel::icons(&client_core::side_panel::pages(None)),
@@ -1484,6 +1488,7 @@ impl Shell {
         );
         // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
         cx.on_app_quit(|this, cx| {
+            this.send_unsent();
             this.leave_draft(cx);
             // (the open chat's transcript kept for the next run (P644))
             if let Some(chat) = &this.attached {
@@ -3804,10 +3809,12 @@ impl Shell {
             };
             // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
             let result = queue.map(|queue| {
+                let kept = adding.as_ref().is_none_or(|id| queue.turns.iter().any(|m| m.id == *id));
                 if let QueueChange::SendNow(id) = &change {
                     network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
                 }
                 network.queue_now(&chat.host, &chat.id, queue);
+                kept
             });
             if let Some(id) = &adding {
                 network.queue_added(&chat.host, &chat.id, id);
@@ -3820,9 +3827,11 @@ impl Shell {
                 let error = match result {
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
-                    Ok(Ok(())) => {
-                        // (its host's queue has it from here)
-                        if let Some(id) = &added { this.outbox.take(id); }
+                    Ok(Ok(kept)) => {
+                        // (its host's queue has it from here, or its agent at once: shown as said till its chat has it)
+                        if let Some(id) = &added {
+                            if kept { this.outbox.take(id); } else { this.outbox.gone(id); }
+                        }
                         if let Some(next) = then {
                             this.queue_change(next_chat.clone(), next, cx);
                         }

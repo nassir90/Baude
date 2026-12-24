@@ -9,10 +9,13 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     svg,
 };
+use gpui_kit::press::PicksOnRelease as _;
 use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
 };
+
+use crate::words::words;
 
 pub const DIALOG_RADIUS: f32 = 14.;
 pub const CARD_RADIUS: f32 = 12.;
@@ -258,6 +261,7 @@ pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
         .rounded(px(10.))
         .bg(look.card)
         .shadow_lg()
+        .picks_on_release()
         .children(options)
 }
 
@@ -434,9 +438,11 @@ pub fn alert(
             div()
                 .text_size(px(20.))
                 .font_weight(FontWeight::BOLD)
-                .child(heading.into()),
+                .w_full()
+                .text_center()
+                .child(words("alert-heading", heading)),
         )
-        .children(body.map(|b| div().w_full().text_center().text_color(look.fg).child(b)))
+        .children(body.map(|b| div().w_full().text_center().text_color(look.fg).child(words("alert-body", b))))
         .children(extra.map(|e| column().w_full().child(e)));
     let foot = row()
         .w_full()

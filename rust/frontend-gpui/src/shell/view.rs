@@ -20,6 +20,7 @@ use gpui::{
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
@@ -166,9 +167,7 @@ impl Shell {
         if frontend_gpui::signal_ui::dismiss_popover(self) {
             return true;
         }
-        if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
-            || self.row_menu_open.take().is_some() || self.group_menu.take().is_some()
-        {
+        if self.row_menu_open.take_if(|m| m.over(window.window_handle())).is_some() {
             return true;
         }
         if self.lightbox_over(window) {
@@ -661,9 +660,7 @@ impl Render for Shell {
             .children(kube)
             .children(databases)
             .children(self.lightbox_view(false, window, cx))
-            .children(self.row_menu_view(cx))
-            .children(self.link_menu_view(window, cx))
-            .children(self.sel_menu_view(window, cx))
+            .children(self.row_menu_view(window))
             .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
@@ -720,7 +717,7 @@ impl Render for Shell {
                 super::side_panel::signal::enter(cx.entity_id());
                 this.press_began(window, cx);
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.press_ended(window, cx)))
+            .child(Self::hears_presses_end(cx.entity().downgrade()))
             .capture_action(cx.listener(|this, _: &gpui_kit::actions::Cancel, _, cx| {
                 if this.escape_spent {
                     cx.stop_propagation();
@@ -872,7 +869,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -1010,16 +1007,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     // Release cancels the timer. Check the pointer against the button itself because GPUI suppresses hover while pressed.
     fn begin_host_press(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.host_held = false;
-        if self.menu == Some(Menu::Host) { return; }
         let key = self.host_for_new();
         self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                let inside = window.is_window_active() && this.host_button_bounds.get()
+                let inside = (window.is_window_active() || frontend_gpui::snapshot::hidden(true)) && this.host_button_bounds.get()
                     .is_some_and(|b| b.contains(&window.mouse_position()));
                 if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
-                    this.host_held = true;
+                    this.menu = None;
                     this.show_host_actions(at, window, cx);
                 }
             });
@@ -1027,15 +1022,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     fn show_host_actions(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::menu::{PopupMenu, PopupMenuItem};
+        use gpui_kit::menu::PopupMenuItem;
         if self.menu == Some(Menu::Host) { return; }
         self.menu = None;
         self.host_list_closed(window, cx);
         let sample = self.scene_host_hold;
         let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
-        let before = window.focused(cx);
-        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = match before { Some(f) => menu.action_context(f), None => menu };
+        let on = self.host_button_bounds.get();
+        self.show_popup(at, on, window, cx, move |menu, _, _| {
             let other = if sample { Some((String::new(), false, "Studio".to_owned())) } else { key.clone().and_then(|key| {
                 network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| (key.clone(), r.deactivated, r.label().unwrap_or(&r.key).to_owned())))
             }) };
@@ -1063,7 +1057,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let _ = shell.update(cx, |this, cx| this.ask_add_host(window, cx));
             }))
         });
-        self.show_popup(popup, at, window, cx);
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -1145,7 +1138,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
-            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+            self.current().or_else(|| self.chat_was()).map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
         };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -1374,7 +1367,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (in the bar's ink, as GTK's: the icon says something's wrong, not a colour)
                             ink_of(&health_look),
                         ))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .opens_on_press(self.menu == Some(Menu::Health), cx.listener(|this, _, _, cx| {
                             this.toggle_menu(Menu::Health, cx);
                             if this.menu == Some(Menu::Health) {
                                 this.opened_health = this.frame.local_health.clone();
@@ -1420,7 +1413,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     wear("provider", &provider_look, false,
                         dropdown("provider-button", &provider_look, picker.face(), enabled)
                             .tooltip(say(tip, &[]))
-                            .when(enabled, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            .when(enabled, |b| b.cursor_pointer().opens_on_press(self.menu == Some(Menu::Provider), cx.listener(|this, _, _, cx| {
                                 this.toggle_menu(Menu::Provider, cx)
                             })))),
                     menu_for(Menu::Provider),
@@ -1436,7 +1429,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         dropdown("account-button", &account_look, label, true)
                             .tooltip(say("subscriptions.account_tip", &[]))
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
+                            .opens_on_press(self.menu == Some(Menu::Account), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
                     ),
                     menu_for(Menu::Account),
                 ))
@@ -1461,7 +1454,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     ink_of(&model_look),
                                 )),
                         )
-                        .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+                        .cursor_pointer().opens_on_press(self.menu == Some(Menu::Model), cx.listener(|this, _, window, cx| {
                             this.toggle_menu(Menu::Model, cx);
                             if this.menu == Some(Menu::Model) {
                                 this.model_search.update(cx, |input, cx| {
@@ -1488,7 +1481,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
-                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().opens_on_press(self.menu == Some(Menu::Effort), cx.listener(move |this, _, _, cx| {
                         if has_efforts {
                             this.toggle_menu(Menu::Effort, cx)
                         }
@@ -1503,7 +1496,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     false,
                     dropdown("mode-button", &mode_look, mode_label, true)
                         .tooltip(say("chat_header.mode_tip", &[]))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                        .opens_on_press(self.menu == Some(Menu::Mode), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
                 ),
                 menu_for(Menu::Mode),
             ))
@@ -1536,7 +1529,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (GTK's open-menu icon at its 16 px: Lucide's was drawn smaller)
                             tinted("adwaita/open-menu-symbolic.svg", ink_of(&menu_look)),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                        .opens_on_press(self.menu == Some(Menu::Main), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
                 ),
                 menu_for(Menu::Main),
             ));
@@ -1750,7 +1743,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .as_ref()
             .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
-            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
+            // (one not reached now, by its name still)
+            .or_else(|| new_key.as_ref().filter(|k| self.frame.local.as_ref() != Some(k)).map(|k| self.new_host_name(k)))
             .unwrap_or_else(|| say("senders.local", &[])) };
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
         // quietly)
@@ -1827,7 +1821,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .opens_on_press(self.menu == Some(Menu::Hosts), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
             ))
             .child(hang(
@@ -1846,7 +1840,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             })
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .opens_on_press(self.menu == Some(Menu::Groups), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
@@ -1891,15 +1885,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     this.host_press = None;
                                     this.show_host_actions(ev.position, window, cx);
                                 }))
-                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                                    this.begin_host_press(ev.position, window, cx);
-                                }))
                                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
                                 .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if std::mem::take(&mut this.host_held) { return; }
+                                .opens_on_press(self.menu == Some(Menu::Host), cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                                     this.toggle_menu(Menu::Host, cx);
-                                    if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) }
+                                    if this.menu == Some(Menu::Host) {
+                                        this.host_list_opened(window, cx);
+                                        // (held where it is, its actions in its list's place; dragged off, an item of the list)
+                                        if matches!(ev, gpui::ClickEvent::Mouse(_)) { this.begin_host_press(window.mouse_position(), window, cx); }
+                                    }
                                     else { this.host_list_closed(window, cx) }
                                 })))
                         },
@@ -2372,14 +2366,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
         let host_note = host_note.map(|said| {
-            row()
-                .mx(px(14.))
-                .mt(px(4.))
-                .gap(px(6.))
-                .text_size(px(metrics.caption))
-                .text_color(dim)
-                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
-                .child(div().min_w_0().flex_1().child(said))
+            frontend_gpui::host_list::away_note(said, metrics.caption, &theme).mx(px(14.)).mt(px(4.))
         });
         ground
             .children(start)
@@ -2513,7 +2500,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.pick_new_host(key),
+                        Menu::Host => this.pick_new_host(key, cx),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => {
                             desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
@@ -2527,10 +2514,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
                 entries = if menu == Menu::Groups {
                     // (a group right-clicked: Rename Group…, Delete Group)
-                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, _: &mut Window, cx: &mut Context<Shell>| {
-                        this.group_menu_at(key, at, cx);
+                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, on, window: &mut Window, cx: &mut Context<Shell>| {
+                        this.group_menu_at(key, at, on, window, cx);
                     });
-                    entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx)).children(self.group_menu_view(cx))
+                    entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx))
                 } else {
                     entries.child(self.host_list(match menu { Menu::Host => "new-host", Menu::Hosts => "hosts", _ => "groups" }, items, &picked, menu != Menu::Host, on_pick, cx))
                 };
@@ -2693,9 +2680,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         frontend_gpui::menu_ui::panel("menu", width, cx)
             .when(matches!(menu, Menu::Host | Menu::Hosts | Menu::Groups), |el| el.p(px(6.)))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                // (a group's own menu, over the Groups list it came from: a click there's its alone)
+                if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
-                // (a group's own menu shut with the Groups list it came from)
-                this.group_menu = None;
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
                     this.area.drop = None;
@@ -3126,6 +3115,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
             None => Vec::new(),
         };
+        let chat_line = self.chat_line();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -3156,7 +3146,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
-                } else if exhausted || self.attach_failed() {
+                } else if exhausted || chat_line.as_ref().is_some_and(|l| l.no_send()) {
                     // Keep the draft editable while sending is unavailable.
                     el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
@@ -3288,8 +3278,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
         let mut details = self.mode_notices();
-        if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
-            details.insert(0, (error, true));
+        if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
+            // (a start on the host picked that failed: said quietly, as a host's state is)
+            details.insert(0, (error, !self.pick_failed()));
         }
         let status = row()
             .min_h(px(26.))
@@ -3329,22 +3320,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .child(cwd),
                     ),
             )
-            // (the subscription it runs on out (P765, P805): said quietly here, as the status light says it, never a banner
-            // over the chat; what's sent meanwhile waits in its queue on the host; a click opens Subscriptions)
-            .when_some(self.current().and_then(client_core::chat::subscription_out), |el, said| {
-                el.child(
-                    div()
-                        .id("subscription-out")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
-                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.title", &[])).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some("subscriptions"), window, cx)))
-                        .child(said),
-                )
-            })
             // (what runs in the background, the panel a click away: update_tasks_indicator)
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
@@ -3504,10 +3479,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
                     .children(self.voice_away(cx))
-                    .when(client_core::main_menu::active_elsewhere(self.current()), |c| {
-                        c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
-                            .child(say("chat_banner.active_elsewhere", &[])))
-                    })
+                    // (what's in the chat's way from outside it, one thing at a time: chat_line.rs)
+                    .children(chat_line.map(|line| self.chat_line_row(line, metrics.caption, cx)))
                     // A host may be holding work from another member. Keep the
                     // reason visible across reconnects and alongside other errors.
                     .when_some(self.current().and_then(|chat| chat.delivery_hold.clone()), |c, why| {

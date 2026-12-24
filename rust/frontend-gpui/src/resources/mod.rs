@@ -31,6 +31,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
@@ -40,7 +41,7 @@ pub use crate::host_list::Item;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
-use crate::ui::bar_button;
+use crate::{ui::bar_button, words::words};
 use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
@@ -1125,7 +1126,7 @@ pub trait ResCore: ResourcesHost {
                 let fix = dep.fix.clone().flatten();
                 centred()
                     .child(svg().path("adwaita/package-x-generic-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title)))
                     .children(fix.map(|fix| copy_line(w, "res-dep-fix", fix, &theme, cx)))
                     .into_any_element()
             }
@@ -1134,8 +1135,8 @@ pub trait ResCore: ResourcesHost {
                 let shows_said = !said.is_empty() && said.trim() != why;
                 centred()
                     .child(svg().path("adwaita/dialog-warning-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title.clone()))
-                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(why.clone())))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title.clone())))
+                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(words("res-why", why.clone()))))
                     .when(!fix.is_empty(), |el| el.child(copy_line(w, "res-fix", fix.clone(), &theme, cx)))
                     .child(
                         div()
@@ -1269,7 +1270,7 @@ pub trait ResCore: ResourcesHost {
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(say("kube.filter_column", &[("column", title.as_str().into())])).build(window, cx))
                         .child(svg().path("baude/baude-filter-symbolic.svg").size(px(12.)).text_color(theme.foreground))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .opens_on_press(t.funnel == Some(i), cx.listener(move |this, _: &ClickEvent, window, cx| {
                             let open = this.res(w).and_then(|f| f.table.as_ref()).is_some_and(|t| t.funnel != Some(i));
                             if open {
                                 this.res_list_opened(&say("kube.filter", &[]), window, cx);
@@ -1431,7 +1432,7 @@ pub trait ResCore: ResourcesHost {
                                     },
                                 ),
                             )
-                            .child(row_button(SharedString::from(format!("more-{id}")), "adwaita/view-more-symbolic.svg", String::new(), !acts.is_empty(), &th).on_click(move |_, _, cx| {
+                            .child(row_button(SharedString::from(format!("more-{id}")), "adwaita/view-more-symbolic.svg", String::new(), !acts.is_empty(), &th).opens_on_press(menu_row.as_deref() == Some(id.as_str()), move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = e3.update(cx, |this, cx| {
                                     if let Some(f) = this.res_mut(w) {
@@ -1893,6 +1894,7 @@ pub fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> 
         .bg(theme.popover)
         .shadow_lg()
         .text_color(theme.foreground)
+        .picks_on_release()
         .child(content)
 }
 
@@ -1923,7 +1925,7 @@ pub fn bar_picker(
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .child(div().max_w(px(220.)).truncate().child(words))
                 .child(svg().path("adwaita/pan-down-symbolic.svg").size(px(12.)).text_color(theme.foreground))
-                .on_click(on_click),
+                .opens_on_press(list.is_some(), on_click),
         )
         .children(list.map(|l| deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(30.)).on_mouse_down_out(on_out).child(l))).with_priority(3)))
         .into_any_element()

@@ -930,10 +930,10 @@ impl Render for BrowserPane {
                         .text_size(px(26.))
                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                         .text_center()
-                        .child(title.clone()),
+                        .child(crate::words::words("page-title", title.clone())),
                 )
                 .when(!text.is_empty(), |el| {
-                    el.child(div().text_center().child(text.clone()))
+                    el.child(div().text_center().child(crate::words::words("page-text", text.clone())))
                 })
                 .child(presence)
                 .into_any_element(),

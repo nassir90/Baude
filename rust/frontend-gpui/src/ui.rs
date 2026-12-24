@@ -128,51 +128,6 @@ pub fn hash(what: impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
-/// A right-click menu's item (press_menu's), doing act as it's pressed.
-pub fn press_item<H: 'static>(
-    id: &'static str,
-    label: String,
-    cx: &gpui::Context<H>,
-    act: impl Fn(&mut H, &mut gpui::Window, &mut gpui::Context<H>) + 'static,
-) -> gpui::Stateful<Div> {
-    let shade = gpui_kit::ActiveTheme::theme(&**cx).foreground.opacity(0.08);
-    div()
-        .id(id)
-        .px(px(10.))
-        .py(px(5.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(move |s| s.bg(shade))
-        .child(label)
-        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| act(this, window, cx)))
-}
-
-/// A right-click menu at the pointer, over everything: its items (press_item) taken on the press, and shut (close) by a
-/// press anywhere else.
-pub fn press_menu<H: 'static>(
-    at: gpui::Point<gpui::Pixels>,
-    width: f32,
-    close: fn(&mut H),
-    items: Vec<gpui::Stateful<Div>>,
-    cx: &gpui::Context<H>,
-) -> gpui::AnyElement {
-    let theme = gpui_kit::ActiveTheme::theme(&**cx);
-    let menu = div()
-        .min_w(px(width))
-        .p(px(4.))
-        .rounded(px(8.))
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow_md()
-        .occlude()
-        .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-            close(this);
-            cx.notify();
-        }))
-        .children(items);
-    gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(4).into_any_element()
-}
-
 /// A list at the box's caret (@'s names, /'s commands), its foot saying how many matched: over the words it's for.
 pub fn caret_list(
     id: &'static str,

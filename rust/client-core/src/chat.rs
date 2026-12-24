@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use baude_wire::types::{
     Accepted, Attach, AttachOp, Attached, ContextUsage, Detach, DetachOp, Input, InputOp, Session,
-    Start, StartOp, Started, Transcript as TranscriptRequest, TranscriptOp, TranscriptReply,
+    Start, StartOp, Transcript as TranscriptRequest, TranscriptOp, TranscriptReply,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -92,6 +92,8 @@ pub struct ChatOptions {
     pub fast: bool,
     /// The group a new chat's started in (desktop::new_chat_group); a parent's own, for a child, comes first.
     pub group: Option<String>,
+    /// The subscription it's started on, for one replacing a chat that had it; a parent's own, for a child, comes first.
+    pub account: Option<String>,
 }
 
 /// One unsent session per parent. Text and attachments stay in the window's
@@ -142,6 +144,15 @@ impl ChildDrafts {
 
     pub fn sent(&mut self, chat: &HostItem) {
         self.0.retain(|_, d| &d.chat != chat);
+    }
+
+    /// The draft at chat as it's begun on another host: its parent's, on that host's own subscription. The original's
+    /// kept till the start succeeds.
+    pub fn moved(&self, chat: &HostItem) -> Option<(HostItem, ChildDraft)> {
+        let parent = self.parent(chat)?;
+        let mut next = self.resume(&parent)?.clone();
+        next.child.account = None;
+        Some((parent, next))
     }
 
     /// Build a replacement without mutating the original until start succeeds.
@@ -263,6 +274,7 @@ impl ChatOptions {
             mode: chat.mode.clone().flatten(),
             fast: chat.fast.unwrap_or(false),
             group: None,
+            account: None,
         }
     }
 
@@ -285,6 +297,56 @@ impl ChatOptions {
             ChatSetting::Fast(value) => self.fast = value,
             ChatSetting::Interrupt => {}
         }
+    }
+}
+
+/// The start of a new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
+/// one is started when a window opens (what's typed is sent once it's there: send_chat).
+/// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
+/// says is missed; None, the window attaches itself later. child: a child of another chat (ChildOf).
+/// Network::start_session makes it, on whichever host.
+pub fn start_request(cwd: Option<&str>, options: &ChatOptions, prompt: &str, attach: Option<bool>, child: Option<&ChildOf>) -> Start {
+    let mode = options
+        .mode
+        .as_deref()
+        .unwrap_or(default_mode(options.model.as_deref()))
+        .to_owned();
+    Start {
+        op: StartOp::Value,
+        req: None,
+        trace: None,
+        browser_profile: None,
+        prompt: Some(prompt.to_owned()),
+        cwd: cwd.map(str::to_owned),
+        model: options.model.clone().map(Some),
+        fast: options.fast.then_some(true),
+        effort: options.effort.clone().map(Some),
+        account: child.and_then(|c| c.account.clone()).or_else(|| options.account.clone()),
+        mode: Some(Some(mode)),
+        group: child.and_then(|c| c.group.clone()).or_else(|| options.group.clone().filter(|g| !g.is_empty())).map(Some),
+        title: None,
+        attach: attach.map(|_| true),
+        answers: attach,
+        spawned_by: child.map(|c| c.spawned_by.clone()),
+        bot_of: child.and_then(|c| c.bot_of.clone()),
+        task_run: None,
+        system: None,
+        add_dirs: None,
+        allowed_tools: None,
+        disallowed_tools: None,
+        fork_from: None,
+        ask_timeout: None,
+        ask_default: None,
+        draft: prompt.is_empty().then_some(true),
+        ephemeral: None,
+        adopt: None,
+        env: None,
+        start_key: None,
+        app_tools: None,
+        grace: None,
+        as_meta: None,
+        r#as: None,
+        bot: None,
     }
 }
 
@@ -421,88 +483,25 @@ fn only_a_failed_live_attach_blocks_sending() {
 }
 
 impl Client {
-    /// A new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
-    /// one is started when a window opens (what's typed is sent once it's there: send_chat).
-    /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
-    /// says is missed; None, the window attaches itself later.
-    pub async fn start_chat(
-        &self,
-        cwd: Option<&str>,
-        options: &ChatOptions,
-        prompt: &str,
-        attach: Option<bool>,
-    ) -> Result<Session, Error> {
-        self.start_chat_of(cwd, options, prompt, attach, None).await
-    }
-
-    /// As start_chat, a child of another chat if child is given (ChildOf).
-    pub async fn start_chat_of(
-        &self,
-        cwd: Option<&str>,
-        options: &ChatOptions,
-        prompt: &str,
-        attach: Option<bool>,
-        child: Option<&ChildOf>,
-    ) -> Result<Session, Error> {
-        let mode = options
-            .mode
-            .as_deref()
-            .unwrap_or(default_mode(options.model.as_deref()))
-            .to_owned();
-        let request = Start {
-            op: StartOp::Value,
-            req: None,
-            trace: None,
-            browser_profile: None,
-            prompt: Some(prompt.to_owned()),
-            cwd: cwd.map(str::to_owned),
-            model: options.model.clone().map(Some),
-            fast: options.fast.then_some(true),
-            effort: options.effort.clone().map(Some),
-            account: child.and_then(|c| c.account.clone()),
-            mode: Some(Some(mode)),
-            group: child.and_then(|c| c.group.clone()).or_else(|| options.group.clone().filter(|g| !g.is_empty())).map(Some),
-            title: None,
-            attach: attach.map(|_| true),
-            answers: attach,
-            spawned_by: child.map(|c| c.spawned_by.clone()),
-            bot_of: child.and_then(|c| c.bot_of.clone()),
-            task_run: None,
-            system: None,
-            add_dirs: None,
-            allowed_tools: None,
-            disallowed_tools: None,
-            fork_from: None,
-            ask_timeout: None,
-            ask_default: None,
-            draft: prompt.is_empty().then_some(true),
-            ephemeral: None,
-            adopt: None,
-            env: None,
-            start_key: None,
-            app_tools: None,
-            grace: None,
-            as_meta: None,
-            r#as: None,
-            bot: None,
-        };
-        // (a host from before it took a subscription at the start refuses one named: started on its default then, as
-        // it was before children took their parent's)
-        let reply: Started = match self.call(&request).await {
-            // (or one that may not pick subscriptions here: its own default for new chats, as before)
-            Err(e) if request.account.as_deref().is_some_and(|a| !a.is_empty())
-                && (e.to_string().contains("no subscription account")
-                    || e.code() == Some(&crate::wire::types::ErrorCode::AccessDenied)) =>
-            {
-                let mut again = request.clone();
-                again.account = None;
-                self.call(&again).await?
-            }
-            other => other?,
-        };
-        reply
-            .session
-            .ok_or_else(|| Error::Protocol("host started no session".into()))
+    /// A conversation this machine keeps, taken up by its host again (it lost it), as it was: its model, effort, mode,
+    /// folder, title, group and subscription.
+    pub async fn take_up(&self, was: &Session) -> Result<Session, Error> {
+        let reply: crate::wire::types::Started = self.call(&Start {
+            adopt: Some(was.id.clone()),
+            cwd: was.cwd.clone().flatten(),
+            model: was.model.clone(),
+            effort: was.effort.clone(),
+            mode: was.mode.clone(),
+            title: Some(was.title.clone().flatten()),
+            group: Some(was.group.clone().flatten()),
+            ..Default::default()
+        }).await?;
+        let session = reply.session.ok_or_else(|| Error::Protocol("host took up no session".into()))?;
+        // (taken up on the CLI's own sign-in; one it had that's gone since leaves it there, as its header says)
+        if let Some(account) = was.account.as_ref().and_then(Option::as_ref).filter(|a| !a.id.is_empty()) {
+            let _ = self.call::<_, crate::wire::types::AccountsReply>(&crate::account_picker::use_msg(&was.id, &account.id)).await;
+        }
+        Ok(session)
     }
 
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the

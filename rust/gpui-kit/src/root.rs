@@ -435,6 +435,7 @@ impl Render for Root {
                 .font_family(cx.theme().font_family.clone())
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .child(crate::press::ends_presses())
                 .child(self.view.clone()),
         )
     }

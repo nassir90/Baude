@@ -241,7 +241,11 @@ fn version_row<H: AppDialogsHost>(
 /// Mesh's Update on a machine: its host asked to update, what it said in a toast, what its restart waits for shown.
 pub fn mesh_update<H: AppDialogsHost>(this: &mut H, m: &mesh_versions::Machine, cx: &mut Context<H>) {
     let Some(key) = m.ask.clone() else { return };
-    let name = m.name.clone();
+    update_host(this, key, m.name.clone(), cx);
+}
+
+/// The host at key, called name, asked to update.
+pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, cx: &mut Context<H>) {
     let k = key.clone();
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
         let (said, state) = mesh_versions::update_said(&reply, &name);

@@ -1,6 +1,7 @@
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
+use crate::press::PicksOnRelease as _;
 use crate::scroll::ScrollableElement;
 use crate::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, StyledExt, kbd::Kbd};
@@ -10,7 +11,7 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     WeakEntity, Window, anchored, canvas, div, prelude::FluentBuilder, px, rems,
 };
-use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Subscription};
+use gpui::{ClickEvent, Half, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Subscription};
 use std::rc::Rc;
 
 const CONTEXT: &str = "PopupMenu";
@@ -760,6 +761,52 @@ impl PopupMenu {
         }
     }
 
+    /// Each item's key, pressed alone while the menu's open (R Rename, A Archive): the first letter of its first word
+    /// no item before it has, else of a later word, else any letter of it that's free. A submenu's items have their
+    /// own; a heading has none.
+    fn keys(&self) -> Vec<Option<char>> {
+        let mut taken = std::collections::HashSet::new();
+        self.menu_items
+            .iter()
+            .map(|item| {
+                let (PopupMenuItem::Item { label, .. } | PopupMenuItem::Submenu { label, .. }) = item else {
+                    return None;
+                };
+                let lower = |c: char| c.is_alphanumeric().then(|| c.to_lowercase().next().unwrap_or(c));
+                let firsts = label.split(|c: char| !c.is_alphanumeric()).filter_map(|word| word.chars().next());
+                let key = firsts.chain(label.chars()).filter_map(lower).find(|c| !taken.contains(c))?;
+                taken.insert(key);
+                Some(key)
+            })
+            .collect()
+    }
+
+    /// An item's key pressed: picked, or its submenu opened.
+    fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        // (the letter typed, whatever key it's on)
+        let typed = ev.keystroke.key_char.as_deref().unwrap_or(&ev.keystroke.key);
+        let mut typed = typed.chars().flat_map(char::to_lowercase);
+        let (Some(key), None) = (typed.next(), typed.next()) else {
+            return;
+        };
+        // (an open menu has the letters to itself: not the menu it came from, nor the window)
+        cx.stop_propagation();
+        let Some(ix) = self.keys().iter().position(|k| *k == Some(key)) else {
+            return;
+        };
+        if !self.menu_items[ix].is_clickable() {
+            return;
+        }
+        self.set_selected_index(ix, cx);
+        if !self._select_submenu(window, cx) {
+            self.confirm(&Confirm { secondary: false }, window, cx);
+        }
+    }
+
     fn dispatch_confirm_action(
         &self,
         action: &Box<dyn Action>,
@@ -926,8 +973,10 @@ impl PopupMenu {
 
         cx.emit(DismissEvent);
 
-        // Focus back to the previous focused handle.
-        if let Some(action_context) = self.action_context.as_ref() {
+        // Focus back to the previous focused handle (unless what was picked has taken it: a dialog's box).
+        if let Some(action_context) = self.action_context.as_ref()
+            && (window.focused(cx).is_none() || self.focus_handle.contains_focused(window, cx))
+        {
             window.focus(action_context, cx);
         }
 
@@ -1276,6 +1325,14 @@ impl Render for PopupMenu {
 
                 this.dismiss(&Cancel, window, cx);
             }))
+            .picks_on_release()
+            .closes_on_release({
+                let menu = cx.entity().downgrade();
+                move |window, cx| {
+                    _ = menu.update(cx, |this, cx| this.dismiss(&Cancel, window, cx));
+                }
+            })
+            .on_key_down(cx.listener(Self::key_down))
             .popover_style(cx)
             .text_color(cx.theme().popover_foreground)
             .relative()

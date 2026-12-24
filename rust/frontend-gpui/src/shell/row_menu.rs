@@ -9,9 +9,8 @@ use client_core::{
 };
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use gpui_kit::ActiveTheme;
-use gpui_kit::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::menu::{MenuAt, PopupMenu, PopupMenuItem};
 
-use frontend_gpui::ui::{press_item, press_menu};
 use super::{Shell, area::{Overlay, ToastAction}};
 
 /// The menu's entries put into gpui-kit's popup menu: sections a rule apart, submenus as submenus, each item's action
@@ -254,36 +253,30 @@ impl Shell {
 
     /// A group right-clicked in the Groups filter: its menu, if it's one the settings hold (made, or a chat's; not a
     /// host's own, as Claude Desktop's).
-    pub(super) fn group_menu_at(&mut self, group: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    /// Rename Group…, Delete Group.
+    pub(super) fn group_menu_at(&mut self, group: String, at: gpui::Point<gpui::Pixels>, on: Option<gpui::Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.area.settings;
         let ours = s.group_names.as_ref().is_some_and(|g| g.contains(&group))
             || s.chat_groups.as_ref().is_some_and(|g| g.values().any(|v| *v == group));
         // (Desktop's is Claude Desktop's chats' own: never renamed or deleted)
-        if ours && !group.is_empty() && group != say("sidebar.desktop_group", &[]) {
-            self.group_menu = Some((group, at));
-            cx.notify();
+        if !ours || group.is_empty() || group == say("sidebar.desktop_group", &[]) {
+            return;
         }
-    }
-
-    /// The group menu: Rename Group…, Delete Group (taken on the press: the Groups list round it shuts on it).
-    pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (group, at) = self.group_menu.clone()?;
+        let (rename, delete) = (cx.entity(), cx.entity());
         let (g1, g2) = (group.clone(), group);
-        let items = vec![
-            press_item("group-rename", format!("{}…", say("sidebar.rename_group_ellipsis", &[])), cx, move |this, window, cx| {
-                this.group_menu = None;
-                this.menu = None;
-                let entry = this.rename_entry(&say("new_session.new_group", &[]), &g1, window, cx);
-                this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
-                cx.notify();
-            }),
-            press_item("group-delete", say("sidebar.delete_group", &[]), cx, move |this, _, cx| {
-                this.group_menu = None;
-                this.delete_group(&g2, cx);
-            })
-            .text_color(cx.theme().danger),
-        ];
-        Some(press_menu(at, 180., |this| this.group_menu = None, items, cx))
+        self.show_popup(at, on, window, cx, move |menu, _, _| {
+            menu.item(PopupMenuItem::new(format!("{}…", say("sidebar.rename_group_ellipsis", &[]))).on_click(move |_, window, cx| {
+                rename.update(cx, |this, cx| {
+                    this.menu = None;
+                    let entry = this.rename_entry(&say("new_session.new_group", &[]), &g1, window, cx);
+                    this.area.overlays.push(Overlay::RenameGroup { old: g1.clone(), name: entry });
+                    cx.notify();
+                });
+            }))
+            .item(PopupMenuItem::new(say("sidebar.delete_group", &[])).on_click(move |_, _, cx| {
+                delete.update(cx, |this, cx| this.delete_group(&g2, cx));
+            }))
+        });
     }
 
     /// Rename Group…'s answer: the group's chats in the new name (blank, or the same, does nothing); the Groups filter
@@ -533,27 +526,21 @@ impl Shell {
             return;
         }
         let weak = cx.entity().downgrade();
-        // (the focus given back where it was as the menu goes)
-        let before = window.focused(cx);
-        // (as wide as GTK's popover menu at its narrowest)
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-            let menu = match before {
-                Some(f) => menu.action_context(f),
-                None => menu,
-            };
-            fill(menu.min_w(gpui::px(160.)), sections, &weak, facts, window, cx)
-        });
-        self.show_popup(menu, position, window, cx);
+        // (what's right-clicked: let go of there, the press leaves the menu open)
+        let on = ROWS.with_borrow(|rows| rows.get(&item).copied());
+        self.show_popup(position, on, window, cx, move |menu, window, cx| fill(menu, sections, &weak, facts, window, cx));
     }
 
-    pub(super) fn show_popup(&mut self, menu: gpui::Entity<PopupMenu>, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        gpui::Focusable::focus_handle(menu.read(cx), cx).focus(window, cx);
-        let closed = cx.subscribe(&menu, |this, _, _: &gpui::DismissEvent, cx| {
-            this.row_menu_open = None;
-            cx.notify();
-        });
-        self.row_menu_open = Some((menu, position, closed));
-        cx.notify();
+    /// A right-click's menu, open at `at` over the window (row_menu_view); on: what was right-clicked.
+    pub(super) fn show_popup(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        on: Option<gpui::Bounds<gpui::Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        fill: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
+    ) {
+        self.row_menu_open = Some(MenuAt::open(at, on, window, cx, fill, |this: &mut Self| this.row_menu_open = None));
     }
 
     /// Snapshot a real modifier selection and a drag, without dropping or
@@ -590,31 +577,9 @@ impl Shell {
         self.open_row_menu(item, depth, at, window, cx);
     }
 
-    /// The open row menu, over the window: a click off it closes it.
-    pub(super) fn row_menu_view(&self, _cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
-        let (menu, position, _) = self.row_menu_open.as_ref()?;
-        Some(
-            gpui::deferred(
-                gpui::anchored().child(
-                    gpui::div()
-                        .size_full()
-                        .w(gpui::px(100_000.))
-                        .h(gpui::px(100_000.))
-                        // (a click off the menu: the menu dismisses itself; one on its submenus, greyed items or padding
-                        // leaves it open)
-                        .occlude()
-                        .child(
-                            gpui::anchored()
-                                .position(*position)
-                                .snap_to_window_with_margin(gpui::px(8.))
-                                .child(menu.clone()),
-                        ),
-                ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+    /// The right-click menu open now, over the window: a click off it closes it.
+    pub(super) fn row_menu_view(&self, window: &Window) -> Option<AnyElement> {
+        self.row_menu_open.as_ref().filter(|m| m.over(window.window_handle())).map(MenuAt::view)
     }
 }
 

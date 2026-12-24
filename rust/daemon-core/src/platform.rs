@@ -99,10 +99,37 @@ pub(crate) fn split_client(stream: LocalClientStream) -> (LocalClientRead, Local
     }
 }
 
+/// Linux holds 208 KB of what's written to a local socket, macOS 8. A host linked over ssh writes to one, and on a slow
+/// link all that's held there is ahead of its next short answer, whichever's turn it is (meshlink.rs): seconds of it.
+/// (What ssh and the network hold themselves isn't this. Linux doubles what it's given. Only a wait's at stake: left as
+/// it was where it can't be set.)
+#[cfg(unix)]
+fn hold_little(stream: &tokio::net::UnixStream) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let size: libc::c_int = 32 * 1024;
+        // SAFETY: stream's descriptor is open for the call, and size is read as the int it is.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                std::ptr::from_ref(&size).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = stream;
+}
+
 pub(crate) async fn connect_local(path: &Path) -> io::Result<LocalClientStream> {
     #[cfg(unix)]
     {
-        tokio::net::UnixStream::connect(path).await
+        let stream = tokio::net::UnixStream::connect(path).await?;
+        hold_little(&stream);
+        Ok(stream)
     }
     #[cfg(windows)]
     {
@@ -169,7 +196,9 @@ impl LocalListener {
     }
 
     pub(crate) async fn accept(&mut self) -> io::Result<LocalServerStream> {
-        self.listener.accept().await.map(|(stream, _)| stream)
+        let (stream, _) = self.listener.accept().await?;
+        hold_little(&stream);
+        Ok(stream)
     }
 
     pub(crate) fn rebind_if_replaced(&mut self, path: &Path) {

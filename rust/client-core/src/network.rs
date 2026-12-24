@@ -298,7 +298,6 @@ impl Network {
 
     /// The chat at item opened in a window: held on to again. One let go of since it was left is read as one never
     /// opened (a page of it that came after put aside: from it on would be read as what's new).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn chat_opened(&self, item: &crate::state::HostItem) {
         let mut inner = self.shared.lock();
         let Inner { state, left, .. } = &mut *inner;

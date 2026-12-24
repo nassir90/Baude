@@ -2,7 +2,9 @@
 //! multiplexterm.Glow): in the accent, fading in, held a while after the last request, fading out. Emission's page,
 //! the Browser panel and Multiplex's terminals draw it from here.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 /// The tokens it's drawn by (vignette.*): read by the frontend from schema/tokens.
 #[derive(Clone, Copy, Debug)]

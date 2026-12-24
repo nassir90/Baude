@@ -1623,14 +1623,9 @@ pub struct SignIn {
     client: crate::connection::Client,
     req: i64,
     _connection: crate::connection::Connection,
-    task: tokio::task::JoinHandle<()>,
+    /// (stopped as it's dropped)
+    _task: crate::rt::Task,
     seq: i64,
-}
-
-impl Drop for SignIn {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl SignIn {
@@ -1650,7 +1645,7 @@ impl SignIn {
         let client = connection.client.clone();
         let mut replies = client.stream(&msg).await.map_err(|e| e.to_string())?;
         let req = replies.id();
-        let task = tokio::spawn(async move {
+        let task = crate::rt::spawn(async move {
             let mut ended = false;
             loop {
                 let Ok(frame) = replies.recv().await else {
@@ -1696,7 +1691,7 @@ impl SignIn {
             client,
             req,
             _connection: connection,
-            task,
+            _task: task,
             seq: 0,
         })
     }

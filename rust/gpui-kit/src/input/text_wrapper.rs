@@ -186,7 +186,8 @@ impl TextWrapper {
     /// movement stay on one set of byte ranges.
     ///
     /// Once the text fills the box it can scroll, and any row can be at the bottom, so the controls get their own space
-    /// below it. That's told from the lines before the split: controls growing or shrinking never change it.
+    /// below it. That's told from the lines before the split, so controls growing never bring it on, but in a box so
+    /// narrow that no text fits beside them.
     fn wrap_corner<F>(&mut self, wrap: &mut F)
     where
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
@@ -203,16 +204,25 @@ impl TextWrapper {
         let Some(item) = self.lines.last_mut() else { return };
         let Some(tail) = item.wrapped_lines.last_mut() else { return };
         let text = item.line.slice(tail.clone()).to_string();
-        let Some(fits) = wrap(&text, narrow).last().map(|b| b.ix) else { return };
-        // The last word, if it fits beside them; else (one too long, or a script without spaces) what does.
-        let word = text
-            .char_indices()
-            .zip(text.chars().skip(1))
-            .filter(|((_, a), b)| a.is_whitespace() && !b.is_whitespace())
-            .last()
-            .map(|((ix, a), _)| ix + a.len_utf8())
-            .filter(|ix| wrap(&text[*ix..], narrow).is_empty());
-        let at = word.unwrap_or(fits);
+        // (a space just typed at its end takes no room: it would send its word down before the next one's begun)
+        let words = text.strip_suffix(' ').unwrap_or(&text);
+        let last_break = |wrap: &mut F, width| wrap(words, width).last().map(|b| b.ix);
+        let Some(mut at) = last_break(wrap, narrow) else { return };
+        // The last place it can break is where it does in the widest box it doesn't fit, by the wrapper's own rules (a
+        // script without spaces too). What's after a break has to fit beside the controls: else the last that does.
+        let (mut breaks, mut fits) = (narrow, full);
+        while fits - breaks > px(0.5) {
+            let width = (breaks + fits) / 2.;
+            match last_break(wrap, width) {
+                Some(ix) => {
+                    breaks = width;
+                    if wrap(&words[ix..], narrow).is_empty() {
+                        at = at.max(ix);
+                    }
+                }
+                None => fits = width,
+            }
+        }
         if at == 0 || at >= text.len() {
             return;
         }
@@ -933,9 +943,15 @@ mod tests {
         let text = Rope::from("aaaa bbbb cccc dddd eeee ffff gggg");
         assert_eq!(cornered(&text, px(40.), 10).lines[0].wrapped_lines, vec![0..20, 20..34]);
         assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..20, 20..30, 30..34]);
-        // One too long to go beside them is broken where they start, on a character.
+        // One with nowhere to break is broken as a full line of it would be, on a character.
         let text = Rope::from("ééééééééééééééé");
-        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..20, 20..30]);
+        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..28, 28..30]);
+        // A word too long to go beside them whole starts on the line above.
+        let text = Rope::from("aaaa bbbbbbbbbbbb");
+        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines.last(), Some(&(15..17)));
+        // A space typed after a word that just fits doesn't send it down.
+        let text = Rope::from("aaaa bbbbb ");
+        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..11]);
     }
 
     #[test]

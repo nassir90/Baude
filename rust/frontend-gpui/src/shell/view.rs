@@ -2673,7 +2673,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     /// One layout for chat and Meta, whatever voice is doing: the text round the buttons in its corner. A call's live
     /// caption is laid out the same, in a field of its own: it never enters the editable draft.
-    pub(super) fn voice_field(&self, meta: bool, corner: Corner, window: &mut Window, cx: &mut gpui::App) -> Div {
+    pub(super) fn voice_field(&self, meta: bool, corner: &Corner, window: &mut Window, cx: &mut gpui::App) -> Div {
         let field = if meta { &self.meta.input } else { &self.composer };
         let inset = ((28. - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
         let input = Input::new(field).appearance(false).px(px(0.)).py(px(inset));
@@ -2683,7 +2683,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let shown = Input::new(&shown).appearance(false).px(px(0.)).py(px(inset));
             return div().relative().w_full()
                 .child(div().text_color(cx.theme().muted_foreground).child(corner.wrap(shown, px(0.), cx)))
-                .child(div().absolute().inset_0().child(input));
+                // (over all of it, however many lines: a click or a key is the draft's, never the caption's)
+                .child(div().absolute().inset_0().occlude().cursor_text()
+                    .on_mouse_down(gpui::MouseButton::Left, {
+                        let field = field.clone();
+                        move |_, window, cx| field.update(cx, |i, cx| i.focus(window, cx))
+                    })
+                    .child(input));
         }
         div().w_full().child(corner.wrap(input, px(0.), cx))
     }
@@ -3117,10 +3123,27 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         // (the @ list's keys caught before the box's own: palette.rs)
-        let work_mic = placement == MicPlacement::Alongside;
-        let sending = !holding || working || voice;
-        let corner = Corner { buttons: 1 + usize::from(work_mic) + usize::from(sending), chip: holding };
-        let picking = self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive;
+        let work_mic = (placement == MicPlacement::Alongside).then(|| {
+            let active=self.voice_here() || self.voice.dictation.is_some();
+            let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
+            div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
+                .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
+                .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
+                .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
+                .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
+                .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx)))
+        });
+        let corner = Corner::default().button(Some(attach)).chip(hold).button(work_mic)
+            .button((!holding || working || voice).then_some(send));
+        // (over the buttons, on no one of them: whichever is there while it's open)
+        let picker = (self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive).then(|| {
+            div().absolute().bottom(px(button_side)).right_0().child(
+                deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
+                    .child(self.voice_picker(cx))).with_priority(2)
+            )
+        });
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
@@ -3166,27 +3189,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
             })
             .relative()
-            .child(div().flex_1().min_w_0().child(self.voice_field(false, corner, window, cx)))
-            .child(composer_corner::buttons(cx)
-                .child(attach).children(hold).when(work_mic,|el|{
-                let active=self.voice_here() || self.voice.dictation.is_some();
-                let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
-                el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
-                    .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
-                    .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
-                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
-                    .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
-                    .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
-                    .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
-                    .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx))))
-            }).children((sending || picking).then(||
-                div().relative().when(sending, |el| el.child(send)).when(picking, |el| {
-                    el.child(div().absolute().bottom(px(button_side)).right_0().child(
-                        deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
-                            .child(self.voice_picker(cx))).with_priority(2)
-                    ))
-                })
-            )));
+            .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
+            .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
         let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);

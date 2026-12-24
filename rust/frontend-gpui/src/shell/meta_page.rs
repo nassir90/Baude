@@ -1048,10 +1048,7 @@ impl Shell{
                 }))
         });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        let corner = Corner {
-            buttons: 1 + usize::from(submit.is_some()) + usize::from(talk.is_some()) + usize::from(cancel.is_some()),
-            chip: hold.is_some(),
-        };
+        let corner = Corner::default().button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
         row().relative().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
@@ -1067,8 +1064,8 @@ impl Shell{
                 }
                 cx.stop_propagation();
             })).child(
-                self.voice_field(true, corner, window, cx)))
-            .child(composer_corner::buttons(cx).child(plus).children(hold).children(submit).children(talk).children(cancel))
+                self.voice_field(true, &corner, window, cx)))
+            .child(corner.over(cx))
             .into_any_element()
     }
 }

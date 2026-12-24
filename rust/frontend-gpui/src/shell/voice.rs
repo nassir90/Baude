@@ -68,8 +68,8 @@ pub(super) struct Voice {
     press: u64,
     pub(super) held: bool,
     pub controls: Controls,
-    /// A call's live caption, as the box shows it while nothing's typed.
-    caption: std::cell::OnceCell<Entity<InputState>>,
+    /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
+    caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
     cursor: usize,
     rebuilds: u64,
@@ -87,10 +87,12 @@ impl Voice {
     }
     /// The field a live caption's drawn in, holding it: laid out as the draft is, its newest lines in sight.
     pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
-        let field = self.caption.get_or_init(|| cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10)
+        let (field, last) = self.caption.get_or_init(|| (cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).shown_only()
             // (no styles of its own: in the colour of what it's drawn in, not a draft's)
-            .styled(std::rc::Rc::new(|_, _| Vec::new()))));
-        if field.read(cx).value().as_ref() != caption {
+            .styled(std::rc::Rc::new(|_, _| Vec::new()))), Default::default()));
+        // (against what was asked for, not what it holds: the field turns some characters into line breaks)
+        if last.borrow().as_str() != caption {
+            *last.borrow_mut() = caption.to_owned();
             field.update(cx, |field, cx| field.set_transcript(caption.to_owned(), window, cx));
         }
         field.clone()
@@ -2030,19 +2032,12 @@ impl Shell {
         self.voice.draft_menu = None;
     }
 
-    /// What draft_action puts in the box's corner: its button, or the held key's chip in its place.
-    pub(super) fn draft_corner(&self, input: &Entity<InputState>) -> Corner {
-        let held = self.voice.dictation.as_ref()
-            .is_some_and(|d| self.voice.draft_target == Some(input.entity_id()) && !d.label.is_empty());
-        Corner { buttons: usize::from(!held), chip: held }
-    }
-
     pub(super) fn draft_action(&self, input: &Entity<InputState>,
         send: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
-        cx: &mut Context<Self>) -> AnyElement {
+        cx: &mut Context<Self>) -> Corner {
         let id = input.entity_id();
         let active = self.voice.dictation.as_ref().filter(|_| self.voice.draft_target == Some(id));
-        if let Some(hint) = active.and_then(|d| Self::draft_hint(d, cx)) { return hint; }
+        if let Some(hint) = active.and_then(|d| Self::draft_hint(d, cx)) { return Corner::default().chip(Some(hint)); }
         let submit = !input.read(cx).value().trim().is_empty() && !active.is_some_and(|d| d.visible());
         let color = if submit { cx.theme().foreground } else if active.is_some_and(|d| d.receiving()) {
             cx.theme().primary
@@ -2095,7 +2090,7 @@ impl Shell {
                 gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight)
                     .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2)));
         }
-        button.on_click(cx.listener(move |this,_,window,cx| {
+        Corner::default().button(Some(button.on_click(cx.listener(move |this,_,window,cx| {
             cx.stop_propagation();
             if submit { send(this,window,cx); return; }
             if std::mem::take(&mut this.voice.held) { return; }
@@ -2105,7 +2100,7 @@ impl Shell {
             } else {
                 this.hold_space(Some(input.clone()),false,window,cx);
             }
-        })).into_any_element()
+        }))))
     }
 }
 

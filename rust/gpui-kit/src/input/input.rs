@@ -418,13 +418,15 @@ impl RenderOnce for Input {
             .children(prefix)
             .when(state.mode.is_multi_line(), |mut this| {
                 let paddings = this.style().padding.clone();
-                this.child(Self::render_editor(
+                // (the placeholder's one line, not wrapped round the controls: it ends where they start)
+                let controls = self.corner.filter(|_| state.text.len() == 0 && !state.placeholder.is_empty());
+                this.child(div().size_full().when_some(controls, |el, size| el.pr(size.width)).child(Self::render_editor(
                     paddings,
                     &self.state,
                     &state,
                     window,
                     cx,
-                ))
+                )))
             })
             .when(!state.mode.is_multi_line(), |this| {
                 this.child(self.state.clone())

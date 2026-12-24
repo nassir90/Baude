@@ -44,8 +44,13 @@ pub fn sent_now(before: &[QueuedMessage], upto: &str, after: &ChatQueue) -> Vec<
 
 /// A message as it's queued: its id this window's pick, its text as it's shown and sent.
 pub fn message(text: &str) -> QueuedMessage {
+    message_as(Uuid::new_v4().to_string(), text)
+}
+
+/// message, with the id it already has (outbox).
+pub fn message_as(id: String, text: &str) -> QueuedMessage {
     QueuedMessage {
-        id: Uuid::new_v4().to_string(),
+        id,
         text: text.to_owned(),
         content: QueuedMessageContent::String(text.to_owned()),
         at: serde_json::Number::from_f64(crate::rt::now()).map(Some),

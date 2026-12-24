@@ -576,6 +576,7 @@ impl Shell {
     /// Capture pending host text before flushing the composer for restart.
     fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        self.keep_unsent(drafts);
         drafts.window(
             self.view.selected_chat.clone(), typed, self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),

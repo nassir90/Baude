@@ -79,7 +79,7 @@ impl Shell {
             Step::Jump => {
                 // Keep a latch until release so auto-repeat cannot jump twice.
                 self.jump_hold.as_mut().unwrap().fired = true;
-                self.queue_jump(window, cx);
+                self.send_box(super::outgoing::How { now: true, dictated: false }, window, cx);
                 return true;
             }
             Step::WaitForRelease => return true,

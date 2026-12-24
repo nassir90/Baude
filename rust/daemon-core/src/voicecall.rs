@@ -295,6 +295,8 @@ async fn relay(
             Some(e) = events.recv() => match e {
                 Event::Status(s) if s == Connection::Connected.code() => (K::Connected,s),
                 Event::Status(s) => (K::Status,s),
+                // (dictation's only)
+                Event::Cut => continue,
                 Event::SpeechStarted => (K::SpeechStarted,String::new()),
                 Event::Partial(s) => (K::Partial,s),
                 Event::Transcript(s) => (K::Transcript,s),

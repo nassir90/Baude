@@ -72,6 +72,11 @@ impl Shell {
         self.host_draft.as_ref()?.draft.pending_restart()
     }
 
+    /// A chat's draft as its host last told it: its epoch and text, what's typed since is told from.
+    pub(super) fn draft_seen(&self, item: &HostItem) -> (i64, String) {
+        self.hosted_draft(item).map(|d| (d.epoch, d.text)).unwrap_or_default()
+    }
+
     /// The host's draft of a chat's box, as the network has it now.
     fn hosted_draft(&self, item: &HostItem) -> Option<Draft> {
         self.network.read(|app| {

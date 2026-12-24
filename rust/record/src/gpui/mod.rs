@@ -299,8 +299,8 @@ pub struct Record {
     recovering: bool,
     flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
-    wrote_tx: std::sync::mpsc::Sender<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
-    wrote_rx: std::sync::mpsc::Receiver<(String, String, Option<(String, std::collections::BTreeMap<String, String>)>, Result<(), String>)>,
+    wrote_tx: std::sync::mpsc::Sender<hosted::Receipt>,
+    wrote_rx: std::sync::mpsc::Receiver<hosted::Receipt>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
     bot_rows: Vec<hosted::BotRow>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
@@ -650,7 +650,7 @@ impl Record {
             let (back, host, why) = (me.wrote_tx.clone(), host.to_owned(), why.to_owned());
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
-                let _ = back.send((host, String::new(), None, Err(why)));
+                let _ = back.send((host, String::new(), None, Err(why), vec![]));
             })
             .detach();
         }
@@ -1164,14 +1164,7 @@ impl Record {
             for o in outgoing {
                 let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
                 bots_runtime().spawn(async move {
-                    let wrote = async {
-                        let mut change = o.change;
-                        if let Some(previous) = o.previous {
-                            hosted::retry_base(&client, &mut change, &previous).await?;
-                        }
-                        hosted::write(&client, change).await
-                    }.await;
-                    let _ = back.send((key, o.id, o.now, wrote));
+                    let _ = back.send(hosted::send(&client, key, o).await);
                 });
             }
         }
@@ -1182,10 +1175,10 @@ impl Record {
     fn writes_back(&mut self, cx: &mut App) {
         let mut said = Vec::new();
         let mut changed = false;
-        while let Ok((key, id, now, wrote)) = self.wrote_rx.try_recv() {
-            changed |= wrote.is_ok();
+        while let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.try_recv() {
+            changed |= wrote.is_ok() || !accepted.is_empty();
             if let Some(b) = self.books_of(&key) {
-                b.wrote(&id, now, wrote.is_ok());
+                b.received(&id, now, wrote.is_ok(), &accepted);
             }
             // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
             match wrote {
@@ -1387,9 +1380,9 @@ impl Record {
         self.save_hosted();
         while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
             let Some(left) = until.checked_duration_since(std::time::Instant::now()) else { break };
-            let Ok((key, id, now, wrote)) = self.wrote_rx.recv_timeout(left) else { break };
+            let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.recv_timeout(left) else { break };
             if let Some(b) = self.books_of(&key) {
-                b.wrote(&id, now, wrote.is_ok());
+                b.received(&id, now, wrote.is_ok(), &accepted);
                 if wrote.is_ok() && b.dirty(&id) {
                     self.save_hosted();
                 }

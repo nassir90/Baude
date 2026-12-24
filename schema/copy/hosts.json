@@ -33,7 +33,7 @@
     "review_pending": "Review unsent notes · {$name} ({$host})",
     "discard_pending": "Discard unsent changes · {$name} ({$host})…",
     "stop_retry": "Discard these unsent changes?",
-    "stop_detail": "Record will remove this local draft and stop trying to send it to {$host}.",
+    "stop_detail": "Stop retrying for {$host}.",
     "discard_retry": "Discard draft",
     "review_again": "The notebook changed or is still saving. Review it again before discarding.",
     "not_saved": "{$host} didn't save the change: {$why}"

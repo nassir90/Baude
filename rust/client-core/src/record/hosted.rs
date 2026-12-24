@@ -217,6 +217,35 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
     .map(|_| ())
 }
 
+/// A Bot or Shared document can conflict independently of the other pages.
+/// Keep one writer per notebook, but acknowledge each accepted page separately.
+pub type Receipt = (String, String, Option<(String, BTreeMap<String, String>)>, Result<(), String>, Vec<String>);
+
+pub async fn send(client: &Client, host: String, mut out: Outgoing) -> Receipt {
+    let mut accepted = Vec::new();
+    let result = async {
+        if let Some(previous) = &out.previous {
+            retry_base(client, &mut out.change, previous).await?;
+        }
+        let pages = out.change.pages.as_ref().and_then(Option::as_ref);
+        if is_bot_book(&out.id) && pages.is_some_and(|p| p.len() > 1) {
+            let mut first = None;
+            let base = out.change.was.as_ref().and_then(Option::as_ref);
+            for (page, text) in pages.unwrap() {
+                let was = base.and_then(|m| m.get(page)).map(|t| (page.clone(), t.clone())).into_iter().collect();
+                let change = pages_change(out.id.clone(), BTreeMap::from([(page.clone(), text.clone())]), was);
+                match write(client, change).await {
+                    Ok(()) => accepted.push(page.clone()),
+                    Err(why) => { first.get_or_insert(why); }
+                }
+            }
+            return first.map_or(Ok(()), Err);
+        }
+        write(client, out.change).await
+    }.await;
+    (host, out.id, out.now, result, accepted)
+}
+
 /// One host's notebooks as Record holds them while it shows them (and after, till what was written in them is sent):
 /// each as the host last had it (was), the writes on their way, those deleted here still to be deleted there, and how
 /// many writes have come back, so a listing asked for before a write came back isn't taken over what was written.
@@ -377,7 +406,24 @@ impl Books {
         for b in listed.into_iter().filter(|b| !self.dropping.contains(&b.id)) {
             if self.dirty(&b.id) {
                 if let Some(local) = self.find(&b.id) {
-                    books.push(Notebook { pages: local.pages.clone(), name: local.name.clone(), ..b });
+                    let mut pages = local.pages.clone();
+                    let name = local.name.clone();
+                    if !self.sending.contains(&b.id) && let Some((_, base)) = self.was.get_mut(&b.id) {
+                        // Only the locally edited pages keep their old merge bases.
+                        let names: BTreeSet<_> = base.keys().chain(b.pages.keys()).cloned().collect();
+                        for page in names {
+                            if pages.get(&page) == base.get(&page) {
+                                match b.pages.get(&page) {
+                                    Some(text) => {
+                                        pages.insert(page.clone(), text.clone());
+                                        base.insert(page, text.clone());
+                                    }
+                                    None => { pages.remove(&page); base.remove(&page); }
+                                }
+                            }
+                        }
+                    }
+                    books.push(Notebook { pages, name, ..b });
                     continue;
                 }
             }
@@ -441,6 +487,18 @@ impl Books {
             self.sending.insert(o.id.clone());
         }
         out
+    }
+
+    pub fn received(&mut self, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool, accepted: &[String]) {
+        if !ok && let (Some((_, sent)), Some((_, base))) = (&now, self.was.get_mut(id)) {
+            for page in accepted {
+                match sent.get(page) {
+                    Some(text) => { base.insert(page.clone(), text.clone()); }
+                    None => { base.remove(page); }
+                }
+            }
+        }
+        self.wrote(id, now, ok);
     }
 
     /// A write's come back: taken (the host's copy is what was sent; a delete's done), or not (sent again next time).
@@ -621,6 +679,29 @@ mod tests {
         assert!(!path.exists());
         b.wrote("a", first.now, true);
         assert_eq!(b.outgoing().pop().unwrap().now.unwrap().1["Home"], "latest");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn one_conflicted_page_does_not_hold_other_pages_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pending.json");
+        let mut b = Books::new("remote");
+        let id = "bot:studio";
+        b.took(vec![nb(id, &[("A","old"),("B","old"),("C","old")])], 0, None);
+        b.books[0].pages.insert("A".into(),"mine".into());
+        b.books[0].pages.insert("B".into(),"accepted".into());
+        let o = b.outgoing().pop().unwrap();
+        b.received(id, o.now, false, &["B".into()]);
+        Books::keep(&path, [&b].into_iter()).unwrap();
+        let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+        b.took(vec![nb(id, &[("A","theirs"),("B","accepted"),("C","fresh")])], 0, None);
+        assert_eq!(b.books[0].pages["C"], "fresh");
+        let pages = b.outgoing().pop().unwrap().change.pages.flatten().unwrap();
+        assert_eq!(pages, BTreeMap::from([("A".into(),Some("mine".into()))]));
+        b.wrote(id, None, false);
+        assert!(b.discard(id));
+        assert!(!b.unsent());
     }
 
     #[test]

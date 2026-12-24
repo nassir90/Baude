@@ -373,7 +373,7 @@ fn diff_lines(page: &mut GitPage, diff: Arc<Diff>, at: Option<usize>, look: &Loo
                     div().text_color(ink).child(t.text)
                 });
                 let binary = f.binary.then(|| div().text_color(muted).child(say("git.binary", &[])));
-                return base.bg(over).pl(px(12.)).gap(px(10.)).font_weight(FontWeight::BOLD).child(name).children(counts).children(binary).into_any_element();
+                return base.bg(over).pl(px(12.)).gap(px(10.)).font_weight(FontWeight::BOLD).child(name).child(row().flex_none().children(counts)).children(binary).into_any_element();
             }
         };
         match row {

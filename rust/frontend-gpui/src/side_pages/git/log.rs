@@ -168,8 +168,8 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
         .child(div().absolute().top_0().bottom_0().left_0().w(px(wide)).child(lane(&r.lane, look, r)))
         .map(|el| match over {
             Some(marks) => {
-                let marks = dim(row().flex_1().min_w_0().flex_wrap().gap(px(5.)).py(px(3.)).children(marks));
-                el.flex_col().gap(px(0.)).child(div().w_full().flex().items_start().gap(px(6.)).child(marks).child(end)).child(title.w_full().flex_none())
+                let marks = dim(row().w_full().min_w_0().flex_wrap().gap(px(5.)).py(px(3.)).children(marks));
+                el.flex_col().gap(px(0.)).child(marks).child(div().w_full().flex().items_start().gap(px(6.)).child(title).child(end))
             }
             None => el.child(title).child(end),
         })

@@ -64,7 +64,9 @@ impl Render for Edge {
 /// A divider: a thin line, brighter under the pointer, in a wider place to take hold of.
 pub fn grip(split: Split, look: &Look) -> Stateful<Div> {
     let (upright, accent) = (split == Split::Side, look.accent);
-    let line = div().bg(look.theme.border).group_hover("git-grip", move |el| el.bg(accent));
+    // (the dock's card has an edge of its own)
+    let ink = if split == Split::Dock { gpui::transparent_black() } else { look.theme.border };
+    let line = div().bg(ink).group_hover("git-grip", move |el| el.bg(accent));
     div()
         .id(("git-grip", split as usize))
         .group("git-grip")

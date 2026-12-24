@@ -1944,9 +1944,6 @@ impl GitView {
         let link = card.login.as_ref().map(|login| format!("https://github.com/{login}"));
         let mut lines =
             vec![vec![Text { link, ..plain(&card.author) }, plain(" · "), plain(text::full_time(card.at))]];
-        if !card.co.is_empty() {
-            lines[0].insert(1, plain(format!(" {}", text::with(&card.co))));
-        }
         if card.committer != card.author || (card.ct - card.at).abs() > 60 {
             let args = [("committer", card.committer.as_str().into()), ("when", text::full_time(card.ct).into())];
             lines.push(vec![Text { faint: true, ..plain(say("git.committed_by", &args)) }]);
@@ -2354,8 +2351,7 @@ mod tests {
         let GitReply::Git(r) = wire_reply(r) else { panic!() };
         let mut card = Card::from_wire(&r);
         assert_eq!(GitView::card_title(&card), ("Round it".into(), "Each line.".into()));
-        let line: String = GitView::card_when(&card)[0].iter().map(|t| t.text.as_str()).collect();
-        assert!(line.starts_with("Ada with Claude and Bo · "), "{line}");
+        assert_eq!(text::together(&card.author, &card.co), "Ada with Claude and Bo");
         // (an older host doesn't say who: its message whole)
         card.co.clear();
         assert!(GitView::card_title(&card).1.contains("Claude"));

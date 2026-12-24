@@ -88,6 +88,7 @@ impl Hunk {
 
     /// Syntax colours in each displayed line's byte coordinates. Parse each
     /// side separately so a removed multiline comment cannot colour the additions.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn line_colours(&self, lang: &str, dark: bool) -> Vec<Vec<(usize, usize, [u8; 3])>> {
         if lang.is_empty() {
             return Vec::new();

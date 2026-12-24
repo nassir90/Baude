@@ -3,22 +3,33 @@
 //! module named for it; both frontends draw them.
 
 pub mod artifacts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod code;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod files;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod git;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
 pub mod rows;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod side_questions;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod signal;
 pub mod tasks;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod work;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{copy::say, state::HostItem, wire::types::Session};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::HostItem;
+use crate::{copy::say, wire::types::Session};
 
 /// A page of the side panel, in the switcher's order, left to right.
 #[derive(
@@ -195,7 +206,9 @@ pub mod width {
 
 /// The panel sliding open and shut (panels.SideSlide: SLIDE_MS, ease-out cubic).
 pub mod slide {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use crate::rt::Instant;
 
     pub const MS: u64 = 180;
 
@@ -368,6 +381,7 @@ pub fn running_tasks(chat: &Session) -> Vec<RunningTask> {
 
 /// What the side panel keeps for one chat while another is shown (sidepanel "state kept per page"): its page, and each
 /// page's own state.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatPanel {
@@ -379,12 +393,14 @@ pub struct ChatPanel {
 }
 
 /// The side panel's state for one window: open or not, and each chat's ChatPanel.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelState {
     pub chats: BTreeMap<String, ChatPanel>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PanelState {
     pub fn chat(&mut self, item: &HostItem) -> &mut ChatPanel {
         self.chats

@@ -107,7 +107,7 @@ fn parse(source: &str) -> Vec<Node> {
 }
 
 /// Only web and mail links are followed; anything else (javascript:, data:) is left as text.
-fn safe_link(url: &str) -> bool {
+pub fn safe_link(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }

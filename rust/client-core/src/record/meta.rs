@@ -870,6 +870,26 @@ mod tests {
     }
 
     #[test]
+    fn make_and_move_without_an_open_notebook() {
+        let mut source = book(&[("Plans", "draft")]);
+        let Ran::Made(mut destination, _) = run(
+            "add_notebook", serde_json::json!({"name":"Archive"}), &mut [&mut source], None, "a1",
+        ).unwrap() else { panic!("expected a new notebook") };
+        let before = destination.pages.clone();
+        let Ran::Pages(change, _) = run(
+            "move_pages",
+            serde_json::json!({"from_notebook":"Work","to_notebook":"Archive","pages":["Plans"]}),
+            &mut [&mut source, &mut destination], None, "a2",
+        ).unwrap() else { panic!("expected a page move") };
+        assert!(!source.pages.contains_key("Plans"));
+        assert_eq!(destination.pages["Plans"], "draft");
+        change.undo(&mut source);
+        change.undo(&mut destination);
+        assert_eq!(source.pages["Plans"], "draft");
+        assert_eq!(destination.pages, before);
+    }
+
+    #[test]
     fn notebook_switch_requires_fresh_context_before_implicit_edits() {
         let mut context = NotebookContext::default();
         context.sent(Some("a".into()));

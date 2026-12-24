@@ -445,7 +445,10 @@ impl Shell {
         if self.voice.dictation.is_none() || !self.dictation_focused(window, cx) {
             return false;
         }
-        self.voice.clear_dictation();
+        // (a sound left playing as the box was gone back to: paused by this press, the dictation's end the next one's)
+        if !frontend_gpui::media::play::hush(cx) {
+            self.voice.clear_dictation();
+        }
         true
     }
 

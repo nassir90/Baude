@@ -242,7 +242,8 @@ impl Active {
             return None;
         }
         let item = item?;
-        let client = network.client(&item.host)?;
+        network.client(&item.host)?;
+        let (network, host) = (network.clone(), item.host.clone());
         ACTIVE.with_borrow_mut(|state| {
             if meta {
                 state.meta = Some(item.clone());
@@ -255,12 +256,35 @@ impl Active {
         self.1 = Some(receive);
         let id = item.id.clone();
         runtime.spawn(async move {
-            if !meta && let Err(e) = client.attach_voice_tools(&id).await {
-                let _ = errors.send(format!("Voice tools unavailable: {e}"));
-            }
-            while let Some((role, text)) = rx.recv().await {
+            // (attached to one connection: again to the next, if its host's lost or goes another way meanwhile)
+            let mut on = None;
+            let mut next = None;
+            loop {
+                let connected = network.connected(&host);
+                if let Some((now, client)) = connected.as_ref().filter(|(now, _)| !meta && on != Some(*now)) {
+                    on = Some(*now);
+                    if let Err(e) = client.attach_voice_tools(&id).await {
+                        let _ = errors.send(format!("Voice tools unavailable: {e}"));
+                    }
+                }
+                let said = match next.take() {
+                    Some(said) => said,
+                    None => match rx.recv().await {
+                        // (its connection looked at anew first)
+                        Some(said) => {
+                            next = Some(said);
+                            continue;
+                        }
+                        None => return,
+                    },
+                };
+                let (role, text): (&str, String) = said;
                 let msg = serde_json::json!({"type":"realtime_message","role":role,"text":text});
-                if let Err(e) = client.send_agent_msg(&id, &msg).await {
+                let sent = match connected {
+                    Some((_, client)) => client.send_agent_msg(&id, &msg).await,
+                    None => Err(crate::connection::Error::Closed),
+                };
+                if let Err(e) = sent {
                     let _ = errors.send(format!("Could not save voice transcript: {e}"));
                 }
             }

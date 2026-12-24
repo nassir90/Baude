@@ -1,84 +1,87 @@
-//! The dock under the log: a commit's files as tabs, each one's diff with its lines numbered and coloured as code, and
-//! what the commit says; or a pull request, and what it says.
+//! The dock under the log: a commit, what it changed and what it says; a file's diff once it's picked, its lines numbered
+//! and coloured as code; or a pull request, and what it says.
 
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 use client_core::{
     copy::say,
     links,
     side_panel::{
         diff::{Colours, Diff, Kind, Row},
-        git::{self as core, CardView, FileChange, GitView, Pane, PullView, Tab, text},
+        git::{self as core, Card, CardView, FileChange, GitView, Pane, PullView, Tab, Who, text},
     },
 };
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder, px,
+    AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
+    ParentElement, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px,
     relative, uniform_list,
 };
 
 use gpui_kit::text::TextView;
 
-use super::{GitPage, Look, Menu, act, popover, tip_of};
+use super::{GitPage, Look, act, faces_of, split::{self, Split}, tip_of};
 use crate::{
     side_pages::widgets,
     ui::{column, flat, icon, row},
 };
 
-/// The dock's top edge, being dragged.
-pub struct EdgeDrag;
-
-struct Nothing;
-
-impl Render for Nothing {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
+/// The files listed before the rest are asked for.
+const FILES: usize = 12;
+/// With this much room a commit's files are beside what it says, not over it.
+const BESIDE: f32 = 560.;
 
 /// The diff as it's drawn: where it's scrolled, and its file's colours once they've been worked out.
 #[derive(Default)]
 pub struct DiffView {
     scroll: UniformListScrollHandle,
-    /// Which diff's which file, light or dark, the colours are for.
-    of: Option<(Arc<Diff>, usize, bool)>,
+    /// Which diff's which file (None: all of them), light or dark, the colours are for.
+    of: Option<(Arc<Diff>, Option<usize>, bool)>,
+    lines: Rc<Vec<Line>>,
     colours: Rc<Vec<Colours>>,
+}
+
+/// A line of the diff as it's listed.
+#[derive(Clone, Copy)]
+enum Line {
+    /// A file's name, over its rows, where every file's listed.
+    File(usize),
+    /// A row, of the diff's.
+    Row(usize),
+    /// The diff was cut short here.
+    Cut,
 }
 
 pub fn dock(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<AnyElement> {
     let parts = match page.state.view.pull.clone() {
-        Some(pull) => vec![pull_title(&pull, look, cx), pull_said(&pull, look, window, cx)],
+        Some(pull) => vec![pull_title(page, &pull, look, cx), pull_said(&pull, look, window, cx)],
         None => commit(page, look, window, cx)?,
     };
-    let edge = div()
-        .id("git-dock-edge")
-        .absolute()
-        .top(px(-4.))
-        .left_0()
-        .right_0()
-        .h(px(8.))
-        .cursor_row_resize()
-        .on_drag(EdgeDrag, |_, _, _, cx| cx.new(|_| Nothing));
     // (a line's colour clear of the round corners: only what's square is clipped)
-    let dock = widgets::boxed_list(&look.skin, look.metrics, &look.theme).size_full().overflow_hidden().pb(px(8.)).children(parts);
+    let dock = widgets::boxed_list(&look.skin, look.metrics, &look.theme).flex_1().min_h_0().w_full().overflow_hidden().pb(px(8.)).children(parts);
     // (level with the log's rows)
-    let around = div().relative().flex_none().h(relative(page.state.share)).pt(px(4.)).pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.));
-    Some(around.child(dock).child(edge).into_any_element())
+    let around = column().flex_none().h(relative(page.share(Split::Dock).unwrap_or(0.42))).pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.));
+    Some(around.child(split::grip(Split::Dock, look)).child(dock).into_any_element())
 }
 
-/// A commit's part of the dock: its title, its tabs, what the one shown has.
+/// A commit's part of the dock: its title and who made it, what it changed and what it says; or, a file of it picked, that
+/// file's diff.
 fn commit(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<Vec<AnyElement>> {
-    let card = page.state.view.card.clone()?;
+    let view = page.state.view.card.clone()?;
     let theme = &look.theme;
-    let pane = match card.pane() {
-        Pane::Reading => widgets::empty(say("git.reading_commit", &[]), theme).into_any_element(),
-        Pane::Said(said) => widgets::empty(said, theme).into_any_element(),
-        Pane::Commit => said(page, &card, look, window, cx),
-        Pane::File(diff, at) => file(page, diff, at, look, window, cx),
+    let empty = |said| widgets::empty(said, theme).into_any_element();
+    let top = match (&view.card, view.tab()) {
+        (None, _) => row().flex_none().h(px(look.line + 9.)).pr(px(5.)).child(div().flex_1()).child(close(cx)).into_any_element(),
+        (Some(card), Tab::Commit) => commit_top(page, card, look, cx),
+        (Some(card), tab) => diff_top(card, &tab, look, cx),
     };
-    let tabs = card.card.is_some().then(|| tabs(page, &card, look, window, cx));
-    let pane = div().flex_1().min_h_0().child(pane).into_any_element();
-    Some([Some(title(&card, look, cx)), tabs, Some(pane)].into_iter().flatten().collect())
+    let pane = match view.pane() {
+        Pane::Reading => empty(say("git.reading_commit", &[])),
+        Pane::Said(said) => empty(said),
+        Pane::Commit => summary(page, &view, look, window, cx),
+        Pane::File(diff, at) => diff_lines(page, diff, Some(at), look, window, cx),
+        Pane::All(diff) => diff_lines(page, diff, None, look, window, cx),
+    };
+    Some(vec![top, div().flex_1().min_h_0().child(pane).into_any_element()])
 }
 
 fn close(cx: &mut Context<GitPage>) -> gpui_kit::button::Button {
@@ -100,16 +103,14 @@ fn github(url: &str) -> gpui_kit::button::Button {
         .on_click(move |_, _, cx| cx.open_url(&open))
 }
 
-/// A pull request's title, whole; its number, its page on GitHub, the dock's ×; under them where it stands, who opened
-/// it and when.
-fn pull_title(view: &PullView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+/// The dock's top: what names it, its title whole, its page on GitHub and the dock's ×; under them who made it.
+fn top(lead: Option<AnyElement>, title: String, url: Option<&str>, under: impl IntoElement, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let theme = &look.theme;
     let tall = look.line + 9.;
     let line = (look.metrics.body * 1.4).round();
-    let number = look.pull("git-dock-pull", &view.pull, text::pr_title(&view.pull, view.repo.as_deref()), cx);
-    let title = div().line_height(px(line)).font_weight(FontWeight::BOLD).child(view.pull.title.clone());
-    // (on the line of its own a narrow panel leaves it)
-    let (beside, under) = if look.roomy { (Some(title.py(px((tall - line) / 2.))), None) } else { (None, Some(title.pr(px(7.)).pb(px(4.)))) };
+    let title = div().line_height(px(line)).font_weight(FontWeight::BOLD).child(title);
+    // (after a pill, on a line of its own in a narrow panel)
+    let (beside, below) = if look.roomy || lead.is_none() { (Some(title.py(px((tall - line) / 2.))), None) } else { (None, Some(title.pr(px(7.)).pb(px(4.)))) };
     column()
         .flex_none()
         .pl(px(12.))
@@ -122,13 +123,58 @@ fn pull_title(view: &PullView, look: &Look, cx: &mut Context<GitPage>) -> AnyEle
                 .flex()
                 .items_start()
                 .gap(px(8.))
-                .child(row().flex_none().h(px(tall)).child(number))
+                .children(lead.map(|lead| row().flex_none().h(px(tall)).child(lead)))
                 .child(div().flex_1().min_w_0().children(beside))
-                .child(row().flex_none().h(px(tall)).gap(px(8.)).child(github(&view.pull.url)).child(close(cx))),
+                .child(row().flex_none().h(px(tall)).gap(px(8.)).children(url.map(github)).child(close(cx))),
         )
-        .children(under)
-        .child(div().pr(px(7.)).text_size(px(look.metrics.caption)).text_color(theme.muted_foreground).child(view.about()))
+        .children(below)
+        .child(row().pr(px(7.)).gap(px(7.)).text_size(px(look.metrics.caption)).text_color(theme.muted_foreground).child(under))
         .into_any_element()
+}
+
+/// Who made it, pictured, and what's said of it beside them.
+fn people(page: &mut GitPage, who: Vec<Who>, said: String, look: &Look, cx: &mut Context<GitPage>) -> gpui::Div {
+    let size = (look.metrics.caption * 1.6).round();
+    row().min_w_0().gap(px(7.)).child(faces_of("git-dock-faces", &mut page.state, who, size, look.theme.list, cx)).child(div().min_w_0().child(said))
+}
+
+fn pull_title(page: &mut GitPage, view: &PullView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+    let number = look.pull("git-dock-pull", &view.pull, text::pr_title(&view.pull, view.repo.as_deref()), cx).into_any_element();
+    let under = match &view.page {
+        Some(Ok(said)) if !said.author.is_empty() => {
+            let who = std::iter::once(said.opener()).chain(said.co.iter().cloned()).collect();
+            people(page, who, view.about(), look, cx)
+        }
+        _ => div().child(view.about()),
+    };
+    top(Some(number), view.pull.title.clone(), Some(&view.pull.url), under, look, cx)
+}
+
+fn commit_top(page: &mut GitPage, card: &Card, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+    let sha = &card.sha[..card.sha.len().min(7)];
+    let people = people(page, GitView::card_people(card), text::time_ago(card.at, text::now()), look, cx);
+    let sha = look.wide.then(|| div().flex_none().font_family(look.theme.mono_font_family.clone()).child(sha.to_owned()));
+    let under = row().flex_1().min_w_0().child(people.flex_1()).children(sha);
+    top(None, GitView::card_title(card).0, card.url.as_deref(), under, look, cx)
+}
+
+/// Over a diff: back to the commit, the file's path (or how many there are), its lines added and removed.
+fn diff_top(card: &Card, tab: &Tab, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+    let file = card.files.iter().find(|f| *tab == Tab::File(f.path.clone()));
+    let back = flat("git-back")
+        .icon(gpui_kit::Icon::empty().path("adwaita/go-previous-symbolic.svg"))
+        .tooltip(say("git.back_to_commit", &[]))
+        .on_click(act(cx, |view| view.open_tab(Tab::Commit)));
+    let line = row().flex_none().h(px(look.line + 9.)).pl(px(5.)).pr(px(5.)).gap(px(8.)).border_b_1().border_color(look.theme.border).whitespace_nowrap();
+    let line = line.child(back);
+    match file {
+        // (cut at its start: a file's name is at its end)
+        Some(f) => line.child(div().min_w_0().overflow_hidden().text_ellipsis_start().child(f.named())).child(counts(f, look)),
+        None => line.child(look.words("git-whole-total", &GitView::card_total(card))),
+    }
+    .child(div().flex_1())
+    .child(close(cx))
+    .into_any_element()
 }
 
 /// What a pull request says, as a chat's replies are drawn.
@@ -157,27 +203,6 @@ fn markdown(id: String, said: String, window: &mut Window, cx: &mut Context<GitP
     TextView::markdown(gpui::SharedString::from(id), said, window, cx).selectable(true)
 }
 
-/// The commit's title, who made it and how long ago, its page on GitHub, the dock's ×.
-fn title(view: &CardView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let muted = look.theme.muted_foreground;
-    let small = || div().text_size(px(look.metrics.caption)).text_color(muted);
-    let line = row().flex_none().h(px(look.line + 9.)).pl(px(12.)).pr(px(5.)).gap(px(8.)).whitespace_nowrap();
-    let close = close(cx);
-    let Some(card) = &view.card else {
-        return line.child(div().flex_1()).child(close).into_any_element();
-    };
-    let sha = card.sha[..card.sha.len().min(7)].to_owned();
-    let by = format!("{} · {}", card.author, text::time_ago(card.at, text::now()));
-    let github = card.url.as_deref().map(github);
-    line.child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(GitView::card_title(card).0))
-        // (who and when give way before the title does)
-        .child(small().flex_1().flex_basis(px(0.)).min_w_0().truncate().child(by))
-        .when(look.wide, |el| el.child(small().flex_none().font_family(look.theme.mono_font_family.clone()).child(sha)))
-        .children(github)
-        .child(close)
-        .into_any_element()
-}
-
 fn counts(f: &FileChange, look: &Look) -> AnyElement {
     match f.added {
         Some(added) => look.delta(added, f.removed.unwrap_or(0)).into_any_element(),
@@ -193,127 +218,79 @@ pub fn wide(said: &str, size: f32, window: &Window) -> f32 {
 
 /// How wide the dock and the log are.
 pub fn across(page: &GitPage, look: &Look) -> f32 {
-    page.width - look.end - if look.wide { super::branches::SIDE } else { 0. }
+    page.width - look.end - if look.wide { page.side() + split::GRIP } else { 0. }
 }
 
-/// The files as tabs, as many as there's room for (the one shown always among them), the rest listed under +N; what the
-/// commit says at the end.
-fn tabs(page: &GitPage, view: &CardView, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
-    let theme = &look.theme;
-    let files = view.card.as_ref().map(|c| c.files.as_slice()).unwrap_or_default();
-    let shown = view.tab();
-    let on = files.iter().position(|f| shown == Tab::File(f.path.clone()));
-    let said_tab = say("lookup.commit", &[]);
-    let small = look.metrics.caption;
-    let room = across(page, look) - wide(&said_tab, small, window) - 90.;
-    let width = |n: usize| {
-        let f = &files[n];
-        let counts: String = text::delta(f.added.unwrap_or(0), f.removed.unwrap_or(0)).into_iter().map(|t| t.text).collect();
-        wide(core::tab_name(files, n), small, window) + wide(&counts, small, window) + 28.
-    };
-    // (the one shown first of all: the others in the room it leaves)
-    let mut left = room - on.map_or(0., width);
-    let mut fit: Vec<usize> = (0..files.len())
-        .take_while(|&n| {
-            left -= if Some(n) == on { 0. } else { width(n) };
-            left >= 0.
-        })
-        .collect();
-    fit.extend(on.filter(|on| !fit.contains(on)));
-    let more = files.len() - fit.len();
-    let tab = |id: gpui::ElementId, picked: bool| {
-        let hovered = theme.foreground;
-        row()
-            .id(id)
-            .flex_none()
-            .h_full()
-            .px(px(9.))
-            .gap(px(6.))
-            .cursor_pointer()
-            .border_b_2()
-            .map(|el| match picked {
-                true => el.border_color(look.accent),
-                false => el.border_color(gpui::transparent_black()).text_color(theme.muted_foreground).hover(move |el| el.text_color(hovered)),
-            })
-    };
-    let open = |tab: Tab| move |view: &mut GitView| view.open_tab(tab.clone());
-    let mut line = row()
-        .relative()
-        .flex_none()
-        .h(px(look.line + 5.))
-        .px(px(4.))
-        .text_size(px(look.metrics.caption))
-        .whitespace_nowrap()
-        .border_b_1()
-        .border_color(theme.border);
-    for n in fit {
-        let f = &files[n];
-        line = line.child(
-            tab(("git-tab", n).into(), on == Some(n))
-                .tooltip(tip_of(f.named()))
-                .child(core::tab_name(files, n).to_owned())
-                .child(counts(f, look))
-                .on_click(act(cx, open(Tab::File(f.path.clone())))),
-        );
-    }
-    if more > 0 {
-        let list = (page.state.menu == Some(Menu::Files)).then(|| {
-            let tall = (files.len() as f32 * look.line).min(look.line * 8.5);
-            let list = div().w(px((room + 40.).min(460.))).h(px(tall)).child(file_list(view, look, cx));
-            popover(point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, look, window, cx)
-        });
-        let button = tab("git-tabs-more".into(), false).child(format!("+{more}")).on_click(cx.listener(|page, _, _, cx| {
-            page.state.menu = Some(Menu::Files);
-            cx.notify();
-        }));
-        line = line.child(div().relative().h_full().child(button).children(list.into_iter().flatten()));
-    }
-    line.child(div().flex_1())
-        .child(tab("git-tab-commit".into(), shown == Tab::Commit).child(said_tab).on_click(act(cx, open(Tab::Commit))))
-        .into_any_element()
-}
-
-/// Every file of the commit, by its whole path.
-fn file_list(view: &CardView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let Some(card) = view.card.clone() else { return div().into_any_element() };
-    let shown = view.tab();
-    let (metrics, skin) = (look.metrics, look.skin.clone());
-    let count = card.files.len();
-    let draw = cx.processor(move |page: &mut GitPage, range: Range<usize>, _, cx| {
-        let look = Look::new(&skin, metrics, page.width, cx);
-        let draw = |n: usize| {
-            let f: &FileChange = &card.files[n];
-            let tab = Tab::File(f.path.clone());
-            let hovered = look.hovered();
-            look.row(("git-file", n))
-                .cursor_pointer()
-                .text_size(px(metrics.caption))
-                .map(|el| if tab == shown { el.bg(look.picked()) } else { el.hover(move |el| el.bg(hovered)) })
-                // (cut at its start: a file's name is at its end)
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis_start().child(f.named()))
-                .child(counts(f, &look))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.state.menu = None;
-                    let asks = page.state.view.open_tab(tab.clone());
-                    super::send(page, asks, cx);
-                    cx.notify();
-                }))
-        };
-        range.map(draw).collect::<Vec<_>>()
-    });
-    uniform_list("git-file-list", count, draw).size_full().into_any_element()
-}
-
-/// What the commit says: its message, who and when, what in the chat made it, how much it changed, where it is.
-fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+/// What a commit changed and what it says: beside each other where there's room, else one under the other.
+fn summary(page: &mut GitPage, view: &CardView, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let Some(card) = &view.card else { return div().into_any_element() };
-    let small = || div().text_size(px(look.metrics.caption));
-    let (title, rest) = GitView::card_title(card);
-    let mut body = column().id("git-said").size_full().overflow_y_scroll().gap(px(8.)).px(px(12.)).py(px(10.));
-    // (whole, where the dock's own line hasn't room for it)
-    if wide(&title, look.metrics.body, window) * 1.08 > across(page, look) - 110. {
-        body = body.child(div().font_weight(FontWeight::BOLD).child(title));
+    let beside = across(page, look) >= BESIDE;
+    let (files, said) = (files(page, card, look, cx), said(page, card, look, window, cx));
+    let part = |id: &'static str| div().id(id).overflow_y_scroll().px(px(12.)).py(px(10.));
+    let key = |part: &str| gpui::SharedString::from(format!("{part}:{}", card.sha));
+    if beside {
+        let files = part("git-files").w(relative(0.42)).flex_none().h_full().border_r_1().border_color(look.theme.border).child(files);
+        let said = part("git-said").flex_1().min_w_0().h_full().child(said);
+        return div().id(key("git-summary")).size_full().flex().child(files).child(said).into_any_element();
     }
+    div().id(key("git-summary")).size_full().child(part("git-both").size_full().child(column().gap(px(12.)).child(files).child(said))).into_any_element()
+}
+
+/// How much a commit changed: its files counted, its lines, and each file by its folder, a click away from its diff.
+fn files(page: &mut GitPage, card: &Card, look: &Look, cx: &mut Context<GitPage>) -> gpui::Div {
+    let (theme, small) = (&look.theme, look.metrics.caption);
+    let link = |id: &'static str, said: String| {
+        let (ink, hovered) = (look.accent, look.accent.opacity(0.1));
+        row().id(id).flex_none().px(px(6.)).py(px(2.)).rounded(px(5.)).text_size(px(small)).text_color(ink).cursor_pointer().hover(move |el| el.bg(hovered)).child(said)
+    };
+    let mut all = column().w_full().flex_none();
+    let whole = (card.files.len() > 1).then(|| {
+        link("git-whole-diff", say("git.whole_diff", &[])).on_click(act(cx, |view| view.open_tab(Tab::All)))
+    });
+    all = all.child(row().w_full().flex_wrap().gap(px(8.)).child(look.words("git-total", &GitView::card_total(card))).child(div().flex_1()).children(whole));
+    let every = page.state.all_files.as_ref() == Some(&card.sha) || card.files.len() <= FILES + 3;
+    let mut left = if every { usize::MAX } else { FILES };
+    for (folder, inside) in core::folders(&card.files) {
+        if left == 0 {
+            break;
+        }
+        if !folder.is_empty() {
+            let name = div().w_full().min_w_0().overflow_hidden().text_ellipsis_start().whitespace_nowrap();
+            all = all.child(name.pt(px(7.)).pb(px(2.)).text_size(px(small)).text_color(theme.muted_foreground).child(format!("{folder}/")));
+        }
+        for n in inside.into_iter().take(left) {
+            left -= 1;
+            let f: &FileChange = &card.files[n];
+            let (tab, hovered) = (Tab::File(f.path.clone()), look.hovered());
+            let name = client_core::side_panel::diff::name_and_folder(&f.path).0.to_owned();
+            all = all.child(
+                look.row(("git-file", n))
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hovered))
+                    .tooltip(tip_of(f.named()))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(div().flex_1())
+                    .child(counts(f, look).into_any_element())
+                    .on_click(act(cx, move |view| view.open_tab(tab.clone()))),
+            );
+        }
+    }
+    if !every {
+        let sha = card.sha.clone();
+        let more = link("git-every-file", say("git.every_file", &[("n", card.files.len().into())]));
+        all = all.child(div().flex().pt(px(4.)).child(more.on_click(cx.listener(move |page, _, _, cx| {
+            page.state.all_files = Some(sha.clone());
+            cx.notify();
+        }))));
+    }
+    all
+}
+
+/// What the commit says: its message, who and when, what in the chat made it, where it is.
+fn said(page: &mut GitPage, card: &Card, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> gpui::Div {
+    let small = || div().text_size(px(look.metrics.caption));
+    let rest = GitView::card_title(card).1;
+    let mut body = column().w_full().flex_none().gap(px(8.));
     if !rest.is_empty() {
         body = body.child(div().w_full().flex_none().child(markdown(format!("git-commit-said:{}", card.sha), links::message_markdown(&rest), window, cx)));
     }
@@ -347,41 +324,56 @@ fn said(page: &mut GitPage, view: &CardView, look: &Look, window: &mut Window, c
         div().flex().items_start().w_full().gap(px(8.)).child(number).child(look.title(p.title.clone(), 3))
     };
     let pulls: Vec<_> = page.state.view.card_prs(card).into_iter().enumerate().map(pull).collect();
-    body.child(look.words("git-total", &GitView::card_total(card)))
-        .child(small().text_color(look.theme.muted_foreground).child(GitView::card_on(card)))
+    body.child(small().text_color(look.theme.muted_foreground).child(GitView::card_on(card)))
         .children(pulls)
         .child(small().text_color(look.theme.muted_foreground).font_family(look.theme.mono_font_family.clone()).child(card.sha.clone()))
-        .into_any_element()
 }
 
-/// A file's rows, drawn as they come into sight.
-fn file(page: &mut GitPage, diff: Arc<Diff>, at: usize, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+/// A file's rows, or every file's under its name, drawn as they come into sight.
+fn diff_lines(page: &mut GitPage, diff: Arc<Diff>, at: Option<usize>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let theme = &look.theme;
     colour(page, &diff, at, theme.mode.is_dark(), cx);
-    let (scroll, colours) = (page.state.diff.scroll.clone(), Rc::clone(&page.state.diff.colours));
-    let f = &diff.files[at];
-    // (its last file, if it was cut short there, says so after its last line)
-    let cut = diff.cut && at + 1 == diff.files.len();
-    let (rows, widest) = (f.rows.clone(), f.widest.0);
+    let shown = &page.state.diff;
+    let (scroll, colours, lines) = (shown.scroll.clone(), Rc::clone(&shown.colours), Rc::clone(&shown.lines));
+    // (its longest line, which the list is as wide as)
+    let files = at.map_or(0..diff.files.len(), |at| at..at + 1);
+    let longest = diff.files[files].iter().max_by_key(|f| f.widest.1).map_or(0, |f| f.rows.start + f.widest.0);
+    let widest = lines.iter().position(|l| matches!(l, Line::Row(n) if *n == longest)).unwrap_or(0);
     let size = look.metrics.mono * 0.92;
     let line = (size * 1.5).round();
     let mono = theme.mono_font_family.clone();
     let font = window.text_system().resolve_font(&gpui::font(mono.clone()));
     let digit = window.text_system().ch_advance(font, px(size)).map_or(size * 0.6, f32::from);
-    let last = diff.rows[rows.clone()].iter().rev().find_map(|r| match r {
-        Row::Line { old, new, .. } => (*old).max(*new),
-        Row::Hunk { .. } => None,
+    let last = lines.iter().filter_map(|l| match l {
+        Line::Row(n) => match &diff.rows[*n] {
+            Row::Line { old, new, .. } => (*old).max(*new),
+            Row::Hunk { .. } => None,
+        },
+        _ => None,
     });
+    let last = last.max();
     let numbers = last.unwrap_or(1).to_string().len().max(3) as f32 * digit + 12.;
     let (wide, muted, accent) = (look.wide, theme.muted_foreground, look.accent);
     let ink = [(Kind::Added, look.added, "diff.added-line"), (Kind::Removed, look.removed, "diff.removed-line")]
         .map(|(kind, ink, ground)| (kind, ink, crate::theme::token_or(ground, ink.opacity(0.16), cx)));
-    let count = rows.len();
-    let id = format!("git-diff:{}:{}", page.state.view.card.as_ref().map_or("", |c| &c.sha), f.path);
+    let count = lines.len();
+    let id = format!("git-diff:{}:{at:?}", page.state.view.card.as_ref().map_or("", |c| &c.sha));
+    let (added, removed, over) = (look.added, look.removed, theme.foreground.opacity(0.07));
     let row_at = move |n: usize, window: &mut Window, cx: &mut gpui::App| {
         let base = div().w_full().h(px(line)).flex().items_center().whitespace_nowrap();
-        let Some(row) = diff.rows[rows.clone()].get(n) else {
-            return base.pl(px(12.)).text_color(muted).child(say("git.cut_short", &[])).into_any_element();
+        let row = match lines[n] {
+            Line::Row(at) => &diff.rows[at],
+            Line::Cut => return base.pl(px(12.)).text_color(muted).child(say("git.cut_short", &[])).into_any_element(),
+            Line::File(at) => {
+                let f = &diff.files[at];
+                let name = f.was.as_ref().map_or_else(|| f.path.clone(), |was| format!("{was} → {}", f.path));
+                let counts = text::delta(f.added as u64, f.removed as u64).into_iter().map(|t| {
+                    let ink = if t.tone == Some(text::Tone::Removed) { removed } else { added };
+                    div().text_color(ink).child(t.text)
+                });
+                let binary = f.binary.then(|| div().text_color(muted).child(say("git.binary", &[])));
+                return base.bg(over).pl(px(12.)).gap(px(10.)).font_weight(FontWeight::BOLD).child(name).child(row().flex_none().children(counts)).children(binary).into_any_element();
+            }
         };
         match row {
             Row::Hunk { within, old, new } => {
@@ -423,7 +415,7 @@ fn file(page: &mut GitPage, diff: Arc<Diff>, at: usize, look: &Look, window: &mu
             }
         }
     };
-    let list = uniform_list("git-diff", count + usize::from(cut), move |range, window, cx| range.map(|n| row_at(n, window, cx)).collect::<Vec<_>>())
+    let list = uniform_list("git-diff", count, move |range, window, cx| range.map(|n| row_at(n, window, cx)).collect::<Vec<_>>())
         .with_width_from_item(Some(widest))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&scroll)
@@ -433,8 +425,8 @@ fn file(page: &mut GitPage, diff: Arc<Diff>, at: usize, look: &Look, window: &mu
 }
 
 /// The file's colours worked out off the thread that draws, for this file in light or dark; another file's from its top.
-fn colour(page: &mut GitPage, diff: &Arc<Diff>, at: usize, dark: bool, cx: &mut Context<GitPage>) {
-    let same = |of: &Option<(Arc<Diff>, usize, bool)>| of.as_ref().is_some_and(|o| Arc::ptr_eq(&o.0, diff) && o.1 == at);
+fn colour(page: &mut GitPage, diff: &Arc<Diff>, at: Option<usize>, dark: bool, cx: &mut Context<GitPage>) {
+    let same = |of: &Option<(Arc<Diff>, Option<usize>, bool)>| of.as_ref().is_some_and(|o| Arc::ptr_eq(&o.0, diff) && o.1 == at);
     let view = &mut page.state.diff;
     let shown = same(&view.of);
     if shown && view.of.as_ref().is_some_and(|o| o.2 == dark) {
@@ -443,12 +435,26 @@ fn colour(page: &mut GitPage, diff: &Arc<Diff>, at: usize, dark: bool, cx: &mut 
     if !shown {
         view.scroll = UniformListScrollHandle::new();
         view.colours = Rc::default();
+        let mut lines = Vec::new();
+        for (n, f) in diff.files.iter().enumerate().filter(|(n, _)| at.is_none_or(|at| at == *n)) {
+            lines.extend(at.is_none().then_some(Line::File(n)));
+            lines.extend(f.rows.clone().map(Line::Row));
+        }
+        // (its last file, if it was cut short there, says so after its last line)
+        lines.extend((diff.cut && at.is_none_or(|at| at + 1 == diff.files.len())).then_some(Line::Cut));
+        view.lines = Rc::new(lines);
     }
     view.of = Some((Arc::clone(diff), at, dark));
     let diff = Arc::clone(diff);
     cx.spawn(async move |this, cx| {
         let of = Arc::clone(&diff);
-        let colours = cx.background_executor().spawn(async move { of.colours(at, dark) }).await;
+        let colours = cx.background_executor().spawn(async move {
+            match at {
+                Some(at) => of.colours(at, dark),
+                // (a file's name over its lines has none)
+                None => (0..of.files.len()).flat_map(|at| std::iter::once(Colours::new()).chain(of.colours(at, dark))).collect(),
+            }
+        }).await;
         let _ = this.update(cx, |page, cx| {
             let view = &mut page.state.diff;
             if view.of.as_ref().is_some_and(|o| Arc::ptr_eq(&o.0, &diff) && o.1 == at && o.2 == dark) {

@@ -1124,7 +1124,7 @@ pub fn hosted_run(network: &client_core::network::Network, runtime: &tokio::runt
     let (address, name) = network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;
         let name = if remote.mine() { client_core::terminal::this_name() } else { remote.label().unwrap_or(&remote.key).to_owned() };
-        Some((remote.address.clone(), name))
+        Some((remote.way(), name))
     })?;
     Some(Run::Hosted(Hosted {
         key: key.to_owned(),

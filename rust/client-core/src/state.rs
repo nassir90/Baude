@@ -920,6 +920,8 @@ settings! {
     new_session_host_name: String,
     /// The width the side panel was last dragged to.
     panel_width: f64,
+    /// How much each part of the Git page has of the room it shares, as its dividers were last dragged (0 to 1).
+    git_shares: BTreeMap<String, f64>,
     /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them (inboxview.fold).
     inbox_folded: Vec<String>,
     /// The Inbox's Dismissed section opened, and kept so.

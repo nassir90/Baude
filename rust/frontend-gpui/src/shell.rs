@@ -3499,6 +3499,10 @@ impl Shell {
     /// back if it couldn't be sent.
     pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&item.host) else { return };
+        if self.continuing.as_ref() == Some(&item) {
+            return;
+        }
+        let well = self.active_well();
         self.continuing = Some(item.clone());
         cx.notify();
         let (id, message) = (item.id.clone(), say("cut_short.message", &[]));
@@ -3511,10 +3515,14 @@ impl Shell {
             };
             // (it couldn't be sent: why said, the line back, its Continue to press again)
             let _ = weak.update(cx, |this, cx| {
-                if this.continuing.as_ref() == Some(&item) {
-                    this.continuing = None;
-                }
-                this.failure = Some(why);
+                this.with_well(well, |pane| {
+                    if pane.continuing.as_ref() == Some(&item) {
+                        pane.continuing = None;
+                        if pane.view.selected_chat.as_ref() == Some(&item) {
+                            pane.failure = Some(why);
+                        }
+                    }
+                });
                 cx.notify();
             });
         })
@@ -3528,6 +3536,7 @@ impl Shell {
         if self.cancelling.as_ref() == Some(&item) {
             return;
         }
+        let well = self.active_well();
         self.cancelling = Some(item.clone());
         cx.notify();
         let message = client_core::wire::types::ResumeCancel {
@@ -3547,9 +3556,11 @@ impl Shell {
             // (refused: said, and Cancel back; taken: its line goes as its listing says so)
             if let Err(why) = task.await.unwrap_or_else(|e| Err(e.to_string())) {
                 let _ = weak.update(cx, |this, cx| {
-                    if this.cancelling.as_ref() == Some(&item) {
-                        this.cancelling = None;
-                    }
+                    this.with_well(well, |pane| {
+                        if pane.cancelling.as_ref() == Some(&item) {
+                            pane.cancelling = None;
+                        }
+                    });
                     this.toast(say("limit_resume.not_cancelled", &[("why", why.as_str().into())]), cx)
                 });
             }

@@ -1332,11 +1332,21 @@ pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Se
 
 #[cfg(test)]
 mod subscription_out_tests {
-    use super::subscription_out;
+    use super::{EndLine, end_lines, subscription_out};
     use crate::wire::types::Session;
 
     fn chat(json: serde_json::Value) -> Session {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn cut_and_scheduled_resume_clear_independently() {
+        let mut session = chat(serde_json::json!({"id":"chat", "cut":123, "resume_at":456}));
+        assert!(matches!(end_lines(&session).as_slice(), [EndLine::Cut, EndLine::Resume(_)]));
+        session.resume_at = Some(None);
+        assert_eq!(end_lines(&session), [EndLine::Cut]);
+        session.cut = Some(None);
+        assert!(end_lines(&session).is_empty());
     }
 
     #[test]

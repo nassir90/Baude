@@ -317,6 +317,7 @@ impl Shell {
                         remote.chats.iter().find(|row| row.id == chat.id).cloned().or_else(|| remote.attached.get(&chat.id)?.session.clone())
                     })
                 });
+                this.follow_end_lines();
                 this.take_history(id, cx);
                 this.keep_attached(cx);
             });

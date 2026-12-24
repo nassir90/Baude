@@ -29,7 +29,7 @@ use gpui::{
     ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
     Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, input::InputState, switch::Switch, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, input::InputState, press::{OpensOnPress as _, PicksOnRelease as _}, switch::Switch, tooltip::Tooltip};
 
 use split::Split;
 
@@ -677,13 +677,13 @@ fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Wh
         .collect();
     faces.reverse();
     let at = div().id(id).relative().flex_none().h(px(size_px)).w(px(faces_wide(shown.saturating_sub(1), size_px)));
-    at.cursor_pointer().children(faces).on_click(cx.listener(move |page, e: &gpui::ClickEvent, window, cx| {
+    at.cursor_pointer().children(faces).opens_on_press(false, cx.listener(move |page, _, window, cx| {
         // (the row under it isn't opened)
         cx.stop_propagation();
         // (Escape closes it)
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        page.state.menu = Some(Menu::People(e.position(), who.clone(), focus));
+        page.state.menu = Some(Menu::People(window.mouse_position(), who.clone(), focus));
         cx.notify();
     }))
 }
@@ -700,7 +700,15 @@ fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Co
             el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).on_click(move |_, _, cx| cx.open_url(&url))
         })
     });
-    let list = column().track_focus(&focus).p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
+    let list = column().track_focus(&focus).p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows)
+        .picks_on_release()
+        .closes_on_release({
+            let page = cx.entity();
+            move |_, cx| page.update(cx, |page, cx| {
+                page.state.menu = None;
+                cx.notify();
+            })
+        });
     Some(popover(Some(at), point(px(-12.), px(12.)), gpui::Anchor::TopLeft, list, window, cx))
 }
 

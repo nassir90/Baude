@@ -229,7 +229,7 @@ impl Render for Frame {
             Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
         });
         // (a link's or a passage's menu, right-clicked here)
-        let menus = self.owner.upgrade().map(|owner| owner.update(cx, |shell, cx| [shell.link_menu_view(window, cx), shell.sel_menu_view(window, cx)]));
+        let menu = self.owner.upgrade().and_then(|owner| owner.read(cx).row_menu_view(window));
         // (a picture of a chat here, opened large)
         let (viewer, viewer_over) = self.owner.upgrade().map_or((None, None), |owner| owner.update(cx, |shell, cx| (shell.lightbox_view(false, window, cx), shell.lightbox_view(true, window, cx))));
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
@@ -392,9 +392,7 @@ impl Render for Frame {
                 frontend_gpui::keys_to_gpui(window);
                 let _ = this.owner.update(cx, |shell, cx| shell.press_began(window, cx));
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
-                let _ = this.owner.update(cx, |shell, cx| shell.press_ended(window, cx));
-            }))
+            .child(Shell::hears_presses_end(self.owner.clone()))
             .track_focus(&self.focus)
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
                 let _ = this.owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));
@@ -407,7 +405,7 @@ impl Render for Frame {
                 let done = this.owner.update(cx, |shell, cx| {
                     let here = window.window_handle();
                     if shell.dialog_up(window, cx) { return false; }
-                    if shell.link_menu.take_if(|(.., over)| *over == here).is_some() || shell.sel_menu.take_if(|(_, over)| *over == here).is_some() {
+                    if shell.row_menu_open.take_if(|m| m.over(here)).is_some() {
                         return true;
                     }
                     shell.active_frame == frame && !shell.lightbox_over(window) && shell.escape_chat(key.modifiers, window, cx)
@@ -500,7 +498,7 @@ impl Render for Frame {
             )
             .children(drawer)
             .children(viewer)
-            .children(menus.into_iter().flatten().flatten())
+            .children(menu)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
             .children(viewer_over)
     }

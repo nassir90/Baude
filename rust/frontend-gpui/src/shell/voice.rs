@@ -608,9 +608,10 @@ impl Shell {
 
     /// Regression scene for #734: the time from a send being decided to the box being empty and the message being
     /// drawn, typed and dictated, and where words spoken straight after the release go. Real key events, a scripted
-    /// recogniser and a throwaway host: no microphone, no agent.
+    /// recogniser and a throwaway host: no microphone, no agent. In a chat at rest; ":busy", one at a turn; ":new",
+    /// one not started yet.
     #[cfg(feature = "snapshot")]
-    pub(super) fn scene_send_timing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scene_send_timing(&mut self, chat: &str, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::PlatformInput;
         const TYPED: &str = "Typed and sent by hand.";
         const FIRST: &str = "Dictated and sent by letting go of Space.";
@@ -625,16 +626,22 @@ impl Shell {
                 PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
             }
         };
+        let (busy, new) = (chat == ":busy", chat == ":new");
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
-            // (the chat attached and at rest)
+            // (the chat attached, and at rest or at its turn)
             let mut calm = 0;
             while calm < 5 {
                 wait(cx, 100).await;
-                let ready = owner.update(cx, |s, _| s.history_key.is_some() && !s.shown.is_empty() && !s.chat_busy()).unwrap_or(false);
+                let ready = owner.update(cx, |s, _| if new {
+                    !s.pending && s.host_for_new().is_some_and(|h| s.network.client(&h).is_some())
+                } else {
+                    s.history_key.is_some() && !s.shown.is_empty() && s.chat_busy() == busy
+                }).unwrap_or(false);
                 calm = if ready { calm + 1 } else { 0 };
             }
-            for typed in [true, false] {
+            // (a new chat's first message the dictated one)
+            for typed in [true, false].into_iter().filter(|typed| !(new && *typed)) {
                 let text = if typed { TYPED } else { FIRST };
                 let mut speaker = None;
                 let _ = owner.update_in(cx, |s, window, cx| {
@@ -662,11 +669,12 @@ impl Shell {
                     wait(cx, tail).await;
                 }
                 let at = std::time::Instant::now();
-                let _ = cx.update(|window, cx| if typed {
+                // (⌘↵ in a busy chat goes as the keys are let go, which only a keyboard can say: what that does)
+                let _ = if typed && busy { owner.update_in(cx, |s, window, cx| s.send(window, cx)) } else { cx.update(|window, cx| if typed {
                     window.dispatch_keystroke(gpui::Keystroke::parse(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }).unwrap(), cx);
                 } else {
                     window.dispatch_event(space(false), cx);
-                });
+                }) };
                 let (mut cleared, mut drawn, mut spoke) = (None, None, false);
                 while at.elapsed() < Duration::from_millis(if typed { 1500 } else { 3500 }) {
                     let _ = owner.update(cx, |s, cx| {

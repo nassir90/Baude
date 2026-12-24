@@ -381,6 +381,8 @@ impl Shell {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
             return cx.notify();
         };
+        // (the box the click took the keys from: theirs again once what's come is left, if they've gone nowhere since)
+        let pressed = self.pressed_from.clone();
         let (host, asked) = (from.0.clone(), path.clone());
         let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&asked)).await.remove(&asked) });
         cx.spawn(async move |weak, cx| {
@@ -396,7 +398,9 @@ impl Shell {
                 let _ = over.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         let among = (!beside.is_empty()).then(|| beside.iter().map(File::shown).collect());
+                        this.pressed_from = pressed;
                         this.open_picture_among(&file.shown(), among, None, window, cx);
+                        this.pressed_from = None;
                     });
                 });
                 return;
@@ -1051,6 +1055,9 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             call("e0", "Read", "plans/bed-plan.png"),
         ]);
     }
+    if scene.iter().any(|s| s.starts_with("select-edge")) {
+        return Some((1..=60).flat_map(|n| [user(&format!("What's in bed {n}?")), reply(&format!("Bed {n} has carrots at the front and marigolds along the path."))]).collect());
+    }
     if scene.iter().any(|s| s == "linked-web") {
         return Some(vec![
             user("Where did we get to with the beds?"),
@@ -1090,7 +1097,7 @@ impl Shell {
                     true
                 }
             } else if let Some(path) = ask.strip_prefix("linked-menu:") {
-                md_links::Linked::of(path).map(|l| self.link_menu = Some((l, gpui::point(px(620.), px(420.)), window.window_handle()))).is_some()
+                md_links::Linked::of(path).map(|l| self.link_menu(l, gpui::point(px(620.), px(420.)), window, cx)).is_some()
             } else {
                 true
             };

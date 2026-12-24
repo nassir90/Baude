@@ -65,6 +65,21 @@ impl Hands<'_> {
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
+    /// A click as the app has one: the next draw a frame after it, what it left for its end done by then.
+    async fn click_then_draw(&mut self, position: Point<gpui::Pixels>) {
+        let button = MouseButton::Left;
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+            PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }),
+        ] {
+            let _ = self.cx.update(|window, cx| {
+                window.dispatch_event(event, cx);
+            });
+            self.cx.background_executor().timer(Duration::from_millis(16)).await;
+        }
+    }
+
     /// A click on a link, another chat's folder the last that was drawn as it's let go of.
     async fn press(&mut self, position: Point<gpui::Pixels>, button: MouseButton) {
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
@@ -271,6 +286,14 @@ impl Hands<'_> {
     }
 }
 
+/// The beds a copied stretch of select-edge's chat names: the first, the last, and how many, each once and in order.
+fn copied(text: &str) -> (usize, usize, usize) {
+    let mut beds: Vec<usize> = text.split(['\n', ' ']).filter_map(|w| w.trim_end_matches('?').parse().ok()).collect();
+    beds.dedup();
+    assert!(beds.is_sorted(), "copied out of order: {beds:?}");
+    (beds.first().copied().unwrap_or(0), beds.last().copied().unwrap_or(0), beds.len())
+}
+
 /// Your messages as the open chat draws them, those on their way too: their words, and the pictures sent with any.
 fn said(shell: &mut Shell, cx: &mut Context<Shell>) -> (Vec<String>, usize) {
     let open = shell.view.selected_chat.clone();
@@ -409,6 +432,214 @@ impl Shell {
         .detach();
     }
 
+    /// `select-edge` and `select-edge:frame` (#753), in a long chat, in the Baude window or one of its own: a selection
+    /// dragged to the chat's top, then its bottom, and held still there: the chat scrolls on that way, the selection with
+    /// it, till it's let go of. What'd be copied then is every message it runs over, those out of sight too (#755), and
+    /// with Select All the whole chat. The Baude window's pointer is in the middle of its own all the while.
+    pub(in crate::shell) fn scene_select_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the long chat", |shell, _, _| shell.shown.len() > 100 && shell.list.viewport_bounds().size.height > px(300.)).await;
+            hands.cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mut view = gpui::Bounds::default();
+            hands.until("halfway down it", |shell, _, _| {
+                shell.list.set_follow_mode(gpui::FollowMode::Normal);
+                shell.list.scroll_to(gpui::ListOffset { item_ix: 60, offset_in_item: px(0.) });
+                view = shell.list.viewport_bounds();
+                true
+            }).await;
+            if hands.framed(main) {
+                let _ = hands.cx.update(|_, cx| {
+                    main.update(cx, |_, window, cx| {
+                        let position = gpui::point(window.viewport_size().width / 2., window.viewport_size().height / 2.);
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                    })
+                });
+            }
+            let button = MouseButton::Left;
+            let held = |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() });
+            for (edge, y, up) in [("top", view.top() + px(10.), true), ("bottom", view.bottom() - px(10.), false)] {
+                let middle = view.center();
+                hands.event(PlatformInput::MouseMove(MouseMoveEvent { position: middle, ..Default::default() }));
+                hands.event(PlatformInput::MouseDown(MouseDownEvent { position: middle, button, click_count: 1, ..Default::default() }));
+                hands.event(held(gpui::point(middle.x, middle.y + if up { px(-40.) } else { px(40.) })));
+                let mut from = 0;
+                hands.until("the drag selecting", |shell, _, _| {
+                    from = shell.list.logical_scroll_top().item_ix;
+                    shell.chat_sel.as_ref().is_some_and(|s| s.selects())
+                }).await;
+                hands.event(held(gpui::point(middle.x, y)));
+                hands
+                    .until(&format!("held at the {edge}, the chat scrolls on"), |shell, _, _| {
+                        let now = shell.list.logical_scroll_top().item_ix;
+                        if up { now + 8 <= from } else { now >= from + 8 }
+                    })
+                    .await;
+                hands.until("what's scrolled past selected too", |shell, _, _| shell.sel_span().is_some_and(|(a, b)| a.0.abs_diff(b.0) > 12)).await;
+                if up {
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.event(PlatformInput::MouseUp(MouseUpEvent { position: gpui::point(middle.x, y), button, click_count: 1, ..Default::default() }));
+                let mut stopped = 0.;
+                hands.until("let go of", |shell, _, _| { stopped = f32::from(shell.list.scroll_px_offset_for_scrollbar().y); true }).await;
+                hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                hands.until("the scrolling stopped", |shell, _, _| (f32::from(shell.list.scroll_px_offset_for_scrollbar().y) - stopped).abs() < 1.).await;
+                let mut read = (0, 0, 0);
+                hands
+                    .until(&format!("dragged to the {edge}, every message in it copied"), |shell, _, _| {
+                        let Some((a, b)) = shell.sel_span() else { return false };
+                        read = copied(&shell.chat_sel_text().unwrap_or_default());
+                        // (a question and its answer each a block; at an end, maybe only the words after its number)
+                        let (first, last) = (a.0.min(b.0) / 2 + 1, a.0.max(b.0) / 2 + 1);
+                        read.0.abs_diff(first) <= 1 && read.1.abs_diff(last) <= 1 && read.2 == read.1 + 1 - read.0
+                    })
+                    .await;
+                eprintln!("select-edge: the {edge}, beds {} to {} copied", read.0, read.1);
+            }
+            for at in [0, 60, 119] {
+                hands.until("the whole chat selected", |shell, _, cx| {
+                    shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                    shell.chat_select_all(cx);
+                    true
+                }).await;
+                hands.until(&format!("all of it copied from block {at}"), |shell, _, _| copied(&shell.chat_sel_text().unwrap_or_default()) == (1, 60, 60)).await;
+            }
+            eprintln!("select-edge passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:files-picture` (#747): a picture clicked in the Files page beside the chat, opened large at the next draw, and
+    /// left with Escape: the box dictated into has its keys again, and what's said there goes on into it.
+    pub(in crate::shell) fn scene_files_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's box", |shell, _, _| shell.box_key().is_some() && !shell.shown.is_empty()).await;
+            hands
+                .until("Files at the photos", |shell, _, cx| {
+                    let photos = std::env::current_dir().expect("the chat's folder").join("photos");
+                    shell.open_in_files(&photos, true, cx);
+                    true
+                })
+                .await;
+            hands.dictate().await;
+            hands.write().await;
+            hands.hear("before".into()).await;
+            let at = hands.spotted("dawn.jpg in Files", [0xd9, 0x8a, 0x5b], 60).await;
+            for n in 0..2 {
+                hands.click_then_draw(at).await;
+                hands.until("the picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+                if n == 0 {
+                    hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.up("escape");
+                hands.back("a picture in Files").await;
+                hands.hear(format!("before after {n}")).await;
+            }
+            // (one of a host's, asked for by the click and there a while later; this machine's asked as another's is)
+            let button = MouseButton::Left;
+            hands.event(PlatformInput::MouseDown(MouseDownEvent { position: at, button, click_count: 1, ..Default::default() }));
+            hands
+                .until("asked of its host", |shell, window, cx| {
+                    let Some(chat) = shell.view.selected_chat.clone() else { return false };
+                    let dusk = std::env::current_dir().expect("the chat's folder").join("photos/dusk.jpg");
+                    shell.open_there((chat.host, chat.id), dusk, Vec::new(), window.window_handle(), cx);
+                    Shell::press_ended(cx.weak_entity(), cx);
+                    true
+                })
+                .await;
+            hands.until("its picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.back("a host's picture").await;
+            eprintln!("voice:files-picture: a host's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            eprintln!("voice:files-picture passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:enter-sends` and `:frame` (#749), in the Baude window and one of its own: Enter while dictating sends what's
+    /// in the box, once however long it's held, and the dictation goes on. Shift+Enter's a new line, an open / list's Enter
+    /// its pick, and with no dictation Enter's a new line.
+    pub(in crate::shell) fn scene_enter_sends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
+            let sent = |shell: &mut Shell, cx: &mut Context<Shell>, words: &str| said(shell, cx).0.iter().filter(|w| w.trim() == words).count();
+            let speaker = hands.listen().await;
+            hands.write().await;
+            hands.say(&speaker, "Sent by Enter", "Sent by Enter").await;
+            hands.key("enter", false);
+            hands.until("Enter sends it", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Sent by Enter") == 1).await;
+            hands.say(&speaker, "Said on", "Said on").await;
+            for _ in 0..6 {
+                hands.key("enter", true);
+                hands.cx.background_executor().timer(Duration::from_millis(80)).await;
+            }
+            hands
+                .until("Enter still held sends nothing more", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on" && sent(shell, cx, "Said on") == 0 && sent(shell, cx, "Sent by Enter") == 1
+                })
+                .await;
+            hands.up("enter");
+            eprintln!("voice:enter-sends: sent, once");
+            hands.key("shift-enter", false);
+            hands.up("enter");
+            hands
+                .until("Shift+Enter's a new line, nothing sent", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on\n" && sent(shell, cx, "Said on") == 0
+                })
+                .await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands.until("a fresh Enter sends that", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Said on") == 1).await;
+            // (the / list open: its pick, held too)
+            let _ = hands.cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke { key_char: Some("/".into()), ..Keystroke::parse("/").expect("a key") }, cx);
+            });
+            hands.until("the / list", |shell, _, cx| shell.slash_list_up(cx)).await;
+            hands.key("enter", false);
+            hands.key("enter", true);
+            hands.until("Enter picks from the / list", |shell, _, cx| !shell.slash_list_up(cx) && shell.composer.read(cx).value().len() > 1).await;
+            hands.key("enter", true);
+            hands.up("enter");
+            hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+            hands
+                .until("its command still in the box, dictated into yet", |shell, _, cx| {
+                    let value = shell.composer.read(cx).value();
+                    value.starts_with('/') && !value.contains('\n') && shell.voice.dictation.as_ref().is_some_and(|d| d.listening())
+                })
+                .await;
+            eprintln!("voice:enter-sends: the / list's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            hands.until("written by hand", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_value("Typed", window, cx)); true }).await;
+            hands.until("the caret at its end", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_cursor(5, window, cx)); true }).await;
+            hands.write().await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands
+                .until("not dictating, Enter's a new line", |shell, _, cx| shell.composer.read(cx).value().as_ref() == "Typed\n" && sent(shell, cx, "Typed") == 0)
+                .await;
+            eprintln!("voice:enter-sends passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// `voice:frame-links` (#745), with linked-web: in a chat in a window of its own, a web picture and a file's link clicked
     /// and the link right-clicked, all in that window, the Baude window's chat being another folder's.
     pub(in crate::shell) fn scene_frame_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,20 +671,20 @@ impl Shell {
             hands.until("the dialog closed", |shell, window, cx| !shell.dialog_up(window, cx)).await;
             eprintln!("voice:frame-links: the file");
             hands.press(at, MouseButton::Right).await;
-            hands.until("the link's menu", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.until("the link's menu", |shell, _, _| shell.row_menu_open.is_some()).await;
             hands.cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = hands.cx.update(|window, cx| shoot("-menu", window, cx));
             let _ = hands.cx.update(|_, cx| main.update(cx, |_, window, cx| shoot("-menu-main", window, cx)));
             hands.key("escape", false);
             hands.up("escape");
-            hands.until("Escape closes the menu", |shell, _, _| shell.link_menu.is_none()).await;
+            hands.until("Escape closes the menu", |shell, _, _| shell.row_menu_open.is_none()).await;
             // (Open in Files, its third: the Baude window's page)
             hands.press(at, MouseButton::Right).await;
-            hands.until("the link's menu again", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.until("the link's menu again", |shell, _, _| shell.row_menu_open.is_some()).await;
             hands.click(at + gpui::point(px(40.), px(78.))).await;
             hands
                 .until("Open in Files shows them beside the chat", |shell, _, _| {
-                    shell.link_menu.is_none() && shell.side.page == client_core::side_panel::Page::Files
+                    shell.row_menu_open.is_none() && shell.side.page == client_core::side_panel::Page::Files
                 })
                 .await;
             eprintln!("voice:frame-links: its menu");
@@ -462,7 +693,7 @@ impl Shell {
             hands.until("the chat's text selected", |shell, _, cx| { shell.chat_select_all(cx); true }).await;
             hands.write().await;
             hands.press(at + gpui::point(px(0.), px(90.)), MouseButton::Right).await;
-            hands.until("the passage's menu", |shell, window, _| shell.sel_menu.is_some_and(|(_, over)| over == window.window_handle())).await;
+            hands.until("the passage's menu", |shell, window, _| shell.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle()))).await;
             let _ = hands.cx.update(|window, cx| shoot("-passage", window, cx));
             hands.write().await;
             for (what, menu, passage, dictating) in [("the menu", false, true, true), ("the passage", false, false, true), ("the dictation", false, false, false)] {
@@ -470,7 +701,7 @@ impl Shell {
                 hands.up("escape");
                 hands
                     .until(&format!("Escape lets go of {what} alone"), |shell, _, _| {
-                        (shell.sel_menu.is_some(), shell.chat_sel.as_ref().is_some_and(|s| s.selects()), shell.voice.dictation.is_some()) == (menu, passage, dictating)
+                        (shell.row_menu_open.is_some(), shell.chat_sel.as_ref().is_some_and(|s| s.selects()), shell.voice.dictation.is_some()) == (menu, passage, dictating)
                     })
                     .await;
             }

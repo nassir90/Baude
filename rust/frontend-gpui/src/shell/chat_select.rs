@@ -188,7 +188,7 @@ impl Shell {
 
     /// The selection's ends now, as (index in the list, place in that block): None if there's none, or a block it
     /// ended on is gone.
-    fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
+    pub(super) fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
         let sel = self.chat_sel.as_ref().filter(|s| s.moved && s.chat == self.pane_chat() && s.pane == self.pane())?;
         if sel.all {
             let last = self.pane_blocks().len().checked_sub(1)?;
@@ -234,7 +234,6 @@ impl Shell {
     }
 
     pub(super) fn chat_sel_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
         // (the button let go where this didn't hear it (over a link, outside the chat): the drag over)
         if ev.pressed_button != Some(MouseButton::Left)
             && let Some(sel) = self.chat_sel.as_mut()
@@ -261,7 +260,7 @@ impl Shell {
             }
             cx.notify();
         }
-        self.edge_scroll(ev.position, cx);
+        self.edge_scroll(ev.position, window, cx);
     }
 
     /// How far past the chat's edge (EDGE in from it) a point is: up negative, down positive, 0 inside.
@@ -280,7 +279,7 @@ impl Shell {
     /// A selection dragged near or past the chat's top or bottom: the chat scrolled that way while it's held there,
     /// the selection's head what's at the edge (GTK's edge_scroll). The pointer read from the window each tick: out
     /// of the chat, no move of it is heard.
-    fn edge_scroll(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn edge_scroll(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let moving = self.chat_sel.as_ref().is_some_and(|s| s.pressed && s.moved && !s.ticking);
         if !moving || self.past_edge(at) == 0. {
             return;
@@ -288,7 +287,8 @@ impl Shell {
         if let Some(sel) = self.chat_sel.as_mut() {
             sel.ticking = true;
         }
-        let handle = self.window;
+        // (the window dragged in: a detached chat's own)
+        let handle = window.window_handle();
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
@@ -300,7 +300,8 @@ impl Shell {
                             let held = this.chat_sel.as_ref().is_some_and(|s| s.pressed);
                             // (the window left mid-drag (another app in front): its release may never come here, so
                             // the drag's over, not scrolled on by a pointer it no longer hears)
-                            let away = !window.is_window_active();
+                            // (a scene's hidden window is never the active one)
+                            let away = !window.is_window_active() && !frontend_gpui::snapshot::hidden(true);
                             if !held || by == 0. || away {
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.ticking = false;
@@ -399,8 +400,11 @@ impl Shell {
                 Some((ix, text, line))
             })
             .collect();
+        // (one below what's shown keeps the place it was last measured at, nothing of it drawn there: its text too)
+        let view = self.pane_list().viewport_bounds();
+        let seen = |ix: usize| drawn.iter().any(|(i, b)| *i == ix && b.bottom() > view.top() && b.top() < view.bottom());
         for ix in from..=to {
-            if drawn.iter().any(|(i, _)| *i == ix) {
+            if seen(ix) || parts.iter().any(|(i, ..)| *i == ix) {
                 continue;
             }
             let text = match self.pane_blocks().get(ix).map(|b| b.as_ref()) {

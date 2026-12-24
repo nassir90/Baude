@@ -15,6 +15,7 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     meta::{self, Journal, Link, LinkOut},
+    panes::LayoutSpec,
     state::{HostItem, Settings},
 };
 use gpui::{
@@ -172,6 +173,23 @@ impl meta::Env for GpuiEnv {
     fn frame(&self,args:&serde_json::Value)->Result<String,String>{
         self.cx.update(|cx|super::frames::command(self.shell.clone(),args,cx))
     }
+    fn layout(&self) -> Result<meta::Layout, String> {
+        self.cx.update(|cx| {
+            let shell = self.shell.upgrade().ok_or("Window closed")?;
+            let shell = shell.read(cx);
+            let (focused, hosts) = shell.pane_state();
+            Ok(meta::Layout { layout: shell.pane_layout(cx), focused: focused.to_string(), hosts })
+        })
+    }
+    fn set_layout(&self, spec: &LayoutSpec) -> Result<(LayoutSpec, LayoutSpec), String> {
+        self.cx.update(|cx| {
+            let window = self.shell.upgrade().ok_or("Window closed")?.read(cx).window;
+            window
+                .update(cx, |_, window, cx| self.shell.update(cx, |this, cx| this.set_pane_layout(spec, window, cx)))
+                .and_then(|done| done)
+                .map_err(|e| e.to_string())?
+        })
+    }
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
         let shell = self.shell.clone();
         let mut done: Result<(), String> = Err(say("meta_prompt.host_away", &[("host", "Baude".into())]));
@@ -279,8 +297,8 @@ impl Shell {
         .detach();
     }
 
-    /// Whether this window answers Meta's tools: the first still open.
-    fn meta_answers(&self, cx: &Context<Self>) -> bool {
+    /// Whether this window answers Meta's tools, and shows a chat picked in the menu bar: the first still open.
+    pub(super) fn meta_answers(&self, cx: &Context<Self>) -> bool {
         let me = cx.entity_id();
         WINDOWS.with_borrow(|w| w.iter().find_map(|s| s.upgrade()).is_some_and(|s| s.entity_id() == me))
     }
@@ -305,6 +323,21 @@ impl Shell {
                 .detach();
             }
         }
+    }
+
+    /// Meta's tools run in turn as its calls are (a scene's: no agent asks for them), each result said on stderr.
+    pub(super) fn meta_tools_run(&mut self, calls: Vec<(String, serde_json::Value)>, cx: &mut Context<Self>) {
+        let (journal, network, runtime) = (Rc::clone(&self.meta.journal), self.network.clone(), self.runtime.clone());
+        cx.spawn(async move |weak, cx| {
+            let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
+            for (tool, args) in calls {
+                let Ok(settings) = weak.update(cx, |this, _| this.area.settings.clone()) else { return };
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, &tool, args)).await;
+                eprintln!("{tool}: {}", serde_json::to_string(&result).unwrap_or_default());
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 
     /// Rotate: a new conversation begun with the next message; this one kept (listed in
@@ -650,7 +683,7 @@ impl Shell {
                 w if w > 0. => w,
                 _ => 8.,
             };
-            let room = self.quad.as_ref().map(|q| q.chat_width(window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
+            let room = self.quad.as_ref().map(|q| q.chat_width(super::wells::MAIN, window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
             metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {
@@ -713,7 +746,7 @@ impl Shell {
                                 // (only a host New session can start on: as GTK's pick_new_host)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.frame.new_hosts.iter().any(|h| h.remote == key) {
-                                        this.new_host = Some(key.clone());
+                                        this.pick_new_host(key.clone(), cx);
                                         this.refresh(cx);
                                     }
                                     cx.notify();

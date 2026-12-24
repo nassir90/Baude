@@ -581,15 +581,6 @@ impl Shell {
             self.view.selected_chat.clone(), typed, self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
-        // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
-        let wells = self
-            .wells_in(None)
-            .into_iter()
-            .map(|id| {
-                let (of, side) = self.well_place(id);
-                client_core::wells::WellState { id, session: self.well_chat(id).map(|c| c.id), of, side }
-            })
-            .collect();
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.well_chat(super::wells::MAIN).map(|c| c.id),
@@ -597,8 +588,10 @@ impl Shell {
             position: kept.map(|k| k.1),
             maximized: kept.is_some_and(|k| k.2),
             panel: self.view.side_panel_open,
-            wells,
-            active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
+            // (its panes: chats, terminals and browsers opened again where they were, the one with the keys said)
+            layout: self.kept_layout(cx),
+            wells: Vec::new(),
+            active: super::wells::MAIN,
             inbox: self.inbox_state(),
         };
         window

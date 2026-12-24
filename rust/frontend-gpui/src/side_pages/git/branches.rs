@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
     div, point, prelude::FluentBuilder, px, relative, uniform_list,
 };
+use gpui_kit::press::OpensOnPress as _;
 
 use gpui_kit::input::{Input, InputState};
 
@@ -47,6 +48,7 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
     let (name, more, tip) = page.state.view.picker();
     let across = picker_width(page.width, look);
     let search = search(page, window, cx);
+    let open = page.state.menu == Some(Menu::Branches);
     let button = row()
         .id("git-picker")
         .w_full()
@@ -63,15 +65,19 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
         .when(more > 0, |el| el.child(div().flex_none().text_color(theme.muted_foreground).child(format!("+{more}"))))
         .child(div().flex_1())
         .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground))
-        .on_click(cx.listener({
+        .opens_on_press(open, cx.listener({
             let search = search.clone();
             move |page, _, window, cx| {
+                if open {
+                    page.state.menu = None;
+                    return cx.notify();
+                }
                 page.state.menu = Some(Menu::Branches);
                 host_list::opened(&search, &say("git.search_branches", &[]), window, cx);
                 cx.notify();
             }
         }));
-    let list = (page.state.menu == Some(Menu::Branches)).then(|| {
+    let list = open.then(|| {
         let lists = page.state.view.lists();
         // (its search, its rows and the rule, as much as there's room for)
         let tall = 52. + lists.branches.len() as f32 * ROW;

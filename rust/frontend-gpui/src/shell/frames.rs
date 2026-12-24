@@ -3,12 +3,14 @@
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
     Shell,
-    view::{column, row},
+    say,
+    view::{Metrics, column, row},
 };
-use client_core::frame::Cuts;
+use client_core::panes::{self, Axis, Grip, Kind, LayoutSpec, Node, PaneId, PaneSpec, Side};
 use frontend_gpui::{
     emission::{EmissionView, Selected},
-    term_view::TermView,
+    browser_pane::BrowserPane,
+    term_view::{TermView, TermViewEvent},
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
@@ -18,7 +20,7 @@ use gpui::{
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::{ActiveTheme, Root};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 
 thread_local! {static FRAMES:RefCell<Vec<(u64,WeakEntity<Frame>)>>=const{RefCell::new(Vec::new())};}
 #[derive(Clone)]
@@ -199,7 +201,7 @@ impl Frame {
                 let id = window.window_handle().window_id().as_u64();
                 let n = shell.update(cx, |shell, cx| {
                     let chat = wanted.map_or_else(|| shell.chat_named(None), Ok)?;
-                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), super::wells::MAIN, "right", window, cx))
+                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), window, cx))
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
@@ -227,7 +229,7 @@ impl Render for Frame {
             Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
         });
         // (a link's or a passage's menu, right-clicked here)
-        let menus = self.owner.upgrade().map(|owner| owner.update(cx, |shell, cx| [shell.link_menu_view(window, cx), shell.sel_menu_view(window, cx)]));
+        let menu = self.owner.upgrade().and_then(|owner| owner.read(cx).row_menu_view(window));
         // (a picture of a chat here, opened large)
         let (viewer, viewer_over) = self.owner.upgrade().map_or((None, None), |owner| owner.update(cx, |shell, cx| (shell.lightbox_view(false, window, cx), shell.lightbox_view(true, window, cx))));
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
@@ -390,9 +392,7 @@ impl Render for Frame {
                 frontend_gpui::keys_to_gpui(window);
                 let _ = this.owner.update(cx, |shell, cx| shell.press_began(window, cx));
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
-                let _ = this.owner.update(cx, |shell, cx| shell.press_ended(window, cx));
-            }))
+            .child(Shell::hears_presses_end(self.owner.clone()))
             .track_focus(&self.focus)
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
                 let _ = this.owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));
@@ -405,7 +405,7 @@ impl Render for Frame {
                 let done = this.owner.update(cx, |shell, cx| {
                     let here = window.window_handle();
                     if shell.dialog_up(window, cx) { return false; }
-                    if shell.link_menu.take_if(|(.., over)| *over == here).is_some() || shell.sel_menu.take_if(|(_, over)| *over == here).is_some() {
+                    if shell.row_menu_open.take_if(|m| m.over(here)).is_some() {
                         return true;
                     }
                     shell.active_frame == frame && !shell.lightbox_over(window) && shell.escape_chat(key.modifiers, window, cx)
@@ -498,7 +498,7 @@ impl Render for Frame {
             )
             .children(drawer)
             .children(viewer)
-            .children(menus.into_iter().flatten().flatten())
+            .children(menu)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
             .children(viewer_over)
     }
@@ -647,25 +647,20 @@ impl Shell {
     /// window, in a frame of their own).
     fn pane_pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.pane_picker = None;
-        // (the box given the cursor again, as the picker goes)
-        self.focus_box = true;
         let (kind, _) = Self::PANE_KINDS[i];
+        // (the box given the cursor again, as the picker goes; not where the new pane has it)
+        self.focus_box = !matches!(kind, "terminal" | "browser");
         let done = match kind {
             "kubernetes" | "docker" => self.open_frame(kind, None, window, cx),
             _ => {
-                let active = self.quad.as_ref().map_or_else(|| "chat".to_owned(), |q| match q.active {
-                    0 => "chat".to_owned(),
-                    1 => "browser".to_owned(),
-                    2 => "terminal-1".to_owned(),
-                    3 => "terminal-2".to_owned(),
-                    n => q.tiles.get(n - 4).map_or_else(|| "chat".to_owned(), |t| format!("chat-{}", t.0)),
-                });
+                let active = self.quad.as_ref().map_or(PaneId::MAIN, |q| q.active).to_string();
                 // (the active pane's chat, else the window's)
                 let chat = (kind == "chat").then(|| self.well_chat(self.active_well()).or_else(|| self.chat_named(None).ok())).flatten();
-                self.split_pane(&active, kind, "right", chat, window, cx)
+                self.split_pane(&active, kind, "right", chat, true, window, cx)
             }
         };
         if let Err(why) = done {
+            self.focus_box = true;
             self.toast(why, cx);
         }
         cx.notify();
@@ -734,7 +729,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.pick_frame = false;
                         if kind == "split-chat" {
-                            let done = this.chat_named(None).and_then(|chat| this.split_pane("chat", "chat", "right", Some(chat), w, cx));
+                            let done = this.chat_named(None).and_then(|chat| this.split_pane("chat", "chat", "right", Some(chat), true, w, cx));
                             if let Err(e) = done {
                                 this.toast(e, cx)
                             }
@@ -777,7 +772,7 @@ pub(super) fn command(
                 if Some(h.window_id().as_u64()) == main
                     && let Some(shell) = owner.upgrade()
                 {
-                    row["panes"] = Value::Array(shell.read(cx).pane_rows());
+                    row["panes"] = Value::Array(shell.read(cx).pane_rows(cx));
                 }
                 rows.push(row);
             }
@@ -799,7 +794,7 @@ pub(super) fn command(
         let shell = owner.upgrade().ok_or("Window closed")?;
         let h = shell.read(cx).window;
         if action == "close" && args["pane"].as_str().is_none() {
-            return Err("Say which pane to close (pane: browser, terminal-1, terminal-2; list gives them)".into());
+            return Err("Say which pane to close (pane: terminal-1, browser-1, chat-1…; list gives them)".into());
         }
         let pane = args["pane"].as_str().unwrap_or("chat").to_owned();
         return h
@@ -809,12 +804,12 @@ pub(super) fn command(
                         // (side: left, right, above, below; else direction's, as older callers give it)
                         "split" => {
                             let side = args["side"].as_str().unwrap_or(if args["direction"] == "vertical" { "below" } else { "right" });
-                            s.split_pane(&pane, view, side, chat.clone(), w, cx)
+                            s.split_pane(&pane, view, side, chat.clone(), false, w, cx)
                         }
                         _ => s.close_pane(&pane, cx),
                     })
                     .map_err(|e| e.to_string())??;
-                Ok(format!("{action} done: {}", Value::Array(owner.upgrade().map(|s| s.read(cx).pane_rows()).unwrap_or_default())))
+                Ok(format!("{action} done: {}", Value::Array(owner.upgrade().map(|s| s.read(cx).pane_rows(cx)).unwrap_or_default())))
             })
             .map_err(|e| e.to_string())?;
     }
@@ -873,321 +868,603 @@ pub(super) fn command(
     .map_err(|e| e.to_string())?
 }
 
+/// The window's main area in panes (client_core::panes): how they're laid out, and what's in those that aren't chats
+/// (a chat's is its well: wells.rs).
 pub(super) struct Quad {
-    pub active: usize,
-    /// Each pane's cell in the 2×2 grid (0 top left, 1 top right, 2 bottom left, 3 bottom right), None closed: chat,
-    /// browser, the first terminal, the second (the frame tool's split and close move them).
-    pub cell: [Option<usize>; 4],
-    /// The chats split in (chat_tile.rs), after those four: each one's number and cell; closed, it's gone.
-    pub tiles: Vec<(client_core::wells::WellId, usize)>,
-    browser: Entity<EmissionView>,
-    terminals: [Entity<TermView>; 2],
-    cuts: Cuts,
-    hovered: Option<usize>,
-    height: std::rc::Rc<std::cell::Cell<i32>>,
-    /// The grid's top left in the window, as last drawn (an Alt drag's place in it).
+    /// The pane with the keys.
+    pub active: PaneId,
+    tree: Node,
+    browsers: BTreeMap<u32, Browser>,
+    terminals: BTreeMap<u32, (Entity<TermView>, gpui::Subscription)>,
+    /// The gap the pointer's over.
+    hovered: Option<Grip>,
+    /// The panes' room as last drawn (its width and height), and its top left in the window (an Alt drag's place in it).
+    size: std::rc::Rc<std::cell::Cell<(i32, i32)>>,
     origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    /// The pane held with Alt and dragged (its index), and where it'd go: onto another's middle (swap) or its side.
-    alt_drag: Option<usize>,
-    drop_hint: Option<(usize, Option<client_core::frame::grid::Side>)>,
-    /// Each pane's place as last laid out (x, y, w, h in the grid), by index.
-    rects: Vec<Option<[i32; 4]>>,
-    _selection: gpui::Subscription,
+    /// The pane held with Alt and dragged, and where it'd go: onto another's middle (swap) or its side.
+    alt_drag: Option<PaneId>,
+    drop_hint: Option<(PaneId, Option<Side>)>,
+    /// The layout as the gap being dragged last left it: laid out otherwise meanwhile, the drag's over.
+    gap_drag: Option<Node>,
+    /// The terminal that had the window's focus as last drawn.
+    typed_in: Option<PaneId>,
+    /// The bars at the window's sides were put away for these panes.
+    bars: bool,
+    /// Each pane's place as last laid out.
+    rects: Vec<(PaneId, [i32; 4])>,
     preview: bool,
     started: std::time::Instant,
 }
-#[derive(Clone)]
-struct Segment(usize, Cuts, bool);
-impl Quad {
-    fn dimensions(window: &Window) -> (i32, i32) {
-        let size = window.viewport_size();
-        (
-            (f32::from(size.width) - 2. * GUTTER) as i32,
-            (f32::from(size.height) - frontend_gpui::header::HEIGHT - 2. * GUTTER) as i32,
-        )
-    }
-    /// Where its open panes go, and its grips (None: not drawn). All four in their own cells: the cuts' grid.
-    /// Otherwise by the cells taken: the left column cells 0 and 2, the right 1 and 3; a column with none taken gives
-    /// its room to the other; two in a column split it at its cut.
-    fn layout(&self, w: i32, h: i32, g: i32) -> (Vec<Option<[i32; 4]>>, [Option<[i32; 4]>; 4]) {
-        let all = self.cells();
-        let taken = |c: usize| all.iter().any(|x| *x == Some(c));
-        if (0..4).all(taken) {
-            return (all.iter().map(|c| c.map(|c| self.cuts.rect(c, w, h, g))).collect(), std::array::from_fn(|i| Some(self.cuts.rect(i + 4, w, h, g))));
-        }
-        let [a, _, c, d] = self.cuts.pixels(w, h, g);
-        let (left, right) = (taken(0) || taken(2), taken(1) || taken(3));
-        let (lw, rx) = match (left, right) {
-            (true, true) => (a, a + g),
-            (true, false) => (w, w),
-            _ => (0, 0),
-        };
-        let rw = w - rx;
-        let mut cells = [None; 4];
-        let mut grips = [None; 4];
-        let mut column = |top: usize, bottom: usize, x: i32, cw: i32, cut: i32, grip: usize| match (taken(top), taken(bottom)) {
-            (true, true) => {
-                cells[top] = Some([x, 0, cw, cut]);
-                cells[bottom] = Some([x, cut + g, cw, h - cut - g]);
-                grips[grip] = Some([x, cut, cw, g]);
-            }
-            (true, false) => cells[top] = Some([x, 0, cw, h]),
-            (false, true) => cells[bottom] = Some([x, 0, cw, h]),
-            _ => {}
-        };
-        column(0, 2, 0, lw, c, 2);
-        column(1, 3, rx, rw, d, 3);
-        if left && right {
-            grips[0] = Some([a, 0, g, h]);
-        }
-        (all.iter().map(|p| p.and_then(|c| cells[c])).collect(), grips)
+
+/// A restart's panes being put back: its layout (those back by their ids), since when, and the layout as they were last
+/// put in it.
+pub(super) struct Restoring {
+    spec: LayoutSpec,
+    since: std::time::Instant,
+    placed: Option<Node>,
+}
+
+impl Restoring {
+    pub fn new(spec: LayoutSpec) -> Self {
+        Restoring { spec, since: std::time::Instant::now(), placed: None }
     }
 
-    /// Every pane's cell: chat, browser, the terminals, then the chats split in.
-    pub(super) fn cells(&self) -> Vec<Option<usize>> {
-        self.cell.iter().copied().chain(self.tiles.iter().map(|(_, c)| Some(*c))).collect()
-    }
-
-    fn set_cells(&mut self, cells: &[Option<usize>]) {
-        self.cell.copy_from_slice(&cells[..4]);
-        for (t, c) in self.tiles.iter_mut().zip(&cells[4..]) {
-            if let Some(c) = c {
-                t.1 = *c;
-            }
-        }
-    }
-
-    pub fn chat_width(&self, window: &Window) -> f32 {
-        let (w, h) = Self::dimensions(window);
-        // (the chat's pane as it's laid out now: whole width with no pane beside it)
-        self.layout(w, h, GUTTER as i32).0[0].map_or_else(|| self.cuts.pixels(w, h, GUTTER as i32)[0] as f32, |r| r[2] as f32)
+    /// Its layout with only the window's own chat and those not back yet that ready allows.
+    fn late(&self, ready: &impl Fn(&PaneSpec) -> bool) -> Option<LayoutSpec> {
+        self.spec.keeping(&|p| p.pane == Some(PaneId::MAIN) || p.pane.is_none() && ready(p))
     }
 }
-impl Shell {
-    pub(super) fn toggle_quad(
-        &mut self,
-        scene: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if self.quad.take().is_some() {
-            for well in self.wells_in(None) {
-                self.drop_well(well, cx);
-            }
-            cx.notify();
-            return Ok(());
-        }
-        let host = self
-            .frame
-            .local
-            .clone()
-            .or_else(|| self.host_for_new())
-            .ok_or("Choose a connected host first")?;
-        let profile = if scene.is_some() {
-            "GPUI frame preview".to_owned()
-        } else {
-            format!("Frame {} · 1", window.window_handle().window_id().as_u64())
-        };
-        let browser = EmissionView::hosted(
-            profile,
-            scene.map(|_| "https://openai.com/".into()),
-            window,
-            cx,
-        )?;
-        let selection = cx.subscribe(&browser, |this, _, _: &Selected, cx| {
-            if let Some(q) = &mut this.quad {
-                q.active = 1;
-                cx.notify()
-            }
-        });
-        let terminals = std::array::from_fn(|_| {
-            let runs = self.terminal_runs();
-            cx.new(|cx| {
-                let mut term = TermView::new(runs, "baude", cx);
-                term.embedded = true;
-                term.open(Some(host.clone()), window.window_handle(), cx);
-                term
-            })
-        });
-        self.quad = Some(Quad {
-            active: match scene {
-                Some("quad-browser") => 1,
-                Some("quad-terminal") => 2,
-                _ => 0,
-            },
-            browser,
-            terminals,
-            cuts: Cuts([0.5; 4]),
-            cell: [Some(0), Some(1), Some(2), Some(3)],
-            tiles: Vec::new(),
+
+/// What a browser pane shows: this machine's Emission, its page drawn here, or another host's, streamed.
+enum Browser {
+    /// (its profile's number, the lowest free as it opened: the same pages again for the next one)
+    Here(Entity<EmissionView>, u32, #[allow(dead_code)] gpui::Subscription),
+    There(Entity<BrowserPane>, String),
+}
+
+/// A gap being dragged: which, and the layout as the drag began.
+#[derive(Clone)]
+struct GapDrag(Grip, std::rc::Rc<Node>);
+
+impl Quad {
+    fn alone() -> Self {
+        Quad {
+            active: PaneId::MAIN,
+            tree: Node::Pane(PaneId::MAIN),
+            browsers: BTreeMap::new(),
+            terminals: BTreeMap::new(),
             hovered: None,
-            height: Default::default(),
+            size: Default::default(),
             origin: Default::default(),
             alt_drag: None,
             drop_hint: None,
+            gap_drag: None,
+            typed_in: None,
+            bars: false,
             rects: Vec::new(),
-            _selection: selection,
-            preview: scene == Some("quad-activity"),
+            preview: false,
             started: std::time::Instant::now(),
-        });
+        }
+    }
+
+    /// The panes' room: as last drawn, or the whole window before that.
+    fn room(&self, window: &Window) -> (i32, i32) {
+        match self.size.get() {
+            (w, h) if w > 0 && h > 0 => (w, h),
+            _ => {
+                let size = window.viewport_size();
+                ((f32::from(size.width) - 2. * GUTTER) as i32, (f32::from(size.height) - frontend_gpui::header::HEIGHT - 2. * GUTTER) as i32)
+            }
+        }
+    }
+
+    /// How wide a chat's pane is (the window's own, for a chat that isn't in one).
+    pub fn chat_width(&self, well: client_core::wells::WellId, window: &Window) -> f32 {
+        let (w, h) = self.room(window);
+        let panes = self.tree.layout(w, h, GUTTER as i32).0;
+        let of = |id| panes.iter().find(|(p, _)| *p == id).map(|(_, r)| r[2] as f32);
+        of(PaneId::Chat(well)).or_else(|| of(PaneId::MAIN)).unwrap_or(w as f32)
+    }
+}
+
+impl Shell {
+    /// Chat, browser and two terminals, two by two, the bars at the window's sides put away for them; again: the chat
+    /// alone, the bars back.
+    pub(super) fn toggle_quad(&mut self, scene: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.quad.is_some() {
+            self.panes_end(cx);
+            return Ok(());
+        }
+        let mut quad = Quad::alone();
+        quad.preview = scene == Some("quad-activity");
+        self.quad = Some(quad);
+        let mut open = |kind| {
+            let url = scene.map(|_| "https://openai.com/".to_owned());
+            self.pane_open(kind, None, url, false, window, cx)
+        };
+        let opened = open(Kind::Browser).and_then(|b| Ok([PaneId::MAIN, b, open(Kind::Terminal)?, open(Kind::Terminal)?]));
+        let panes = match opened {
+            Ok(panes) => panes,
+            Err(why) => {
+                self.panes_end(cx);
+                return Err(why);
+            }
+        };
+        let bars = self.sidebar || self.view.side_panel_open;
+        if let Some(q) = self.quad.as_mut() {
+            q.tree = Node::quad(panes);
+            q.active = match scene {
+                Some("quad-browser") => panes[1],
+                Some("quad-terminal") => panes[2],
+                _ => PaneId::MAIN,
+            };
+            q.bars = bars;
+        }
+        if bars {
+            // (maximised before and a bar opened since: from how it is now)
+            self.side.frame.maximised = None;
+            self.toggle_maximised(cx);
+        }
         cx.notify();
         Ok(())
     }
-    /// This window's panes as the frame tool lists them: id, what it shows, open, current.
-    pub(super) fn pane_rows(&self) -> Vec<Value> {
-        const IDS: [(&str, &str); 4] = [("chat", "chat"), ("browser", "browser"), ("terminal-1", "terminal"), ("terminal-2", "terminal")];
-        match &self.quad {
-            None => vec![serde_json::json!({"id": "chat", "what": "chat", "open": true, "current": true})],
-            Some(q) => IDS
-                .iter()
-                .enumerate()
-                .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": q.cell[i].is_some(), "current": q.active == i && q.cell[i].is_some()}))
-                .chain(q.tiles.iter().enumerate().map(|(i, (n, _))| {
-                    let title = self.well_chat(*n).and_then(|c| self.network.read(|app| app.session(&c).map(client_core::desktop::chat_title)));
-                    serde_json::json!({"id": format!("chat-{n}"), "what": "chat", "title": title, "open": true, "current": q.active == 4 + i})
-                }))
-                .collect(),
+
+    /// The chat alone in the main area again: the other panes' chats let go of, their terminals stopped, the bars put
+    /// away for them back (unless one's been opened since: they're left as they are).
+    fn panes_end(&mut self, cx: &mut Context<Self>) {
+        let Some(q) = self.quad.take() else { return };
+        for (term, _) in q.terminals.into_values() {
+            Self::stop_terminals(&term, cx);
+        }
+        if q.bars && self.side.frame.maximised.is_some() {
+            if self.sidebar || self.view.side_panel_open {
+                self.side.frame.maximised = None;
+            } else {
+                self.toggle_maximised(cx);
+            }
+        }
+        for well in self.wells_in(None) {
+            self.drop_well(well, cx);
+        }
+        cx.notify();
+    }
+
+    /// A host by its name (none: this machine's).
+    fn pane_host(&self, name: Option<&str>) -> Result<String, String> {
+        let Some(name) = name else {
+            return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| "Choose a connected host first".into());
+        };
+        let hosts = self.pane_hosts();
+        // (by the name a pane's said with, or the key the app knows it by: this machine's is "local")
+        match hosts.iter().find(|(key, n)| n.eq_ignore_ascii_case(name) || key.eq_ignore_ascii_case(name)) {
+            Some((key, _)) => Ok(key.clone()),
+            None => Err(format!("No host {name:?} is reached now: they're {}.", hosts.iter().map(|h| h.1.as_str()).collect::<Vec<_>>().join(", "))),
         }
     }
 
-    fn pane_index(&self, id: &str) -> Result<usize, String> {
-        match id {
-            "chat" => Ok(0),
-            "browser" => Ok(1),
-            "terminal-1" | "terminal" => Ok(2),
-            "terminal-2" => Ok(3),
-            // (a chat split in: chat-N)
-            _ => id
-                .strip_prefix("chat-")
-                .and_then(|n| n.parse::<client_core::wells::WellId>().ok())
-                .and_then(|n| self.quad.as_ref()?.tiles.iter().position(|(m, _)| *m == n))
-                .map(|i| 4 + i)
-                .ok_or_else(|| format!("No pane {id:?}: they're chat, browser, terminal-1, terminal-2, chat-1… (list gives them)")),
+    /// The hosts a pane can be on: key and name, this machine first.
+    fn pane_hosts(&self) -> Vec<(String, String)> {
+        let reached = self.network.read(|app| client_core::host_filter::host_list(app, client_core::host_filter::Listed::Reached));
+        reached.into_iter().filter(|h| h.alive).map(|h| (h.remote.clone(), self.res_host_name(&h.remote))).collect()
+    }
+
+    /// A browser or a terminal opened on a host (by key; none: this machine), not laid out yet: its pane's id.
+    /// keys: a terminal given the keyboard.
+    #[allow(clippy::too_many_arguments)]
+    fn pane_open(&mut self, kind: Kind, host: Option<String>, url: Option<String>, keys: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<PaneId, String> {
+        let here = self.pane_host(None);
+        let host = host.map_or_else(|| here.clone(), Ok)?;
+        let quad = self.quad.as_ref().ok_or("No panes here")?;
+        match kind {
+            Kind::Chat => Err("A chat's pane is its well".into()),
+            Kind::Browser => {
+                let slot = panes::free(quad.browsers.values().filter_map(|b| match b {
+                    Browser::Here(_, slot, _) => Some(*slot),
+                    Browser::There(..) => None,
+                }));
+                let n = self.next_pane();
+                let browser = if here.as_ref() == Ok(&host) {
+                    let profile = match (&url, slot) {
+                        (Some(_), 1) => "GPUI frame preview".to_owned(),
+                        _ => format!("Frame {} · {slot}", window.window_handle().window_id().as_u64()),
+                    };
+                    // (another Baude's window has that one: a profile of its own)
+                    let mut view = EmissionView::hosted(profile.clone(), url.clone(), window, cx);
+                    for more in 2..=9 {
+                        if view.is_ok() {
+                            break;
+                        }
+                        view = EmissionView::hosted(format!("{profile} · {more}"), url.clone(), window, cx);
+                    }
+                    let view = view?;
+                    let picked = cx.subscribe(&view, move |this, _, _: &Selected, cx| this.pane_active(PaneId::Browser(n), cx));
+                    Browser::Here(view, slot, picked)
+                } else {
+                    let (network, handle) = (self.network.clone(), self.runtime.handle().clone());
+                    let metrics = Metrics::of(&self.package);
+                    let (skin, key) = (self.skin.clone(), host.clone());
+                    let view = cx.new(|cx| {
+                        let mut pane = BrowserPane::new(network, handle, true, metrics, window, cx);
+                        pane.skin = Some(skin);
+                        pane.pane.show_profile(client_core::side_panel::browser::ProfileTarget::Default(key));
+                        pane.pane.set_shown(true);
+                        pane.tick(cx);
+                        pane
+                    });
+                    Browser::There(view, host)
+                };
+                self.quad.as_mut().ok_or("No panes here")?.browsers.insert(n, browser);
+                Ok(PaneId::Browser(n))
+            }
+            Kind::Terminal => {
+                let n = self.next_pane();
+                let runs = self.terminal_runs();
+                let term = cx.new(|cx| {
+                    let mut term = TermView::new(runs, "baude", cx);
+                    term.embedded = true;
+                    term.quiet = !keys;
+                    term
+                });
+                let told = cx.subscribe(&term, move |this, term, event: &TermViewEvent, cx| match event {
+                    // (its last tab closed: its pane with it)
+                    TermViewEvent::Changed if term.read(cx).pane.read(cx).terms.is_empty() => {
+                        let _ = this.close_pane(&PaneId::Terminal(n).to_string(), cx);
+                    }
+                    TermViewEvent::Changed => cx.notify(),
+                    TermViewEvent::Failed(why) => this.toast(why.clone(), cx),
+                });
+                self.quad.as_mut().ok_or("No panes here")?.terminals.insert(n, (term.clone(), told));
+                // (opened once it's listened to: why it can't start is said)
+                term.update(cx, |term, cx| term.open(Some(host), window.window_handle(), cx));
+                Ok(PaneId::Terminal(n))
+            }
         }
     }
 
-    /// The frame tool's split of this window's pane: a terminal or the browser beside it on side (left, right, above,
-    /// below), the panes there kept; a column or row moved over to make room at the window's edge when the other's
-    /// free.
-    /// chat: a chat pane's chat (view chat).
-    pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, chat: Option<client_core::state::HostItem>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        // (a split that started the panes and then couldn't go: the window whole again, not a grid of the chat alone)
-        let started = self.quad.is_none();
-        let done = self.split_pane_in(pane, view, side, chat, window, cx);
-        if done.is_err() && started {
-            self.quad = None;
+    /// A new browser's or terminal's number: never one a closed pane had, which Meta may still name.
+    fn next_pane(&mut self) -> u32 {
+        self.panes_made += 1;
+        self.panes_made
+    }
+
+    /// A terminal pane's programs stopped, Bots reaching them no more.
+    fn stop_terminals(term: &Entity<TermView>, cx: &mut Context<Self>) {
+        let pane = term.read(cx).pane.clone();
+        pane.update(cx, |p, cx| p.close_all(cx));
+    }
+
+    /// What's in a pane let go of (its place in the layout is the caller's): a chat's turn goes on, a terminal's
+    /// programs are stopped.
+    fn pane_drop(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        match (id, self.quad.as_mut()) {
+            (PaneId::Chat(n), _) => self.drop_well(n, cx),
+            (PaneId::Browser(n), Some(q)) => drop(q.browsers.remove(&n)),
+            (PaneId::Terminal(n), Some(q)) => {
+                if let Some((term, _)) = q.terminals.remove(&n) {
+                    Self::stop_terminals(&term, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The pane with the keys.
+    pub(super) fn pane_active(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if let Some(q) = self.quad.as_mut().filter(|q| q.active != id && q.tree.has(id)) {
+            q.active = id;
             cx.notify();
         }
-        done
     }
 
-    fn split_pane_in(&mut self, pane: &str, view: &str, side: &str, chat: Option<client_core::state::HostItem>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let base = self.pane_index(pane)?;
-        if self.quad.is_none() {
-            self.toggle_quad(None, window, cx)?;
-            // (a window that was only its chat: the chat alone, the new one put beside it)
-            if let Some(q) = self.quad.as_mut() {
-                q.cell = [Some(0), None, None, None];
+    /// The layout changed: a pane that's still there has the keys, the chat alone is the window as it was.
+    fn panes_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(q) = self.quad.as_mut() else { return };
+        q.hovered = None;
+        if !q.tree.has(q.active) {
+            q.active = Some(PaneId::Chat(self.well_ids.active())).filter(|id| q.tree.has(*id)).unwrap_or(PaneId::MAIN);
+            // (the keys were in the pane that's gone: the chat's box has them, unless Meta's is being typed in)
+            self.focus_box |= !self.voice.drawer;
+        }
+        if q.tree == Node::Pane(PaneId::MAIN) {
+            self.panes_end(cx);
+        }
+        cx.notify();
+    }
+
+    // ---- Meta's: the panes listed, split and closed (frame), and laid out (layout, set_layout)
+
+    /// A pane as Meta reads it.
+    fn pane_said(&self, id: PaneId, cx: &gpui::App) -> PaneSpec {
+        let (title, host) = self.pane_title(id, cx);
+        let chat = match id {
+            PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
+            _ => None,
+        };
+        let host = host.filter(|_| !matches!(id, PaneId::Chat(_)));
+        PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, title: Some(title), focused: false }
+    }
+
+    /// A pane's title (a chat's name, a page's title), and its host's name.
+    fn pane_title(&self, id: PaneId, cx: &gpui::App) -> (String, Option<String>) {
+        let q = self.quad.as_ref();
+        match id {
+            PaneId::Chat(n) => {
+                let chat = self.well_chat(n);
+                let title = chat.as_ref().and_then(|c| self.network.read(|app| app.session(c).map(client_core::desktop::chat_title)));
+                let chat_id = chat.as_ref().is_some_and(|c| !c.id.is_empty());
+                let host = chat.filter(|c| !c.host.is_empty()).map(|c| self.res_host_name(&c.host));
+                let none = if chat_id { "common.untitled" } else { "sidebar.new_session" };
+                (title.filter(|t| !t.is_empty()).unwrap_or_else(|| say(none, &[])), host)
+            }
+            PaneId::Browser(n) => {
+                let (page, key): (Option<String>, Option<String>) = match q.and_then(|q| q.browsers.get(&n)) {
+                    Some(Browser::Here(view, ..)) => (view.read(cx).page_title(), self.frame.local.clone()),
+                    Some(Browser::There(view, host)) => {
+                        let title = view.read(cx).pane.selected().map(|t| t.title.clone()).filter(|t| !t.is_empty());
+                        (title, Some(host.clone()))
+                    }
+                    None => (None, None),
+                };
+                (page.unwrap_or_else(|| say("bot_browser.title", &[])), key.map(|k| self.res_host_name(&k)))
+            }
+            PaneId::Terminal(n) => {
+                let host = q
+                    .and_then(|q| q.terminals.get(&n))
+                    .and_then(|(t, _)| t.read(cx).pane.read(cx).current().map(|t| t.read(cx).host_label()));
+                (say("multiplex.terminal_menu", &[]), host)
             }
         }
-        let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
-        let new = match view {
-            "terminal" => [2, 3].into_iter().find(|&p| q.cell[p].is_none()).ok_or("Both terminals are open already")?,
-            "browser" => Some(1).filter(|&p| q.cell[p].is_none()).ok_or("The browser's open already")?,
-            // (a chat of its own: after the others, its cell found below)
-            "chat" => 4 + q.tiles.len(),
-            _ => return Err("A pane splits with a terminal, the browser or a chat".into()),
-        };
-        let Some(at) = q.cells().get(base).copied().flatten() else { return Err(format!("{pane} isn't open: list gives the open ones")) };
-        let taken = |cell: &[Option<usize>], c: usize| cell.iter().any(|x| *x == Some(c));
-        // (the cell beside it, the other column or row moved over at the window's edge: client_core::frame::grid)
-        let Some(place) = client_core::frame::grid::Side::parse(side) else { return Err("side: left, right, above or below".into()) };
-        let Some((mut cell, target)) = client_core::frame::grid::beside(&q.cells(), at, place) else {
-            return Err(format!("No room {side} of {pane}: close a pane first"));
-        };
-        if taken(&cell, target) {
-            return Err(format!("{side} of {pane} is taken: close that pane first"));
-        }
-        if new < 4 {
-            cell[new] = Some(target);
-        }
-        q.set_cells(&cell);
-        if new >= 4 {
-            let chat = chat.ok_or("Say which chat the pane shows")?;
-            // (beside the chat well it's split from, else the window's own: what a restart splits it in again beside)
-            let of = match base {
-                4.. => self.quad.as_ref().and_then(|q| q.tiles.get(base - 4)).map_or(super::wells::MAIN, |t| t.0),
-                _ => super::wells::MAIN,
-            };
-            // (kept as the side's own word: what a restart reads back)
-            let side = match place {
-                client_core::frame::grid::Side::Left => "left",
-                client_core::frame::grid::Side::Right => "right",
-                client_core::frame::grid::Side::Above => "above",
-                client_core::frame::grid::Side::Below => "below",
-            };
-            let n = self.new_well(Some(chat), None, of, side, window, cx);
-            let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
-            q.tiles.push((n, target));
-        }
-        let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
-        q.active = new;
-        q.hovered = None;
-        cx.notify();
-        Ok(())
     }
 
-    /// The frame tool's close of this window's pane; the chat stays; the others all closed, the window's whole again.
+    /// The panes as they're laid out now, as layout says them and set_layout takes them.
+    pub(super) fn pane_layout(&self, cx: &gpui::App) -> LayoutSpec {
+        let alone = Node::Pane(PaneId::MAIN);
+        self.quad.as_ref().map_or(&alone, |q| &q.tree).spec(&|id| self.pane_said(id, cx))
+    }
+
+    /// The pane with the keys, and the hosts' names a pane can be on: layout's rest.
+    pub(super) fn pane_state(&self) -> (PaneId, Vec<String>) {
+        (self.quad.as_ref().map_or(PaneId::MAIN, |q| q.active), self.pane_hosts().into_iter().map(|h| h.1).collect())
+    }
+
+    /// The panes laid out as spec says: those it names kept as they are, the rest closed, new ones opened. The layout
+    /// before, and as it is now. Nothing's changed when it can't be.
+    pub(super) fn set_pane_layout(&mut self, spec: &LayoutSpec, window: &mut Window, cx: &mut Context<Self>) -> Result<(LayoutSpec, LayoutSpec), String> {
+        let before = self.pane_layout(cx);
+        self.lay_out(spec, window, cx)?;
+        Ok((before, self.pane_layout(cx)))
+    }
+
+    /// set_pane_layout's laying out: each of spec's panes' ids, in its order.
+    fn lay_out(&mut self, spec: &LayoutSpec, window: &mut Window, cx: &mut Context<Self>) -> Result<Vec<PaneId>, String> {
+        let old = self.quad.as_ref().map_or_else(|| vec![PaneId::MAIN], |q| q.tree.panes());
+        spec.check(&old)?;
+        // (every new pane's host and chat found before any's opened)
+        let mut chats = Vec::new();
+        for p in spec.panes().into_iter().filter(|p| p.pane.is_none_or(|id| !old.contains(&id))) {
+            match p.kind {
+                Some(Kind::Chat) => chats.push(p.chat.as_deref().map(|c| self.chat_named(Some(c))).transpose()?),
+                _ => drop(self.pane_host(p.host.as_deref())?),
+            }
+        }
+        let mut chats = chats.into_iter();
+        self.quad.get_or_insert_with(Quad::alone);
+        let (mut made, mut ids) = (Vec::new(), Vec::new());
+        let built = spec.built(&mut |p: &PaneSpec| {
+            if let Some(id) = p.pane.filter(|id| old.contains(id)) {
+                ids.push(id);
+                return Ok(id);
+            }
+            let id = match p.kind {
+                Some(Kind::Chat) => PaneId::Chat(self.new_well(chats.next().flatten(), None, window, cx)),
+                kind => {
+                    let host = self.pane_host(p.host.as_deref())?;
+                    self.pane_open(kind.unwrap_or(Kind::Terminal), Some(host), None, false, window, cx)?
+                }
+            };
+            made.push(id);
+            ids.push(id);
+            Ok::<_, String>(id)
+        });
+        let tree = match built {
+            Ok(tree) => tree,
+            Err(why) => {
+                for id in made {
+                    self.pane_drop(id, cx);
+                }
+                self.panes_changed(cx);
+                return Err(why);
+            }
+        };
+        for id in old.into_iter().filter(|id| !tree.has(*id)) {
+            self.pane_drop(id, cx);
+        }
+        if let Some(q) = self.quad.as_mut() {
+            q.tree = tree;
+        }
+        self.panes_changed(cx);
+        Ok(ids)
+    }
+
+    /// This window's panes as the frame tool lists them: id, what it shows, its title, current.
+    pub(super) fn pane_rows(&self, cx: &gpui::App) -> Vec<Value> {
+        let active = self.quad.as_ref().map_or(PaneId::MAIN, |q| q.active);
+        let panes = self.quad.as_ref().map_or_else(|| vec![PaneId::MAIN], |q| q.tree.panes());
+        panes
+            .into_iter()
+            .map(|id| serde_json::json!({"id": id.to_string(), "what": id.kind(), "title": self.pane_title(id, cx).0, "current": id == active}))
+            .collect()
+    }
+
+    /// An open pane by its id.
+    fn pane_named(&self, id: &str) -> Result<PaneId, String> {
+        let open = self.quad.as_ref().map_or_else(|| vec![PaneId::MAIN], |q| q.tree.panes());
+        let id: PaneId = id.parse()?;
+        if open.contains(&id) {
+            return Ok(id);
+        }
+        Err(format!("No pane {id}: they're {}.", open.iter().map(PaneId::to_string).collect::<Vec<_>>().join(", ")))
+    }
+
+    /// A terminal, a browser or a chat (chat: which) in a pane beside another, on side (left, right, above, below).
+    /// keys: the new pane has them (not one Meta opened: the user may be typing).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, chat: Option<client_core::state::HostItem>, keys: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let base = self.pane_named(pane)?;
+        let side = Side::parse(side).ok_or("side: left, right, above or below")?;
+        if self.quad.as_ref().is_some_and(|q| q.tree.panes().len() >= panes::MOST) {
+            return Err(format!("A window holds {} panes at most: close one first", panes::MOST));
+        }
+        self.quad.get_or_insert_with(Quad::alone);
+        let opened = match view {
+            "terminal" => self.pane_open(Kind::Terminal, None, None, keys, window, cx),
+            "browser" => self.pane_open(Kind::Browser, None, None, keys, window, cx),
+            "chat" => chat.ok_or_else(|| "Say which chat the pane shows".to_owned()).map(|c| PaneId::Chat(self.new_well(Some(c), None, window, cx))),
+            _ => Err("A pane splits with a terminal, a browser or a chat".into()),
+        };
+        if let (Ok(new), Some(q)) = (&opened, self.quad.as_mut()) {
+            q.tree = q.tree.clone().beside(base, *new, side);
+        }
+        // (a chat's with the keys is the window's chat)
+        match opened {
+            _ if !keys => {}
+            Ok(PaneId::Chat(n)) => self.activate_well(n, true, window, cx),
+            Ok(new) => self.pane_active(new, cx),
+            Err(_) => {}
+        }
+        self.panes_changed(cx);
+        opened.map(|_| ())
+    }
+
+    /// A pane closed: those beside it take its room. The window's own chat stays.
     pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let i = self.pane_index(pane)?;
-        if i == 0 {
-            return Err("The chat stays: close the others".into());
+        let id = self.pane_named(pane)?;
+        if id == PaneId::MAIN {
+            return Err("The window's own chat stays: close the others".into());
         }
-        let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
-        if i >= 4 {
-            let (n, _) = q.tiles.remove(i - 4);
-            self.drop_well(n, cx);
-        } else {
-            q.cell[i] = None;
+        if let Some(q) = self.quad.as_mut()
+            && let Some(rest) = q.tree.clone().without(id)
+        {
+            q.tree = rest;
         }
-        let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
-        q.hovered = None;
-        // (the current one closed: the chat current, which always stays; a chat after it one place on)
-        if q.active == i {
-            q.active = 0;
-        } else if i >= 4 && q.active > i {
-            q.active -= 1;
-        }
-        if (1..4).all(|k| q.cell[k].is_none()) && q.tiles.is_empty() {
-            self.quad = None;
-            for well in self.wells_in(None) {
-                self.drop_well(well, cx);
-            }
-        }
-        cx.notify();
+        self.pane_drop(id, cx);
+        self.panes_changed(cx);
         Ok(())
     }
 
-    /// An Alt drag over the grid: the pane under the pointer and where on it (its middle: swap; else its nearest edge).
+    // ---- a restart's
+
+    /// The layout as a restart keeps it (none: the chat alone): each pane by what it shows, the one with the keys said;
+    /// with those of the last restart's still to come.
+    pub(super) fn kept_layout(&self, cx: &gpui::App) -> Option<LayoutSpec> {
+        let alone = Node::Pane(PaneId::MAIN);
+        let (tree, active) = self.quad.as_ref().map_or((&alone, PaneId::MAIN), |q| (&q.tree, q.active));
+        let now = tree.spec(&|id| PaneSpec {
+            pane: (id == PaneId::MAIN).then_some(id),
+            focused: id == active,
+            title: None,
+            // (a terminal's or browser's on this machine: said by none, whatever it's called then)
+            host: self.pane_said(id, cx).host.filter(|h| Some(h) != self.frame.local.as_ref().map(|k| self.res_host_name(k)).as_ref()),
+            ..self.pane_said(id, cx)
+        });
+        match &self.restoring {
+            Some(r) => r.late(&|_| true).map(|late| late.around(&now)),
+            None => self.quad.is_some().then_some(now),
+        }
+    }
+
+    /// The panes a restart kept: those whose chats are listed and hosts reached put back once all are, or after a few
+    /// seconds without the others, which are put in as they come (given up on after a minute). What's been opened
+    /// meanwhile stays.
+    pub(super) fn restore_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+        const LAST: std::time::Duration = std::time::Duration::from_secs(60);
+        let Some(mut r) = self.restoring.take() else { return };
+        let there = |p: &PaneSpec| match (p.kind, &p.chat, &p.host) {
+            (Some(Kind::Chat), Some(chat), _) => self.chat_named(Some(chat)).is_ok(),
+            (Some(Kind::Chat), None, _) => true,
+            (_, _, Some(host)) => self.pane_host(Some(host)).is_ok(),
+            _ => self.frame.local.is_some(),
+        };
+        let waited = r.since.elapsed();
+        let (ready, more) = {
+            let left: Vec<bool> = r.spec.panes().into_iter().filter(|p| p.pane.is_none()).map(there).collect();
+            (left.contains(&true), left.contains(&false))
+        };
+        if !ready || more && waited < SOON {
+            if more && waited < LAST {
+                self.restoring = Some(r);
+            }
+            return;
+        }
+        let now = self.quad.as_ref().map_or(Node::Pane(PaneId::MAIN), |q| q.tree.clone());
+        // (as it was where nothing's been moved or opened meanwhile; else the rest around what's there now)
+        let spec = if r.placed.as_ref().unwrap_or(&Node::Pane(PaneId::MAIN)) == &now {
+            r.spec.keeping(&|p| p.pane.is_some() || there(p))
+        } else {
+            r.late(&there).map(|late| late.around(&now.spec(&|id| PaneSpec { pane: Some(id), ..Default::default() })))
+        };
+        let Some(spec) = spec.map(|s| s.at_most(panes::MOST)) else { return };
+        let there: Vec<bool> = r.spec.panes().into_iter().map(there).collect();
+        let first = r.placed.is_none();
+        match self.lay_out(&spec, window, cx) {
+            Ok(ids) => {
+                let laid = spec.panes();
+                let mut new = laid.iter().zip(&ids).filter(|(p, _)| p.pane.is_none()).map(|(p, id)| (p.focused, *id));
+                let mut keys = None;
+                let mut at = 0;
+                let _ = r.spec.each(&mut |p| {
+                    if p.pane.is_none() && there[at] {
+                        if let Some((focused, id)) = new.next() {
+                            p.pane = Some(id);
+                            keys = keys.or(focused.then_some(id));
+                        }
+                    }
+                    at += 1;
+                    Ok::<_, ()>(())
+                });
+                // (one that comes late doesn't take them from where the user is by then)
+                if let Some(id) = keys.filter(|_| first && now == Node::Pane(PaneId::MAIN)) {
+                    match id {
+                        PaneId::Chat(n) => self.activate_well(n, true, window, cx),
+                        PaneId::Terminal(n) => {
+                            if let Some((term, _)) = self.quad.as_ref().and_then(|q| q.terminals.get(&n)) {
+                                term.read(cx).pane.clone().update(cx, |p, cx| p.focus_current(cx));
+                            }
+                        }
+                        PaneId::Browser(_) => {}
+                    }
+                    self.pane_active(id, cx);
+                }
+                if more && waited < LAST {
+                    r.placed = self.quad.as_ref().map(|q| q.tree.clone());
+                    self.restoring = Some(r);
+                }
+            }
+            Err(why) => eprintln!("the panes before the restart couldn't be put back: {why}"),
+        }
+    }
+
+    // ---- dragging
+
+    /// An Alt drag over the panes: the one under the pointer and where on it (its middle: swap; else its nearest edge).
     fn alt_drag_moved(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        use client_core::frame::grid::Side;
         let Some(q) = self.quad.as_mut() else { return };
         let Some(dragged) = q.alt_drag else { return };
         let (ox, oy) = q.origin.get();
         let (x, y) = (f32::from(at.x) - ox, f32::from(at.y) - oy);
-        let hint = q.rects.iter().enumerate().find_map(|(t, r)| {
-            let [rx, ry, rw, rh] = (*r)?;
-            let (rx, ry, rw, rh) = (rx as f32, ry as f32, rw as f32, rh as f32);
-            if t == dragged || x < rx || y < ry || x > rx + rw || y > ry + rh {
+        let hint = q.rects.iter().find_map(|(t, [rx, ry, rw, rh])| {
+            let (rx, ry, rw, rh) = (*rx as f32, *ry as f32, *rw as f32, *rh as f32);
+            if *t == dragged || x < rx || y < ry || x > rx + rw || y > ry + rh {
                 return None;
             }
             let (fx, fy) = ((x - rx) / rw, (y - ry) / rh);
             if (0.25..0.75).contains(&fx) && (0.25..0.75).contains(&fy) {
-                return Some((t, None));
+                return Some((*t, None));
             }
             let edges = [(fx, Side::Left), (1. - fx, Side::Right), (fy, Side::Above), (1. - fy, Side::Below)];
             let nearest = edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s);
-            Some((t, nearest))
+            Some((*t, nearest))
         });
         if q.drop_hint != hint {
             q.drop_hint = hint;
@@ -1195,33 +1472,22 @@ impl Shell {
         }
     }
 
-    /// An Alt drag let go: swapped with the pane it's on, or moved to its side (client_core::frame::grid).
+    /// An Alt drag let go: swapped with the pane it's on, or moved to its side.
     fn alt_drag_dropped(&mut self, cx: &mut Context<Self>) {
         let Some(q) = self.quad.as_mut() else { return };
         let (Some(dragged), hint) = (q.alt_drag.take(), q.drop_hint.take()) else { return };
         cx.notify();
         let Some((target, side)) = hint else { return };
-        let mut cells = q.cells();
-        let done = match side {
-            None => {
-                // (their cells traded: whatever each is, it's where the other was)
-                let (a, b) = (cells[dragged], cells[target]);
-                cells[dragged] = b;
-                cells[target] = a;
-                Ok(())
-            }
-            Some(side) => client_core::frame::grid::move_beside(&mut cells, dragged, target, side),
-        };
-        match done {
-            Ok(()) => {
-                q.set_cells(&cells);
-                q.active = dragged;
-            }
-            Err(why) => self.toast(why, cx),
+        match side {
+            None => q.tree.swap(dragged, target),
+            Some(side) => q.tree = q.tree.clone().moved(dragged, target, side),
         }
+        q.active = dragged;
     }
 
-    pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    // ---- drawing
+
+    pub(super) fn quad_header(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         // A temporary Meta page takes the header too. Keep the active pane
         // intact so closing Meta restores its terminal or browser controls.
         if self.aside == Some(super::Aside::Meta) {
@@ -1229,120 +1495,160 @@ impl Shell {
         }
         let q = self.quad.as_ref()?;
         match q.active {
-            // (a chat split in: its title's its own, in its pane)
-            0 | 4.. => None,
-            1 => Some(q.browser.clone().into_any_element()),
-            index => {
-                let terminal = q.terminals[index - 2].clone();
-                let host = terminal
-                    .read(cx)
-                    .pane
-                    .read(cx)
-                    .current()
-                    .map(|t| t.read(cx).host_label())
-                    .unwrap_or_default();
-                Some(
-                    frontend_gpui::header::Header::new()
-                        .start("Terminal")
-                        .start(div().text_color(cx.theme().muted_foreground).child(host))
-                        .end(
-                            div()
-                                .id("new-quad-tab")
-                                .cursor_pointer()
-                                .p(px(8.))
-                                .child(super::prefs_kit::icon("adwaita/tab-new-symbolic.svg", 16.))
-                                .on_click(move |_, _, cx| {
-                                    terminal.update(cx, |v, cx| v.tab(None, cx))
-                                }),
-                        )
-                        .into_any_element(),
-                )
-            }
+            PaneId::Browser(n) => match q.browsers.get(&n)? {
+                Browser::Here(view, ..) => Some(view.clone().into_any_element()),
+                // (another host's has its bar over its page)
+                Browser::There(..) => None,
+            },
+            _ => None,
         }
     }
-    pub(super) fn quad_view(
-        &mut self,
-        chat: AnyElement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tiles: Vec<client_core::wells::WellId> = self.quad.as_ref().map(|q| q.tiles.iter().map(|(n, _)| *n).collect()).unwrap_or_default();
-        let tile_views: Vec<AnyElement> = tiles.into_iter().map(|n| self.draw_well(n, window, cx)).collect();
-        let q = self.quad.as_ref().unwrap();
-        let (w, fallback) = Quad::dimensions(window);
-        let height = q.height.clone();
-        let origin = q.origin.clone();
-        let h = if height.get() > 0 {
-            height.get()
-        } else {
-            fallback
+
+    /// A pane's bar: its icon, title and host, and × (not on the window's own chat); a terminal's new tab too.
+    fn pane_bar(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (title, host) = self.pane_title(id, cx);
+        // (this machine's own not said: only another's tells anything)
+        let here = self.frame.local.as_ref().map(|k| self.res_host_name(k));
+        let host = host.filter(|h| Some(h) != here.as_ref());
+        let icon = match id {
+            PaneId::Chat(_) => "baude/baude-app-baude-symbolic.svg",
+            PaneId::Browser(_) => "adwaita/web-browser-symbolic.svg",
+            PaneId::Terminal(_) => "adwaita/utilities-terminal-symbolic.svg",
         };
-        let browser = q.browser.read(cx);
-        // (its native page shown only while its pane is: a closed one's would float over the others)
-        browser.visible(
-            q.cell[1].is_some()
-                // (a divider or a pane dragged: a native page takes the pointer's moves over it from the window, so
-                // a drag across it would stop there)
-                // (this window's drag: the app's one drag is the active window's)
-                && !(cx.has_active_drag() && window.is_window_active())
-                && q.alt_drag.is_none()
-                && !self.pick_frame
-                && self.menu.is_none()
-                && !self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|t| t.read(cx).over_window()),
-        );
+        let button = |name: &'static str, path: &'static str, tip: String| {
+            div()
+                .id(gpui::SharedString::from(format!("pane-{name}-{id}")))
+                .size(px(22.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+                .child(super::view::tinted(path, theme.muted_foreground))
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        };
+        let term = match id {
+            PaneId::Terminal(n) => self.quad.as_ref().and_then(|q| q.terminals.get(&n)).map(|(t, _)| t.clone()),
+            _ => None,
+        };
+        row()
+            .flex_shrink_0()
+            .h(px(28.))
+            .gap(px(7.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .text_size(px(Metrics::of(&self.package).caption))
+            .child(super::view::tinted(icon, theme.muted_foreground))
+            .child(div().flex_shrink_1().min_w_0().truncate().child(title))
+            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).children(host))
+            .children(term.map(|term| {
+                button("tab", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
+                    .on_click(move |_, _, cx| term.update(cx, |v, cx| v.tab(None, cx)))
+            }))
+            .children((id != PaneId::MAIN).then(|| {
+                button("close", "adwaita/window-close-symbolic.svg", say("tiles.close", &[])).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Err(why) = this.close_pane(&id.to_string(), cx) {
+                        this.toast(why, cx);
+                    }
+                }))
+            }))
+            .into_any_element()
+    }
+
+    /// What's in a pane, under its bar.
+    fn pane_body(&mut self, id: PaneId, main: &mut Option<AnyElement>, width: i32, shown: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let over = self.over_browser();
+        let skin = self.skin.clone();
+        let empty = || div().into_any_element();
+        match id {
+            PaneId::MAIN => main.take().unwrap_or_else(empty),
+            PaneId::Chat(n) => self.draw_well(n, window, cx),
+            PaneId::Terminal(n) => self.quad.as_ref().and_then(|q| q.terminals.get(&n)).map_or_else(empty, |(t, _)| t.clone().into_any_element()),
+            PaneId::Browser(n) => match self.quad.as_ref().and_then(|q| q.browsers.get(&n)) {
+                Some(Browser::Here(view, ..)) => {
+                    let view = view.clone();
+                    view.read(cx).visible(shown);
+                    div().size_full().flex().flex_col().children(EmissionView::frame_page(&view, over, window, cx)).into_any_element()
+                }
+                Some(Browser::There(view, _)) => {
+                    let view = view.clone();
+                    view.update(cx, |pane, cx| {
+                        pane.shell_overlay = over;
+                        pane.skin = Some(skin);
+                        pane.dock_width = width as f32;
+                        pane.after(cx);
+                    });
+                    div().size_full().child(view).into_any_element()
+                }
+                None => empty(),
+            },
+        }
+    }
+
+    /// A terminal that's taken the window's focus, however: its pane the one with the keys (a chat's box says so itself:
+    /// activate_on_focus).
+    fn follow_typing(&mut self, window: &Window, cx: &gpui::App) {
+        let Some(q) = self.quad.as_mut() else { return };
+        let typed_in = q.terminals.iter().find_map(|(n, (view, _))| {
+            let term = view.read(cx).pane.read(cx).current()?;
+            term.read(cx).focus_handle().is_focused(window).then_some(PaneId::Terminal(*n))
+        });
+        if q.typed_in != typed_in {
+            q.typed_in = typed_in;
+            q.active = typed_in.filter(|id| q.tree.has(*id)).unwrap_or(q.active);
+        }
+    }
+
+    pub(super) fn quad_view(&mut self, chat: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_typing(window, cx);
+        let Some(q) = self.quad.as_mut() else { return chat };
+        let (w, h) = q.room(window);
+        let (panes, grips) = q.tree.layout(w, h, GUTTER as i32);
+        q.rects = panes.clone();
+        let (size, origin, tree) = (q.size.clone(), q.origin.clone(), std::rc::Rc::new(q.tree.clone()));
+        let (dragging, hint, active) = (q.alt_drag, q.drop_hint, q.active);
         if q.preview && q.started.elapsed().as_secs() >= 3 {
-            browser.preview_activity();
-            let term = q.terminals[0].read(cx).pane.read(cx).current();
-            if let Some(t) = term {
-                t.update(cx, |term, cx| term.glow_on(None, cx));
+            if let Some(Browser::Here(view, ..)) = q.browsers.values().next() {
+                view.read(cx).preview_activity();
+            }
+            if let Some(term) = q.terminals.values().next().and_then(|(t, _)| t.read(cx).pane.read(cx).current()) {
+                term.update(cx, |term, cx| term.glow_on(None, cx));
             }
         }
-        let mut tiles = div()
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .m(px(GUTTER))
-            .overflow_hidden()
-            .child(
-                gpui::canvas(
-                    move |bounds, window, _| {
-                        origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-                        let h = f32::from(bounds.size.height) as i32;
-                        if height.replace(h) != h {
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-        let page = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .children(EmissionView::frame_page(&q.browser, self.over_browser(), window, cx))
-            .into_any_element();
-        let (panes, grips) = q.layout(w, h, GUTTER as i32);
-        let (dragging, hint) = (q.alt_drag, q.drop_hint);
+        // (a native page shows only while its pane does and nothing's over it; not while a gap or a pane's dragged: it
+        // takes the pointer's moves over it from the window, so a drag across it would stop there. The app's one drag
+        // is the active window's)
+        let pages = !(cx.has_active_drag() && window.is_window_active())
+            && dragging.is_none()
+            && !self.pick_frame
+            && self.menu.is_none()
+            && !self.terminal.as_ref().is_some_and(|t| t.read(cx).over_window());
+        let mut tiles = div().flex_1().min_h_0().min_w_0().relative().m(px(GUTTER)).overflow_hidden().child(
+            gpui::canvas(
+                move |bounds, window, _| {
+                    origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+                    let now = (f32::from(bounds.size.width) as i32, f32::from(bounds.size.height) as i32);
+                    if size.replace(now) != now {
+                        // (drawn again in the new room: a refresh asked for while drawing isn't heard)
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
         let accent = cx.theme().primary;
-        for (i, child) in [
-            chat,
-            page,
-            q.terminals[0].clone().into_any_element(),
-            q.terminals[1].clone().into_any_element(),
-        ]
-        .into_iter()
-        .chain(tile_views)
-        .enumerate()
-        {
-            let Some([x, y, width, height]) = panes[i] else { continue };
+        let mut main = Some(chat);
+        for (id, [x, y, width, height]) in panes.iter().copied() {
+            let body = self.pane_body(id, &mut main, width, pages, window, cx);
+            let bar = self.pane_bar(id, cx);
             tiles = tiles.child(
                 div()
-                    .id(("quad-pane", i))
+                    .id(gpui::SharedString::from(format!("pane-{id}")))
                     .absolute()
                     .left(px(x as f32))
                     .top(px(y as f32))
@@ -1350,37 +1656,39 @@ impl Shell {
                     .h(px(height as f32))
                     .flex()
                     .flex_col()
-                    .min_h_0()
-                    .min_w_0()
                     .overflow_hidden()
-                    // (each pane inset as the chat's is outside the panes: its own whole border, rounded as it)
+                    // (each pane inset as the chat's is outside the panes: its own whole border, rounded as it; the
+                    // one with the keys in the accent)
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(if id == active { accent } else { cx.theme().border })
                     .bg(cx.theme().list)
-                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        let Some(q) = &mut this.quad else { return };
+                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         // (held with Alt: dragged onto another pane, to swap with it or snap to its side)
-                        if ev.modifiers.alt {
-                            q.alt_drag = Some(i);
+                        if let Some(q) = this.quad.as_mut().filter(|_| ev.modifiers.alt) {
+                            q.alt_drag = Some(id);
                             q.drop_hint = None;
                             cx.notify();
                         }
-                        if q.active != i {
-                            q.active = i;
-                            cx.notify()
+                        // (its bar pressed too: that chat the window's; not while a page (Meta's, the Inbox) is over the
+                        // window's own, which stays)
+                        match id {
+                            PaneId::Chat(n) if n != super::wells::MAIN || this.aside.is_none() && !this.view.inbox_open => {
+                                this.activate_well(n, true, window, cx)
+                            }
+                            _ => this.pane_active(id, cx),
                         }
                     }))
-                    .when(dragging == Some(i), |el| el.opacity(0.6))
-                    .child(child),
+                    .when(dragging == Some(id), |el| el.opacity(0.6))
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().min_w_0().flex().flex_col().overflow_hidden().child(body)),
             );
         }
         // (where an Alt drag would put it: the middle shaded for a swap, an edge for a snap)
         if let Some((t, side)) = hint
-            && let Some([x, y, pw, ph]) = panes.get(t).copied().flatten()
+            && let Some((_, [x, y, pw, ph])) = panes.iter().find(|(id, _)| *id == t)
         {
-            use client_core::frame::grid::Side;
-            let (x, y, pw, ph) = (x as f32, y as f32, pw as f32, ph as f32);
+            let (x, y, pw, ph) = (*x as f32, *y as f32, *pw as f32, *ph as f32);
             let [sx, sy, sw, sh] = match side {
                 None => [x + pw / 4., y + ph / 4., pw / 2., ph / 2.],
                 Some(Side::Left) => [x, y, pw / 2., ph],
@@ -1388,16 +1696,21 @@ impl Shell {
                 Some(Side::Above) => [x, y, pw, ph / 2.],
                 Some(Side::Below) => [x, y + ph / 2., pw, ph / 2.],
             };
-            tiles = tiles.child(
-                div().absolute().left(px(sx)).top(px(sy)).w(px(sw)).h(px(sh)).rounded(px(6.)).bg(accent.opacity(0.22)),
-            );
+            tiles = tiles.child(div().absolute().left(px(sx)).top(px(sy)).w(px(sw)).h(px(sh)).rounded(px(6.)).bg(accent.opacity(0.22)));
         }
-        for i in 0..4 {
-            let Some([x, y, width, height]) = grips[i] else { continue };
-            let lit = q.hovered == Some(i)
-                || (q.hovered == Some(i ^ 1) && q.cuts.linked(i) && !window.modifiers().shift);
-            let accent = cx.theme().primary.opacity(0.75);
-            let grip = div()
+        let hovered = self.quad.as_ref().and_then(|q| q.hovered.clone());
+        for (i, grip) in grips.into_iter().enumerate() {
+            // (the other half of a grid's gap lit too, where it'd go with this one)
+            let lit = hovered.as_ref().is_some_and(|h| {
+                h.same(&grip)
+                    || !window.modifiers().shift
+                        && h.path == grip.path
+                        && h.at == grip.at ^ 1
+                        && self.quad.as_mut().is_some_and(|q| q.tree.joined(&grip))
+            });
+            let [x, y, width, height] = grip.rect;
+            let (axis, over) = (grip.axis, grip.clone());
+            let el = div()
                 .id(("quad-resize", i))
                 .absolute()
                 .left(px(x as f32))
@@ -1407,30 +1720,16 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(divider_rule(i >= 2).bg(if lit {
-                    accent
-                } else {
-                    gpui::transparent_black()
-                }))
-                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                .child(divider_rule(axis == Axis::Column).bg(if lit { accent.opacity(0.75) } else { gpui::transparent_black() }))
+                .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                     let Some(q) = this.quad.as_mut() else { return };
-                    if *over || q.hovered == Some(i) {
-                        q.hovered = over.then_some(i);
+                    if *on || q.hovered.as_ref().is_some_and(|h| h.same(&over)) {
+                        q.hovered = on.then(|| over.clone());
                         cx.notify();
                     }
                 }))
-                .on_drag(
-                    Segment(i, q.cuts, window.modifiers().shift),
-                    |_, _, _, cx| cx.new(|_| DragHandle),
-                );
-            tiles = tiles.child(if i < 2 {
-                grip.cursor_col_resize()
-            } else {
-                grip.cursor_row_resize()
-            });
-        }
-        if let Some(q) = self.quad.as_mut() {
-            q.rects = panes.clone();
+                .on_drag(GapDrag(grip, tree.clone()), |_, _, _, cx| cx.new(|_| DragHandle));
+            tiles = tiles.child(if axis == Axis::Row { el.cursor_col_resize() } else { el.cursor_row_resize() });
         }
         tiles
             .id("quad-grid")
@@ -1459,31 +1758,21 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .on_drag_move(
-                cx.listener(|this, e: &gpui::DragMoveEvent<Segment>, _, cx| {
-                    let Some(&Segment(i, initial, shift)) =
-                        e.dragged_item().downcast_ref::<Segment>()
-                    else {
-                        return;
-                    };
-                    let Some(q) = this.quad.as_mut() else { return };
-                    let (origin, size) = (e.bounds.origin, e.bounds.size);
-                    let [w, h] = [f32::from(size.width) as i32, f32::from(size.height) as i32];
-                    let (p, n) = if i < 2 {
-                        (e.event.position.x - origin.x, w)
-                    } else {
-                        (e.event.position.y - origin.y, h)
-                    };
-                    let at = initial.pixels(w, h, GUTTER as i32)[i];
-                    q.cuts = initial.moved(
-                        i,
-                        (f32::from(p) - GUTTER / 2.) as f64 - at as f64,
-                        n - GUTTER as i32,
-                        shift || e.event.modifiers.shift,
-                    );
-                    cx.notify()
-                }),
-            )
+            .on_drag_move(cx.listener(|this, e: &gpui::DragMoveEvent<GapDrag>, _, cx| {
+                let Some(GapDrag(grip, initial)) = e.dragged_item().downcast_ref::<GapDrag>().cloned() else { return };
+                let Some(q) = this.quad.as_mut() else { return };
+                // (laid out otherwise since the drag began (Meta's set_layout, a pane closed): not put back as it was)
+                if q.tree != *initial && q.gap_drag.as_ref() != Some(&q.tree) {
+                    return;
+                }
+                let (p, at) = match grip.axis {
+                    Axis::Row => (e.event.position.x - e.bounds.origin.x, grip.rect[0]),
+                    Axis::Column => (e.event.position.y - e.bounds.origin.y, grip.rect[1]),
+                };
+                q.tree = initial.dragged(&grip, f64::from(f32::from(p) - GUTTER / 2.) - at as f64, e.event.modifiers.shift);
+                q.gap_drag = Some(q.tree.clone());
+                cx.notify()
+            }))
             .into_any_element()
     }
 }

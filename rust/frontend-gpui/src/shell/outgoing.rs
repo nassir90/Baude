@@ -146,6 +146,8 @@ impl Shell {
         let reply = reply.filter(|(_, ask)| !attached || !ask.ask.question.as_ref().is_some_and(Option::is_some));
         if reply.is_none() {
             if !speaking && self.command(&text, Some(window), cx) { return; }
+            // (another host's picked for this New session: it goes there first)
+            if self.send_moves(cx) { return; }
             // (a chat being started or moved: what's typed waits for it in the box, unless it's what starts it)
             if self.pending && owner.is_some() { return; }
             // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
@@ -373,6 +375,11 @@ impl Shell {
     /// The new chat well's page was starting couldn't be: what was written for it given back.
     pub(super) fn new_not_started(&mut self, well: WellId, cx: &mut Context<Self>) {
         for m in self.outbox.not_started(|p| p.well == well) { self.give_back(m, None, cx); }
+    }
+
+    /// Whether something typed is waiting for the new chat well's page is starting.
+    pub(super) fn new_written(&self, well: WellId) -> bool {
+        self.outbox.iter().any(|m| m.to == To::New && m.with.well == well && !m.with.spoken)
     }
 
     /// The new chat well's page was starting is there: what was written for it goes to it.
@@ -920,7 +927,8 @@ impl Shell {
     fn start_unsent(&self, line: Vec<Message<Parts>>) {
         let Some(host) = self.host_for_new() else { return };
         let Some(client) = self.network.client(&host) else { return };
-        let (cwd, options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options());
+        let (cwd, options, named) = (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options(), self.new_host_name(&host));
+        let network = self.network.clone();
         self.runtime.spawn(async move {
             let mut chat = None;
             for m in line {
@@ -929,7 +937,8 @@ impl Shell {
                 if chat.is_none() {
                     // (its words with the request that starts it: one trip to its host, not two)
                     let prompt = if attached.is_empty() { text.as_str() } else { "" };
-                    let Ok(started) = client.start_chat_of(cwd.as_deref(), &options, prompt, None, None).await else { return };
+                    let request = client_core::chat::start_request(cwd.as_deref(), &options, prompt, None, None);
+                    let Ok(started) = network.start_session(&host, &named, request).await else { return };
                     chat = Some(started.id);
                     if !prompt.is_empty() { continue; }
                 }

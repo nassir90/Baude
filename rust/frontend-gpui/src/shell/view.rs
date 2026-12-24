@@ -3288,7 +3288,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let dots = dots_row(shown, cx);
         let mut details = self.mode_notices();
         if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
-            details.insert(0, (error, true));
+            // (a start on the host picked that failed: said quietly, as a host's state is)
+            details.insert(0, (error, !self.pick_failed()));
         }
         let status = row()
             .min_h(px(26.))

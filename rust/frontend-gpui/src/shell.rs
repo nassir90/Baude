@@ -2593,6 +2593,11 @@ impl Shell {
             && self.pick_move() != desktop::DraftMove::Stay
     }
 
+    /// Whether what's said at the open chat's foot is why the host picked for it couldn't start it.
+    fn pick_failed(&self) -> bool {
+        self.failure.is_some() && self.draft_to.as_ref().is_some_and(|p| p.state == Moving::Failed && p.chat == self.view.selected_chat)
+    }
+
     /// A host picked while chat was being started (or moved) is picked for it.
     fn bind_pick(&mut self, chat: &HostItem) {
         if let Some(pick) = self.draft_to.as_mut().filter(|p| p.chat.is_none()) {

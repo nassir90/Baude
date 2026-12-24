@@ -467,7 +467,7 @@ pub fn unpictured(text: &str) -> String {
 
 /// The clock now, as the foot says when it was read (14:05).
 pub fn clock_now() -> String {
-    jiff::Zoned::now().strftime("%H:%M").to_string()
+    crate::when::clock_time(crate::when::now())
 }
 
 /// A time (seconds) as a resolution says it was written (2026-12-13 09:30).

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::{
     deps,
     jsonfields::{Loose, Said, Truthy, said},
-    lookup::{fmt_age, full_time, tilde},
+    lookup::{full_time, tilde},
     procs,
     server::{Host, Sender},
     state::{encode, now},
@@ -625,7 +625,7 @@ struct Cell {
 fn age(at: Option<i64>, t: f64) -> Cell {
     match at {
         Some(at) => Cell {
-            text: fmt_age(t - at as f64),
+            text: baude_units::age(t - at as f64),
             key: Value::from(t - at as f64),
             tone: "",
             tip: full_time(at as f64),

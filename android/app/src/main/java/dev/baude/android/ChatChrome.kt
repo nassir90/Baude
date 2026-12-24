@@ -12,6 +12,8 @@ import java.util.Locale
  * background tasks, whether its host still has it, the API retrying, an interrupt waiting. Compose state, changed on
  * the main thread. */
 class Chrome {
+    val waitingMode = mutableStateOf<String?>(null) // An unanswered pick, cleared by a confirming listing.
+    var modeSelection = 0L
     val cost = mutableStateOf(0.0)
     var costSeen = 0.0                              // (the last total claude gave: spent_since)
     val lastTurn = mutableStateOf("")

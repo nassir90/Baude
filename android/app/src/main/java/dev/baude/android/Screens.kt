@@ -429,8 +429,13 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             }
         }
         }
-        (nextModeLine(session) ?: chat.said.value)?.let {
-            Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
+        val waitingMode = chat.chrome.waitingMode.value
+        val status = modeStatus(session, chat.said.value, waitingMode)
+        if (waitingMode != null && status.waiting == null) androidx.compose.runtime.SideEffect {
+            if (chat.chrome.waitingMode.value == waitingMode) chat.chrome.waitingMode.value = null
+        }
+        for (line in status.lines) {
+            Text(line, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
         }
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))

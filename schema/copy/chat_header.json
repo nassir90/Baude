@@ -11,7 +11,6 @@
     "fast_off": "Fast mode off",
     "fast_refused": "Fast mode wasn't switched: {$why}",
     "this_model": "This model",
-    "mode_refused": "couldn't switch to {$mode}: {$why}",
     "mode_next_launch": "{$was} is active. {$mode} will apply the next time this chat starts.",
     "mode_waiting": "No answer yet about switching to {$mode}.",
     "agent_declined": "The agent declined the request",

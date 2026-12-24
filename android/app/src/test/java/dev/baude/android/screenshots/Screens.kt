@@ -2560,6 +2560,18 @@ Which one leads the listing?
     }
 
     @Test fun chat() = chatAt("10-chat", "chat")
+
+    @Test fun savedPermissionWithError() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "default")
+                .put("next_permission_mode", "bypassPermissions")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        chat.said.value = dev.baude.android.Wording.ChatTurns.couldntRevert(why = dev.baude.android.Wording.HostStatus.noAnswer)
+        render("10-permission-saved") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
     /** The chat with the phone's text at a size whose line is taller than the box's buttons. */
     @Test fun chatLargerText() {
         Settings.textScale.value = 2.0f

@@ -82,6 +82,17 @@ internal fun nextModeLine(session: Msg.Session?): String? {
     return Wording.ChatHeader.modeNextLaunch(was = label(active), mode = label(next))
 }
 
+internal data class ModeStatus(val lines: List<String>, val waiting: String?)
+
+internal fun modeStatus(session: Msg.Session?, said: String?, waiting: String?): ModeStatus {
+    val unresolved = waiting?.takeUnless { it == session?.mode || it == session?.nextPermissionMode }
+    val slow = unresolved?.let { mode ->
+        val label = programModes(program(session?.model)).firstOrNull { it.first == mode }?.second ?: mode
+        Wording.ChatHeader.modeWaiting(mode = label)
+    }
+    return ModeStatus(listOfNotNull(said, nextModeLine(session), slow), unresolved)
+}
+
 /** The program a model runs on, as models.model_program says: claude, codex, antigravity, apple or pi. */
 fun program(model: String?): String = when {
     model == null -> "claude"
@@ -412,7 +423,7 @@ fun ControlsRow(inBar: Boolean, content: @Composable () -> Unit) {
  * model can't carry the conversation on). */
 @Composable
 fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (String, String) -> Unit,
-                 modelSet: (String) -> Unit = {}, inBar: Boolean = false) {
+                 modelSet: (String) -> Unit = {}, inBar: Boolean = false, chrome: Chrome? = null) {
     Mesh.tick.value
     val s = Mesh.session(hostId, sid) ?: return
     val asked = remember(hostId, sid) { mutableStateMapOf<String, String>() } // (what's been picked, till it's listed)
@@ -521,7 +532,12 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
                 mode) { v ->
                 val label = modes.firstOrNull { it.first == v }?.second ?: v
-                controlAnswer(hostId, sid, JSONObject().put("subtype", "set_permission_mode").put("mode", v)) { reply, error ->
+                val selection = chrome?.let { ++it.modeSelection }
+                chrome?.waitingMode?.value = null
+                val request = JSONObject().put("subtype", "set_permission_mode").put("mode", v)
+                    .put("save_for_next_launch", true)
+                controlAnswer(hostId, sid, request) { reply, error ->
+                    if (chrome?.modeSelection != selection) return@controlAnswer
                     val current = Mesh.session(hostId, sid)
                     val active = current?.mode ?: mode
                     val was = modes.firstOrNull { it.first == active }?.second ?: active
@@ -529,7 +545,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
                         reply?.optString("next_permission_mode") == v || current?.nextPermissionMode == v -> Unit
                         error == null -> said(Wording.ChatHeader.modeNote(mode = label))
                         active == v -> Unit
-                        error == Wording.HostStatus.noAnswer -> said(Wording.ChatHeader.modeWaiting(mode = label))
+                        error == Wording.HostStatus.noAnswer -> chrome?.waitingMode?.value = v
                         else -> said(Wording.ChatHeader.modeRefusedStill(mode = label,
                             why = error.trim().trimEnd('.').replace("bypassPermissions", Wording.ModeEffort.bypass), was = was))
                     }

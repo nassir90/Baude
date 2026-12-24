@@ -1,4 +1,4 @@
-//! The Files page (codeview.FilesPage, schema/ui/Files.panel.json): the chat's folder as a tree (folders first, then
+//! The Files page (schema/ui/Files.panel.json): the chat's folder as a tree (folders first, then
 //! files, by name; .git left out; what git ignores dimmed), or one folder at a time as a gallery (its folders as
 //! buttons, then its pictures in justified rows, then the rest as tiles). Read from the disk off the frontends' main
 //! loops; the thumbnails are the system's (thumbs).
@@ -52,7 +52,7 @@ pub struct Entry {
 }
 
 /// A folder's entries: folders first, then files, by name (case-insensitive, then as written); .git left out
-/// (codeview.file_children). An unreadable folder has none.
+/// An unreadable folder has none.
 pub fn children(folder: &str) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -125,7 +125,7 @@ pub fn root_for(path: &str, roots: &[&str]) -> String {
     repo_top(&folder).unwrap_or(folder)
 }
 
-/// Which of a folder's entries (paths) git ignores (codeview.git_ignored, FileIgnores: one git call per repository,
+/// Which of a folder's entries (paths) git ignores (FileIgnores: one git call per repository,
 /// off the main loop). Paths as given.
 pub fn ignored(paths: &[String]) -> BTreeSet<String> {
     let mut by_top: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
@@ -231,7 +231,7 @@ pub struct TreeRow {
 }
 
 /// The tree's rows shown: root's entries, each open folder's under it (read with list), with what each row's tree
-/// lines are (pickers.TreeListView: one joined line per open folder, from under its icon down to its last row).
+/// lines are (one joined line per open folder, from under its icon down to its last row).
 pub fn tree_rows(
     root: &str,
     open: &BTreeSet<String>,
@@ -396,7 +396,7 @@ pub fn short_name(name: &str, most: usize) -> String {
 
 // ------------------------------------------------------------------------------------------ icons, opening --
 
-/// A file's icon (codeview.file_icon): the theme's generic one for its kind, so every text file has the same one;
+/// A file's icon: the theme's generic one for its kind, so every text file has the same one;
 /// only pictures, audio, video, PDFs and archives get another.
 pub fn file_icon(name: &str) -> &'static str {
     let mime = thumbs::mime_of(name);
@@ -435,7 +435,7 @@ pub fn is_markdown(path: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
-/// Whether the large view shows it (codeview.is_picture).
+/// Whether the large view shows it.
 pub fn is_picture(path: &str) -> bool {
     thumbs::mime_of(path).starts_with("image/")
 }

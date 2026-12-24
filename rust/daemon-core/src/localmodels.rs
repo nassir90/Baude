@@ -1,4 +1,4 @@
-//! The local models this machine has loaded now, for telemetry_read's local_models, as baudelib/localmodels.py says
+//! The local models this machine has loaded now, for telemetry_read's local_models
 //! them: MLX's (its one server's /baude/status) and Ollama's (its /api/ps), each with the chats running on it and the
 //! cache each holds. Asked when it's read, never kept.
 
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn caches_as_python_counts_them() {
-        // (each as baudelib/localmodels.py gives it)
+        // (each)
         let c = json!({"num_hidden_layers": 28, "num_attention_heads": 16, "num_key_value_heads": 8, "hidden_size": 2048});
         assert_eq!(kv_per_token(&config(c)), Some(114688));
         let kinds: Vec<&str> = ["full_attention", "linear_attention"].repeat(24);

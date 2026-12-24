@@ -460,7 +460,7 @@ androidComponents {
 
 /** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as rust/client-core/src/copy.rs reads
  * them), as Kotlin made as the app's built (dev.baude.android.Wording, in build/generated: never kept): an object
- * for each group (hosts.json: Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
+ * for each group (Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
  * Wording.Hosts.looking(host = name)). A {$n :number}'s a Number, said with its thousands grouped; a .match's variants
  * are a when, the best fit first. */
 abstract class BaudeCopy : DefaultTask() {
@@ -1279,7 +1279,7 @@ abstract class WireSchema : DefaultTask() {
         fail("$n: $e")
     }
 
-    /** What's wrong with a JSON text that JsonSlurper lets by, where wire.py's loader (Python's json) refuses it, if
+    /** What's wrong with a JSON text that JsonSlurper lets by, where wire.py's loader refuses it, if
      * anything: a key twice in one object, and where (its path; JsonSlurper keeps the last one), a text cut short or
      * with more after its end, a } or ] that closes nothing or the other, a comma before one. */
     private fun lax(text: String): String? {
@@ -1497,7 +1497,7 @@ abstract class WireSchema : DefaultTask() {
 
     /** What a request a host takes (one of takes' ops, as a request's line has it) is answered with if it can't be:
      * refused(UNSUPPORTED) for an op it doesn't take, refused(INVALID) for fields not as the schema has them; null for
-     * one it takes as it is (wire.refusal). What's wrong, in the log too. */
+     * one it takes as it is. What's wrong, in the log too. */
     fun refusal(msg: JSONObject, takes: Set<String> = TAKEN): JSONObject? {
         val op = msg.optString("op")
         val bad = if (op !in takes) "no op '" + op + "' here" else invalid(msg) ?: return null
@@ -1514,7 +1514,7 @@ abstract class WireSchema : DefaultTask() {
         if (LINES[msg.optString("op")].orEmpty().none { it.second in REQUEST }) "no request " + msg.optString("op")
         else problems(msg, REQUEST).firstOrNull()
 
-    /** Everything about a message that isn't as the schema has it, types too (wire.problems): as the one of its op's
+    /** Everything about a message that isn't as the schema has it, types too: as the one of its op's
      * lines (of those kinds, if kinds is given) it's nearest; none if it's one of them. */
     fun problems(msg: JSONObject, kinds: Set<String>? = null): List<String> {
         val op = msg.optString("op")

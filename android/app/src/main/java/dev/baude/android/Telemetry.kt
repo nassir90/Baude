@@ -55,7 +55,7 @@ import java.time.LocalDate
 import java.util.Locale
 
 /** What this app tells its own host (this phone's: PhoneHost, the telemetry op) of chats as it happens
- * (telemetryview.py's Recorder, the same): while that host's telemetry is on, each chat opened, coming in front (its
+ * While that host's telemetry is on, each chat opened, coming in front (its
  * screen shown, the app in front) or leaving it, each turn sent and each turn's end (how long it took, its model and
  * effort, its tokens), by its host's id and its session's id, each with its own time. Nothing is sent anywhere else. */
 object Telemetry {
@@ -213,7 +213,7 @@ private fun tokens(n: Long) = fmtTokens(n)
 
 private fun effortSaid(e: String?) = e?.let { Wording.byKey["mode_effort.effort_$it"] ?: it } ?: "–"
 
-/** Each day's level in the grid, 0 to 4 (telemetryview.levels). */
+/** Each day's level in the grid, 0 to 4. */
 private fun levels(days: List<Msg.TelemetryDay>): Map<String, Int> {
     val most = days.maxOfOrNull { it.tokens?.toLong() ?: 0L } ?: 0
     return days.associate { d ->
@@ -244,18 +244,18 @@ private fun TokenGrid(days: List<Msg.TelemetryDay>) {
     }
 }
 
-/** usage's tokens, each kind apart, in the order they're shown (telemetryview.KINDS): input, cache writes, cache
+/** usage's tokens, each kind apart, in the order they're shown: input, cache writes, cache
  * reads, output, and older turns' input with their cache in it. */
 private fun kinds(input: Long?, cacheWrite: Long?, cacheRead: Long?, output: Long?, inputWithCache: Long?) = listOf(
     Wording.Meta.input to (input ?: 0L), Wording.Telemetry.cacheWrite to (cacheWrite ?: 0L),
     Wording.Telemetry.cacheRead to (cacheRead ?: 0L), Wording.Meta.output to (output ?: 0L),
     Wording.Telemetry.inputWithCache to (inputWithCache ?: 0L))
 
-/** A row each kind of token (telemetryview.token_rows), the older turns' only where there are some. */
+/** A row each kind of token, the older turns' only where there are some. */
 private fun tokenRows(k: List<Pair<String, Long>>): List<@Composable () -> Unit> =
     k.filterIndexed { i, (_, n) -> i < 4 || n > 0 }.map { (name, n) -> valueRow(name, tokens(n)) }
 
-/** A model's row (telemetryview.model_expander): its name, its slug on a long-press, its turns after it; tapped,
+/** A model's row: its name, its slug on a long-press, its turns after it; tapped,
  * opened to its tokens, a row each kind, as Adw.ExpanderRow is. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun modelExpander(m: Msg.TelemetryModel, name: String, slug: String?): @Composable () -> Unit = {
@@ -280,13 +280,13 @@ private fun modelExpander(m: Msg.TelemetryModel, name: String, slug: String?): @
 }
 
 private const val ERRORS_SHOWN = 20
-private const val MEMORY_HISTORY_S = 600 // (what grew is over this long: telemetryview.PROCS_HISTORY_S)
+private const val MEMORY_HISTORY_S = 600 // (what grew is over this long)
 private const val COUNTS_SHOWN = 10
 private const val COUNTS_DAYS = 7
 private val USED_KINDS = setOf("part", "menu", "screen")
 private val TIMED_KINDS = setOf("part", "menu", "op", "callback")
 
-/** A count's name as a row says it (telemetryview.count_title): a part's entity and part, else its name. */
+/** A count's name as a row says it: a part's entity and part, else its name. */
 private fun countTitle(c: Msg.TelemetryCount): String {
     val name = c.name.orEmpty()
     if (c.kind == "part" || c.kind == "menu") {
@@ -297,7 +297,7 @@ private fun countTitle(c: Msg.TelemetryCount): String {
     return name
 }
 
-/** A count (telemetryview.count_row): its process's logo, its name, how many times (and a screen's time in front;
+/** A count: its process's logo, its name, how many times (and a screen's time in front;
  * slow: its time each). */
 @Composable
 private fun CountRow(c: Msg.TelemetryCount, slow: Boolean) {
@@ -318,7 +318,7 @@ private const val LINKS_DAYS = 3 // (Connections: its apps' links' latest drops,
 private const val LINKS_SHOWN = 20
 private val LINK_SHOWN = setOf("down", "failed", "up") // (what the device did is in the rows, by their cause)
 
-/** A link row (TelemetryLink) as Connections says it (telemetryview.link_said): (title, subtitle): what happened to
+/** A link row (TelemetryLink) as Connections says it: (title, subtitle): what happened to
  * which host, and how it went (its place, how long it was up, the tries, what the device was doing, the error). */
 internal fun linkSaid(r: Msg.TelemetryLink): Pair<String, String> {
     val name = r.name ?: r.host ?: "–"
@@ -332,11 +332,11 @@ internal fun linkSaid(r: Msg.TelemetryLink): Pair<String, String> {
     return title to bits.filterNotNull().joinToString(" · ")
 }
 
-/** Connections' rows (telemetryview.link_rows): the latest LINKS_SHOWN drops, failed tries and comebacks, the latest first. */
+/** Connections' rows: the latest LINKS_SHOWN drops, failed tries and comebacks, the latest first. */
 internal fun linkRows(rows: List<Msg.TelemetryLink>): List<Msg.TelemetryLink> =
     rows.asReversed().filter { it.kind in LINK_SHOWN }.take(LINKS_SHOWN)
 
-/** A link row (telemetryview.link_row): its app's logo, what happened and how, how long ago. */
+/** A link row: its app's logo, what happened and how, how long ago. */
 @Composable
 private fun LinkRow(r: Msg.TelemetryLink) {
     val c = LocalBaude.current
@@ -348,7 +348,7 @@ private fun LinkRow(r: Msg.TelemetryLink) {
 
 private fun whereSaid(screen: String?, part: String?) = listOfNotNull(screen, part).joinToString(" · ").ifEmpty { "–" }
 
-/** An error (telemetryview.error_row): its process's logo, its type and message, how long ago it last happened and how
+/** An error: its process's logo, its type and message, how long ago it last happened and how
  * many times; tapped, opened to where it was raised, what was on screen, the user's last actions before it and the
  * code it ran, as Adw.ExpanderRow is. */
 private fun errorExpander(e: Msg.TelemetryError): @Composable () -> Unit = {
@@ -398,10 +398,10 @@ private fun valueRow(title: String, value: String?, slug: String? = null, ago: S
     }
 }
 
-/** A size, a change in one too (telemetryview.said_bytes): kB under a MB. */
+/** A size, a change in one too: kB under a MB. */
 internal fun saidBytes(n: Long): String = formatBytes(n, ByteStyle.MEMORY, signed = true)
 
-/** A process's Memory row's subtitle (telemetryview.memory_said): its memory (the phone's total PSS, else its
+/** A process's Memory row's subtitle: its memory (the phone's total PSS, else its
  * resident) and its Python objects, or the last trim level its phone asked for. */
 internal fun memorySaid(p: MemorySnap.Shown): String {
     val size = saidSize(p.totals["pss_total"] ?: p.totals["rss"] ?: p.totals["footprint"])
@@ -412,7 +412,7 @@ internal fun memorySaid(p: MemorySnap.Shown): String {
     }
 }
 
-/** A process's Memory rows, opened (telemetryview.memory_children): what grew most (or that nothing did), its lines
+/** A process's Memory rows, opened: what grew most (or that nothing did), its lines
  * allocating, then its totals: (title, value) each, a null value the nothing-grew row's. */
 internal fun memoryChildren(p: MemorySnap.Shown): List<Pair<String, String?>> =
     p.grew.map { (name, n, b) -> name to Wording.Telemetry.memoryGrew(count = MemorySnap.saidCount(n), size = saidBytes(b)) }
@@ -421,7 +421,7 @@ internal fun memoryChildren(p: MemorySnap.Shown): List<Pair<String, String?>> =
             size = saidBytes(it.bytesChange?.toLong() ?: 0)) } +
         p.totals.map { (k, v) -> k to saidBytes(v).removePrefix("+") }
 
-/** A process's Memory row (telemetryview.Page.took_memory's): its app's logo, its name and what memorySaid says;
+/** A process's Memory row: its app's logo, its name and what memorySaid says;
  * tapped, opened to memoryChildren, as Adw.ExpanderRow is. */
 private fun memoryExpander(p: MemorySnap.Shown, name: String): @Composable () -> Unit = {
     val c = LocalBaude.current
@@ -437,16 +437,16 @@ private fun memoryExpander(p: MemorySnap.Shown, name: String): @Composable () ->
     }
 }
 
-private val PROVIDER_NAMES = mapOf("mlx" to "MLX", "ollama" to "Ollama") // (baudelib.providers.NAMES)
+private val PROVIDER_NAMES = mapOf("mlx" to "MLX", "ollama" to "Ollama")
 
-/** A loaded local model's memory (telemetryview.local_size): with how much of it is in GPU memory where that's less. */
+/** A loaded local model's memory: with how much of it is in GPU memory where that's less. */
 private fun localSize(m: Msg.TelemetryLocalModel): String {
     val size = saidSize(m.bytes?.toLong())
     val gpu = m.vram?.toLong()
     return if (gpu != null && m.bytes != null && gpu < m.bytes.toLong()) Wording.Telemetry.modelGpu(size = size, gpu = saidSize(gpu)) else size
 }
 
-/** A local model loaded on the host's machine (telemetryview.Page.took_local's): its name, its provider and how many
+/** A local model loaded on the host's machine: its name, its provider and how many
  * chats are on it, its memory after it; tapped, opened to its chats (opened at first if it has some), each with its
  * context and the cache it holds, as Adw.ExpanderRow is. */
 private fun localExpander(m: Msg.TelemetryLocalModel): @Composable () -> Unit = {
@@ -468,7 +468,7 @@ private fun localExpander(m: Msg.TelemetryLocalModel): @Composable () -> Unit = 
     }
 }
 
-/** Processes as a table (telemetryview.proc_table, without its lines over time: no room on a phone): Process, PID, CPU
+/** Processes as a table (without its lines over time: no room on a phone): Process, PID, CPU
  * and Memory, a line each of numbered (each with its name, numbered where its app has several), busiest first by sort
  * ("cpu" or "rss"; CPU's and Memory's headings sort by theirs), its app's logo before its name; under a rule, a bold
  * Total, the processes' CPU and memory added up (one that gave none left out). */
@@ -533,7 +533,7 @@ private fun ProcTable(numbered: List<Pair<Msg.TelemetryProc, String>>, sort: Str
     }
 }
 
-/** Settings → Telemetry (telemetryview.Page), Settings' fourth page: the host picked beside New session (this phone's
+/** Settings → Telemetry, Settings' fourth page: the host picked beside New session (this phone's
  * own, if it's picked), Collect Telemetry, then what that host keeps: its tokens by day over a year with the most
  * used model and effort and each model's, its machine now, its processes now, and (a computer's) line profiling with
  * its top lines. */
@@ -725,7 +725,7 @@ fun TelemetryPage() {
     }
 }
 
-/** Line profiling of a computer's processes (telemetryview.Page.show_profiling): on or off (what each profiles is
+/** Line profiling of a computer's processes: on or off (what each profiles is
  * Baude's own pick, or what telemetry_set named for it), each process's error, every process's top lines in the last
  * hour, each with its app's logo. */
 @Composable

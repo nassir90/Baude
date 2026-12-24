@@ -1,4 +1,4 @@
-//! Markdown as the chat shows it (markdownview.py): paragraphs, headings, lists, quotes, tables, code, links and
+//! Markdown as the chat shows it: paragraphs, headings, lists, quotes, tables, code, links and
 //! emphasis, built as DOM elements, never as HTML text, so a transcript can't put markup or script on the page.
 //! Raw HTML in the source is shown as the text it is.
 
@@ -195,7 +195,7 @@ fn draw_one(node: Node, top: usize) -> AnyView {
     }
 }
 
-/// A block of code (widgets.CodeBlock): monospace, scrolling sideways, its language and a copy button in its
+/// A block of code: monospace, scrolling sideways, its language and a copy button in its
 /// corner.
 pub fn code_block(language: &str, code: String) -> impl IntoView {
     let language = (!language.is_empty()).then(|| language.to_owned());

@@ -1,4 +1,4 @@
-//! A chat's folder that's gone (baudelib/worktree.py): a .claude/worktrees/<name> worktree (Claude Code's and Claude
+//! A chat's folder that's gone: a .claude/worktrees/<name> worktree (Claude Code's and Claude
 //! Desktop's) made again from its branch, as Claude Desktop does when it resumes a session whose worktree it removed
 //! as it archived it; else what to do instead, said in a line (Gone).
 

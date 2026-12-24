@@ -1,4 +1,4 @@
-//! A selection across the chat's text (chatfind.ChatSelection, GTK's chat_select.rs): a drag from one paragraph into
+//! A selection across the chat's text (GTK's chat_select.rs): a drag from one paragraph into
 //! another shades all it passes, in reading order (the first from where it began, those between whole, the last up to
 //! the pointer); ⌘C / Ctrl+C copies it, a blank line between paragraphs; ⌘A / Ctrl+A takes the whole chat; a click or
 //! Esc lets it go; Shift+click carries it on to there. Its ends are kept as (block, place in it), the block itself

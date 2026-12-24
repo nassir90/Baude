@@ -241,7 +241,7 @@ fn hf_hub() -> PathBuf {
     .join("hub")
 }
 
-/// The snapshot refs/main names, else the newest; None if none (models.hub_snapshot).
+/// The snapshot refs/main names, else the newest; None if none.
 fn hub_snapshot(path: &Path) -> Option<PathBuf> {
     let snap = match fs::read_to_string(path.join("refs/main")) {
         Ok(rev) => Some(path.join("snapshots").join(rev.trim())),

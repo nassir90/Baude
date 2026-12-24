@@ -1,4 +1,4 @@
-//! This machine's inference providers (Apple's, MLX's, Ollama's, an OpenAI-compatible endpoint's), as Python's
+//! This machine's inference providers (Apple's, MLX's, Ollama's, an OpenAI-compatible endpoint's)
 //! baudelib/providers.py finds them.
 
 use std::path::Path;
@@ -66,7 +66,7 @@ pub(crate) fn antigravity_limits(profile: &str) -> Option<Vec<baude_accounts::Li
     crate::antigravityquota::read(&home, true)
 }
 
-// ---- this machine's providers (providers.py's found, look, usable, local_providers)
+// ---- this machine's providers (look, usable, local_providers)
 
 use std::{
     io::Read,
@@ -114,7 +114,7 @@ const WAIT: Duration = Duration::from_secs(4);
 pub(crate) const DEFAULT_WINDOW: i64 = 32768;
 const OLLAMA_WINDOW: i64 = 4096;
 const NO_PI: &str = "pi isn't installed";
-/// deps' ollama probe's answer for an Ollama that answered wanting a key (deps.running_key).
+/// deps' ollama probe's answer for an Ollama that answered wanting a key.
 pub(crate) const WANTS_KEY: i64 = -401;
 
 fn re(pattern: &'static str) -> regex::Regex {
@@ -226,7 +226,7 @@ fn local_url(url: &str) -> bool {
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub(crate) struct Nothing {}
 
-/// A fetch's failure: Os (Python's OSError, as it reads) or Value (its answer isn't JSON).
+/// A fetch's failure: Os (as it reads) or Value (its answer isn't JSON).
 #[derive(Debug)]
 pub(crate) enum Fetch {
     Os(String),
@@ -870,7 +870,7 @@ pub(crate) fn usable(providers: &[FoundProvider], tools: bool) -> Vec<FoundProvi
         .collect()
 }
 
-/// The models besides Claude's this machine runs now (models.runnable_models), as last found.
+/// The models besides Claude's this machine runs now, as last found.
 /// Never waits, nor looks under the caller's lock: what the last look found (a look begun off-lock when it's
 /// stale; the first one publishes what's on disk at once, and heads are told when it changes).
 pub(crate) fn runnable() -> Vec<ModelEntry> {
@@ -967,7 +967,7 @@ pub(crate) fn probe(name: &str) -> Option<i64> {
     }
 }
 
-/// Every local model loaded on this machine now (localmodels.loaded's: MLX's first), each with its chats.
+/// Every local model loaded on this machine now (MLX's first), each with its chats.
 pub(crate) fn local_models(chats: &[crate::localmodels::LocalChat]) -> Vec<baude_wire::types::TelemetryLocalModel> {
     crate::localmodels::loaded(chats)
 }
@@ -1029,7 +1029,7 @@ fn mesh_kept() -> MeshKept {
     }
 }
 
-/// The mesh's endpoints here (Python's mesh_endpoints): those with an id and an http(s) url.
+/// The mesh's endpoints here: those with an id and an http(s) url.
 pub(crate) fn mesh_endpoints() -> Vec<MeshEndpoint> {
     let id_re = re(r"^[a-z0-9][a-z0-9_-]{0,30}$");
     mesh_kept()

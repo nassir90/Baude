@@ -1,5 +1,5 @@
 //! Feedback and its fixes, as the host does them for a head with no gh of its own (a phone's): a note filed as an
-//! issue (Python's ServerRunning.feedback), and Ongoing Feedback read and acted on (hostfixes.py, with the parts of
+//! issue, and Ongoing Feedback read and acted on (with the parts of
 //! the app's fixes.py it uses): the issues and where each stands (list), a fix's image (shot), and what's done
 //! (merge, discard, reopen, reply, fix, stop). A fix's round is a process of its own, `baude-daemon fix N` (round, below). Everything that runs gh or git runs off the host's lock.
 
@@ -89,7 +89,7 @@ pub(crate) fn gh_path() -> Option<PathBuf> {
     })
 }
 
-/// gh's Dep (deps.info's), as it's said with an error for want of it.
+/// gh's Dep, as it's said with an error for want of it.
 pub(crate) fn gh_dep() -> wire::Dep {
     let fix = gh_fix();
     wire::Dep {

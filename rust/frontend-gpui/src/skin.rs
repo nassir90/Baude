@@ -99,7 +99,7 @@ impl Skin {
             .and_then(baude_theme::Color::from_skin)
             .map_or_else(|| gpui::rgb(0xc8261d).into(), hsla);
         let shelf = look.shelf.as_ref();
-        // a present for each page, in turn, its icon on a label on its front (presents.rs, as themeshelf.py)
+        // a present for each page, in turn, its icon on a label on its front (presents.rs)
         let presents = shelf
             .filter(|shelf| !shelf.presents.is_empty())
             .map(|shelf| {
@@ -679,7 +679,7 @@ impl Skin {
             })
     }
 
-    /// A Bot's card (themeskin.bot_css): its paper, its trim (a gold rule just inside its edge; a ribbon down its right
+    /// A Bot's card: its paper, its trim (a gold rule just inside its edge; a ribbon down its right
     /// with a bow at its top; a postmarked stamp and a perforation) and its ornament (a bauble, holly, a star) at its top
     /// right, gold on greeting and evergreen paper, red on the rest; its rows kept clear of them.
     pub fn bot_card(&self, look: baude_theme::skin::BotLook, key: &str, content: Div) -> Div {

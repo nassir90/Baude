@@ -1,4 +1,4 @@
-//! The scene drawn (scenerender.py's Scene, ported): scene.json's glTF models placed and animated, lit by the sun
+//! The scene drawn: scene.json's glTF models placed and animated, lit by the sun
 //! (soft shadows), a hemisphere, the sky's light and point lights (colour cycles); HDR, multisampled, bloom over
 //! what's brighter than white, ACES-filmic tone mapping. Its slot's things (presents for chats, their names on their
 //! tags) at rest where the physics puts them.
@@ -226,7 +226,7 @@ impl SceneRenderer {
         // SAFETY: the context is current on this thread.
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) }.to_lowercase();
         let software = SOFTWARE.iter().any(|w| renderer.contains(w));
-        // (as scenerender.py: the theme's renderScale, software GL or not, so both draw the same picture)
+        // (the theme's renderScale, software GL or not, so both draw the same picture)
         let render_scale = f32_or(&scene, "renderScale", 0.75).clamp(0.3, 1.0);
         let ext = gl.supported_extensions();
         let anisotropy = if ext.contains("GL_EXT_texture_filter_anisotropic")
@@ -439,7 +439,7 @@ impl SceneRenderer {
     }
 
     /// A press at (x, y): the present under it held on a string from where it was pressed, pulled about in the
-    /// upright plane facing the camera through that point (scenerender.press). Whether one's held.
+    /// upright plane facing the camera through that point. Whether one's held.
     pub fn press(&mut self, x: f32, y: f32) -> bool {
         let hit = self.hit(x, y);
         self.held = None;
@@ -544,7 +544,7 @@ impl SceneRenderer {
     }
 
     /// The present `key` hops (the pointer's come to it): a little kick up, a floating one a turn too. Whether it
-    /// could (scenerender.hop: not in a still scene).
+    /// could (not in a still scene).
     pub fn hop(&mut self, key: &str) -> bool {
         if self.still {
             return false;
@@ -560,7 +560,7 @@ impl SceneRenderer {
         })
     }
 
-    /// The present `key` is tapped (its chat's opened): it jumps (scenerender.release_press).
+    /// The present `key` is tapped (its chat's opened): it jumps.
     pub fn tap(&mut self, key: &str) -> bool {
         self.kick(key, |b| b.v.y += 2.2)
     }
@@ -633,7 +633,7 @@ impl SceneRenderer {
                 }
                 self.settle = 0;
             } else if !self.still || ph.pull.is_some() {
-                // (a still scene's presents move only while one's held: scenerender.frame)
+                // (a still scene's presents move only while one's held)
                 ph.step(if dt > 0.0 { dt } else { 1.0 / 60.0 });
             } else if self.drawn < 3 {
                 for _ in 0..90 {

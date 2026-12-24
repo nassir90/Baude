@@ -407,7 +407,7 @@ fn env_counts(locations: &[Location]) -> String {
     }
 }
 
-/// One line on what a name is (lookup.Ref.summary), of its kind, its lookup's status and data, and its locations:
+/// One line on what a name is, of its kind, its lookup's status and data, and its locations:
 /// the catalogue's and signal_names' both.
 pub(crate) fn summary(
 kind: &str,

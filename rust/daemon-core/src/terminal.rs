@@ -1,4 +1,4 @@
-//! Terminals the host runs (the wire's terminal op, baudelib/hostterminal.py): a program in a pty here (portable-pty),
+//! Terminals the host runs (the wire's terminal op): a program in a pty here (portable-pty),
 //! its bytes carried to whoever's attached (a connection each), what they type carried back. One is kept running a
 //! while (TERMINAL_KEEP_S) once no one's attached, so a page that's been away attaches to it again (the last
 //! TERMINAL_KEPT_BYTES of what it wrote shown first, its program's questions to the terminal left out).

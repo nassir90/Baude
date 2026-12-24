@@ -344,7 +344,7 @@ pub(crate) fn local_read(docs: &Path, path: &str) -> Result<String, Said> {
     Ok(text_at(&at)?.unwrap_or_default())
 }
 
-/// The current pages and their accepted copies (docsreview.Review). An unambiguous rename keeps its page as one
+/// The current pages and their accepted copies. An unambiguous rename keeps its page as one
 /// change.
 /// A Bot's docs reviewed from as they are now (docsreview.Review(docs), as a chat's made a Bot: docs.seen.json made
 /// if there's none).

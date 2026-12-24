@@ -284,7 +284,7 @@ impl Shell {
                     .pr(px(2.))
                     .py(px(2.))
                     .rounded(px(card_radius))
-                    // (baude.raised: the code block's fill)
+                    // (the code block's fill)
                     .bg(theme.foreground.opacity(0.06))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(name.clone()).build(window, cx))
                     .child(tinted("adwaita/x-office-document-symbolic.svg", theme.foreground))

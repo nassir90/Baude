@@ -1,4 +1,4 @@
-//! Record in GPUI: the same window as the gtk-rs one (recordwindow.Window) on client-core's notebooks: the window's
+//! Record in GPUI: the same window as the gtk-rs one on client-core's notebooks: the window's
 //! bar (the left bar's toggle, the host, the notebook open in its middle, ☰), the pages and the notebooks on the
 //! left, what's open in tabs in the middle (a page of notes, a chat read), toasts as notifications. A page is drawn as
 //! Markdown while it's read and is its plain text while it's typed in (gpui-component's editor colours text but can't
@@ -160,7 +160,7 @@ struct Note {
 
 
 /// Each Bot's notebook's pages as its host has them, by the notebook's id.
-/// What this machine's records.json calls this machine, as the host picked (recordstore.HERE_HOST).
+/// What this machine's records.json calls this machine, as the host picked.
 const HERE_HOST: &str = "here";
 
 
@@ -207,7 +207,7 @@ enum Tab {
     Chat(Chat),
     /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
     Fixes,
-    /// A file's code (recordwindow.show_code: viewers.CodePage), from the Files page or Signal's names (P224-2).
+    /// A file's code (viewers.CodePage), from the Files page or Signal's names (P224-2).
     Code(CodeTab),
 }
 
@@ -653,7 +653,7 @@ impl Record {
             })
             .detach();
         }
-        // (meta:TEXT: said to Meta once this machine's host is reached)
+        // (said to Meta once this machine's host is reached)
         // (feedback: Send Feedback… opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "feedback") {
             cx.spawn_in(window, async move |this, cx| {
@@ -1051,7 +1051,7 @@ impl Record {
         })
     }
 
-    /// The hosts the dropdown lists (recordhosts.note_hosts): this machine, then every other the network knows (not a
+    /// The hosts the dropdown lists: this machine, then every other the network knows (not a
     /// phone: it keeps none), by name; (key, name, reachable).
     fn note_hosts(&self) -> Vec<(String, String, bool)> {
         let mut out = vec![(HERE_HOST.to_owned(), say("senders.local", &[]), true)];
@@ -1090,7 +1090,7 @@ impl Record {
 
     /// The host right-clicked → Deactivate (off), or Activate: as Baude's (Network.deactivate, kept in servers.json
     /// and by this machine's host process), said in a toast; the note over the notebooks says so while it is
-    /// (recordhosts.deactivate_host: P211-3).
+    /// (P211-3).
     fn deactivate_host(&mut self, key: &str, off: bool, cx: &mut Context<Self>) {
         let name = self.network.read(|app| app.hosts.remotes.get(key).map(|r| r.label().unwrap_or(key).to_owned()));
         let Some(name) = name else { return };
@@ -1113,7 +1113,7 @@ impl Record {
         self.network.read(|app| hosted::host_said(app.hosts.remotes.get(&key), &name))
     }
 
-    /// Another host picked in the dropdown (recordhosts.pick_host): what's typed saved where it goes, its notebooks
+    /// Another host picked in the dropdown: what's typed saved where it goes, its notebooks
     /// and Bots' docs listed, its first notebook opened once they're in.
     fn pick_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         if key == self.store.host {
@@ -2112,7 +2112,7 @@ impl Record {
                     n.delete_page(&page);
                 }
                 this.save_now();
-                // (Meta's edits waiting on it: gone with it, rejected, its host told (recordwindow.delete_page))
+                // (Meta's edits waiting on it: gone with it, rejected, its host told)
                 let open = this.current.clone();
                 let waiting: Vec<_> = this
                     .edits
@@ -2158,7 +2158,7 @@ impl Record {
                 }
                 _ => name,
             },
-            // (a citation: its chat opened at the passage it cites (recordwindow.open_citation), never a page of its name)
+            // (a citation: its chat opened at the passage it cites, never a page of its name)
             LinkTo::Uri(uri) if uri.starts_with(client_core::record::transcripts::CITE_SCHEME) => {
                 return self.open_citation(&uri, window, cx);
             }
@@ -2176,7 +2176,7 @@ impl Record {
         self.open_note(&page, true, window, cx);
     }
 
-    /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
+    /// An @name clicked in the notes: opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         frontend_gpui::signal_ui::cancel_pick(self, cx);
@@ -2195,7 +2195,7 @@ impl Record {
             return self.palette_open(&item, window, cx);
         }
         let folder = self.project.folder.clone();
-        // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
+        // (owner/name#12 of the read folder's repository, not listed now: its page is still there)
         if let (Some((repo, n)), Some(origin)) = (name.rsplit_once('#'), self.project.github.as_deref()) {
             if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
                 if origin.eq_ignore_ascii_case(repo) {
@@ -2531,7 +2531,7 @@ impl Record {
     }
 
     /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), as Baude shows code
-    /// (recordwindow.show_code). False if it isn't something to read here (a folder, a binary or very big file).
+    /// False if it isn't something to read here (a folder, a binary or very big file).
     fn show_code(&mut self, path: &str, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use frontend_gpui::code_view::{CodeEvent, CodeView};
         use frontend_gpui::resources::ResourcesHost as _;
@@ -2672,7 +2672,7 @@ impl Record {
         }
     }
 
-    /// The pointer moved over the page's box: over an @name, its card under the pointer (recordhosts.hover_ref); off
+    /// The pointer moved over the page's box: over an @name, its card under the pointer; off
     /// one, its card gone in a moment (CARD_LINGER), unless it's come onto another.
     fn hover_name(&mut self, text: &Entity<InputState>, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         use frontend_gpui::ref_list::AtHost;
@@ -2877,7 +2877,7 @@ impl Record {
             Alert {
                 heading: heading.clone().into(),
                 body: Some(
-                    // (its tip what the glossary and the chats are, as recordwindow.ask_export's)
+                    // (its tip what the glossary and the chats are)
                     div()
                         .id("extras-tip")
                         .tooltip(|window, cx| {
@@ -3378,7 +3378,7 @@ impl Record {
             (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
         );
         // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
-        // (recordhosts.show_host_state: P211-3))
+        // (P211-3))
         let note = self.host_note().map(|said| {
             div()
                 .mx(px(tree::MARGIN))
@@ -3841,7 +3841,7 @@ impl Record {
                     .into_any_element();
                 let proposals = self.review_rows(&text, &page, window, cx);
                 let body = div().relative().w_full().child(body).children(proposals);
-                // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
+                // (the page's name over it.diary-title: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
                 let tint = self.page_marks().get(&page).map(|mark| page_tint(mark, cx));
                 let title_size = 26. * self.scale;
@@ -4388,7 +4388,7 @@ impl Render for Record {
                 .font_family(font.clone())
                 .text_size(px(21.))
                 .child(name.clone()),
-            // (not bold: Record's title is a plain label, as Python's)
+            // (not bold: Record's title is a plain label)
             None => div()
                 .text_color(head_ink)
                 .text_size(px(self.body))
@@ -4408,7 +4408,7 @@ impl Render for Record {
                 })
             });
         // (right-click: the host's own menu, another machine's (Deactivate, or Activate for one that is: P211-2), as
-        // Baude's New session's hosts have it (recordhosts.host_menu))
+        // Baude's New session's hosts have it)
         let host_menu_me = me.clone();
         let host = div().id("host-wrap").child(host).context_menu(move |menu, _, cx| {
             let me = host_menu_me.clone();
@@ -4509,7 +4509,7 @@ impl Render for Record {
                         this.zoom_reading(step, cx);
                     }
                     ("n", false) => this.new_notebook(window, cx),
-                    // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))
+                    // (⌘K: every name, the notes' too, opened where it is)
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),
                     // (Send Feedback…, as Baude's ⌘.; a capture pending: taken)
                     (".", false) => {
@@ -4604,7 +4604,7 @@ impl Render for Record {
 }
 
 impl Record {
-    /// The chat read beside the notes: the tab shown if it's a chat, else the one read last (recordhosts.chat_read).
+    /// The chat read beside the notes: the tab shown if it's a chat, else the one read last.
     fn chat_read(&self) -> Option<&OpenChat> {
         match self.tabs.get(self.selected) {
             Some(Tab::Chat(c)) => Some(&c.chat),
@@ -4613,8 +4613,8 @@ impl Record {
     }
 
     /// The right panel, width wide: its switcher (Baude's side panel's), the page shown under it. Files and Git show
-    /// the folder of the chat read beside the notes (recordhosts.read_folders: none without one); Git lists the
-    /// pull requests of the folder's checkout's branches, not a chat's (viewers.ViewerHost.has_chat).
+    /// the folder of the chat read beside the notes (none without one); Git lists the
+    /// pull requests of the folder's checkout's branches, not a chat's.
     fn right_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (skin, metrics) = (self.skin.clone(), self.metrics);
         // (Meta first, then Files and Git: recordwindow's right_stack)
@@ -4739,7 +4739,7 @@ fn bookmark_chat(uri: &str) -> Option<String> {
 }
 
 /// Record's ☰ menu, as its button opens it (and the menu scene draws it): its items, sections apart.
-/// A page's right-click menu in the left column (recordreader.page_menu): New Page… (one under it), then Rename (its
+/// A page's right-click menu in the left column: New Page… (one under it), then Rename (its
 /// title, all of it selected to type over) and Delete…, as a notebook's; Home's has only the first (B-46, B-47).
 fn page_menu(menu: PopupMenu, me: Entity<Record>, page: String) -> PopupMenu {
     let (a, b, c) = (me.clone(), me.clone(), me);
@@ -4767,7 +4767,7 @@ fn page_menu(menu: PopupMenu, me: Entity<Record>, page: String) -> PopupMenu {
         }))
 }
 
-/// A notebook's right-click menu (recordwindow.book_menu): Rename and Delete, for the one clicked (shown first) (B-46).
+/// A notebook's right-click menu: Rename and Delete, for the one clicked (shown first) (B-46).
 fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
     let (a, b) = (me.clone(), me);
     let (i1, i2) = (id.clone(), id);
@@ -4786,7 +4786,7 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
 }
 
 
-/// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
+/// A tab's right-click menu: Copy Link, and Rename where it's a chat's (B-59).
 fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityId>) -> PopupMenu {
     let copy = me.clone();
     let copied = target.clone();
@@ -5392,7 +5392,7 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 }
 
-/// Record's window under ⌘K (frontend_gpui::palette, Baude's; recordhosts.open_palette): what @ finds (the chats, the
+/// Record's window under ⌘K (frontend_gpui::palette, Baude's): what @ finds (the chats, the
 /// chat read's folder's names) and the notes (every notebook and its pages), each opened where it is: a page in its tab
 /// (its notebook shown), a notebook, a chat on its Read tab, a name as its link opens it.
 impl frontend_gpui::palette::PaletteHost for Record {
@@ -5516,7 +5516,7 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_open_code(&mut self, path: &str, line: Option<i64>, cx: &mut Context<Self>) {
-        // (a name's file, at its line, in a code tab (recordwindow.show_code), as the window's next drawn)
+        // (a name's file, at its line, in a code tab, as the window's next drawn)
         self.code_wanted = Some((path.to_owned(), line.and_then(|l| usize::try_from(l).ok())));
         cx.notify();
     }

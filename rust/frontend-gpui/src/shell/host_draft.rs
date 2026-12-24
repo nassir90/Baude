@@ -1,4 +1,4 @@
-//! The open chat's box kept by its host (boxdraft.py's BoxDraft, client_core::boxdraft: the same on every head that
+//! The open chat's box kept by its host (client_core::boxdraft: the same on every head that
 //! shows it, on any machine, as the Python app's and the phone's are): what's typed saved to the host a moment after
 //! typing stops, at once as a send empties the box and as the chat's left; another head's typing put in as it comes.
 //! client_core::boxdraft decides all of that; this gives it GPUI's box, the chat's host and timers.

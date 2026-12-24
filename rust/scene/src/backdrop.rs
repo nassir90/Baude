@@ -1,4 +1,4 @@
-//! A theme's 3D scene behind a desktop window (themescene.py's Backdrop), for both desktop frontends: drawn on a
+//! A theme's 3D scene behind a desktop window, for both desktop frontends: drawn on a
 //! thread of its own, where its GL context lives, frame after frame on a real clock, with what the window shows sent
 //! to it (its size, the shot, the stage the shot's framed in, the glass panes over it, the chats for its presents).
 //! Each frame comes back as a picture for the window's backdrop; the pointer over it picks presents (hovered: one

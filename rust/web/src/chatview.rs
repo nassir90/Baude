@@ -1,4 +1,4 @@
-//! The open chat (chatview.py, the GTK frontend's chat pane): its transcript as client-core's blocks (what you
+//! The open chat (the GTK frontend's chat pane): its transcript as client-core's blocks (what you
 //! said in a bubble, Claude's replies and thinking as markdown, tool calls as cards), kept at the bottom while
 //! you're there, and the box to write the next message in.
 //!

@@ -1,4 +1,4 @@
-//! What lets a Bot reach this process's terminals (baudelib/multiplexlink.py and multiplexterm.Terminals): a Unix
+//! What lets a Bot reach this process's terminals: a Unix
 //! socket of this process's own (`<runtime>/multiplex/<pid>.sock`), a request a line of JSON, its answer a line of
 //! JSON. The host process (Python's or Rust's) passes a Bot's terminal tools on to it. A terminal's id is this
 //! process's pid and its number here ("4711.2"), so a request finds its process by the id alone.

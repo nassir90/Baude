@@ -1,4 +1,4 @@
-//! The model picker's models (windowdrafts.sync_models): Claude's own list as its initialize said it (else as the
+//! The model picker's models: Claude's own list as its initialize said it (else as the
 //! host last heard it), its "default" alias dropped and the model it resolves to shown in its place; each model's
 //! family (schema/icons/models/families.json: the icon drawn beside it); and its effort levels and fast mode.
 
@@ -136,7 +136,7 @@ impl ModelChoice {
     }
 
     /// Whether another listing of its name is the same model: an Ollama digest each, the same (a missing one, from an
-    /// older host or an endpoint, counts as unknown, not different: providers.same).
+    /// older host or an endpoint, counts as unknown, not different).
     fn same_as(&self, other: &ModelChoice) -> bool {
         self.value.eq_ignore_ascii_case(&other.value)
             && match (&self.digest, &other.digest) {
@@ -170,7 +170,7 @@ impl ModelChoice {
                 .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
     }
 
-    /// The icon drawn beside it (pickers.model_icon).
+    /// The icon drawn beside it.
     pub fn icon(&self) -> Option<String> {
         icon(&self.value, &self.label)
     }
@@ -438,7 +438,7 @@ fn families() -> &'static Families {
     })
 }
 
-/// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
+/// The program a model runs on as its value says (without the scan for MLX's downloads).
 /// A host's models: its claude's (its initialize, else the catalog it last heard) and its other providers'.
 pub(crate) fn host_models(info: &baude_wire::types::Info) -> Vec<RawModel> {
     let mut listed = Vec::new();
@@ -487,7 +487,7 @@ pub fn program(value: &str) -> &'static str {
     }
 }
 
-/// The family icon key of value (named label) (pickers.model_family): its program's, else the first family whose
+/// The family icon key of value (named label): its program's, else the first family whose
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.
 pub fn family(value: &str, label: &str) -> Option<&'static str> {
     let all = families();
@@ -531,7 +531,7 @@ pub fn family_label(value: &str, label: &str) -> String {
         .unwrap_or_else(|| crate::copy::say("common.other", &[]))
 }
 
-/// The icon drawn beside a model (pickers.model_icon).
+/// The icon drawn beside a model.
 pub fn icon(value: &str, label: &str) -> Option<String> {
     family(value, label).map(|key| format!("baude-model-{key}-symbolic"))
 }

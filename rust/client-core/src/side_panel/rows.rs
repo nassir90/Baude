@@ -1,12 +1,12 @@
 //! The list row the Subagents, Processes and Artifacts pages share (sidepanel's rows: as wide and tall as each other,
-//! edge to edge), its status mark, and how a list's finished rows fold into Finished (sidepanel.Finished).
+//! edge to edge), its status mark, and how a list's finished rows fold into Finished.
 
 use std::{
     collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
-/// A row's status mark (toolcards.StatusSlot, widgets._status_icon): a spinner while it runs, a green ✓ once done, a
+/// A row's status mark: a spinner while it runs, a green ✓ once done, a
 /// grey ✕ for one interrupted, a red ✕ for one failed or killed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -37,7 +37,7 @@ impl Mark {
         }
     }
 
-    /// Its style class (success, error, dim-label), as widgets._status_icon gives it.
+    /// Its style class (success, error, dim-label).
     pub fn css(self) -> &'static str {
         match self {
             Mark::Running => "",

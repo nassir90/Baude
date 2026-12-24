@@ -1,4 +1,4 @@
-//! Times said as the apps say them (widgets.time_ago, subscriptionparts.resets_in / clock_24h): how long ago, how
+//! Times said as the apps say them (subscriptionparts.resets_in / clock_24h): how long ago, how
 //! long till, a time of day on the viewer's clock, a day's name.
 
 //! Local time comes from rt::local (the system's zone natively, the browser's in the page), so the page carries no
@@ -162,7 +162,7 @@ pub fn in_full(at: f64) -> String {
         .unwrap_or_default()
 }
 
-/// When something was, by the clock (widgets.clock_when): 09:12 today, Mon 09:12 in the week before, else 3 Nov.
+/// When something was, by the clock: 09:12 today, Mon 09:12 in the week before, else 3 Nov.
 pub fn clock_when(at: f64, now: f64) -> String {
     let (Some(then), Some(today)) = (rt::local(at), rt::local(now)) else {
         return String::new();
@@ -182,7 +182,7 @@ pub fn clock_when(at: f64, now: f64) -> String {
     }
 }
 
-/// The day something came, as the sidebar's days are (sessionlist.date_group): Today, Yesterday, each of the five
+/// The day something came, as the sidebar's days are: Today, Yesterday, each of the five
 /// days before ("Oct 20"), else Older. Keys say how many days ago.
 pub fn date_group(at: f64, now: f64) -> (String, String) {
     let (Some(then), Some(today)) = (rt::local(at), rt::local(now)) else {

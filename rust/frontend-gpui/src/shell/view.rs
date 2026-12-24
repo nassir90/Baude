@@ -1,5 +1,5 @@
 //! The window drawn: the header bar, the sessions sidebar, the chat (transcript, composer, status line) and the side
-//! panel, in the Python app's layout (baudewindow.py, sessionsidebar.py, chatview.py, composerview.py, sidepanel.py)
+//! panel, in the Python app's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
 #[allow(unused_imports)]
@@ -858,7 +858,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                         anchored()
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
-                            // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
+                            // (over the scene: what's under it isn't the scene's to pick)
                             .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().child(menu)),
                     )
                     .with_priority(1),
@@ -1075,8 +1075,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
-    /// A new chat's mode, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
-    /// The health light's list opened: an OOM kill's report shown, so its host lets it go (healthlight.fill).
+    /// A new chat's mode, not the last one's: Codex's manual, else auto.
+    /// The health light's list opened: an OOM kill's report shown, so its host lets it go.
     fn health_seen(&mut self, _cx: &mut Context<Self>) {
         use client_core::wire::types::HealthItemKind;
         let oom = self.frame.local_health.as_ref().is_some_and(|(_, h)| h.items.iter().any(|i| i.kind == HealthItemKind::Oom));
@@ -1582,7 +1582,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     fn aside_page(&mut self, aside: super::Aside, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
-        // setting): shareddocs.SharedPage)
+        // setting))
         if aside == super::Aside::Shared
             && let Some(pane) = self.shared.clone()
         {
@@ -1616,7 +1616,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         )
     }
 
-    /// A group's heading (markdownview.group_header): its name small, bold and faint (the window's folder's in the
+    /// A group's heading: its name small, bold and faint (the window's folder's in the
     /// accent), an arrow beside it that folds it, shown while the pointer's near or while it's folded; its + at the end
     /// starts a chat in its folder, on its host.
     #[allow(clippy::too_many_arguments)]
@@ -1731,7 +1731,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let look = &skin.look;
         let dressed = look.dressed();
         let dim = theme.muted_foreground;
-        // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
+        // (by its name; one kept that isn't reached, by the name it had)
         let new_key = self.host_for_new();
         let host = if self.scene_host_hold { "Studio".to_owned() } else { new_key
             .as_ref()
@@ -1740,7 +1740,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
             .unwrap_or_else(|| say("senders.local", &[])) };
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
-        // (sidebarmenu.show_host_state), quietly)
+        // Quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
             let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
             self.network.read(|app| desktop::host_state(app, &key, &name))
@@ -2077,7 +2077,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let line = line
                     .child(
-                        // (cut where it's too long, faded out there, never "…": pickers.FadeLabel)
+                        // (cut where it's too long, faded out there, never "…")
                         div()
                             .flex_1()
                             .min_w_0()
@@ -2100,7 +2100,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
                                 el.when_some(label.color, |el, color| el.text_color(hsla(color)))
                             })
-                            // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
+                            // (what's searched for shaded in its name, found.match's tint)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
                     .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
@@ -2406,7 +2406,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
-                // (healthlight.fill: this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
+                // (this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
                 // link is), the memory line, then Recent: the notices shown lately, each with its button still working)
                 let look = super::prefs_kit::Look::of(cx);
                 let row_of = |icon: &str, title: String, sub: Option<String>| {
@@ -2513,7 +2513,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     this.refresh(cx);
                 });
                 entries = if menu == Menu::Groups {
-                    // (a group right-clicked: Rename Group…, Delete Group (sessionsidebar.group_menu))
+                    // (a group right-clicked: Rename Group…, Delete Group)
                     let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, _: &mut Window, cx: &mut Context<Shell>| {
                         this.group_menu_at(key, at, cx);
                     });
@@ -2952,7 +2952,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
-                // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
+                // bubble against the chat's right edge as every other's)
                 // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
                 let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
                 let button = div()
@@ -4083,7 +4083,7 @@ pub(super) fn transcript_item_beside(
             window,
             cx,
         )),
-        // (a run of calls folded into a line, toolcards.ToolGroup)
+        // (a run of calls folded into a line)
         ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
         // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
         ChatBlock::InboxReply(reply) => {
@@ -4228,7 +4228,7 @@ fn fold(
 
 
 
-/// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,
+/// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
 /// grey, at the right as yours are, their Markdown kept; ✕, ↑ and ⟳ beside one with the pointer on it, round buttons
 /// of one size, level with its last line.
 #[allow(clippy::too_many_arguments)]
@@ -4268,7 +4268,7 @@ fn queued_turns(
     };
     let icon = |path: &'static str| svg().path(path).size(px(12.)).text_color(dim);
     let mut col = column().w_full().pb(px((chat_v - m.message / 2.).max(0.)));
-    // (what its host held for it, over what's queued (chatparts.HeldTurn): grey as a queued one, who it's from at its
+    // (what its host held for it, over what's queued: grey as a queued one, who it's from at its
     // top, ✕ and ↑ beside it with the pointer on it: P314-1, P333-1)
     for h in held {
         let group = SharedString::from(format!("held-{}", h.id));

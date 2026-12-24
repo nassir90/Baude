@@ -52,7 +52,7 @@ import org.json.JSONObject
 
 private fun JSONObject.said(key: String): String = (opt(key) as? String).orEmpty()
 
-/** A 16dp ring with an arc going round it, in the text's colour (widgets.Spinner). */
+/** A 16dp ring with an arc going round it, in the text's colour. */
 @Composable
 fun Spinner() {
     val c = LocalBaude.current
@@ -425,7 +425,7 @@ private fun ValueView(v: Any, depth: Int) {
     }
 }
 
-/** A value as Python's json.dumps(v, ensure_ascii=False) writes it. */
+/** A value. */
 private fun pyJson(v: Any?): String = when (v) {
     null, JSONObject.NULL -> "null"
     is String -> buildString {

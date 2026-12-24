@@ -1,4 +1,4 @@
-//! Signal's links in a reply (markdownview.ref_link, ref_markup): which names in its text are drawn as links, and
+//! Signal's links in a reply (ref_markup): which names in its text are drawn as links, and
 //! how (found: plain; several matches: a count after it; looking up: faint; not found: grey; stale: amber and wavy),
 //! with the logo a found one has before it. A link's address is baude-ref:<name>#<the reply's hash>, as the Python's.
 
@@ -31,7 +31,7 @@ pub struct Link {
     pub icon: Option<&'static str>,
 }
 
-/// A reply's hash, as the Python's REF_MESSAGE has it (markdownview.message_key).
+/// A reply's hash, as the Python's REF_MESSAGE has it.
 pub fn message_key(md: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(md.as_bytes());

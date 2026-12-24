@@ -1,4 +1,4 @@
-//! search_chats (Python's ServerRunning.search_chats, with transcripts.search): the messages of this host's chats a
+//! search_chats (with transcripts.search): the messages of this host's chats a
 //! connection may read (Bots' only, if asked) that match a query, the newest first, read on a thread of its own.
 
 use std::{fs, path::PathBuf};
@@ -14,7 +14,7 @@ use crate::{
 
 const SNIPPET: usize = 160;
 
-/// An ISO time as an epoch (transcripts.ref_epoch), None if it isn't one.
+/// An ISO time as an epoch, None if it isn't one.
 pub(crate) fn ref_epoch_str(iso: Option<&str>) -> Option<f64> {
     let iso = iso.filter(|s| !s.is_empty())?;
     let at: jiff::Timestamp = iso.parse().ok()?;

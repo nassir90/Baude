@@ -1,4 +1,4 @@
-//! What in a reply's plain text is a link (markdownview.link_paths, _BARE_URL): a web address, and a path that names
+//! What in a reply's plain text is a link (_BARE_URL): a web address, and a path that names
 //! a file or folder that exists (src/app.py:42, ./x, ~/notes, /etc/hosts), relative to the chat's folder; and where a
 //! [link](target) to a file points. Any head draws the links; this says where they are and what they open.
 
@@ -194,7 +194,7 @@ fn find_where(text: &str, at: impl Fn(&str) -> Option<PathBuf>) -> Vec<Found> {
     found
 }
 
-/// Where a [link](target) points, if at a file or folder that exists (markdownview.resolve_link): relative to base,
+/// Where a [link](target) points, if at a file or folder that exists: relative to base,
 /// a :12 or #L12 after it its line; None for a web address.
 pub fn resolve_link(target: &str, base: &Path) -> Option<(PathBuf, Option<u32>)> {
     if target.trim().is_empty() || target == "." || (target.contains("://") && !target.starts_with("file://")) {
@@ -248,7 +248,7 @@ pub fn parse_href(href: &str) -> Option<(PathBuf, Option<u32>)> {
     }
 }
 
-/// How to open path at line in the person's editor (markdownview.editor_command): template (settings.json's
+/// How to open path at line in the person's editor: template (settings.json's
 /// "editor", with {path} and {line}), else $VISUAL or $EDITOR if it's a graphical editor, else VS Code if it's
 /// installed (it can go to a line); None: the desktop's own app for the file.
 pub fn editor_command(template: Option<&str>, path: &str, line: Option<u32>) -> Option<Vec<String>> {

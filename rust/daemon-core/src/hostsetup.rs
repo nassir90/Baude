@@ -54,7 +54,7 @@ fn takes(request: &Request) -> bool {
 }
 
 /// A request answered if it's one of these modules': Some(the reply to send now, if any), None if it isn't one.
-/// (msg: the request as it came, for an agent run's program, which takes it as it is: agentproxy.rs)
+/// (msg: the request as it came, for an agent run's program, which takes it as it is)
 pub(crate) fn handle(
     host: &Host,
     server: &mut Server,
@@ -212,30 +212,30 @@ pub(crate) fn later(tx: Sender, req: Req, answer: impl FnOnce() -> Result<Outgoi
 #[derive(Default)]
 pub(crate) struct Setup {
     pub claude_lookup: std::sync::Arc<tokio::sync::Notify>,
-    /// The host's telemetry (telemetry.rs), made as it starts.
+    /// The host's telemetry, made as it starts.
     pub telemetry: Option<std::sync::Arc<crate::telemetry::Telemetry>>,
     /// Sign-ins running on a connection: (kind, its connection) -> the program.
     pub running: std::collections::BTreeMap<(&'static str, u64), crate::accounts::Running>,
-    /// Chats whose claude session's been remembered on their account (claude.py's remember_profile, once each).
+    /// Chats whose claude session's been remembered on their account (once each).
     pub remembered: std::collections::BTreeSet<String>,
-    /// When the usage limit that last refused a chat's turn resets (claude.py's limit_reset), by session.
+    /// When the usage limit that last refused a chat's turn resets, by session.
     pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// What's held for chats whose transcript the host keeps (hostkept.rs).
     pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
     /// Each chat's sign-in (ChatLogin), by session.
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
-    /// Agents run here for chats on other hosts (agentproxy.rs).
+    /// Agents run here for chats on other hosts.
     pub agents: crate::agentproxy::Runs,
     /// Chats' tools that are a head's own (apptools.rs: start's app_tools, Meta's).
     pub apps: crate::apptools::Apps,
-    /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
+    /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto.
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
     pub update: Option<baude_wire::types::Update>,
     /// The host's socket (what an agent's MCP relays connect to).
     pub socket: std::path::PathBuf,
-    /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).
+    /// This machine's providers that run models, as last looked at (the mesh's local).
     pub providers: Vec<wire::Provider>,
 }
 
@@ -283,7 +283,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     crate::hostresume::watch(host);
 }
 
-/// The host's health looked at: usage alerts worked out again with it (Python's health.watch).
+/// The host's health looked at: usage alerts worked out again with it.
 pub(crate) fn health_looked(server: &mut Server) {
     crate::usagealerts::look(server);
 }
@@ -306,7 +306,7 @@ fn refresh_providers(host: &Host) {
     });
 }
 
-/// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.
+/// A provider as the mesh is told of it: what it is and its models, no address or key.
 pub(crate) fn published(p: &wire::Provider) -> wire::Provider {
     let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
     let models: Vec<wire::ProviderModel> = p
@@ -363,7 +363,7 @@ pub(crate) fn published(p: &wire::Provider) -> wire::Provider {
     }
 }
 
-/// This machine's providers for its info (mesh.providers_here): as published, with their base_url.
+/// This machine's providers for its info: as published, with their base_url.
 pub(crate) fn providers_here(server: &Server) -> Vec<wire::Provider> {
     server
         .setup
@@ -458,7 +458,7 @@ fn local_chats(server: &Server) -> Vec<crate::localmodels::LocalChat> {
 }
 
 
-/// A connection's latest requests (Python's Conn.asked): each one's req, op and trace, the latest 64; and what its
+/// A connection's latest requests: each one's req, op and trace, the latest 64; and what its
 /// hello said it is, for one with no trace of its own.
 #[derive(Default)]
 pub(crate) struct Asked {
@@ -601,7 +601,7 @@ fn errorbook_shape(text: &str) -> String {
 }
 
 /// A chat's agent on a program that isn't claude (serversessions.py's ensure_proc for them): Codex's App Server
-/// (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
+/// Said to the session as claude's stream-json. Why it can't start, said.
 pub(crate) fn spawn_adapter(
     server: &mut Server,
     session: &mut crate::state::Session,

@@ -1,5 +1,5 @@
 //! A chat's transcript as the blocks a window shows (what the user said, Claude's replies and thinking, its tool
-//! calls with what they gave back), and how a tool call is described (toolcards.py).
+//! calls with what they gave back), and how a tool call is described.
 
 use baude_wire::text::{strip_reminders, unescape};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::{copy::say, state::Transcript};
 
 /// Claude Code's note, kept as a message of yours, that a turn was stopped ("[Request interrupted by user]", "… for
-/// tool use]"): not something you typed, so not shown as yours (transcripts._stopped_mark).
+/// tool use]"): not something you typed, so not shown as yours.
 fn stopped_mark(text: &str) -> bool {
     text.trim_start().starts_with("[Request interrupted by user")
 }
@@ -20,21 +20,20 @@ fn stopped_mark(text: &str) -> bool {
 pub enum ChatBlock {
     User(String),
     /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
-    /// top under "Started with this prompt", not as yours (composerview.start_prompt_view, transcripts.started_outside).
+    /// top under "Started with this prompt", not as yours.
     StartPrompt(String),
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
-    /// Where Claude Code compacted the conversation: a quiet line, its summary folded under it (chatparts.CompactMark).
+    /// Where Claude Code compacted the conversation: a quiet line, its summary folded under it.
     Compaction(Compaction),
-    /// A background task's ending, as one quiet line (a <task-notification>: chatparts.task_note_line).
+    /// A background task's ending, as one quiet line (a <task-notification>).
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
     /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup (inboxreply).
     InboxReply(InboxReply),
     /// What Claude Code says in place of a reply that didn't come ("API Error: …"): red, "API Error" bold
-    /// (toolcards.api_error_label).
     ApiError(String),
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
     /// stopped says so itself (windowview's stopped note).
@@ -45,7 +44,7 @@ pub enum ChatBlock {
     /// The pictures sent with a message (pasted or attached), in order, beside its text: drawn on the person's side, stepped through
     /// with the chat's other pictures in the large view.
     Pictures(Vec<ToolImage>),
-    /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
+    /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed":
     /// made as it's drawn (grouped), never read from a transcript.
     Tools(ToolRun),
 }
@@ -60,7 +59,7 @@ pub struct Note {
     pub artifact_url: Option<String>,
 }
 
-/// A folder Claude doesn't trust yet, and the .claude.json its trust is written to (claudetrust.untrusted).
+/// A folder Claude doesn't trust yet, and the .claude.json its trust is written to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrustAsk {
     pub folder: String,
@@ -68,7 +67,7 @@ pub struct TrustAsk {
 }
 
 /// (the folder, the .claude.json to say it in, how many rules are ignored) for Claude's line saying a workspace isn't
-/// trusted, else None (claudetrust.untrusted).
+/// trusted, else None.
 pub fn untrusted(text: &str) -> Option<(String, String, u64)> {
     static SAID: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let said = SAID.get_or_init(|| {
@@ -151,7 +150,7 @@ pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collecti
     latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
 }
 
-/// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
+/// blocks as they're drawn: two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
 /// so it's seen unchanged and not drawn again.
 pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatBlock>> {
@@ -191,7 +190,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     out
 }
 
-/// What a run's line says (toolcards.ToolGroup.refresh): "5 tool calls, 1 failed, 1 interrupted".
+/// What a run's line says: "5 tool calls, 1 failed, 1 interrupted".
 pub fn run_line(run: &ToolRun) -> String {
     let tools: Vec<&ToolCall> = run.calls().collect();
     let failed = tools.iter().filter(|t| t.failed).count();
@@ -206,7 +205,7 @@ pub fn run_line(run: &ToolRun) -> String {
     line
 }
 
-/// An Inbox answer's parts (inboxreply.parse): the ask's title, the task it's from, who pressed (a Bot), the button
+/// An Inbox answer's parts: the ask's title, the task it's from, who pressed (a Bot), the button
 /// pressed, the form's values, what the person wrote, that they dismissed it, the ask itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboxReply {
@@ -290,7 +289,7 @@ fn tag_attr(text: &str, name: &str) -> Option<String> {
     Some(unescape(&head[from..to]))
 }
 
-/// What a <task-notification> says, as its line (transcripts.task_notification, chatparts.task_note_line).
+/// What a <task-notification> says, as its line.
 fn task_note(text: &str) -> Option<TaskNote> {
     let text = text.trim_start();
     if !text.starts_with("<task-notification>") {
@@ -325,7 +324,7 @@ fn task_note(text: &str) -> Option<TaskNote> {
     Some(TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") })
 }
 
-/// What a <ci-monitor-event> says (transcripts.ci_event): its title (what happened: its second paragraph's first
+/// What a <ci-monitor-event> says: its title (what happened: its second paragraph's first
 /// words) and all of it.
 fn ci_event(text: &str) -> Option<(String, String)> {
     let rest = text.trim_start().strip_prefix("<ci-monitor-event>")?;
@@ -517,7 +516,7 @@ impl Compaction {
     }
 }
 
-/// A compaction's summary as it's read (transcripts.summary_tools): its text without the list of tools the
+/// A compaction's summary as it's read: its text without the list of tools the
 /// conversation had used that Claude Code puts in it (<tools-used-before-summary>, in a <system-reminder> or not;
 /// a reminder left with nothing else in it goes too), and those tools' names.
 pub fn summary_tools(text: &str) -> (String, Vec<String>) {
@@ -627,7 +626,7 @@ impl ToolCall {
     }
 
     /// Whether Claude Code could move it to the background (its Ctrl+B, background_tasks by its call): a command or a
-    /// subagent still running in the foreground (toolcards.offer_background).
+    /// subagent still running in the foreground.
     pub fn backgroundable(&self) -> bool {
         let base = self.name.rsplit("__").next().unwrap_or(&self.name);
         // BashOutput reads an existing job. It uses the shell card but cannot itself be moved.
@@ -733,7 +732,7 @@ struct TranscriptRow {
     attachment: Option<RowAttachment>,
 }
 
-/// An attachment row's: a message sent mid-turn, as Claude Code keeps it (transcripts.queued_item).
+/// An attachment row's: a message sent mid-turn, as Claude Code keeps it.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct RowAttachment {
     #[serde(default, rename = "type")]
@@ -972,7 +971,7 @@ impl ChatHistory {
 }
 
 impl ChatHistory {
-    /// The calls of the chat Claude Code could move to the background now (send now's: windowdrafts.move_foreground).
+    /// The calls of the chat Claude Code could move to the background now (send now's).
     /// A call waiting on a permission (one of `asks`) is left as it is.
     pub fn backgroundable(&self, asks: &[crate::wire::types::Ask]) -> Vec<String> {
         let free = |t: &&ToolCall| t.backgroundable() && crate::tool_view::ask_for(t, asks).is_none();
@@ -1221,7 +1220,7 @@ impl ChatHistory {
 
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
-    /// A row of a compaction's (chatparts.compact_said; transcripts' compact_boundary and isCompactSummary), taken
+    /// A row of a compaction's (transcripts' compact_boundary and isCompactSummary), taken
     /// into its mark: true if it was one.
     fn compaction(&mut self, row: &TranscriptRow) -> bool {
         // (the mark still running, the last block, if there is one)
@@ -1442,7 +1441,7 @@ impl ChatHistory {
         }
     }
 
-    /// A revert (claude's rewind_conversation, transcripts.rewind_mark): what came after the last record it keeps
+    /// A revert (claude's rewind_conversation): what came after the last record it keeps
     /// (kept; none: nothing kept) gone from the chat, the transcript only ever appended to; drawn again whole.
     fn rewind(&mut self, kept: Option<&str>) {
         let to = match kept {
@@ -1913,7 +1912,7 @@ pub fn is_shell(name: &str) -> bool {
     matches!(base(name), "Bash" | "BashOutput" | "PowerShell")
 }
 
-/// The schema/copy key of what a card's input toggle says (toolcards._input_word): Command, Prompt, Diff or Input.
+/// The schema/copy key of what a card's input toggle says: Command, Prompt, Diff or Input.
 pub fn input_key(name: &str) -> &'static str {
     match base(name) {
         "Bash" | "BashOutput" | "PowerShell" => "common.command",
@@ -1924,7 +1923,7 @@ pub fn input_key(name: &str) -> &'static str {
 }
 
 /// Whether a call's whole result is only that it went through (an edit or write made, a skill started): no Output
-/// to open, the card says it already (toolcards.said_nothing).
+/// to open, the card says it already.
 pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
     // (Python's, its lookaheads and all: a path with " (" after it is something more than the sentence)
     static FILE_WRITTEN: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
@@ -1947,7 +1946,7 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// A tool's name as it's shown (toolnames.label, the one copy in baude-toolnames, as the host's own): an MCP
+/// A tool's name as it's shown (the one copy in baude-toolnames, as the host's own): an MCP
 /// server's tool as "Server / Tool" (one known only by an id: "MCP / Tool"), any other as it is.
 pub fn tool_label(name: &str) -> String {
     baude_toolnames::mcp_label(name, &say("tool_calls.mcp", &[])).unwrap_or_else(|| name.to_owned())
@@ -1969,7 +1968,7 @@ pub(crate) fn selected_tools(name: &str, input: &Value) -> Option<Vec<String>> {
     (!labels.is_empty()).then_some(labels)
 }
 
-/// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
+/// One line on what a call is for: Claude's description, or what it touches; a command
 /// without a description gets nothing. (input: the tool's own arguments, free form; only those named are read)
 pub fn summarize_tool(name: &str, input: &Value) -> String {
     if let Some(labels) = selected_tools(name, input) {

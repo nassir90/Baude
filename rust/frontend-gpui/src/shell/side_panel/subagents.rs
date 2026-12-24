@@ -275,7 +275,7 @@ pub fn running(shell: &Shell) -> bool {
 }
 
 impl Shell {
-    /// A subagent's card's View (sidepanel.link_card): the side panel opened on Subagents, on that subagent's page;
+    /// A subagent's card's View: the side panel opened on Subagents, on that subagent's page;
     /// one the panel doesn't list (yet), its list.
     pub(in crate::shell) fn view_agent(&mut self, tool_use_id: &str, cx: &mut Context<Shell>) {
         lists::with(self, cx, |chat, listing, _| {

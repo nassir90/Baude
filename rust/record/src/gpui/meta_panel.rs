@@ -1,4 +1,4 @@
-//! Meta in Record's right panel (recordchat.RecordChat): your conversation with it, whichever notebook's open. Its
+//! Meta in Record's right panel: your conversation with it, whichever notebook's open. Its
 //! chat runs on this machine's host with Record's tools relayed back here (client_core::meta's Link, answering
 //! client_core::record::meta's tools); what it changes of the pages is changed at once and undone a turn at a time,
 //! and a page's text it would change goes to the notebook's host as an edit for you to accept or reject.

@@ -1,4 +1,4 @@
-//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's (botmemory.BotMemory), as its own entity,
+//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's, as its own entity,
 //! for any notebook client_core::docs::DocsView shows: a Bot's (the side panel's Memory page) or the host's Shared
 //! notebook (#596's Shared page, as shareddocs.SharedPage wraps BotMemory). Make one with
 //! `cx.new(|cx| DocsPane::new(network, runtime, cx))`, render the entity where it goes, and call

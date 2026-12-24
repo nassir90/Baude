@@ -9,7 +9,7 @@ fun isLocal(typed: String): Boolean {
     return t in setOf("/clear", "/new", "/cd", "/login", "/logout") || t.startsWith("/cd ") || t.startsWith("/login ")
 }
 
-/** A turn's error that signing in again would fix (hostlogin.NEEDS_LOGIN, as it is there): claude's own words for it
+/** A turn's error that signing in again would fix (as it is there): claude's own words for it
  * ("Invalid API key · Please run /login", "OAuth token has expired", "Failed to authenticate: this login reached its
  * time limit and cannot be renewed. Run `claude auth login` to sign in again…", "Not logged in"), or the API's. */
 private val NEEDS_LOGIN = Regex("Please run /login|\\brun /login\\b|claude (?:auth )?login|claude setup-token|Invalid API key|" +
@@ -20,10 +20,10 @@ private val NEEDS_LOGIN = Regex("Please run /login|\\brun /login\\b|claude (?:au
 
 fun needsLogin(text: String?): Boolean = !text.isNullOrEmpty() && NEEDS_LOGIN.containsMatchIn(text)
 
-/** A sign-in that was there and ran out, as claude says it (hostlogin.EXPIRED): not one there's never been. */
+/** A sign-in that was there and ran out, as claude says it: not one there's never been. */
 val EXPIRED = Regex("\\b(?:expired|time limit|cannot be renewed|can't be renewed)\\b", RegexOption.IGNORE_CASE)
 
-/** The error of a message of claude's that signing in again would fix (hostlogin.login_error), or null: a turn's
+/** The error of a message of claude's that signing in again would fix, or null: a turn's
  * result, if it's an error; the message it writes in place of a reply, said to be the sign-in's or saying so. */
 fun loginError(m: JSONObject): String? {
     if (m.optString("type") == "result") {
@@ -40,7 +40,7 @@ fun loginError(m: JSONObject): String? {
     return if (failed || needsLogin(text)) text.ifEmpty { m.optString("error") } else null
 }
 
-/** A sign-in error as its card says why (hostlogin.reason): its first sentence. */
+/** A sign-in error as its card says why: its first sentence. */
 fun loginReason(text: String): String =
     AUTH_ESCAPES.replace(text, "").trim().split(Regex("(?<=[.!?])\\s+"), limit = 2)[0].take(200)
 

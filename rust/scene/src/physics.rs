@@ -103,7 +103,7 @@ pub struct Physics {
     pub face: Option<Vec3>,
     clock: f32,
     pub bodies: Vec<Body>,
-    /// The body held and pulled about on a string (scenephysics.Pull).
+    /// The body held and pulled about on a string.
     pub pull: Option<Pull>,
 }
 
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_dropped_box_comes_to_rest_on_the_ground() {
-        // (as scenephysics.py's does: on the ground, barely moving; it creeps, never quite asleep, there too)
+        // (on the ground, barely moving; it creeps, never quite asleep, there too)
         let mut ph = Physics::new(0.0, None, None);
         let mut b = Body::new(Vec3::new(0.3, 0.2, 0.3), 1.0);
         b.p = Vec3::new(0.0, 1.0, 0.0);

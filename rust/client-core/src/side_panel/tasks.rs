@@ -1,4 +1,4 @@
-//! The Tasks page (schema/ui/Tasks.panel.json, taskspage.TasksPage): a Bot's tasks, read from its host and set there.
+//! The Tasks page (schema/ui/Tasks.panel.json): a Bot's tasks, read from its host and set there.
 //! The list (its tasks, then the scripts it ran once), a task's page (Notify switches, Triggers, Inputs, Variables,
 //! Runs), a run's page (what its script said, its asks and the Bot's answers, the chats it started, its raw output
 //! folded), and what the page's dialogs send (Change Task, Change Inputs, Add Trigger, Bind, the run form, Delete).
@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use crate::{connection::Client, copy::say};
 
-/// The task a script run once is kept under (baudelib.tasks.INLINE).
+/// The task a script run once is kept under.
 pub const INLINE: &str = "inline";
 /// A schedule's minutes: no more often than 5, no less often than a month (MIN_EVERY, MAX_EVERY).
 pub const MIN_EVERY: i64 = 5;
@@ -468,7 +468,7 @@ impl Task {
     }
 
     /// The task as it's sent to be set again (its script left as it is: the Bot's to change), with `change`
-    /// (taskspage.kept). Returns `BTreeMap<String, Value>` because wire schema `Tasks.set` is an open map.
+    /// Returns `BTreeMap<String, Value>` because wire schema `Tasks.set` is an open map.
     pub fn kept(&self, change: TaskChange) -> BTreeMap<String, Value> {
         let mut copy = self.clone();
         match change {
@@ -605,7 +605,7 @@ pub fn day_names() -> [String; 7] {
     ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map(|d| say(&format!("tasks.{d}"), &[]))
 }
 
-/// What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site (taskspage.trigger_said).
+/// What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site.
 pub fn trigger_said(t: &Trigger, home: Option<&str>) -> String {
     if t.kind == "git_push" {
         let repo = t.repo.clone().unwrap_or_default();
@@ -654,7 +654,7 @@ pub fn trigger_said(t: &Trigger, home: Option<&str>) -> String {
 }
 
 /// A time as its host's clock has it (offset: seconds from UTC): HH:MM today, else its day too (short: without the
-/// weekday) (taskspage.stamp).
+/// weekday).
 pub fn stamp(t: f64, offset: Option<i64>, short: bool) -> String {
     if t <= 0. {
         return say("tasks.never", &[]);
@@ -709,7 +709,7 @@ pub fn ended_at(run: &Run, clock: Option<&Clock>) -> String {
 }
 
 /// How a run is, as its state's icon: (icon name, its colour class: error, success, warning; None), or a spinner
-/// (None) while it runs (taskspage.status_icon).
+/// (None) while it runs.
 pub fn status_icon(status: &str) -> Option<(&'static str, Option<&'static str>)> {
     match status {
         "running" => None,
@@ -742,7 +742,7 @@ pub fn kind_icon(kind: &str) -> Option<&'static str> {
 }
 
 /// What a variable's bound to, as its row says it: its label (a model's name, a host's) or value, a model's effort
-/// after it (taskspage.bound_text).
+/// after it.
 pub fn bound_text(b: Option<&Binding>) -> String {
     match b {
         None => say("tasks.not_bound", &[]),
@@ -810,7 +810,7 @@ pub fn payload(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// Does a choice offered for a variable have each word typed in its name, value or where it is (taskspage.matches)?
+/// Does a choice offered for a variable have each word typed in its name, value or where it is?
 pub fn matches(choice: &Choice, words: &[String]) -> bool {
     let hay = [
         choice.binding.label.as_deref(),
@@ -834,7 +834,7 @@ pub enum TaskValue {
     Text(String),
 }
 
-/// text as a number (baudelib.tasks.number_of): Ok(None) when empty; Err when it isn't a finite number in plain digits.
+/// text as a number: Ok(None) when empty; Err when it isn't a finite number in plain digits.
 pub fn number_of(text: &str) -> Result<Option<serde_json::Number>, ()> {
     let text = text.trim();
     if text.is_empty() {
@@ -1004,7 +1004,7 @@ pub fn binding_for(
 
 // ---- a run's log ----------------------------------------------------------------------------------------------------
 
-/// A part of a run's log as its page draws it, in order (taskspage.log_line): what its script said (Markdown), a
+/// A part of a run's log as its page draws it, in order: what its script said (Markdown), a
 /// warning, an ask's or answer's or started chat's card, a plain line; its raw output and errors are under Output.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
@@ -1029,7 +1029,7 @@ impl Output {
     }
 }
 
-/// A run's log as its page draws it: its parts in order, and its output (taskspage.draw_run).
+/// A run's log as its page draws it: its parts in order, and its output.
 pub fn log_parts(
     log: &[LogLine],
     bot: Option<&str>,
@@ -1099,7 +1099,7 @@ pub fn log_parts(
 }
 
 /// Output folded, as a subagent's thinking is, unless the run failed or its script said nothing (then it's all there
-/// is); as it was set by hand if it was (taskspage.fold_output).
+/// is); as it was set by hand if it was.
 pub fn output_open(run: &Run, spoke: bool, by_hand: Option<bool>) -> bool {
     by_hand.unwrap_or(run.status == "failed" || !spoke)
 }
@@ -1125,7 +1125,7 @@ pub fn run_facts(run: &Run) -> String {
         .join(" · ")
 }
 
-/// A length of time said short (wording.span): 45s, 2m 5s, 1h 12m.
+/// A length of time said short: 45s, 2m 5s, 1h 12m.
 pub fn span(seconds: f64) -> String {
     let s = seconds.round().max(0.) as i64;
     if s >= 3600 {
@@ -1147,7 +1147,7 @@ pub fn span(seconds: f64) -> String {
 }
 
 /// Has every chat the run started said how its first turn finished, or is the run over long enough ago that its page
-/// stops looking (taskspage.all_reported)?
+/// stops looking?
 pub fn all_reported(run: &Run, log: &[LogLine], now: f64) -> bool {
     let finished: Vec<&str> = log
         .iter()

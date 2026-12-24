@@ -65,7 +65,7 @@ pub fn plain_without_ligatures(family: &str) -> bool {
 }
 
 /// Relative sizes measured for these families against the body font
-/// (fontsetup.CODE_FONTS). Keep unknown user fonts at the old ratio.
+/// Keep unknown user fonts at the old ratio.
 pub(crate) fn code_scale(name: &str) -> f32 {
     match name {
         "JetBrains Mono" => 0.828,

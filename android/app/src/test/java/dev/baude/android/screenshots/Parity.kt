@@ -225,7 +225,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
     /** The scene's `subagents`: a folder of fixtures with the first session's subagents' transcripts. */
     private var subagents: String? = null
 
-    /** What the fixture host answers, as the desktop's host (baudelib/server.py, hostfiles.py) would: the open chat's
+    /** What the fixture host answers, as the desktop's host would: the open chat's
      * transcript, and the folder's files (fixtures/garden, not a git repository, with no Signal glossary). */
     private fun answer(msg: JSONObject): JSONObject? {
         val op = msg.optString("op")

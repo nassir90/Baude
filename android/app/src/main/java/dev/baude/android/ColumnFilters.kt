@@ -18,7 +18,7 @@ import org.json.JSONObject
 private const val FILTER_MOST = 30
 private const val FILTER_LONGEST = 40
 
-/** Whether a column offers a filter (kubeview.kube_filterable): it isn't a name, age or containers column, it sorts by
+/** Whether a column offers a filter: it isn't a name, age or containers column, it sorts by
  * its text (not a number or a time), each of its values has a letter in it and is a word or a few, it has FILTER_MOST
  * or fewer of them, and some value is had by more than one row (empty cells aside), but for a status column. One that's
  * filtered keeps its button. Of n rows, value(r) is row r's value in the column and key(r) what it sorts by; the rows
@@ -40,7 +40,7 @@ fun filterable(kind: String?, n: Int, value: (Int) -> String, key: (Int) -> Any?
     return seen.isNotEmpty() && (kind == "status" || seen.size < words)
 }
 
-/** A table's column filters (kubeview.ColumnFilters): the values hidden of each column, by title, for the kind shown,
+/** A table's column filters: the values hidden of each column, by title, for the kind shown,
  * remembered by kind in the settings under setting ({kind: {column title: [values hidden]}}, as the desktop keeps it). */
 class ColumnFilters(private val setting: String) {
     var kind by mutableStateOf<String?>(null)

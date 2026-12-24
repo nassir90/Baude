@@ -65,7 +65,7 @@ pub fn another_site(origin: &str) -> String {
     }
 }
 
-/// text as a REPL reads it, as async function bodies to try in turn (emissioncontrol.repl_bodies): all of it one
+/// text as a REPL reads it, as async function bodies to try in turn: all of it one
 /// expression; then, from the last statement back, the statements before one and that one returned; then all of it.
 pub fn repl_bodies(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches(';').trim_end();

@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
-/** Usage alerts (baudelib.usagealerts, BaudeInternal#543): each reached host's subscriptions at 95% or more of a
+/** Usage alerts (BaudeInternal#543): each reached host's subscriptions at 95% or more of a
  * whole window, not dismissed; listed in the Inbox's Warnings, each new one said once in a toast (as Baude's
  * inboxview.usage_alerts and usage_alert_line). */
 object UsageAlerts {

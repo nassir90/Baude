@@ -1,5 +1,5 @@
 //! What a chat's agent tells the host, as Claude Code's stream-json says it, written by every agent the host runs
-//! that isn't claude itself: Codex's and Antigravity's Wires (codex.rs, antigravity.rs, through agent.rs's Io) and
+//! that isn't claude itself: Codex's and Antigravity's Wires (through agent.rs's Io) and
 //! pi-claude (piclaude/chat.rs, on its stdout, each line with its session's id: Line). Its messages, their blocks, a
 //! tool call's input and result, and the host's own (_stderr, _limit_reset…).
 

@@ -1,4 +1,4 @@
-//! A Bot's tasks (baudelib/tasks.py, docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
+//! A Bot's tasks (docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
 //! their triggers fires (a schedule; a git push to a branch of a repo on the host, seen by polling its head), each run
 //! given its form filled, its Bot asked over the wire when the script can't decide or fails (task_ask), and kept
 //! with its log. Scripts stay Python (sdk/python/baudetask.py): the daemon starts them.
@@ -100,7 +100,7 @@ fn not_as_asked(wrong: &str) -> String {
 
 // ---------------------------------------------------------------------------------------------------- Python's ways
 
-/// An agent's result (any JSON its agent said) as Python's str() says it, for other modules.
+/// An agent's result (any JSON its agent said), for other modules.
 pub(crate) fn text_of(value: &Value) -> String {
     given::py_str(value)
 }
@@ -1148,7 +1148,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// A Bot's task as it's kept (tasks.json): what the wire's Task says, its script kept apart by its version.
+/// A Bot's task as it's kept: what the wire's Task says, its script kept apart by its version.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct KeptTask {
     pub id: String,
@@ -1850,7 +1850,7 @@ pub(crate) fn takes(request: &Request) -> bool {
 }
 
 /// Does a chat's task request need a shell's worth of leave too: a task run, bound, or set is a script run on this host
-/// with its Bot's authority, each triggered run after it too (P537; access.py's).
+/// with its Bot's authority, each triggered run after it too (P537).
 pub(crate) fn needs_shell(request: &Request) -> bool {
     match request {
         Request::RunTask(_) | Request::TaskBind(_) => true,
@@ -2726,7 +2726,7 @@ pub(crate) fn keeps_host(server: &Server) -> bool {
         })
 }
 
-// ------------------------------------------------------------------------------------ the Inbox's (inbox.rs)
+// ------------------------------------------------------------------------------------ the Inbox's
 
 /// The run rid, going here with token: its Bot's chat, its task and its name.
 pub(crate) fn run_held(server: &Server, rid: &str, token: Option<&str>) -> Option<(String, String, String)> {

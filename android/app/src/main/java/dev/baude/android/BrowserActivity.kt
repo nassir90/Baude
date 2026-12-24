@@ -42,7 +42,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /** A Bot's browser on this phone (PhoneBrowser's), as an Emission window is (emissiongtk.Chrome's bars on the frame,
- * the page set into it: widgets.inside), its pointer over the page and the glow, as Baude's Browser page shows a Bot's
+ * the page set into it), its pointer over the page and the glow, as Baude's Browser page shows a Bot's
  * Emission. You can use it too: what you do by hand is told to the Bot with its next request, as Emission tells it its
  * browser changed. In a process of its own, its profile the Bot's (WebView's data, by emissionlink.bot_profile_id's
  * id: its cookies, storage and sign-ins kept from one time to the next, as Emission's profile keeps them); it goes on
@@ -190,7 +190,7 @@ class BrowserActivity : ComponentActivity() {
         made = true
         val name = intent.getStringExtra("name") ?: "Bot"
         pagesFile = File(filesDir, "emission-$profile.open")
-        val had = try { // (as emissionlink.open_pages: the tabs it had last time, and the one in front)
+        val had = try { // (the tabs it had last time, and the one in front)
             JSONObject(pagesFile.readText())
         } catch (_: Exception) {
             JSONObject()
@@ -480,7 +480,7 @@ class BrowserActivity : ComponentActivity() {
         val ACCENT = Tokens.Accent.blue.toArgb() // (Baude's accent: the pointer's and the glow's colour)
         private val PROFILE_SPACE = UUID.fromString("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11") // (emissionlink's)
 
-        /** A Bot's own profile's id (emissionlink.bot_profile_id: uuid5 of "bot:" and its id). */
+        /** A Bot's own profile's id (uuid5 of "bot:" and its id). */
         fun botProfileId(bot: String): String {
             val md = MessageDigest.getInstance("SHA-1")
             md.update(ByteBuffer.allocate(16).putLong(PROFILE_SPACE.mostSignificantBits)

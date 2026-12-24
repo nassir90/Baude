@@ -12,7 +12,7 @@ import org.json.JSONObject
  * (markdown). */
 class Out(val text: String, val tag: String = "", val markdown: Boolean = false, val numbered: Boolean = false)
 
-/** A tool call as its card has it (toolcards.ToolCard): its input, how it stands (running, background, done, error,
+/** A tool call as its card has it: its input, how it stands (running, background, done, error,
  * interrupted), what came back, the permission answered for it, and the background task it became. */
 class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     val base = name.substringAfterLast("__")
@@ -24,9 +24,9 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     var subagent by mutableStateOf(false)
     var inputOpen by mutableStateOf(false)
     var outputOpen by mutableStateOf(false)
-    /** An answer_task call's, once it's taken (toolcards.answer_result): {task, run, values or text}. */
+    /** An answer_task call's, once it's taken: {task, run, values or text}. */
     var answer by mutableStateOf<JSONObject?>(null)
-    /** An ask_user or revise_ask call's ask (toolcards.ask_made): shown in the chat as the Inbox shows it. */
+    /** An ask_user or revise_ask call's ask: shown in the chat as the Inbox shows it. */
     var askId by mutableStateOf<String?>(null)
     /** Asked to move to the background (moveToBackground): its Background hidden meanwhile. */
     var moving by mutableStateOf(false)
@@ -110,7 +110,7 @@ class ChatCalls {
 
 private val BACKGROUND_COMMAND = Regex("""Command (?:running in background|was manually backgrounded by user) with ID: (\S+?)\.?\s+Output is being written to: (\S+)""")
 
-/** What Claude Code moves to the background as it runs (toolcards.BACKGROUNDABLE). */
+/** What Claude Code moves to the background as it runs. */
 val BACKGROUNDABLE = setOf("Bash", "PowerShell", "Agent", "Task")
 
 private fun cut(text: String) = if (text.length < 200_000) text
@@ -127,20 +127,20 @@ fun saidNothing(base: String, text: String, isError: Boolean): Boolean {
         base == "Codex file changes" && t == "completed" // (its status: its diffs are its Input, BaudeInternal#321)
 }
 
-/** An ask of the person (toolcards.ASKS_PERSON): shown in the chat as the Inbox shows it. */
+/** An ask of the person: shown in the chat as the Inbox shows it. */
 val ASKS_PERSON = setOf("mcp__chat__ask_user", "mcp__chat__revise_ask")
 
-/** The ask an ask_user or revise_ask call made or put anew (toolcards.ask_made), or null. */
+/** The ask an ask_user or revise_ask call made or put anew, or null. */
 fun askMade(text: String): String? = try {
     var got = JSONObject(text)
     got.optJSONArray("content")?.let { c -> got = JSONObject((0 until c.length()).joinToString("") { c.optJSONObject(it)?.optString("text").orEmpty() }) }
     got.optString("ask").ifBlank { null }
 } catch (_: Exception) { null }
 
-/** A Bot's answer to its task's ask (toolcards.ANSWER_TASK): drawn as "Answered <task>". */
+/** A Bot's answer to its task's ask: drawn as "Answered <task>". */
 const val ANSWER_TASK = "mcp__mesh__answer_task"
 
-/** An answer_task call's answer in a line of at most 120 characters (toolcards.answer_line): each field = value (its
+/** An answer_task call's answer in a line of at most 120 characters: each field = value (its
  * first line), · between (text as it is, the rest as JSON), or its text's first line. */
 fun answerLine(input: JSONObject): String {
     fun first(v: String) = v.trim().lines().firstOrNull().orEmpty().take(120)
@@ -152,7 +152,7 @@ fun answerLine(input: JSONObject): String {
     return first((input.opt("text") as? String).orEmpty())
 }
 
-/** What an answer_task call came back with (toolcards.answer_result; Codex's inside the MCP result it gives), or
+/** What an answer_task call came back with (Codex's inside the MCP result it gives), or
  * null. */
 fun answerResult(text: String): JSONObject? {
     var got = runCatching { JSONObject(text) }.getOrNull() ?: return null

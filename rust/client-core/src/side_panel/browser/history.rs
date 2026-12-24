@@ -11,13 +11,13 @@ pub const SHOWN: usize = 8;
 const BUCKETS: [(f64, f64); 4] = [(4., 100.), (14., 70.), (31., 50.), (90., 30.)];
 const OLDEST: f64 = 10.;
 
-/// Emission's data folder (emissionlink.data_home).
+/// Emission's data folder.
 pub fn data_home() -> Option<PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
     Some(strategy.data_dir().join("baude/emission"))
 }
 
-/// A Bot's own profile's id on any host (emissionlink.bot_profile_id).
+/// A Bot's own profile's id on any host.
 pub fn bot_profile_id(bot_id: &str) -> String {
     let space = uuid::Uuid::parse_str("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11").unwrap();
     uuid::Uuid::new_v5(&space, format!("bot:{bot_id}").as_bytes()).to_string()
@@ -127,7 +127,7 @@ pub fn suggest(pid: &str, typed: &str) -> Vec<Offer> {
     rank(rows, &typed, now)
 }
 
-/// A page's site, as its offer says it (emissiongtk.domain): its host name, else the address itself.
+/// A page's site, as its offer says it: its host name, else the address itself.
 pub fn domain(url: &str) -> String {
     let Some((_, bare)) = url.split_once("://") else {
         return url.to_owned();
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn profile_ids_match_python() {
-        // (uuid5 of PROFILE_SPACE and "bot:x", as emissionlink.bot_profile_id has it)
+        // (uuid5 of PROFILE_SPACE and "bot:x")
         assert_eq!(bot_profile_id("x"), "33b3e026-5973-5658-9fcf-7369b1ed6df0");
         assert_eq!(domain("https://www.github.com/a"), "www.github.com");
     }

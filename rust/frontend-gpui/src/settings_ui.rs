@@ -232,7 +232,7 @@ fn spin_row<H: SettingsHost>(
     .into_any_element()
 }
 
-/// Settings → Meta (meta.settings_group, Baude's and Record's): Model (the model palette), Provider, Effort, Run
+/// Settings → Meta (Baude's and Record's): Model (the model palette), Provider, Effort, Run
 /// commands.
 pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
     let s = host.settings_now();

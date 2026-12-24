@@ -65,7 +65,7 @@ fn resolve_head_made(checkout: &Path, commits: Vec<String>) -> bool {
     changed
 }
 
-/// The host's look each WATCH (Python's _look): Bots' docs, records.json, paused queues' subscriptions, transcripts,
+/// The host's look each WATCH: Bots' docs, records.json, paused queues' subscriptions, transcripts,
 /// head git timestamps, and per-session listings are all computed off the host lock, so the lock is only held briefly
 /// to apply state updates and broadcast changes.
 fn look(host: &Host) {
@@ -218,7 +218,7 @@ pub struct Options {
     pub group: Option<String>,
     pub idle: Duration,
     pub exit: Duration,
-    /// --auto-update: kept up to date from git (selfupdate.rs), as Baude's setting also asks.
+    /// --auto-update: kept up to date from git, as Baude's setting also asks.
     pub auto_update: bool,
     /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
     pub follow_checkout: bool,
@@ -267,7 +267,7 @@ pub(crate) struct Connection {
     pub changes: bool,
     pub origin: Option<Origin>,
     pub head: Option<(String, Option<String>)>,
-    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as`.
     pub acting: Option<String>,
     /// A task's script's connection: its run, and the Bot it acts as.
     pub task: Option<crate::tasks::ScriptConn>,
@@ -545,8 +545,8 @@ impl Server {
         self.identity.claude_models.as_deref().unwrap_or_default()
     }
 
-    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
-    /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
+    /// Every model it can run, as a chat's initialize lists them: Claude's, as claude last said
+    /// them; Codex's catalog; this machine's providers'.
     pub fn all_models(&self) -> Vec<ModelOffer> {
         self.claude_models()
             .iter()
@@ -569,10 +569,10 @@ impl Server {
             .iter()
             .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .map(pair)
-            // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
+            // (Codex's and Antigravity's catalogs whole, as their agents list them)
             .chain(crate::codex::catalog(None).iter().map(crate::codex::Choice::listed))
             .chain(crate::antigravity::catalog(None).iter().map(crate::antigravity::Choice::listed))
-            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
+            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's)
             .chain(
                 crate::providers::runnable()
                     .into_iter()
@@ -778,7 +778,7 @@ impl Server {
     }
 
     fn restart_state(&self) -> Option<wire::RestartState> {
-        // (its owners and the commit an update's onto: selfupdate.rs)
+        // (its owners and the commit an update's onto)
         crate::selfupdate::restart_state(self)
     }
 
@@ -827,7 +827,7 @@ impl Server {
             })
             .collect();
         out.extend(crate::tasks::blocking(self));
-        // (each agent run here for a chat on another host: agentproxy.rs)
+        // (each agent run here for a chat on another host)
         out.extend(crate::agentproxy::blockers(self));
         out.extend(crate::terminal::blocking(self));
         out
@@ -1505,7 +1505,7 @@ async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<Strin
 
 /// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
 /// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
-/// checkout itself isn't moved (Python's Mesh._count).
+/// checkout itself isn't moved.
 async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
     let mut fetched: Option<Instant> = None;
     while let Some((checkout, commit, newest)) = asked.recv().await {
@@ -1643,7 +1643,7 @@ where
 
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
-    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    // (fields given as null that the schema doesn't let be null left out)
     let mut line = baude_wire::unnull::unnulled(message.clone()).to_string().into_bytes();
     line.push(b'\n');
     crate::meshlink::write_moving(output, &line).await
@@ -1736,7 +1736,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         drop(_lock);
         return Err(crate::platform::exec_replace(&back, std::env::args_os().skip(1)));
     }
-    // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
+    // (what a chat's start and can_run read under the server's lock, first looked for off it)
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     tokio::task::spawn_blocking(crate::deps::look_for_programs);
     // (claude's flags read off the lock before a chat's resumed or started: agent.rs)
@@ -1834,7 +1834,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
-        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up
         // Server does as it's made)
         crate::bot::settle(&mut local.lock().unwrap());
     }
@@ -1851,7 +1851,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     crate::shared::start(&local);
     crate::autofix::start(&local);
-    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
@@ -1923,7 +1923,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     listener.cleanup(&options.socket);
     crate::health::stop(&options.state);
     crate::hostsetup::stop(&local);
-    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
+    // Stopping stays: the next host to start takes it away as it takes the lock.
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }

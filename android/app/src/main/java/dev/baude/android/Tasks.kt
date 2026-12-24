@@ -743,7 +743,7 @@ internal fun fieldValuesJson(fields: List<Msg.TaskField>, values: Map<String, An
     }
 }
 
-/** A list of TaskFields as setting rows (matching widgets.field_row): bool as CheckRow, choice as Choice, text as
+/** A list of TaskFields as setting rows: bool as CheckRow, choice as Choice, text as
  * EntryRow; number as an entry at the row's end (suffixNumber) or an EntryRow, highlighted while invalid. */
 @Composable
 internal fun TaskFormRows(fields: List<Msg.TaskField>, values: SnapshotStateMap<String, Any>,

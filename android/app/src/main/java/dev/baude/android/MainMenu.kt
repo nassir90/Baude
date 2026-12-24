@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 class MenuItem(val label: String, val checked: Boolean? = null, val enabled: Boolean = true,
                val content: (@Composable (go: () -> Unit) -> Unit)? = null, val hosts: Hosts? = null, val go: () -> Unit)
 
-/** A family row's caret (menufamily.FamilyRow): New session's hosts that take op, the active one ticked; on(id) as one's
+/** A family row's caret: New session's hosts that take op, the active one ticked; on(id) as one's
  * picked. */
 class Hosts(val op: String, val active: String?, val on: (String) -> Unit)
 
@@ -54,7 +54,7 @@ fun MainMenu(sections: List<List<MenuItem>>) {
     }
 }
 
-/** One of ⋮'s Kubernetes, Docker, Databases and Terminal (menufamily.FamilyRow): its name, tapped, opens it on the
+/** One of ⋮'s Kubernetes, Docker, Databases and Terminal: its name, tapped, opens it on the
  * active host (go; greyed, not enabled, where that host doesn't take it); the caret at its end, New session's host list
  * (HostChoices) of the hosts that take it, the one tapped opening it there (pick). */
 @Composable

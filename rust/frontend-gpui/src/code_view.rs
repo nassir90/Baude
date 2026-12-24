@@ -1,4 +1,4 @@
-//! A file's code, read-only (codeview.CodeView, P224-2): its lines numbered, coloured as its language is (off the
+//! A file's code, read-only (P224-2): its lines numbered, coloured as its language is (off the
 //! thread that draws), selectable and copied as the chat's code is (gpui-kit's shared selection), a marked line and a
 //! shaded range of lines (the class around it), long lines scrolled sideways or wrapped (code_wrap), Find over it
 //! (FindInText: Ctrl/⌘+F, every match shaded and the current one more, "3 of 12", Enter and Shift+Enter, Esc), and its
@@ -40,7 +40,7 @@ pub struct PageActions<H: 'static> {
     pub editor: fn(&H) -> Option<String>,
 }
 
-/// A code tab's page (codeview.CodePage), Baude's and Record's: its bar (the folder it's in; Find, Wrap, Show in Files,
+/// A code tab's page, Baude's and Record's: its bar (the folder it's in; Find, Wrap, Show in Files,
 /// Open in your editor) over its code.
 pub fn page<H: 'static>(path: String, view: Entity<CodeView>, home: Option<&str>, actions: PageActions<H>, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
     use crate::ui::bar_button;

@@ -32,7 +32,7 @@ import java.util.UUID
  * phone while it's away, and attached again, its tools with it, when it's back. It operates the app as desktop Meta operates
  * Baude: its tools (MetaTools) are the phone's own, an MCP server its claude runs relayed back over the phone's
  * connection (start's app_tools), so they act here; it knows the app by the light index sent with your first message.
- * Its conversation and its journal are kept on this phone (meta.json, as desktop's meta.json keeps them): a session
+ * Its conversation and its journal are kept on this phone (as desktop's meta.json keeps them): a session
  * that's gone meanwhile (its host restarted) is started again with what was said before, as desktop Meta's is. */
 object Meta {
     val host = mutableStateOf<String?>(null)
@@ -64,10 +64,10 @@ object Meta {
     val late = ArrayList<String>() // (calls that ran here after its host had told it they failed: said with the next
                                    // message, so it doesn't do them again)
 
-    /** Claude Code's own tools that act, given on Claude's models while Run commands is on (meta.COMMAND_TOOLS). */
+    /** Claude Code's own tools that act, given on Claude's models while Run commands is on. */
     val COMMAND_TOOLS = listOf("Bash", "Edit", "Write", "WebFetch", "WebSearch")
 
-    /** What Meta is told besides SYSTEM while it runs commands (metaagent.COMMANDS_SYSTEM). */
+    /** What Meta is told besides SYSTEM while it runs commands. */
     val COMMANDS_SYSTEM = "\n\nCommands: you run shell commands (Bash), edit files (Edit, Write) and look things up on the " +
         "web (WebFetch, WebSearch), in Claude Code's Auto mode: what looks risky is put to the user first. Check things " +
         "yourself rather than asking the user to: where a file is, what's installed, what a host has. Read and look as " +

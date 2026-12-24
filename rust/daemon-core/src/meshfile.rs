@@ -1,7 +1,7 @@
 //! mesh-endpoints.json, beside the host's socket: what runs here is told of the mesh's other members' providers
-//! (Python's Mesh.changed): those that serve HTTP as endpoints through the host's proxy (meshproxy), those that serve
-//! no API (Apple's) as agents (agentproxy), the proxy itself, and this host. Written by the host (mesh.rs), read by
-//! its tools and the models' lists (providers.rs) and by terminals (client-core): one shape for all of them.
+//! Those that serve HTTP as endpoints through the host's proxy (meshproxy), those that serve
+//! no API (Apple's) as agents (agentproxy), the proxy itself, and this host. Written by the host, read by
+//! its tools and the models' lists and by terminals (client-core): one shape for all of them.
 
 use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};

@@ -1,4 +1,4 @@
-//! Record, Baude's notebooks (record.py): a notebook per subject, each of pages of notes in Markdown drawn as they
+//! Record, Baude's notebooks: a notebook per subject, each of pages of notes in Markdown drawn as they
 //! read and saved as they're typed, [[linked]] to each other; the Claude Code chats on this machine read beside them,
 //! their passages cited in the notes. Drawn by GPUI.
 //!

@@ -1,4 +1,4 @@
-//! A message without the fields given as null that its schema doesn't let be null (Python's `wire.unnulled`, which
+//! A message without the fields given as null that its schema doesn't let be null (which
 //! every send goes through): its own fields, and those of the closed entities in it (in lists and maps too), left out
 //! as not given.
 

@@ -1,4 +1,4 @@
-//! What ⌘K and the @ list search, and how (lookup.SearchSpace, baudemeta.MetaNames, lookup.ref_palette_rank): every
+//! What ⌘K and the @ list search, and how: every
 //! host's chats by their titles (the open chat's host's first), then the names the open chat's folder's glossary has,
 //! ranked as Python ranked them as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
 //! the two never drift apart.
@@ -225,7 +225,7 @@ pub fn written(mark: char, item: &RefItem) -> String {
     }
 }
 
-/// A name's card's line under its row (recordhosts.ref_card): what it is and its full place.
+/// A name's card's line under its row: what it is and its full place.
 pub fn card_about(item: &RefItem) -> String {
     [item.what.as_str(), item.tip.as_deref().unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -394,7 +394,7 @@ fn at_word_start(name: &str, w: &str, mut i: usize) -> bool {
     }
 }
 
-/// How well one typed word matches a name, lower better, or None (lookup.ref_palette_word).
+/// How well one typed word matches a name, lower better, or None.
 fn word_rank(name: &str, canon: &str, extra: &str, w: &str) -> Option<u8> {
     if let Some(i) = name.find(w) {
         return Some(if i == 0 { 0 } else if at_word_start(name, w, i) { 1 } else { 2 });
@@ -416,7 +416,7 @@ fn recency(at: Option<f64>, now: f64) -> usize {
     }
 }
 
-/// An item's rank for what's typed, lower better, or None (lookup._rank_row).
+/// An item's rank for what's typed, lower better, or None.
 fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u32, u8, u8, usize, i64, usize)> {
     let name = item.surface.to_lowercase();
     if words.is_empty() {
@@ -462,7 +462,7 @@ pub fn search(items: &[RefItem], q: &str, limit: usize, host: &str) -> (Vec<RefI
     (ranked.into_iter().take(limit).map(|(_, it)| it.clone()).collect(), matched)
 }
 
-/// Where what was typed is in text (any case), as character ranges, merged (lookup.find_spans); letters: a word not in
+/// Where what was typed is in text (any case), as character ranges, merged; letters: a word not in
 /// it whole found letter by letter, in order (as ⌘K matches).
 pub fn find_spans(text: &str, words: &[&str], letters: bool) -> Vec<(usize, usize)> {
     // (a char for a char, so the spans index the text's own chars: "İ" lowercases to two)
@@ -594,7 +594,7 @@ mod tests {
 }
 
 /// Whether char offset `at` in text is in code (a ``` block, or a `span` on its line): an @ there is a decorator's,
-/// an address's, not a name's (markdownview.in_code, tildes not counted).
+/// an address's, not a name's (tildes not counted).
 pub fn in_code(text: &str, at: usize) -> bool {
     let before: String = text.chars().take(at).collect();
     let mut fenced = false;

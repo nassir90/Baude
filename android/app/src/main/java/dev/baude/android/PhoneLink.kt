@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
-/** JSON lines with a host process (wire.py's) on a channel of their own: written in turn from a queue, a ping every
+/** JSON lines with a host process on a channel of their own: written in turn from a queue, a ping every
  * PING_MS, read in chunks on the thread that runs it, and let go of after SILENT_MS without a word or at a line longer
  * than MAX_LINE. */
 class WireLine(input: InputStream, private val output: OutputStream, private val close: () -> Unit) {
@@ -109,12 +109,12 @@ class WireLine(input: InputStream, private val output: OutputStream, private val
 
     companion object {
         const val MAX_LINE = 48 shl 20 // (a host's longest: a transcript's whole lines, base64'd)
-        const val BACKLOG = WireConstants.BACKLOG // (mesh.BACKLOG: messages waiting to go out on a link before more are passed to it)
+        const val BACKLOG = WireConstants.BACKLOG // (messages waiting to go out on a link before more are passed to it)
     }
 }
 
 /** This phone in the mesh, as a member: a link made from here to a host of yours that's up, as a host process makes
- * one (mesh.py: hello, then join {host} on another CONNECT over that host's ssh), one to each mesh the
+ * one (hello, then join {host} on another CONNECT over that host's ssh), one to each mesh the
  * phone reaches (a host of yours whose machine isn't reached through a link already). Its record (who it is, and the
  * hosts it's linked to) is told the mesh, and the records each link brings are passed on to the others, so meshes the
  * phone links to become one, as a host process that links to two joins them. Each tunnel the mesh opens to it is
@@ -123,7 +123,7 @@ class WireLine(input: InputStream, private val output: OutputStream, private val
  * of them, reaches the phone's agents, though the phone has no way in of its own. Its record says it isn't to be dialled (dial false:
  * there's no sshd on a phone). Its key (Ed25519.kt, phone/mesh-key) is in its hello and record and signs the tunnels it
  * opens; the members' keys are pinned as they're first heard of (phone/mesh-pins.json: by joined, else by a record), and
- * a tunnel opened to the phone is served as from the member that signed it (opener, as mesh.Mesh.opener). */
+ * a tunnel opened to the phone is served as from the member that signed it (opener). */
 object PhoneLink {
     val state = mutableStateOf("none") // (none, linking, linked: one link or more joined)
     val via = mutableStateOf<String?>(null) // (the hosts it's linked through, as you named them)
@@ -355,7 +355,7 @@ object PhoneLink {
     }
 
     /** One request to a member's host process on a tunnel of its own, opened from here as from sender (a chat of
-     * this phone's: what's sent through it is from that chat, as the far host stamps it: wire.py's Senders): its reply,
+     * this phone's: what's sent through it is from that chat, as the far host stamps it): its reply,
      * or an error one if it didn't answer; null if there's no way to it (no link of the phone's reaches it, or its
      * tunnel didn't open). */
     fun request(to: String, sender: JSONObject?, msg: JSONObject, ms: Long = 30_000): JSONObject? {
@@ -412,7 +412,7 @@ object PhoneLink {
     /** The members its links reach now, by their ids (PhoneAccess's: those a rule can name). */
     fun members(): List<String> = reachable().toList()
 
-    /** The members its links reach now, as a host process works it out (mesh.Mesh.reroute): breadth first from the
+    /** The members its links reach now, as a host process works it out: breadth first from the
      * hosts it's linked to, through links both ends' records list. (A record a host still has of one that's gone,
      * kept a while, isn't one reached.) */
     private fun reachable(): Set<String> = links.values.mapNotNull { it.peer }.flatMap { hops(it).keys }.toSet()
@@ -464,7 +464,7 @@ object PhoneLink {
 
     private fun Number?.whole(): Long? = (this as? Int)?.toLong() ?: this as? Long
 
-    /** A member's record as it came, if it's one, cut to size (mesh._record): {id, seq, info, links}, info a host's
+    /** A member's record as it came, if it's one, cut to size: {id, seq, info, links}, info a host's
      * hello (_hello_of) with its providers as the mesh is told of them (published), and the code it runs and the
      * apps connected to it run (versions_of). */
     private fun cut(o: JSONObject): Msg.Record? {
@@ -506,7 +506,7 @@ object PhoneLink {
 
     private fun made(v: Any?) = (v as? Number).whole()?.takeIf { it > 0 }
 
-    /** A model as the mesh is told of it (mesh._model). */
+    /** A model as the mesh is told of it. */
     private fun model(o: JSONObject): Msg.ProviderModel? {
         val v = o.opt("value") as? String ?: return null
         return Msg.ProviderModel(value = v.take(200), displayName = ((o.opt("displayName") as? String)?.ifEmpty { null } ?: v).take(200),
@@ -559,7 +559,7 @@ object PhoneLink {
         publish()
     }
 
-    /** A frame on a link (mesh.py's): records, a tunnel opened to here or through here, a tunnel's message or end. */
+    /** A frame on a link: records, a tunnel opened to here or through here, a tunnel's message or end. */
     private fun frame(link: Link, f: JSONObject) {
         when (f.optString("op")) {
             Op.MESH -> {

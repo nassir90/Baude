@@ -31,7 +31,7 @@ import java.util.Locale
 /** A commit as update.changelog lists it: its short hash, when it was made (epoch seconds) and its subject. */
 data class Change(val short: String, val made: Long, val subject: String)
 
-/** The version the app is running (update.version, update.changelog): the commit it was built from and when it was
+/** The version the app is running: the commit it was built from and when it was
  * made, and the commits that has (the build's changelog.txt: git log of that commit, merges left out, newest first). */
 object AppVersion {
     var short: String? = BuildConfig.SHORT.ifEmpty { null }
@@ -48,14 +48,14 @@ object AppVersion {
     }.also { read = it }
 }
 
-/** A time as update.made_when says it: 21 November 2026, 09:14 (local). */
+/** A time: 21 November 2026, 09:14 (local). */
 fun madeWhen(stamp: Long): String = DateTimeFormatter.ofPattern("d MMMM yyyy, HH:mm", Locale.ENGLISH)
     .format(Instant.ofEpochSecond(stamp).atZone(ZoneId.systemDefault()))
 
 /** The Changelog dialog's most rows before Show more. */
 private const val FIRST = 50
 
-/** ☰ → Changelog, as Baude's and Record's dialog (update.changelog_dialog): the commits the running version has (for
+/** ☰ → Changelog, as Baude's and Record's dialog: the commits the running version has (for
  * a commit, from a Mesh link: that one's history, read from the versions host's checkout), newest first, merges left
  * out, under a header that names the version and when it was made. */
 @Composable

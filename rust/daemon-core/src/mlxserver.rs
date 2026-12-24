@@ -1,5 +1,5 @@
 //! The one MLX server on this machine (pi-claude --serve: mlx_vlm.server behind its gate), as what uses it joins and
-//! leaves it, as baudelib/mlxserver.py does: each user a file in run/users/ named for its process (<pid>-<its mark>
+//! leaves it: each user a file in run/users/ named for its process (<pid>-<its mark>
 //! here), the server's keeper stopping it once the last has gone.
 
 use std::{
@@ -38,7 +38,7 @@ struct Kept {
     port: Option<u16>,
 }
 
-/// The process keeping the server (pi-claude --serve), as server.json says.
+/// The process keeping the server (pi-claude --serve).
 pub(crate) fn keeper() -> Option<i32> {
     serde_json::from_slice::<Kept>(&fs::read(run_dir().join("server.json")).ok()?)
         .ok()

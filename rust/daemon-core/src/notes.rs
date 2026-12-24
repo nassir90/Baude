@@ -1,5 +1,5 @@
-//! Record's notebooks on this machine, as the host gives them to another's Record (Python's notes.py, op "notes"):
-//! listed from records.json, changed through the Record running here if one is (record.sock), else in the file
+//! Record's notebooks on this machine, as the host gives them to another's Record (op "notes"):
+//! listed from records.json, changed through the Record running here if one is, else in the file
 //! itself; each Bot's docs (and the Shared notebook, where this host keeps it) listed and written as notebooks too;
 //! and the edits proposed to their pages, kept by the host (edits.json: edits.rs). The notes and edit ops run one at
 //! a time, in the order asked, off the host's lock (Python's _notes thread).
@@ -193,7 +193,7 @@ pub(crate) fn asked(server: &Server) -> Asked {
     }
 }
 
-/// The look itself, off the lock (Python's _look, docs_key's walk): records.json and the Bots' docs as written now,
+/// The look itself, off the lock (docs_key's walk): records.json and the Bots' docs as written now,
 /// and info's notes as they'd say them if that's changed (each Bot's memory read again too, for its chats' starts:
 /// bot::look_memories).
 pub(crate) fn looked(asked: Asked) -> Option<((String, String), String)> {
@@ -261,7 +261,7 @@ fn hand_over(changes: &[Change]) -> Option<bool> {
 
 #[cfg(not(unix))]
 fn hand_over(_changes: &[Change]) -> Option<bool> {
-    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
+    // Record's live handover socket isn't on Windows yet: write records.json directly.
     None
 }
 

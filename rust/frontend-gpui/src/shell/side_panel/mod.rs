@@ -1,4 +1,4 @@
-//! The side panel (sidepanel.SidePanel, schema/ui/SidePanel.region.json): a switcher over one page at a time, dressed
+//! The side panel (schema/ui/SidePanel.region.json): a switcher over one page at a time, dressed
 //! by the theme's skin (a shelf of presents, orbs). Which pages there are and which show is client_core::side_panel's;
 //! each page is drawn by the module named for it here, its state kept in Side.
 
@@ -148,7 +148,7 @@ impl Shell {
         }
     }
 
-    /// The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise: panels.toggle_maximised), or the bars back as
+    /// The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise), or the bars back as
     /// they were. A bar opened meanwhile ends it: then this maximises again, from how it is now.
     pub(super) fn toggle_maximised(&mut self, cx: &mut Context<Self>) {
         let shown = (self.sidebar, self.view.side_panel_open);

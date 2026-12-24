@@ -21,14 +21,14 @@ use tokio::runtime::{EnterGuard, Handle};
 
 use crate::{server::Server, telemetry::Telemetry};
 
-/// How often what's sampled is kept as a profile row (telemetry.py's PROFILE_S).
+/// How often what's sampled is kept as a profile row.
 #[cfg(unix)]
 const PROFILE_S: u64 = 30;
 /// Samples a second while profiling.
 #[cfg(unix)]
 const PROFILE_HZ: i32 = 99;
-const STACK_MAX: usize = 20; // (errorbook.STACK_MAX)
-const LINES_MAX: usize = 200; // (lineprofile.LINES_MAX)
+const STACK_MAX: usize = 20;
+const LINES_MAX: usize = 200;
 /// How long a panic waits for its error to be written before it carries on unwinding.
 const PANIC_WRITE_S: u64 = 2;
 
@@ -52,7 +52,7 @@ fn root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-/// A frame's file as the Telemetry page shows it (relative to the checkout, as lineprofile.shown_path), if it's
+/// A frame's file as the Telemetry page shows it (relative to the checkout), if it's
 /// this code's.
 fn ours(file: &Path) -> Option<String> {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -273,7 +273,7 @@ pub(crate) fn op(name: &str, seconds: f64) {
 
 /// The server's state behind its lock, timed: how long each place that takes it waits and holds it.
 /// It's held with the host's runtime entered: what's done to the server starts agents and tasks, which need one, and
-/// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's: accounts.rs).
+/// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's).
 pub(crate) struct ServerLock(Mutex<Server>, Option<Handle>);
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).

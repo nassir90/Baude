@@ -52,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// An Emission window's bars (emissiongtk.Chrome), as the phone's browser has them: back, forward, reload (a stop while
+// An Emission window's bars, as the phone's browser has them: back, forward, reload (a stop while
 // a page loads), the address, a new tab and the profile, in an Adw.HeaderBar's place on the frame; under it the tabs'
 // strip (Adw.TabBar's: every tab, each as wide as the others, the one in front raised with its close), a page's
 // progress along its foot. The window's own close is the phone's back.
@@ -214,7 +214,7 @@ private fun Modifier.agentGlow(accent: Color) = drawWithContent {
 
 private val TAB_MIN = 120.dp // (a tab's least width, as Adw.TabBar's)
 
-/** What the pages wait on, each a card (browserpane.show_prompts'): answered here, or by the Bot. */
+/** What the pages wait on, each a card: answered here, or by the Bot. */
 @Composable
 fun PromptCards(b: Browser, answer: (org.json.JSONObject) -> Unit) {
     val c = LocalBaude.current

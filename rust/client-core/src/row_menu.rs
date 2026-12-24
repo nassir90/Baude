@@ -1,4 +1,4 @@
-//! A chat's row's right-click menu, Python's whole (sidebarmenu.SidebarMenu.show_menu, bot_menu, group_submenu), for any
+//! A chat's row's right-click menu, Python's whole (bot_menu, group_submenu), for any
 //! head: what's in it for the row right-clicked (its sections, each item's action and whether it's offered or greyed),
 //! the groups Move to Group lists, and the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot
 //! (sessionsidebar's chosen and cut, #525). The heads draw it and do what's picked.

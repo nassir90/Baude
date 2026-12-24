@@ -1,4 +1,4 @@
-//! Emission's profiles (emissionlink.py): each its own cookies and logins, kept by an id so a renamed one keeps
+//! Emission's profiles: each its own cookies and logins, kept by an id so a renamed one keeps
 //! them; "Default" first; a Bot's own named after it. profiles.json is the same file Python's Emission reads and
 //! writes, changed by one process at a time. Also: a profile's lock (one Emission a profile), the tabs it reopens,
 //! what the Bot's to be told, and the socket the Emission that has it takes requests on.

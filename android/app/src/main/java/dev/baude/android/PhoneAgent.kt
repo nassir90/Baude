@@ -43,7 +43,7 @@ fun endpointId(member: String, provider: String): String {
 /** The models the mesh serves this phone's agents: those the machines this phone reaches serve over an API, as any
  * member may use the mesh's inference, and the calls to them. */
 object Inference {
-    const val WAIT_MS = WireConstants.INFER_S * 1000L // (mesh.INFER_S: a provider has this long to say something, each time)
+    const val WAIT_MS = WireConstants.INFER_S * 1000L // (a provider has this long to say something, each time)
 
     /** Every model those machines serve over an API (and that call tools), by machine. */
     fun found(): List<Served> {

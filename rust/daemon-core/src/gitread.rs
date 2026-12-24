@@ -1,4 +1,4 @@
-//! What the Git page reads with git and gh (gitread.py, and lookupgit.py's git runner and pull request states): the
+//! What the Git page reads with git and gh (and lookupgit.py's git runner and pull request states): the
 //! log, the branches to choose from and their order, a branch's parent, a commit's card, what a chat's commands did
 //! to git, the pull requests its replies name, where each pull request stands (PULLS) and whether gh is signed in.
 
@@ -50,7 +50,7 @@ macro_rules! regex {
     }};
 }
 
-/// The git to run (lookupgit.git_exe): on PATH, or macOS's developer tools' own rather than /usr/bin/git's stand-in.
+/// The git to run: on PATH, or macOS's developer tools' own rather than /usr/bin/git's stand-in.
 pub(crate) fn git_exe() -> String {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
@@ -74,7 +74,7 @@ pub(crate) fn git_exe() -> String {
     .clone()
 }
 
-/// git's output (lookupgit._git), or None if it failed, timed out or git isn't there; legacy_option: tried again
+/// git's output, or None if it failed, timed out or git isn't there; legacy_option: tried again
 /// without it if git says it's an unrecognized argument.
 pub(crate) fn git(
     cwd: &str,
@@ -157,7 +157,7 @@ pub(crate) fn int_or_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
     })
 }
 
-/// The gh CLI, or None (fixes.gh_path): BAUDE_GH (empty: none), else on PATH or Homebrew's.
+/// The gh CLI, or None: BAUDE_GH (empty: none), else on PATH or Homebrew's.
 pub(crate) fn gh_path() -> Option<String> {
     if let Some(gh) = env::var_os("BAUDE_GH") {
         let gh = gh.to_string_lossy().into_owned();
@@ -1196,7 +1196,7 @@ fn pr_names(text: &str) -> Vec<(Option<String>, i64)> {
     found
 }
 
-/// Where each pull request of a repository stands (lookupgit.PULLS), kept on disk for the next start.
+/// Where each pull request of a repository stands, kept on disk for the next start.
 struct Pulls {
     prs: Option<Vec<PullInfo>>,
     at: f64,
@@ -1528,7 +1528,7 @@ pub(crate) struct Gathered {
     pub mine: Option<String>,
 }
 
-/// The Git page's whole read of a folder (gitread.gather), as it was read before if the repository stands where it
+/// The Git page's whole read of a folder, as it was read before if the repository stands where it
 /// did then: a chat at work has its page read again at every step, and few of them change anything in git.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(

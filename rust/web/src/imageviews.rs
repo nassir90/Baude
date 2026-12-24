@@ -1,4 +1,4 @@
-//! Pictures (imageviews.py, inboxview's picture parts): an ask's pictures fetched from its host once and kept as
+//! Pictures (inboxview's picture parts): an ask's pictures fetched from its host once and kept as
 //! the browser's object URLs, drawn at their shape before they come, rounded, and opened large on a click.
 
 use std::{cell::RefCell, collections::HashMap};
@@ -118,7 +118,7 @@ pub fn AskPicture(source: PictureSource, name: String, alt: String) -> impl Into
     }
 }
 
-/// The large view (imageviews.ImageViewer): one of an ask's pictures or videos at a time, ← and → (or its arrows)
+/// The large view: one of an ask's pictures or videos at a time, ← and → (or its arrows)
 /// stepping through them, Escape or a click away closing it.
 #[component]
 fn Lightbox(

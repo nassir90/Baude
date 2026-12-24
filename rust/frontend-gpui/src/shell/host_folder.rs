@@ -1,4 +1,4 @@
-//! Open a folder on another host (windowremote.ask_host_folder; as GTK's #1338): a path typed, from the chat's folder
+//! Open a folder on another host (as GTK's #1338): a path typed, from the chat's folder
 //! there (else the host's home), the host's folders listed under it as it's typed (list_dir: client_core::folder_browser);
 //! one clicked is gone into; Open moves the chat there (a New session there starts there).
 
@@ -136,7 +136,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The path field's keys, as file choosers have them (windowremote.folder_keys): Tab completes it; Up and Down
+    /// The path field's keys, as file choosers have them: Tab completes it; Up and Down
     /// pick in the list and Enter goes into the one picked (else opens); Alt+Up (⌘↑) goes to the folder above,
     /// Alt+Down (⌘↓) into the one picked or the only one; Alt+Home (⌘⇧H) home; Ctrl+H, Alt+. (⌘⇧.) shows or hides
     /// hidden folders. True: taken.

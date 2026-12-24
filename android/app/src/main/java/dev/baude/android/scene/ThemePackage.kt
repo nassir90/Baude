@@ -10,7 +10,7 @@ import dev.baude.android.WireConstants
 
 /** A theme package (a .baudetheme: a zip) as the phone keeps it: unpacked in files/themes/<name>/, with its
  * manifest.json naming its parts (android/README-themes.md has the format):
- *  - tokens: its colours (tokens.json, as a host's theme has them), worked out into colours.json when it's built;
+ *  - tokens: its colours (as a host's theme has them), worked out into colours.json when it's built;
  *  - skin: skin.json, the look of the app's surfaces (cards, rows, the bottom bar, buttons) and its fonts;
  *  - scene: scene.json, the 3D scene drawn behind the app, its models (glTF), textures and GLSL hooks.
  * Installed from a file (Settings → Theme → Install from file, or opened from another app) or fetched from a host

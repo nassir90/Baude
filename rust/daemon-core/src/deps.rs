@@ -106,7 +106,7 @@ fn hidden() -> Vec<String> {
         .collect()
 }
 
-/// The first runnable path (sorted, os.access X_OK, as Python's: a folder counts) that pattern, its ~ expanded, names.
+/// The first runnable path (sorted, os.access X_OK: a folder counts) that pattern, its ~ expanded, names.
 fn glob_first(pattern: &str) -> Option<PathBuf> {
     let path = expand(pattern);
     let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy())
@@ -305,7 +305,7 @@ pub(crate) fn info(key: &str) -> wire::Dep {
     {
         fix = platform().and_then(|p| start.get(p));
     }
-    // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+    // (Ollama answered, wanting a key: its probe says so)
     let ready = there.then(|| {
         let ready = if n == Some(crate::providers::WANTS_KEY) {
             "deps.running_key"
@@ -408,7 +408,7 @@ pub(crate) fn look_for_programs() {
     }
 }
 
-/// What a feature can't do without it, in a line (deps.say): what's missing and how it's installed.
+/// What a feature can't do without it, in a line: what's missing and how it's installed.
 pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
     let name = wording::say(feature, &[]);
     let depname = dep.name.as_str();

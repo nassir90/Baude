@@ -1,4 +1,4 @@
-//! A form an ask carries (Python's tasks.clean_field, coerce, answered and _field_said): its fields checked as an ask
+//! A form an ask carries: its fields checked as an ask
 //! takes them, the values given for them coerced to their types, and how they're said to a model. The Inbox's asks
 //! and a task's asks share these.
 

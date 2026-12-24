@@ -1,5 +1,5 @@
 //! The MCP servers a chat's agent has of this host, and the rules that let their tools run without asking
-//! (serversessions.agent_tools): the chat's own tools, every chat's; its browser, every chat's; the mesh's, a Bot's and
+//! The chat's own tools, every chat's; its browser, every chat's; the mesh's, a Bot's and
 //! its chats', and Meta's; a Bot's terminals. Each is this binary, run as that tool server (tools/), on this host's socket.
 
 use std::{

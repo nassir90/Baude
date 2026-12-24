@@ -1,4 +1,4 @@
-//! An agent run here for a caller on another host of the mesh, as baudelib/agentproxy.py's Run does it: a model the
+//! An agent run here for a caller on another host of the mesh: a model the
 //! caller can't reach as an API (Apple's, MLX's), run by its program (apple-claude, pi-claude) in an empty folder of
 //! its own, with no tools of its own: its MCP servers are relays (mcp-relay) that connect to this host and are
 //! carried to the caller. What it says goes back as out/err lines, then exit.
@@ -64,7 +64,7 @@ pub(crate) fn split(model: Option<&str>) -> Option<(String, String)> {
         .then(|| (member.to_owned(), inner.to_owned()))
 }
 
-/// Can this machine run a model of Apple's or pi's (server.py's can_run, for what's run as an agent).
+/// Can this machine run a model of Apple's or pi's (for what's run as an agent).
 pub(crate) fn can_run_here(model: &str) -> bool {
     if models::SERVED.iter().any(|p| model.starts_with(p)) {
         return models::pi_installed();

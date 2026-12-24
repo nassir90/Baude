@@ -1,4 +1,4 @@
-//! Signal through the language servers (signalcode.py: LspServer, RefCode, SignalCode): pyright and
+//! Signal through the language servers (LspServer, RefCode, SignalCode): pyright and
 //! typescript-language-server, fetched once with npm at pinned versions into Baude's own folder (or on PATH, or
 //! BAUDE_LSP_PYTHON / BAUDE_LSP_TYPESCRIPT, as the tests' fake_lsp.py), run read-only over stdio, say which
 //! definition a code name means where the code uses it (previous.job_id: whatever previous is there). The

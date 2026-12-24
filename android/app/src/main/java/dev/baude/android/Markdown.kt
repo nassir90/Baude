@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 
 // -------------------------------------------------------------------------------------------------- the blocks --
 
-/** A reply's markdown as blocks (markdownview.markdown_blocks); their text is source, its inline markdown applied as
+/** A reply's markdown as blocks; their text is source, its inline markdown applied as
  * they're drawn. */
 sealed interface Block {
     data class Para(val lines: List<String>) : Block
@@ -472,7 +472,7 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
 
 // ------------------------------------------------------------------------------------------------------- drawn --
 
-/** A reply's markdown as Baude's chat draws it (markdownview.MarkdownView): its blocks 6 apart. under: the colour the
+/** A reply's markdown as Baude's chat draws it: its blocks 6 apart. under: the colour the
  * code blocks and tables sit on. */
 @Composable
 fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Color = LocalBaude.current.inside) {

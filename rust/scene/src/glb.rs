@@ -1,4 +1,4 @@
-//! A glTF 2.0 binary (.glb) read into what a scene draws (sceneglb.py's Glb, through the gltf crate): its meshes'
+//! A glTF 2.0 binary (.glb) read into what a scene draws (through the gltf crate): its meshes'
 //! triangles with POSITION, NORMAL, TEXCOORD_0, COLOR_0 and a vec4 _CUSTOM per vertex; the core PBR material with
 //! KHR_materials_emissive_strength and KHR_materials_unlit, and the extras a hook reads (hook, params, blend, order,
 //! fog, shadow, depthWrite); EXT_mesh_gpu_instancing (TRANSLATION, ROTATION, SCALE and a vec4 _CUSTOM per
@@ -357,7 +357,7 @@ fn instances(attributes: &Value, accessors: &[gltf::Accessor], blob: Option<&[u8
     Instances { count, data }
 }
 
-/// translation × rotation × scale, the quaternion taken as it is (not normalised), as scenemath.compose does.
+/// translation × rotation × scale, the quaternion taken as it is (not normalised).
 pub fn compose(t: Vec3, q: Quat, s: Vec3) -> Mat4 {
     let (x, y, z, w) = (q.x, q.y, q.z, q.w);
     let (xx, yy, zz) = (x * x, y * y, z * z);

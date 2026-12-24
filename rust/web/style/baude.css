@@ -80,7 +80,7 @@ button.circular { border-radius: 9999px; }
 .dialog h2 { margin: 0 0 12px; font-size: 16px; text-align: center; }
 .dialog-actions { display: flex; justify-content: center; margin-top: 18px; }
 
-/* the sessions sidebar (sessionsidebar.py): search, then each group's heading and rows */
+/* the sessions sidebar: search, then each group's heading and rows */
 .sidebar-top { padding: 4px 8px; }
 .search-entry { display: flex; align-items: center; gap: 6px; padding: 0 8px; min-height: 34px; border-radius: 8px;
     background: color-mix(in srgb, currentColor 8%, transparent); }
@@ -111,7 +111,7 @@ button.circular { border-radius: 9999px; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .status-dot.working { animation: none; } }
 
-/* the chat (chatview.py): one column, at most gap.chat-max wide, what you said in a bubble on the right */
+/* the chat: one column, at most gap.chat-max wide, what you said in a bubble on the right */
 .chat-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column-reverse; }
 .chat-column { width: 100%; max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto auto;
@@ -149,7 +149,7 @@ button.circular { border-radius: 9999px; }
 .md-table thead td { background: var(--baude-raised); font-weight: 700; }
 .chat-empty { flex: 1; }
 
-/* a tool call (toolcards.ToolCard): one line in a card, its toggles opening what it was given and gave back */
+/* a tool call: one line in a card, its toggles opening what it was given and gave back */
 .tool-card { border: 1px solid var(--baude-rule); border-radius: var(--radius-card);
     padding: var(--gap-card-v) var(--gap-card-h); display: flex; flex-direction: column; gap: 6px; }
 .tool-card.error { border-color: var(--libadwaita-error_color); }
@@ -203,7 +203,7 @@ button.circular { border-radius: 9999px; }
 .phone-only { display: none; }
 @media (max-width: 700px) { .phone-only { display: contents; } }
 
-/* the Inbox (inboxview.py): its search and filters at the top left, the asks as cards, then its groups */
+/* the Inbox: its search and filters at the top left, the asks as cards, then its groups */
 .sidebar-action { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; font-weight: normal;
     margin-bottom: 4px; }
 .sidebar-action.selected { background: color-mix(in srgb, currentColor 12%, transparent); }
@@ -243,7 +243,7 @@ button.circular { border-radius: 9999px; }
 .run-row { padding-left: calc(var(--rows-start) + var(--rows-indent)); }
 .usage-alert { display: flex; align-items: center; gap: 8px; padding: 2px 6px 2px var(--rows-header-start); }
 .usage-alert .row-title { flex: 1; }
-/* a filter (hostfilter.py): quiet, as tall as the search box */
+/* a filter: quiet, as tall as the search box */
 .filter-button { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; font-weight: 600;
     font-size: var(--font-caption); opacity: 0.85; }
 .filter-label { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

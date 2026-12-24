@@ -278,7 +278,7 @@ fn said_of(rec: &AgentMsg) -> Option<(String, String, bool)> {
     Some((who.to_owned(), text, tool))
 }
 
-/// A message's text without the sender tag said_by put at its head (wire.unsaid).
+/// A message's text without the sender tag said_by put at its head.
 fn unsaid(text: &str) -> &str {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {

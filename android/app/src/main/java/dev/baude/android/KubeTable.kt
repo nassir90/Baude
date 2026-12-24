@@ -53,7 +53,7 @@ private const val WIDEST = 320 // (a column no wider than this, of its widest ce
 private val FIXED = mapOf("Message" to 420, "Rules" to 320, "Involved Object" to 260) // (the desktop's, by title)
 private val GROWS = setOf("Message", "Rules")
 
-/** Two sort keys compared (-1, 0, 1), as kubeview.kube_order does: numbers (and lists of them) before text, nothing last;
+/** Two sort keys compared (-1, 0, 1): numbers (and lists of them) before text, nothing last;
  * a list against a number by their texts. */
 fun kubeOrder(a: Any?, b: Any?): Int {
     val x = norm(a)

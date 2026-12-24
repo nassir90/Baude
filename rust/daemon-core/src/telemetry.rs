@@ -1,4 +1,4 @@
-//! A host's telemetry, as baudelib/telemetry.py keeps it: what the apps on its machine tell it (the telemetry op's
+//! A host's telemetry: what the apps on its machine tell it (the telemetry op's
 //! events, links, counts, line profiles, memory snapshots and errors), samples of its machine every SAMPLE_S while
 //! it's on (or the machine alone every MACHINE_S), all read back by telemetry_read and switched by telemetry_set.
 //! Kept in the host's state folder only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time, this
@@ -81,16 +81,16 @@ const LINK_CAUSES: &[&str] = &[
     "screen_off",
 ];
 const TEXT_MAX: usize = 200;
-const ERROR_TEXT_MAX: usize = 300; // (errorbook.TEXT_MAX)
+const ERROR_TEXT_MAX: usize = 300;
 const STACK_MAX: usize = 20;
 const PENDING_MAX: usize = 500;
 const CRUMBS_MAX: usize = 8;
 const SENDERS_KEPT: usize = 5;
-const NAME_MAX: usize = 200; // (counters.NAME_MAX)
+const NAME_MAX: usize = 200;
 const COUNTS_MAX: usize = 2000;
-const WITHIN_MAX: usize = 3; // (funccount.WITHIN_MAX)
-const LINES_MAX: usize = 200; // (lineprofile.LINES_MAX)
-const MEM_NAME_MAX: usize = 120; // (memsnap.NAME_MAX)
+const WITHIN_MAX: usize = 3;
+const LINES_MAX: usize = 200;
+const MEM_NAME_MAX: usize = 120;
 const MEM_TOP: usize = 25;
 const MEM_GROWERS: usize = 10;
 const MEM_SITES: usize = 25;
@@ -721,7 +721,7 @@ pub(crate) fn counted(
         .map(|((app, kind, name), t)| {
             let (own, within) = match t.own {
                 Some((own, mut within)) => {
-                    // (counters.own_of: the most first, WITHIN_MAX of them, those above 0)
+                    // (the most first, WITHIN_MAX of them, those above 0)
                     within.sort_by(|a, b| b.1.total_cmp(&a.1));
                     within.truncate(WITHIN_MAX);
                     let within = within
@@ -1320,7 +1320,7 @@ fn roll_counts(rows: &[wire::TelemetryCounters], span: i64) -> Vec<wire::Telemet
         .collect()
 }
 
-/// Items kept over rows in time order (memsnap._summed): each as the last row it's in had it, its changes added up.
+/// Items kept over rows in time order: each as the last row it's in had it, its changes added up.
 trait Changes: Clone {
     fn key(&self) -> &str;
     fn changes(&mut self) -> [&mut Option<Option<Integer>>; 2];
@@ -1733,7 +1733,7 @@ struct Errs {
     due: bool,
 }
 
-/// The host's op counts (counters.Counters): kind, name -> (count, seconds, longest).
+/// The host's op counts: kind, name -> (count, seconds, longest).
 #[derive(Default)]
 struct Counts {
     counts: Vec<((wire::TelemetryCountKind, String), (i64, f64, f64))>,

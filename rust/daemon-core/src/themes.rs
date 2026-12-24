@@ -1,4 +1,4 @@
-//! The themes this machine's host keeps (the themes, theme_file, theme_save and theme_remove ops), as Python's
+//! The themes this machine's host keeps (the themes, theme_file, theme_save and theme_remove ops)
 //! baudelib/themes.py: a folder, $XDG_DATA_HOME/baude/themes/<name>/, holding theme.css and tokens.json (a resolver
 //! document over schema/tokens' light and dark colours), and maybe a package (package.baudetheme, a zip). What each
 //! comes to is worked out here for every app alike: each colour that isn't Baude's own, light and dark, as #rrggbb or
@@ -82,7 +82,7 @@ struct Compat {
     wire_max: Option<i64>,
 }
 
-/// The site's index of themes (themes.json).
+/// The site's index of themes.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Index {
@@ -499,7 +499,7 @@ pub(crate) fn install_package(path: &Path) -> Result<String> {
 /// What a tokens.json that isn't a resolver document is told.
 const NOT_RESOLVER: &str = "tokens.json is a resolver document: {\"sets\": ..., \"modifiers\": {\"theme\": {\"contexts\": {\"light\": [...], \"dark\": [...]}}}}.";
 
-// ---- tokens: schema/tokens' resolver, as baudelib/tokens.py reads it
+// ---- tokens: schema/tokens' resolver
 
 /// A design token tree's node (DTCG): a token (it has a $value), or a group of them.
 #[derive(Clone, Debug)]

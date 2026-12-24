@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::{Color, Theme};
 
-/// The short cards a chat with no sub-chats is drawn on, picked by its id (themeskin.LEAF).
+/// The short cards a chat with no sub-chats is drawn on, picked by its id.
 pub const LEAF: [&str; 6] = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"];
 
 #[derive(Clone, Debug)]
@@ -152,7 +152,7 @@ pub struct Look {
     pub shapes: BTreeMap<String, f32>,
     pub backdrop: Option<Backdrop>,
     /// The skin dresses something (surfaces, cards, the address bar or the tabs): one that doesn't is of the window's
-    /// chrome only (scrollbars), its theme.css drawing the rest (themeskin.DRESSES).
+    /// chrome only (scrollbars), its theme.css drawing the rest.
     pub drawn: bool,
 }
 
@@ -166,7 +166,7 @@ impl Look {
         self.surfaces.get(part).map(String::as_str)
     }
 
-    /// The card a chat is drawn on (themeskin.card_for): by whether it's a Bot and how many sub-chats it has.
+    /// The card a chat is drawn on: by whether it's a Bot and how many sub-chats it has.
     pub fn card_for(&self, key: &str, kids: usize, bot: bool) -> String {
         let named = |name: &str, default: &str| {
             self.cards

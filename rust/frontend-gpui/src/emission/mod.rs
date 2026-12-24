@@ -892,7 +892,7 @@ impl Model {
                 }
                 if let (Some(m), Some(path)) = (me2.upgrade(), path) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
+                    // (said in the banner, its Show opening its folder; kept for
                     // the tools)
                     let why = (!ok).then(|| "the download failed".to_string());
                     *m.said.borrow_mut() = Some(match &why {

@@ -81,7 +81,7 @@ impl DerefMut for Remote {
     }
 }
 
-/// How long a host's last word as it stopped is said, while it isn't back (client.STOPPING_SAID_S).
+/// How long a host's last word as it stopped is said, while it isn't back.
 pub const STOPPING_SAID_S: f64 = 60.;
 
 /// A host stopping (or restarting), how far along, as the menu bar and the heads say it (client.stopping_line,
@@ -256,7 +256,7 @@ impl Remote {
 }
 
 /// Another machine's host by where ssh goes (an alias in ~/.ssh/config, a host, or user@host), as Add Host… takes
-/// it (windowremote.host_form); None for what ssh can't be given.
+/// it; None for what ssh can't be given.
 pub fn ssh_where(destination: &str) -> Option<Where> {
     let destination = destination.trim();
     let address = Where {

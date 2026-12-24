@@ -1,4 +1,4 @@
-//! A file read as code (codeview.CodeView, P224-2), for every head's code view (Baude's tab beside the chat,
+//! A file read as code (P224-2), for every head's code view (Baude's tab beside the chat,
 //! Record's): whether a file is one to read here (not a folder, a binary or a very big file: those open in the editor
 //! or their app), its lines, its colours (side_panel::code's, syntect's grammars in Baude's own code colours), Find
 //! (FindInText: every match, ignoring case, the current one, "3 of 12") and the code's own text size (one for every
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::copy::say;
 
-/// Bigger files open in the editor instead (codeview.CODE_LIMIT).
+/// Bigger files open in the editor instead.
 pub const LIMIT: u64 = 4 * 1024 * 1024;
 
 /// Matches found at most (FindInText.MATCH_LIMIT).

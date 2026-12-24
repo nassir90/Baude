@@ -56,7 +56,7 @@ pub(crate) fn get<'a>(o: &'a Value, k: &str) -> Option<&'a Value> {
     o.as_object()?.get(k).filter(|v| !v.is_null())
 }
 
-/// a or b, as Python's.
+/// a or b.
 fn or<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a Value> {
     match a {
         Some(v) if py::truthy(v) => Some(v),

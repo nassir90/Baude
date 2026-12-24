@@ -515,7 +515,7 @@ pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>) -> Div {
         .children(button)
 }
 
-/// A host's name in a faint rounded box (widgets.host_tag).
+/// A host's name in a faint rounded box.
 pub fn host_tag(name: impl Into<SharedString>, look: Look) -> Div {
     div()
         .px(px(6.))

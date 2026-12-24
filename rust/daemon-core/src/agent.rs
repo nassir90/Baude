@@ -29,7 +29,7 @@ pub(crate) enum Input {
 }
 
 /// What an agent's program says, as Claude Code's stream-json: claude's lines as they are (Claude); Codex's App
-/// Server's and agy's translated (codex.rs, antigravity.rs). Each is called on its agent's task, one at a time.
+/// Server's and agy's translated. Each is called on its agent's task, one at a time.
 pub(crate) trait Wire: Send + 'static {
     /// As it's started: what it's sent first.
     fn start(&mut self, _io: &mut Io) {}
@@ -237,7 +237,7 @@ impl Agent {
             .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
             .envs(&session.environment)
             .envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
-        // (its Claude account's sign-in: claude.py's claude_launch)
+        // (its Claude account's sign-in)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let agent = Self::run(
             command,
@@ -255,7 +255,7 @@ impl Agent {
         Ok(agent)
     }
 
-    /// apple-claude's or pi-claude's run of a chat (models.launch's, then ClaudeProc's argv): claude's stream-json
+    /// apple-claude's or pi-claude's run of a chat (then ClaudeProc's argv): claude's stream-json
     /// flags, Manual (neither has claude's modes), --model, the chat's id to --resume (each takes the id it reports
     /// from it), pi's effort; pi told what a chat's told (a Bot's memory, the Shared docs) and given the host's tools.
     fn spawn_program(

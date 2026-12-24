@@ -1,4 +1,4 @@
-//! What ☰ → Docker and ☰ → Kubernetes are both made of (kubeview.ResourceView, GTK's resources::Frame), over the window
+//! What ☰ → Docker and ☰ → Kubernetes are both made of (GTK's resources::Frame), over the window
 //! as ☰'s views are: the top bar (the title, the host, the view's pickers, a filter, Refresh, close), the sidebar of
 //! pages (a category's heading folding its pages away, a page the cluster doesn't serve dimmed), a page's objects in a
 //! table (sorted by any column, column filters, a namespace or an owner a link, a pod's containers as squares, its

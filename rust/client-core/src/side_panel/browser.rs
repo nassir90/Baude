@@ -1,4 +1,4 @@
-//! The Browser page (browserpane.BrowserPane, schema/ui/Browser.panel.json): the browser the open chat's tools drive
+//! The Browser page (schema/ui/Browser.panel.json): the browser the open chat's tools drive
 //! (a Bot's own, its Bot's, or the chats' shared one: whose_for), on its chat's host or another it uses, watched while
 //! the page is shown and driven with the same input the Bot's tools use. Every frontend draws the frames streamed from
 //! its host (emission_watch), the tab strip, the bar, the prompts a page waits on and the Bot's pointer and glow; what
@@ -1186,7 +1186,7 @@ impl Pane {
         });
     }
 
-    /// Save as PDF… (a Bot browser window's menu: browserpane.ask_pdf): the page in front made a PDF where the Bot's
+    /// Save as PDF… (a Bot browser window's menu): the page in front made a PDF where the Bot's
     /// browser is, written to path here.
     pub fn save_pdf(&mut self, path: std::path::PathBuf) {
         let tab = self.tab();

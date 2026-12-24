@@ -174,7 +174,7 @@ pub(crate) fn truthy_as<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     }
 }
 
-/// A value as Python's str() says it: None, True and False as Python spells them.
+/// A value: None, True and False as Python spells them.
 /// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_str(value: &Value) -> String {
     match value {
@@ -185,7 +185,7 @@ pub(crate) fn py_str(value: &Value) -> String {
     }
 }
 
-/// A value as Python's int() takes it, or what int() says to one it doesn't.
+/// A value, or what int() says to one it doesn't.
 /// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_int(value: &Value) -> Result<i64, String> {
     match value {

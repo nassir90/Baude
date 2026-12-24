@@ -1,4 +1,4 @@
-//! A side panel as Baude's window has one at its right (sidepanel.SidePanel, schema/ui/SidePanel.region.json) and
+//! A side panel as Baude's window has one at its right (schema/ui/SidePanel.region.json) and
 //! Record's has (recordwindow's right_stack): a switcher over one page at a time, dressed by the theme's skin (a shelf
 //! of presents, orbs), its pages on glass over a theme's scene; its place in the window (Frame: its width, its slide
 //! open and shut, its rule dragged). The pages both windows show are here too, each a view of its own: Files and Git.

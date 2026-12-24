@@ -1,4 +1,4 @@
-//! A command drawn in the code's colours (toolcards.paint_command, codespans.code_spans): a process's title, its
+//! A command drawn in the code's colours: a process's title, its
 //! command on its page. Light or dark as the theme is.
 
 use std::sync::OnceLock;

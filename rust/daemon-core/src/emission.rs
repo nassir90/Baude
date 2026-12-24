@@ -34,7 +34,7 @@ const PROFILE_SPACE: uuid::Uuid = uuid::uuid!("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2
 const DEFAULT: &str = "Default";
 const START: Duration = Duration::from_secs(30);
 const WINDOW_START: Duration = Duration::from_secs(20);
-/// The host's wait on Emission's answer (emissiontools.HOST_WAIT_S): a page's load is 30 s of it at most.
+/// The host's wait on Emission's answer: a page's load is 30 s of it at most.
 pub(crate) const HOST_WAIT: Duration = Duration::from_secs(85);
 const HOST_OPS: [&str; 29] = [
     "tabs",
@@ -651,7 +651,7 @@ fn call_bot<A: DeserializeOwned>(
     }
 }
 
-/// What the phones' notes tell a Bot's Emission here (phonebrowser.noted): blocking.
+/// What the phones' notes tell a Bot's Emission here: blocking.
 pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
     let pid = bot_profile_id(bot);
     let said = match why {
@@ -685,7 +685,7 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
     phone_note(&pid, &said);
 }
 
-/// Where a phone's PDF is written on this host (emissionlink.pdf_path): asked, a file or folder; else Downloads.
+/// Where a phone's PDF is written on this host: asked, a file or folder; else Downloads.
 pub(crate) fn pdf_path(asked: &str, title: &str, url: &str) -> Result<PathBuf, String> {
     let asked = crate::state::expand(asked)
         .display()

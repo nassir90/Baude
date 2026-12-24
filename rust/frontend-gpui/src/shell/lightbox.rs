@@ -1,4 +1,4 @@
-//! A chat's pictures opened large over the window, as GTK's lightbox (lightbox.Lightbox, imageviews.ImageActions):
+//! A chat's pictures opened large over the window, as GTK's lightbox:
 //! flown out of the picture clicked (out of the middle if it isn't in sight) as what's behind dims nearly away, and back
 //! into it as it closes; a bar with its name, its size, Copy, Show in folder, Open and ✕; ← and → (and the side
 //! arrows) step through every picture in the conversation; zoomed by a mouse wheel, a pinch, a double click, + and −
@@ -349,7 +349,7 @@ pub(super) fn with_menu(
             .when(me.media.as_ref().is_none_or(|f| f.from.is_none()), |menu| {
                 menu.item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
             });
-        // (a web picture's: the original where it came from (imageviews.image_menu))
+        // (a web picture's: the original where it came from)
         let menu = menu.when_some(me.url.clone(), |menu, url| {
             menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
         });

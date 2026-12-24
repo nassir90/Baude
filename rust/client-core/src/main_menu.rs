@@ -1,4 +1,4 @@
-//! Baude's ☰ (baudewindow's menu, menufamily, subscriptionpage.MenuUsage): in sections as Record's — the chat's
+//! Baude's ☰ (baudewindow's menu, menufamily): in sections as Record's — the chat's
 //! (Open in Record, Copy Transcript for an Issue, Read-only session), the view's (Maximise the Chat, Full-width text,
 //! Wrap long lines), the views over the window (Kubernetes, Docker, Databases, Terminal, Browser: each a split, its
 //! name on the active host, a caret for another), the chat's subscription's usage, and the app's (Settings…,

@@ -1,4 +1,4 @@
-//! Auto-fix (Python's baudelib/autofix.py): a chat's host following the pull request of the chat's branch for it.
+//! Auto-fix: a chat's host following the pull request of the chat's branch for it.
 //! Turned on (autofix, on true), the host finds the open pull request of the branch checked out in the chat's folder,
 //! and every EVERY seconds while it's on reads where it stands. A check newly failing, a merge conflict, or a comment
 //! made since (not one the host's gh login made during one of the chat's turns) is sent the chat from Auto-fix,

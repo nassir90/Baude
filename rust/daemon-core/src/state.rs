@@ -393,7 +393,7 @@ pub(crate) struct Session {
     /// The running adapter was launched with an older MCP server set.
     pub tools_changed: bool,
     pub busy: bool,
-    /// When its turn going on began (Python's turn_began: autofix's).
+    /// When its turn going on began (autofix's).
     pub turn_began: Option<f64>,
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
@@ -919,7 +919,7 @@ pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
 
 pub(crate) fn bot_dir(dir: &Path, meta: &crate::meta::SessionMeta) -> PathBuf {
     if meta.shared {
-        // (the host's Shared notebook, laid out as a Bot's docs are: shared.rs)
+        // (the host's Shared notebook, laid out as a Bot's docs are)
         return dir.join("shared");
     }
     if let Some(folder) = meta.bot_folder.as_deref().filter(|f| {
@@ -1034,7 +1034,7 @@ pub(crate) struct TranscriptInfo {
 }
 
 impl TranscriptInfo {
-    /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
+    /// Its title: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
         if let Some(t) = self
@@ -1127,7 +1127,7 @@ const NOT_TYPED: &[&str] = &[
     STOPPED,
 ];
 
-/// The parts of a user message the person wrote (Python's _prompt_texts): text blocks, leading reminders taken off,
+/// The parts of a user message the person wrote: text blocks, leading reminders taken off,
 /// injected text left out.
 fn prompt_texts(content: &Value) -> Vec<String> {
     let texts: Vec<&str> = match content {
@@ -1151,7 +1151,7 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A user record the person typed (Python's _is_prompt).
+/// A user record the person typed.
 pub(crate) fn is_prompt(rec: &Value) -> bool {
     if rec["type"] != "user"
         || truthy(&rec["isMeta"])
@@ -1190,7 +1190,7 @@ fn titled(typed: &str) -> String {
     baude_plaintext::title(&clean_prompt(typed))
 }
 
-/// Paste wrappers taken off (Python's clean_prompt).
+/// Paste wrappers taken off.
 fn clean_prompt(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;

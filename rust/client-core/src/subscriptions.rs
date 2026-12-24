@@ -1,4 +1,4 @@
-//! Settings → Subscriptions as both desktop frontends draw it (subscriptionpage.py, subscriptionparts.py): each
+//! Settings → Subscriptions as both desktop frontends draw it: each
 //! picked host's Claude, Codex and Antigravity subscriptions as its accounts op says them, a ledger row each (its
 //! provider's logo, name, host tag, Disabled; its limits as bars, two to a line; ⋮), grouped by host or provider,
 //! sorted by usage or time to reset, the exhausted last; each card's usage read as the page is shown and every
@@ -291,11 +291,11 @@ pub fn switch_msg(what: AccountsWhat, provider: &str, key: &str, on: bool) -> Ac
     req
 }
 
-/// The whole subscription's windows (accounts.WHOLE_WINDOWS) and Antigravity's model families.
+/// The whole subscription's windows and Antigravity's model families.
 const WHOLE_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 const ANTIGRAVITY_FAMILIES: [&str; 2] = ["gemini", "claude_gpt"];
 
-/// Whether a limit that stops a subscription is used up (accounts.limits_exhausted, subscription-wide).
+/// Whether a limit that stops a subscription is used up (subscription-wide).
 pub fn exhausted(limits: &[Limit], provider: &str) -> bool {
     let rows: Vec<&Limit> = limits
         .iter()
@@ -368,7 +368,7 @@ fn slot(key: &str) -> Option<u8> {
     }
 }
 
-/// Week before 5h, then the rest (subscriptionparts.ORDER).
+/// Week before 5h, then the rest.
 fn order(key: &str) -> u8 {
     match slot(key) {
         Some(1) => 0,
@@ -441,7 +441,7 @@ pub enum Lines {
     },
 }
 
-/// A read drawn (subscriptionparts.limit_lines): None read is Checking….
+/// A read drawn: None read is Checking….
 pub fn limit_lines(read: Option<&Read>, as_of: Option<f64>, columns: usize) -> Lines {
     let (limits, tracked) = match read {
         None => return Lines::Said(say("subscriptions.checking", &[])),
@@ -507,7 +507,7 @@ pub fn fmt_g(n: f64) -> String {
     }
 }
 
-/// A host's subscriptions on the page (subscriptionpage.HostSubscriptions): its accounts as the host last said them,
+/// A host's subscriptions on the page: its accounts as the host last said them,
 /// and each card's usage (`usage`: read by the page; `last`: the host's last reading, greyed till then).
 #[derive(Clone, Debug, Default)]
 pub struct HostSubs {
@@ -1301,7 +1301,7 @@ pub fn sign_in_again_msg(account: &Account) -> Accounts {
     req
 }
 
-/// A sign-in's card as both frontends draw it (subscriptionpage._ClaudeLogin, CodexLogin): a bold title, a line
+/// A sign-in's card as both frontends draw it (CodexLogin): a bold title, a line
 /// (with the page's link), then what can be done now.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignInCard {

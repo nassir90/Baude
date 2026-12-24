@@ -3,7 +3,7 @@ package dev.baude.android
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/** A tool's name as every app says it (baudelib/toolnames.py): an MCP server's tool (mcp__<server>__<tool>) as
+/** A tool's name as every app says it: an MCP server's tool (mcp__<server>__<tool>) as
  * "Server / Tool", its server's title and its tool's as the hosts say them (each host's info's tool_names: Baude's
  * own servers' titles, and the servers its claude says it has, by their configured names), else its name in words. */
 object McpNames {
@@ -102,7 +102,7 @@ object McpNames {
         "finished" to "completed", "in_progress" to "in_progress", "in-progress" to "in_progress",
         "running" to "in_progress", "active" to "in_progress", "current" to "in_progress")
 
-    /** agy's update_steps list ([{status, title}]) as TodoWrite's todos (toolnames._steps_todos), or null. */
+    /** agy's update_steps list ([{status, title}]) as TodoWrite's todos, or null. */
     private fun stepsTodos(steps: Any?): org.json.JSONArray? {
         if (steps !is org.json.JSONArray || steps.length() == 0) return null
         val out = org.json.JSONArray()
@@ -158,7 +158,7 @@ object McpNames {
     private fun key(server: String) = server.map { if (it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-') it else '_' }
         .joinToString("")
 
-    /** Canonical (name, input) for a tool call (baudelib/toolnames.normalize_call). A call named by a title (isTitle:
+    /** Canonical (name, input) for a tool call. A call named by a title (isTitle:
      * an ACP agent's, as Antigravity sends them, or one a chat kept from before) gets a tool's name: the tool Claude
      * Code calls for what its arguments say (Antigravity's run_command → Bash, its command as Bash's), else its ACP
      * kind's; the title is kept as its description, when it has none. titled: whether name is a title, else

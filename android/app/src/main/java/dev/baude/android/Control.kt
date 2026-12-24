@@ -92,7 +92,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     /** What's put in a page as it starts loading (Browser's): em made then, before most of its scripts have run. */
     val early: (Tab) -> String = { t -> "(() => { ${em(t)}\n})();" }
 
-    /** body run in t's page as jsIn runs it; frame: in that frame of it instead (emissioncontrol.frame_parts, run
+    /** body run in t's page as jsIn runs it; frame: in that frame of it instead (run
      * by FRAME_RUN), its em the frame's own, a frame from another site said to be out of reach (the phone's WebView
      * runs scripts in its top frame only). at: given the result and where the frame it ran in is on the page (CSS
      * pixels), in place of then. */
@@ -346,7 +346,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     }
 
     /** The page as a PDF, in pages, made by its WebView's own printing: in the answer (data, base64), for its Bot's
-     * host to write where the tools' save_pdf writes one (phonebrowser.Phones.pdf_here); nothing kept here. */
+     * host to write where the tools' save_pdf writes one; nothing kept here. */
     private fun opSavePdf(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
         val file = java.io.File.createTempFile("emission-", ".pdf", t.web.context.cacheDir)
@@ -850,7 +850,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         const val FRAME_NOTE = "\n(What's in a frame isn't listed: give frame (its ref) to read_page, find, get_page_text, " +
             "type, scroll or javascript_tool, and they work in it. Refs inside a frame need no frame.)"
 
-        /** The frames an op works in, outermost first, or null for the page itself (emissioncontrol.frame_parts): a
+        /** The frames an op works in, outermost first, or null for the page itself: a
          * ref's own (ref_p5.3 is in ref_p5's frame), else msg's frame (selectors or refs, " >> " between). */
         fun frameParts(msg: JSONObject): List<String>? {
             val ref = if (msg.isNull("ref")) "" else msg.optString("ref")
@@ -869,7 +869,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         private fun sha1(text: String) = java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-        /** What's typed in the address bar as a URL (emissioncore.address): one as it is; a local host or an IP address
+        /** What's typed in the address bar as a URL: one as it is; a local host or an IP address
          * given http://, another host https://; anything else searched for. */
         fun address(raw: String): String {
             val text = raw.trim()
@@ -888,7 +888,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             return SEARCH + URLEncoder.encode(text, "UTF-8")
         }
 
-        /** text, as a REPL reads it, as async function bodies to try in turn (emissioncontrol.repl_bodies): all of it
+        /** text, as a REPL reads it, as async function bodies to try in turn: all of it
          * one expression (returned); then, from the last statement back, the statements before one and that one
          * returned; then all of it, returning nothing. */
         fun replBodies(raw: String): List<String> {

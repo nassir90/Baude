@@ -187,7 +187,7 @@ fn stamp(pixmap: &mut Pixmap, icon: &Pixmap, [r, g, b]: [f32; 3]) {
     );
 }
 
-/// The 3×3 projective map (row-major) taking four points src to four points dst (themeshelf.homography).
+/// The 3×3 projective map (row-major) taking four points src to four points dst.
 fn homography(src: &[[f32; 2]; 4], dst: &[[f32; 2]]) -> [f64; 9] {
     let mut a = [[0f64; 9]; 8];
     for (i, ([x, y], [u, v])) in src.iter().zip(dst).enumerate() {

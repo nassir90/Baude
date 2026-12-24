@@ -1,4 +1,4 @@
-//! The side panel (sidepanel.SidePanel, schema/ui/SidePanel.region.json): its pages, their order and which show, the
+//! The side panel (schema/ui/SidePanel.region.json): its pages, their order and which show, the
 //! page it opens on, its width, and what each page keeps per chat. Each page's own state, actions and copy are in the
 //! module named for it; both frontends draw them.
 
@@ -123,7 +123,7 @@ impl Page {
         matches!(self, Page::Memory | Page::Browser | Page::Tasks)
     }
 
-    /// Whether the switcher shows it for chat (sidepanel.bot_changed): Memory for a Bot and its subchats (its Bot's
+    /// Whether the switcher shows it for chat: Memory for a Bot and its subchats (its Bot's
     /// memory: P687), Tasks for a Bot, Browser for every chat on a host (P666), the rest always.
     pub fn shown_for(self, chat: Option<&Session>) -> bool {
         match self {
@@ -173,7 +173,7 @@ pub fn default_page(subagents_running: bool) -> Page {
     }
 }
 
-/// The panel's width rules (baudewindow: its least, windowdrafts.place_split, split_dragged; panels.PaneSlide).
+/// The panel's width rules (baudewindow: its least, windowdrafts.place_split, split_dragged).
 pub mod width {
     /// The least a shown panel is (baudewindow's set_size_request: narrower than its pages' switcher, which scrolls;
     /// PR #748). A page that needs more holds it wider.
@@ -207,7 +207,7 @@ pub mod width {
     }
 }
 
-/// The panel sliding open and shut (panels.SideSlide: SLIDE_MS, ease-out cubic).
+/// The panel sliding open and shut (SLIDE_MS, ease-out cubic).
 pub mod slide {
     use std::time::Duration;
 

@@ -199,16 +199,16 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
         return if (n == 0) 0 else pick(key, (0 until n).toList())
     }
 
-    /** The cards an ask may be drawn on (themeskin.ask_cards): the group card (a postcard), then the leaf cards. */
+    /** The cards an ask may be drawn on: the group card (a postcard), then the leaf cards. */
     val askCards: List<String> get() = (listOf(cards.optString("group", "postcard")) + leafCards)
         .filter { it in setOf("postcard", "note", "tag", "kraft", "ticket", "airmail", "evergreen", "letter", "greeting") }
         .distinct().ifEmpty { listOf("postcard") }
 
-    /** The card an ask's drawn on (themeskin.ask_card_for), picked by askKey, so an ask's on the same card in every
+    /** The card an ask's drawn on, picked by askKey, so an ask's on the same card in every
      * app and a Bot's asks look alike. */
     fun askCard(a: Msg.InboxAsk): String = pick(askKey(a), askCards)
 
-    /** What picks an ask's card (themeskin.ask_key): its Bot's id (the Bot's chat's), else its own. */
+    /** What picks an ask's card: its Bot's id (the Bot's chat's), else its own. */
     fun askKey(a: Msg.InboxAsk): String = a.session?.takeIf { (a.bot != null || a.run != null) && it.isNotEmpty() } ?: a.id.orEmpty()
 }
 
@@ -243,7 +243,7 @@ fun OnScene(skin: Skin?, content: @Composable () -> Unit) {
 }
 
 /** The fill a form's fields have on the paper what's drawn is on (its boxed list's card), or null: on no paper. A
- * Markdown table there sits on it, as the desktop's (themeskin.on_paper; BaudeInternal#555). */
+ * Markdown table there sits on it, as the desktop's (BaudeInternal#555). */
 val LocalPaperField = staticCompositionLocalOf<Color?> { null }
 
 /** Content drawn on a paper: the app's colours made the paper's ink, and its grounds (a panel's, a view's) the paper
@@ -259,7 +259,7 @@ fun OnPaper(ink: Color, paper: Color = Color.Transparent, dark: Boolean = false,
 }
 
 /** fg (a link's, the accent) as it reads on bg (a card's paper): itself if it's ratio:1 against it (WCAG's for text),
- * else moved toward ink (the paper's text colour) only as far as that takes (themeskin.readable, the desktop's). */
+ * else moved toward ink (the paper's text colour) only as far as that takes (the desktop's). */
 fun readable(fg: Color, bg: Color, ink: Color, ratio: Float = 4.5f): Color {
     val lb = bg.luminance()
     for (step in 0..10) {
@@ -359,7 +359,7 @@ fun Skin.cardFor(id: String, kids: Int, bot: Boolean): String = when {
     else -> Skin.pick(id, leafCards)
 }
 
-/** A Bot's own card (themeskin.bot_look): its paper, trim and ornament, one of [BOT_LOOKS] picked by its id, so it keeps
+/** A Bot's own card: its paper, trim and ornament, one of [BOT_LOOKS] picked by its id, so it keeps
  * them and has them in every app; as a kind, "bot:paper:trim:ornament". None where the skin's Bots are on a blob. */
 val BOT_LOOKS: List<List<String>> = listOf("bauble", "holly", "star", "none").flatMap { orn ->
     listOf("rule", "ribbon", "stamp").flatMap { trim -> listOf("greeting", "evergreen", "postcard", "kraft").map { listOf(it, trim, orn) } }

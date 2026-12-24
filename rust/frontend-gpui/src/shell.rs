@@ -689,7 +689,7 @@ struct Shell {
     /// (inboxview's ALERTS_SAID, BaudeInternal#543).
     alerts_said: std::collections::BTreeSet<(String, String, String, String)>,
     /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
-    /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
+    /// last asked (fetched again every PEEK_S while the Inbox is shown).
     inbox_peeks: BTreeMap<HostItem, inbox::Peeked>,
     peek_asked: BTreeMap<HostItem, std::time::Instant>,
     /// The chats whose peek is still unanswered: not asked again till it is (a slow host isn't asked over and over).
@@ -846,7 +846,7 @@ struct Shell {
     link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
     /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
     sel_menu: Option<gpui::Point<gpui::Pixels>>,
-    /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
+    /// The proposal scene: the sample asks, and one a model's answered with its form filled.
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
@@ -860,7 +860,7 @@ struct Shell {
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     host_held: bool,
     scene_host_hold: bool,
-    /// A chat picture opened large (lightbox.rs).
+    /// A chat picture opened large.
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
     scene_lightbox: bool,
@@ -1656,7 +1656,7 @@ impl Shell {
         if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
             shell.side.files.update(cx, |files, _| files.open_file(path));
         }
-        // (meta:TEXT, as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
+        // (as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             shell.meta.scene_ask = Some(text.to_owned());
             shell.aside = Some(Aside::Meta);
@@ -2876,7 +2876,7 @@ impl Shell {
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
-    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to.
     fn offers_background(&self) -> bool {
         self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
     }
@@ -3084,7 +3084,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Shared notebook shown from the host that keeps it (shareddocs.SharedPage.show, as GTK's): this machine's if
+    /// The Shared notebook shown from the host that keeps it (as GTK's): this machine's if
     /// its own has pages, else the first host's that has, else this machine's; looked for again each time it's opened.
     fn show_shared(&mut self, cx: &mut Context<Self>) {
         let hosts: Vec<(String, Option<client_core::connection::Client>)> = self.network.read(|app| {
@@ -3228,7 +3228,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The folder at the foot of the chat clicked: another picked (windowdrafts.change_cwd, as GTK's change_folder).
+    /// The folder at the foot of the chat clicked: another picked (as GTK's change_folder).
     /// A New session's is where it starts; a chat's moves there from its next message on (its host's set_cwd), the
     /// conversation kept; not at a turn. Another machine's (or a New session there) picked in Open a folder on <host>.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3266,7 +3266,7 @@ impl Shell {
         .detach();
     }
 
-    /// The left bar's Open folder… (sessionsidebar.open_folder): with another machine's host picked beside New session,
+    /// The left bar's Open folder…: with another machine's host picked beside New session,
     /// a folder there (Open a folder on <host>) and a new chat in it, or, that host out of reach, why, in a toast;
     /// here, a folder picked (open_folder_at).
     pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3294,7 +3294,7 @@ impl Shell {
         .detach();
     }
 
-    /// A folder picked in Open folder… (windowdrafts.pick_folder): the open chat carried on there, as /cd does, if
+    /// A folder picked in Open folder…: the open chat carried on there, as /cd does, if
     /// it's had a message, is this machine's and may be written in (not archived, not read-only); else a new chat
     /// there.
     fn open_folder_at(&mut self, cwd: String, cx: &mut Context<Self>) {
@@ -3335,7 +3335,7 @@ impl Shell {
         true
     }
 
-    /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own (~ home), moved to as the foot's
+    /// /cd <path>: the folder it names, from the chat's own (~ home), moved to as the foot's
     /// folder moves it; not one that isn't a folder here.
     /// False if it couldn't (said why), the box's text kept.
     fn cd(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
@@ -3626,7 +3626,7 @@ impl Shell {
     }
 
     /// The lines at the open chat's end, as its host lists it (client_core::chat::end_lines): cut short by a restart,
-    /// when it resumes (baudewindow.show_cut, show_resume).
+    /// when it resumes (show_resume).
     pub(super) fn end_lines(&self) -> Vec<client_core::chat::EndLine> {
         if self.scene_end_lines {
             return vec![
@@ -3821,7 +3821,7 @@ impl Shell {
         held
     }
 
-    /// A held answer's ↑ (windowproc.held_send): given its agent by its host, and no longer held, once nothing's in its
+    /// A held answer's ↑: given its agent by its host, and no longer held, once nothing's in its
     /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
     /// if its host says no.
     pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
@@ -4160,7 +4160,7 @@ impl Shell {
         }
     }
 
-    /// The button down on the scene where nothing of the window's own is: what's under it held (scenerender.press).
+    /// The button down on the scene where nothing of the window's own is: what's under it held.
     pub(super) fn scene_press(&mut self, at: gpui::Point<gpui::Pixels>) {
         if let (Some((x, y)), Some(backdrop)) = (self.scene_at(at), &self.backdrop) {
             self.scene_down = true;

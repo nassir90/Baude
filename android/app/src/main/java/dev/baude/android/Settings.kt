@@ -77,15 +77,15 @@ object Settings {
     val split = mutableStateOf(false)          // (on its side, a chat's pages beside it, as Baude's side panel: ChatShell's)
     val panelWidth = mutableStateOf<Float?>(null) // (the width, in dp, the rule was dragged to: Baude's panel_width)
 
-    /** libadwaita's accents (widgets.ACCENTS, schema/tokens' accent): each name and its colour. */
+    /** libadwaita's accents (schema/tokens' accent): each name and its colour. */
     val ACCENTS = linkedMapOf("blue" to Tokens.Accent.blue, "teal" to Tokens.Accent.teal, "green" to Tokens.Accent.green,
         "yellow" to Tokens.Accent.yellow, "orange" to Tokens.Accent.orange, "red" to Tokens.Accent.red,
         "pink" to Tokens.Accent.pink, "purple" to Tokens.Accent.purple, "slate" to Tokens.Accent.slate)
-    const val SCALE_MIN = 0.7f // (widgets.SCALE_MIN, SCALE_MAX: the text's)
+    const val SCALE_MIN = 0.7f // (SCALE_MAX: the text's)
     const val SCALE_MAX = 2.0f
-    const val ZOOM_MIN = 0.6f // (widgets.ZOOM_MIN, ZOOM_MAX: Global Scale's)
+    const val ZOOM_MIN = 0.6f // (ZOOM_MAX: Global Scale's)
     const val ZOOM_MAX = 2.5f
-    const val STEP = 0.1f // (widgets.ZOOM_STEP)
+    const val STEP = 0.1f
     const val BASE_SCALE = 1.2f // (everything's size at Global Scale 1.0: a phone's held further off than a screen)
 
     private var loaded = false

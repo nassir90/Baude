@@ -1,4 +1,4 @@
-//! Meta's page (metachat.py's column, GTK's meta_page), in the main area as the left bar's Meta opens it: its
+//! Meta's page (GTK's meta_page), in the main area as the left bar's Meta opens it: its
 //! conversation (Meta's chat on this machine's host, drawn as any chat is), the actions its tools made under it with
 //! Undo and Redo, what a tool showed (a setting's row, chats to open), its box and its status bar. Meta's tools are
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
@@ -589,7 +589,7 @@ impl Shell {
     }
 
     /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
-    /// (metacards.batch_controls); none for a call that changed nothing.
+    /// None for a call that changed nothing.
     fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.meta.journal.batch(key);
         if batch.is_empty() {
@@ -1083,7 +1083,7 @@ impl Shell{
     }
 }
 
-/// A Meta call's Keep and Undo on its card (metacards.batch_controls): a view of its own, drawn as the window lays out.
+/// A Meta call's Keep and Undo on its card: a view of its own, drawn as the window lays out.
 pub(super) struct BatchSlot {
     shell: gpui::WeakEntity<Shell>,
     key: String,
@@ -1125,7 +1125,7 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
 }
 
 impl Shell {
-    /// Ctrl+M from anywhere in the window (windowdrafts.toggle_meta, P167-1): Meta shown, the keys in its box; or, when
+    /// Ctrl+M from anywhere in the window (P167-1): Meta shown, the keys in its box; or, when
     /// it's showing with nothing over it, closed (close_meta), back to what was shown before it (the chat's tabs or the
     /// Inbox), the keys, if they were in Meta, back where they were.
     pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {

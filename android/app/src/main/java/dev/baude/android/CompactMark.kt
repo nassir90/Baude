@@ -45,7 +45,7 @@ private val TOOLS_BEFORE = Regex("""<tools-used-before-summary>(.*?)</tools-used
 private val EMPTY_REMINDER = Regex("""<system-reminder>\s*</system-reminder>""")
 private val BLANKS = Regex("""\n{3,}""")
 
-/** A compaction's summary as it's read (transcripts.summary_tools): its text without the list of tools the
+/** A compaction's summary as it's read: its text without the list of tools the
  * conversation had used that Claude Code puts in it (only that block, out of its system-reminder), and those tools' names. */
 fun summaryTools(text: String): Pair<String, List<String>> {
     val names = ArrayList<String>()
@@ -63,7 +63,7 @@ fun summaryKey(line: Line): String? = line.uuid?.takeIf {
 
 /** The compaction marks in a chat's lines: a "compact" line's JSON is {meta, summary?} once its transcript says it, or
  * {live: true, state: running | done | failed | unfinished, ...} while claude's stream does
- * (chatparts.compact_said). */
+ */
 object CompactMarks {
     private fun live(line: Line): Boolean = line.kind == "compact" && try {
         JSONObject(line.text).optBoolean("live")
@@ -138,7 +138,7 @@ object CompactMarks {
     }
 }
 
-/** Where claude compacted the conversation (chatparts.CompactMark): a quiet line between two rules, what it did said in
+/** Where claude compacted the conversation: a quiet line between two rules, what it did said in
  * it (or that it's running, failed or didn't finish), and the summary it wrote folded under it. */
 @Composable
 fun CompactMark(line: Line) {
@@ -204,7 +204,7 @@ private fun SummaryHeading(open: Boolean, modifier: Modifier = Modifier, toggle:
     }
 }
 
-/** An open summary's heading pinned at the top of the chat (chatparts.SummaryPin) while its own heading's scrolled
+/** An open summary's heading pinned at the top of the chat while its own heading's scrolled
  * above the top and the summary's still in view; tapped, the summary folds and the chat's scrolled back to its mark.
  * start: the chat's side padding, where its lines start. */
 @Composable

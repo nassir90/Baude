@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Who in the mesh may use what of this phone as a host (baudelib/access.py's, the same rules and the same ops: access,
+/** Who in the mesh may use what of this phone as a host (the same rules and the same ops: access,
  * access_set): rules for each capability, everybody, nobody or the members chosen (a tunnel's origin), a capability
  * whose ops part into reading and changing (SPLIT) having two, <cap>_read and <cap>_write (RULES: every rule's name),
  * write letting a member read too, and the rules kept so read's lets in everyone write's does (keptTogether); and a
@@ -29,7 +29,7 @@ object PhoneAccess {
     /** The capability a rule's for: kube_write's kube. */
     fun capability(rule: String): String = rule.removeSuffix("_read").removeSuffix("_write")
 
-    /** The rule each of a chat's ops this host takes is checked for, by its fields (access.OPS'; allowed: the tools
+    /** The rule each of a chat's ops this host takes is checked for, by its fields (allowed: the tools
      * the chat allows always already, an attach naming only those being a look). */
     fun side(op: String, msg: JSONObject, allowed: Set<String> = emptySet()): String = when (op) {
         Op.ATTACH -> if (addsTools(msg, allowed)) "manage_write" else "manage_read"

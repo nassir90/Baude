@@ -1,5 +1,5 @@
-//! File links as chats and notes write them, read one way everywhere (Python's fileuri, BaudeInternal#556), and the
-//! files a transcript links or names (serverstate.py's extract_linked_paths, extract_transcript_paths): what
+//! File links as chats and notes write them, read one way everywhere (BaudeInternal#556), and the
+//! files a transcript links or names (extract_transcript_paths): what
 //! read_file lets a head download from outside the chats' folders.
 
 use std::{

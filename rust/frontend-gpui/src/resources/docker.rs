@@ -1,4 +1,4 @@
-//! ☰ → Docker (dockerview.DockerView, GTK's resources::docker), on the frame Kubernetes uses: its categories in the
+//! ☰ → Docker (GTK's resources::docker), on the frame Kubernetes uses: its categories in the
 //! sidebar (Containers, running and all; Images; Volumes; Networks; Compose Projects), a category's objects in the
 //! table, an object inspected beside it (JSON or YAML), its log followed and a shell in a container in the dock under
 //! them, and a container or Compose project started, stopped, restarted or removed (a remove asked first). Everything

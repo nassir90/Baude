@@ -871,7 +871,7 @@ pub(crate) fn kube_get_t(context: &str, args: &[&str], timeout: f64) -> Result<S
     kube_get_opt(context, &args, timeout)
 }
 
-/// kube_get with arguments that may be None (a TypeError, as Python's subprocess raises).
+/// kube_get with arguments that may be None (a TypeError).
 pub(crate) fn kube_get_opt(
     context: &str,
     args: &[Option<&str>],

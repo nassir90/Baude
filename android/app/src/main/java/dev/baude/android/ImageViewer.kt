@@ -111,7 +111,7 @@ class ViewerState(val items: List<ViewItem>, index: Int, val from: Rect?) {
     var index by mutableIntStateOf(index)
 }
 
-/** The chat's pictures, opened large (lightbox.Lightbox): over the whole of the chat's screen. */
+/** The chat's pictures, opened large: over the whole of the chat's screen. */
 object Viewer {
     var flyMs = Tokens.Lightbox.flyMs
     val state = mutableStateOf<ViewerState?>(null)
@@ -327,7 +327,7 @@ private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
     return decodeAt(bytes, 4096, ::maxOf)?.let { Loaded(it, w, h, bytes) }
 }
 
-/** Whether data scaled to a grid across it is the picture small is (imageviews.same_picture): its pixels, 24 by 24,
+/** Whether data scaled to a grid across it is the picture small is: its pixels, 24 by 24,
  * within a little of small's. */
 fun samePicture(a: Bitmap, b: Bitmap): Boolean {
     val x = Bitmap.createScaledBitmap(a, 24, 24, true)
@@ -365,7 +365,7 @@ private fun loadedOf(item: ViewItem, got: (Loaded) -> Unit): Loaded? {
     return loaded
 }
 
-/** The large view over the chat's whole screen (lightbox.Lightbox). */
+/** The large view over the chat's whole screen. */
 @Composable
 fun ViewerOverlay() {
     val st = Viewer.state.value ?: return

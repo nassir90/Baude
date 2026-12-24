@@ -25,7 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The hosts a Settings page shows, as picked in its Hosts filter (hostfilter.HostsFilter, the desktop's), kept under
+/** The hosts a Settings page shows, as picked in its Hosts filter (the desktop's), kept under
  * its key: null, the host picked beside New session; "all", every one; else those picked. */
 object HostPicks {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("host_picks", Context.MODE_PRIVATE)

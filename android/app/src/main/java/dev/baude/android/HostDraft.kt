@@ -267,7 +267,7 @@ class HostDraft(val field: String, val id: () -> String) {
 
         /** (the box written in from base, its host's draft then, as typed; its draft emptied by a send since, now what
          * it has) What the box keeps: now, and what was typed here into base (the part base's start and end don't
-         * share), not base's own text, sent (boxdraft.after_send). */
+         * share), not base's own text, sent. */
         fun afterSend(base: String, typed: String, now: String): String {
             val most = minOf(base.length, typed.length)
             var start = 0

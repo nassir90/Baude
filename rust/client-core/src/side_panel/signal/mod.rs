@@ -1,4 +1,4 @@
-//! Signal (signalnames.Signal, windowsignal.WindowSignal): the names Claude's replies mention (files, code, commits,
+//! Signal: the names Claude's replies mention (files, code, commits,
 //! branches, env vars, routes, Kubernetes objects, tools…) looked up in the chat's repository on a worker thread, kept
 //! in its glossary (glossary.rs), drawn as links in replies (links.rs), listed on the side panel's Signal page and
 //! opened by a click (page.rs). Each chat has its own two switches: Show links (on for a new chat) and Activate

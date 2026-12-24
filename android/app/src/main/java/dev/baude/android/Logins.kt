@@ -236,7 +236,7 @@ object Logins {
     }
 
     /** A turn that failed for want of signing in (why: its error), on a host that doesn't keep the chat's sign-in:
-     * its card, worked out here as such a host would (hostlogin.asked), moved to each turn that fails so. */
+     * its card, worked out here as such a host would, moved to each turn that fails so. */
     fun ask(chat: Chat, why: String) {
         hostSaid(chat, Msg.ChatLogin(state = "needed", expired = EXPIRED.containsMatchIn(why), reason = why,
             turn = ++chat.chrome.loginTurns))

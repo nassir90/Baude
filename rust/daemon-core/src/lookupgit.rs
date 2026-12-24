@@ -430,7 +430,7 @@ struct State {
     publishes: usize,
 }
 
-/// The pull requests and issues of the GitHub repositories in the folders in use (lookupgit.GitHub).
+/// The pull requests and issues of the GitHub repositories in the folders in use.
 pub(crate) struct GitHub {
     state: Mutex<State>,
     /// (one round at a time)

@@ -21,7 +21,7 @@ use crate::{
     widgets::{Icon, IconButton},
 };
 
-/// How much of an ask's body the list shows before More (inboxview.CUT), in px.
+/// How much of an ask's body the list shows before More, in px.
 const CUT: i32 = 160;
 
 #[derive(Clone, Copy)]
@@ -343,7 +343,7 @@ pub fn AskView(
     }
 }
 
-/// A form's field as a setting row (widgets.field_row): text, a number, a switch, or one of its choices.
+/// A form's field as a setting row: text, a number, a switch, or one of its choices.
 #[component]
 fn FieldRow(
     field: TaskField,
@@ -570,7 +570,7 @@ fn AskBox(
     view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send draft=Some(whose)/> }
 }
 
-/// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts
+/// Forward…: every Bot in the mesh, narrowed by a search over their names and hosts
 /// (every word matched), the first lit as it opens and moved with ↑ ↓, a message to go with it, and Forward (or
 /// Enter on the lit Bot).
 #[component]

@@ -1,4 +1,4 @@
-//! Codex's App Server (baudelib/codex.py, with rpcsession.py's JSON-RPC): a chat's Codex thread spoken to over stdio
+//! Codex's App Server (with rpcsession.py's JSON-RPC): a chat's Codex thread spoken to over stdio
 //! and said as Claude Code's stream-json (CodexWire, an agent.rs Wire), its model list (list_models, the catalog
 //! hello lists), and a ChatGPT plan's quota (rate_limits: usage, and when a limit that stopped a turn resets).
 
@@ -1211,7 +1211,7 @@ impl RateLimits {
             .collect()
     }
 
-    /// Whether its subscription's used up (accounts.codex_exhausted's).
+    /// Whether its subscription's used up.
     fn exhausted(&self) -> bool {
         self.codex()
             && (self.reached()
@@ -1220,7 +1220,7 @@ impl RateLimits {
                 || baude_accounts::limits_exhausted(&self.limits(), "codex", None))
     }
 
-    /// When its used-up windows reset (those full, else any): the latest (hostresume.codex_reset's).
+    /// When its used-up windows reset (those full, else any): the latest.
     pub(crate) fn reset(&self) -> Option<f64> {
         let full: Vec<&RateWindow> = self
             .windows()
@@ -1488,7 +1488,7 @@ fn mcp_output(item: &Item) -> ToolContent {
     })
 }
 
-// ---- the model catalog (models.py's codex_choices and codex_effort; server.py's codex_models)
+// ---- the model catalog (models.py's codex_choices and codex_effort)
 
 #[derive(Deserialize)]
 struct ServiceTier {
@@ -1882,7 +1882,7 @@ fn app_server_args(profile: &str) -> Vec<&'static str> {
     args
 }
 
-/// The environment a Codex run under an account has (accounts.environment's): its CODEX_HOME, nothing else that
+/// The environment a Codex run under an account has: its CODEX_HOME, nothing else that
 /// would sign it in; an account signed out, said so.
 pub(crate) fn environment(
     extra: &std::collections::BTreeMap<String, String>,
@@ -2429,7 +2429,7 @@ struct ToolApproval {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct McpServers(BTreeMap<String, ServerConfig>);
 
-/// agent_tools's servers as a Codex thread's mcp_servers config (serversessions.codex_servers): each tool run without
+/// agent_tools's servers as a Codex thread's mcp_servers config: each tool run without
 /// asking, as claude's --allowedTools has them, but for the mesh's that run code here (ASKED), asked about as a command
 /// is but in full access; chat's and the mesh's given as long as their longest wait. None for none.
 pub(crate) fn servers(
@@ -2547,7 +2547,7 @@ pub(crate) struct CodexWire {
     broken: bool,
     limit_exe: fn() -> Option<PathBuf>, // Resolve on demand. A recorded conversation supplies its own lookup.
     completing: Option<Turn>, // (a turn's end waiting on its limits being read: stopped_by_limit)
-    reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host: hostresume.rs)
+    reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host)
 }
 
 /// A chat's Codex thread: its App Server's command and the Wire that speaks to it.
@@ -2877,7 +2877,7 @@ impl CodexWire {
                         self.limits_at = now();
                     }
                     if snapshot.exhausted() {
-                        // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
+                        // (its subscription used up: the host disables it, and stops its chats)
                         let (reset, profile) = (snapshot.reset(), self.profile.clone());
                         crate::agentmsg::out::emit(io, Out::CodexExhausted { reset, profile });
                     }
@@ -2970,7 +2970,7 @@ impl CodexWire {
 
     fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Number, interrupted: bool) {
         if let Some(reset) = self.reset.take() {
-            // (when the usage limit that stopped it resets: the host's, hostresume.rs)
+            // (when the usage limit that stopped it resets: the host's)
             crate::agentmsg::out::emit(io, Out::LimitReset { reset });
         }
         self.turn = None;

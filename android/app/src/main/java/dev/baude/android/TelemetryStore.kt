@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-/** This phone's host's telemetry (baudelib/telemetry.py, the same): what this app saw done in chats (the telemetry
+/** This phone's host's telemetry: what this app saw done in chats (the telemetry
  * op's events), its links' drops, failed tries and comebacks and what the phone did (its links), its own turns' ends, samples of the phone and this app's process every SAMPLE_S while it's on, read
  * back over a stretch by telemetry_read and switched by telemetry_set; what the app holds (MemorySnap's snapshots) with its
  * process's samples. Kept in the app's folder, phone/telemetry/
@@ -36,7 +36,7 @@ object TelemetryStore {
     private val LINK_CAUSES = setOf("network_lost", "network_changed", "frozen", "idle", "background", "screen_off")
     private val KINDS = setOf("chat_opened", "chat_front", "chat_left", "turn_sent", "turn_ended")
     private val APPS = setOf("baude", "record", "phone")
-    /** A turn's tokens, each kind apart (telemetry.TOKENS), and usage's names for an event's tokens (telemetry._KINDS). */
+    /** A turn's tokens, each kind apart, and usage's names for an event's tokens. */
     val TOKENS = arrayOf("tokens_input", "tokens_cache_write", "tokens_cache_read", "tokens_out")
     private val NAMES = mapOf("tokens_input" to "input", "tokens_cache_write" to "cache_write",
         "tokens_cache_read" to "cache_read", "tokens_out" to "output", "tokens_in" to "input_with_cache")
@@ -52,7 +52,7 @@ object TelemetryStore {
     // pane), as each chat_front said, till its chat_left: Info's front)
 
     private fun dir() = File(root!!, "telemetry")
-    /** The version of this app's code, on each row it makes (telemetry.version's): its commit and wire version. */
+    /** The version of this app's code, on each row it makes: its commit and wire version. */
     private val ver = JSONObject().put("commit", BuildConfig.COMMIT.take(12).ifEmpty { null } ?: JSONObject.NULL)
         .put("wire", WireConstants.VERSION)
     private var errs: LinkedHashMap<String, JSONObject>? = null // (errors.json's, as read: by process and fingerprint)
@@ -123,7 +123,7 @@ object TelemetryStore {
         return front != before
     }
 
-    /** Errors told (telemetry.Telemetry.keep_errors, the same): each added to what's kept of it, by its process and
+    /** Errors told: each added to what's kept of it, by its process and
      * fingerprint, written at once (they're few). told: the telling's version, for one that doesn't say its own. */
     @Synchronized
     fun keepErrors(errors: List<JSONObject>, app: String, told: JSONObject?) {
@@ -162,7 +162,7 @@ object TelemetryStore {
         errs = m
     }
 
-    /** A told row of counts as it's kept (telemetry.counters_of, the same), or null. */
+    /** A told row of counts as it's kept, or null. */
     private fun counters(row: JSONObject, app: String): JSONObject? {
         val at = (row.opt("at") as? Number)?.toDouble() ?: return null
         val from = (row.opt("from") as? Number)?.toDouble() ?: return null
@@ -173,7 +173,7 @@ object TelemetryStore {
         return JSONObject().put("at", at).put("from", from).put("app", app).put("counts", JSONArray(counts))
     }
 
-    /** Rows of counts added up (telemetry.counted, the same): by process, kind and name, the most times first. */
+    /** Rows of counts added up: by process, kind and name, the most times first. */
     fun counted(rows: List<JSONObject>): List<JSONObject> {
         val out = LinkedHashMap<Triple<String, String, String>, DoubleArray>()
         for (r in rows) for (c in r.optJSONArray("counts").list()) {
@@ -207,7 +207,7 @@ object TelemetryStore {
         return out
     }
 
-    /** A told link row as it's kept (telemetry.link_of, the same), or null. */
+    /** A told link row as it's kept, or null. */
     fun link(x: JSONObject, app: String): JSONObject? {
         val kind = x.optString("kind").takeIf { it in LINK_KINDS } ?: return null
         val at = (x.opt("at") as? Number)?.toDouble() ?: return null
@@ -261,7 +261,7 @@ object TelemetryStore {
         }
     }
 
-    /** A day file of samples rolled up to a row each span seconds (telemetry.roll_samples, the same), unless it is: the
+    /** A day file of samples rolled up to a row each span seconds, unless it is: the
      * numbers their mean, the pressure the worst, the process's CPU and memory their mean. */
     private fun roll(f: File, span: Int) {
         val rows = f.readLines().mapNotNull { try { JSONObject(it) } catch (_: Exception) { null } }
@@ -286,7 +286,7 @@ object TelemetryStore {
         tmp.renameTo(f)
     }
 
-    /** A day file of memory snapshots rolled up to a row each span seconds a process (memsnap.roll, the same), unless
+    /** A day file of memory snapshots rolled up to a row each span seconds a process, unless
      * it is: the totals their mean, the trim level the worst, what's held as the last had it, its changes added up. */
     private fun rollMemory(f: File, span: Int) {
         val rows = f.readLines().mapNotNull { try { JSONObject(it) } catch (_: Exception) { null } }
@@ -407,7 +407,7 @@ object TelemetryStore {
         return out.toTypedArray()
     }
 
-    /** A turn's result's tokens, each kind apart, as TOKENS (telemetry.tokens_of, the same). */
+    /** A turn's result's tokens, each kind apart, as TOKENS. */
     fun tokensOf(m: JSONObject): LongArray {
         val byModel = m.optJSONObject("model_usage_since_last_result")
         val (parts, keys) = if (byModel != null)
@@ -420,14 +420,14 @@ object TelemetryStore {
 
     private val FAMILIES = listOf("opus", "sonnet", "haiku", "fable")
 
-    /** The family a model name is of (opus, from opus, opus[1m] or claude-opus-5-5[1m]), or null (telemetry.family_of). */
+    /** The family a model name is of (opus, from opus, opus[1m] or claude-opus-5-5[1m]), or null. */
     private fun familyOf(model: String): String? {
         val parts = model.replace(Regex("\\[[^\\]]*\\]"), "").split("-")
         return FAMILIES.firstOrNull { it in parts }
     }
 
     /** An alias (opus, opus[1m]) kept before turns said the id they ran on, as the first id of its family the same
-     * events have from then on, else itself (telemetry.canonical_models, the same). */
+     * events have from then on, else itself. */
     private fun canonicalModels(events: List<JSONObject>): (String, Double) -> String {
         val ids = HashMap<String, MutableList<Pair<Double, String>>>()
         for (e in events.sortedBy { it.optDouble("at", 0.0) }) {
@@ -444,7 +444,7 @@ object TelemetryStore {
         }
     }
 
-    /** The hosts' own turn_ended events added up (telemetry.usage, the same). */
+    /** The hosts' own turn_ended events added up. */
     fun usage(events: List<JSONObject>): JSONObject {
         val names = canonicalModels(events)
         val seen = HashSet<String>()
@@ -480,7 +480,7 @@ object TelemetryStore {
             .put("models", ranked(models)).put("combos", ranked(combos))
     }
 
-    /** A chat's size from its transcript as it is (telemetry.chat_size, the same). */
+    /** A chat's size from its transcript as it is. */
     fun chatSize(f: File): Array<Pair<String, Any?>> {
         if (!f.exists()) return arrayOf("bytes" to 0, "messages" to 0, "images" to 0)
         var messages = 0

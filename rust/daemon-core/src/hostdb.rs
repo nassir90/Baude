@@ -1,4 +1,4 @@
-//! The running databases here, read for a head elsewhere (baudelib/hostdb.py, with schemadata.py and lookupkube.py's
+//! The running databases here, read for a head elsewhere (with schemadata.py and lookupkube.py's
 //! database finders): the Postgres and ArangoDB servers Docker and the local clusters have, and their databases
 //! (servers); a database's tables and foreign keys (schema); a table's first rows (rows); a query's rows (query). Read
 //! with psql or arangosh inside each server's container (docker exec, kubectl exec), read-only, a secret-looking
@@ -51,7 +51,7 @@ const ARANGO_SH: &str = "exec arangosh --quiet --console.history false --server.
 --server.username \"${ARANGO_USER:-root}\" --server.password \"$ARANGO_ROOT_PASSWORD\" \
 --javascript.execute-string \"$1\"";
 
-/// The program that reads a database's collections (schemadata.ARANGO_SCHEMA_JS, as it is).
+/// The program that reads a database's collections (as it is).
 const ARANGO_SCHEMA_JS: &str = include_str!("hostdb_arango.js");
 
 const LISTS_S: f64 = 30.0;
@@ -85,7 +85,7 @@ fn last_line(said: &str) -> Option<String> {
         .map(|l| (*l).to_owned())
 }
 
-/// docker's output, or a RuntimeError's text: the last line it said (lookupkube._docker).
+/// docker's output, or a RuntimeError's text: the last line it said.
 fn docker(args: &[&str], timeout: u64) -> R<String> {
     if deps::hidden_has("docker") {
         return Err("docker: not found".into());
@@ -404,7 +404,7 @@ fn servers() -> R<Vec<Server>> {
     }
 }
 
-/// The lists kept half a minute (lookupkube.PG_LISTS): the servers, and each server's databases.
+/// The lists kept half a minute: the servers, and each server's databases.
 #[derive(Default)]
 struct Lists {
     servers: Option<(Instant, Vec<Server>)>,
@@ -1131,7 +1131,7 @@ fn select(server: &Server, database: &str, sql: &Option<String>, limit: i64) -> 
     Ok(mask(pg_rows(&out)?))
 }
 
-/// A row as the phone's table shows it (hostdb._text): null, JSON for an object or a list, else str().
+/// A row as the phone's table shows it: null, JSON for an object or a list, else str().
 /// (any JSON: a database row's values, the database's own; the wire's row is any JSON in the schema)
 fn shown(row: &DbRow) -> BTreeMap<String, Value> {
     row.iter()

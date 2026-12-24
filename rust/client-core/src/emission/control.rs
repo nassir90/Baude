@@ -1,4 +1,4 @@
-//! What a Bot's browser tools ask of an Emission window (emissioncontrol.Control), worked out once for every engine:
+//! What a Bot's browser tools ask of an Emission window, worked out once for every engine:
 //! a request (a JSON object, `op` and its arguments) answered with one. The page is read and driven with the shared
 //! page script ([`super::page`]); input is real where the engine gives it (the pointer moved, then pressed; keys one
 //! at a time). The frontend gives the window ([`Browser`]) and each tab's page ([`Web`]); this runs on its thread.

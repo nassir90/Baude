@@ -464,6 +464,12 @@ impl Store {
         has_bots && self.books_tab == "bots"
     }
 
+    /// Before the first listing the temporary Notebooks view can still
+    /// be replaced by Bots. Do not rely on a mark that may disappear.
+    pub fn drawer_mark_visible(&self, listed: bool, bot: bool) -> bool {
+        !self.books_folded && (listed || self.books_tab != "bots") && (self.books_tab == "bots") == bot
+    }
+
     pub fn select_books_tab(&mut self, bots: bool) {
         self.books_tab = if bots { "bots" } else { "notebooks" }.into();
         self.books_folded = false;
@@ -755,6 +761,22 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn startup_does_not_hide_a_refusal_behind_the_temporary_notebooks_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path().join("records.json"));
+        store.select_books_tab(true);
+        assert!(!store.drawer_mark_visible(false, false));
+        assert!(!store.drawer_mark_visible(false, true));
+        assert!(!store.drawer_mark_visible(true, false));
+        assert!(store.drawer_mark_visible(true, true));
+        store.select_books_tab(false);
+        assert!(store.drawer_mark_visible(false, false));
+        store.toggle_books();
+        assert!(!store.drawer_mark_visible(true, false));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

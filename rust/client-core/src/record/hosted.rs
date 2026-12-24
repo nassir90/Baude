@@ -79,6 +79,56 @@ pub struct BotSession {
     pub parent: Option<String>,
 }
 
+/// A listing may omit pictures advertised at the start of that read.
+/// Clearing them invalidates the reply even after switching back to that host.
+pub struct Drawer<P> {
+    generation: u64,
+    pub faces: std::collections::HashMap<(String, String), P>,
+    pub rows: Vec<BotRow>,
+}
+
+impl<P> Default for Drawer<P> {
+    fn default() -> Self {
+        Self { generation: 0, faces: Default::default(), rows: Vec::new() }
+    }
+}
+
+impl<P> Drawer<P> {
+    pub fn switch_host(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.faces.clear();
+        self.rows.clear();
+    }
+
+    pub fn request(&self) -> (u64, BTreeSet<(String, String)>) {
+        (self.generation, self.faces.keys().cloned().collect())
+    }
+
+    pub fn accepts(&self, generation: u64) -> bool {
+        generation == self.generation
+    }
+}
+
+#[test]
+fn cleared_pictures_require_a_fresh_listing_after_switching_back() {
+    let mut drawer = Drawer::default();
+    let picture = ("forecast".to_owned(), "v1".to_owned());
+    drawer.faces.insert(picture.clone(), 42);
+    drawer.rows = tree(&[], &[BotSession {
+        id: "forecast".into(), name: "Forecast".into(), picture: Some("v1".into()), parent: None,
+    }]);
+    let (a, had) = drawer.request();
+    assert!(drawer.accepts(a) && had.contains(&picture));
+    drawer.switch_host();
+    assert!(!drawer.accepts(a));
+    assert!(drawer.rows.is_empty() && drawer.faces.is_empty());
+    let (b, _) = drawer.request();
+    drawer.switch_host();
+    assert!(!drawer.accepts(a) && !drawer.accepts(b));
+    let (again, had) = drawer.request();
+    assert!(drawer.accepts(again) && had.is_empty());
+}
+
 /// Only show rows the selected host can open, including its new empty Bot books.
 pub fn drawer_bots<'a>(books: &[Notebook], rows: &'a [BotRow]) -> Vec<&'a BotRow> {
     if rows.is_empty() { return Vec::new(); }

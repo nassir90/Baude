@@ -307,7 +307,7 @@ pub struct Record {
     wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
     wrote_rx: std::sync::mpsc::Receiver<hosted::Progress>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
-    bot_rows: Vec<hosted::BotRow>,
+    drawer: hosted::Drawer<std::sync::Arc<gpui::RenderImage>>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
@@ -319,8 +319,6 @@ pub struct Record {
     open_first: bool,
     pending_notebook: Option<String>,
     want_first: bool,
-    /// Their pictures, by (session, stamp).
-    bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
     /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
@@ -510,7 +508,7 @@ impl Record {
             wake_writer,
             wrote_tx,
             wrote_rx,
-            bot_rows: Vec::new(),
+            drawer: Default::default(),
             network: {
                 let _inside = bots_runtime().enter();
                 client_core::network::Network::start(client_core::network::NetworkOptions {
@@ -525,7 +523,6 @@ impl Record {
             open_first: false,
             pending_notebook: None,
             want_first: false,
-            bot_faces: Default::default(),
             hosted_error: None,
             save_failed: Default::default(),
             scene: launch.scene.clone(),
@@ -581,12 +578,12 @@ impl Record {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
                 let name = me.host_name(&b.key);
                 let mut marked = false;
-                let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.bot_rows).is_empty());
+                let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
                 let hidden = b.pending_ids().find_map(|id| {
                     let why = b.book_refusal(id, &[])?;
-                    let row = if bots { me.bot_rows.iter().any(|r| r.book == *id) }
+                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
                         else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
-                    if me.side && !me.store.books_folded && me.hosted.key == b.key && row {
+                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
                         marked = true;
                         None
                     } else { Some(why) }
@@ -1088,8 +1085,7 @@ impl Record {
         }
         self.want_first = false;
         self.store.host = key;
-        self.bot_faces.clear();
-        self.bot_rows.clear();
+        self.drawer.switch_host();
         self.read_once = false;
         self.hosted_error = None;
         self.open_first = true;
@@ -1109,7 +1105,7 @@ impl Record {
             cx.notify();
             return;
         };
-        let had: std::collections::BTreeSet<(String, String)> = self.bot_faces.keys().cloned().collect();
+        let (generation, had) = self.drawer.request();
         let picked = self.store.host.clone();
         let stamp = self.hosted.stamp();
         self.reading = true;
@@ -1125,7 +1121,7 @@ impl Record {
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 // (another host picked meanwhile: this one's list isn't the one shown)
-                if this.store.host != picked {
+                if this.store.host != picked || !this.drawer.accepts(generation) {
                     this.read_host(cx);
                     return;
                 }
@@ -1147,10 +1143,10 @@ impl Record {
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
             if let Some(face) = frontend_gpui::skin::decode(&png) {
-                self.bot_faces.insert((session, stamp), face);
+                self.drawer.faces.insert((session, stamp), face);
             }
         }
-        self.bot_rows = listing.rows;
+        self.drawer.rows = listing.rows;
         let here = self.here();
         let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
         let keep = self.current.clone();
@@ -1160,7 +1156,7 @@ impl Record {
             return;
         }
         // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
-        for r in &self.bot_rows {
+        for r in &self.drawer.rows {
             let mut n = Notebook::new(&format!("{} (Bot)", r.name));
             n.id = r.book.clone();
             n.fresh = false;
@@ -3107,14 +3103,14 @@ impl Record {
         };
         let ink = theme.foreground;
         // (a group's heading, as Baude's: its name small, bold and faint; its + at the end)
-        let heading = |label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
+        let heading = |inset: f32, label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(2.))
                 .mt(px(tree::HEADER_TOP + tree::SPACE))
-                .mx(px(tree::MARGIN))
-                .pl(px(tree::PAD_H + tree::HEADER_START))
+                .mr(px(tree::MARGIN))
+                .pl(px(inset))
                 .pr(px(tree::PAD_H))
                 .min_h(px(tree::ROW))
                 .child(label)
@@ -3172,6 +3168,7 @@ impl Record {
         use frontend_gpui::sidebar_tree::wrap;
         let m = me.clone();
         let pages_head = heading(
+            tree::FOLD_SIZE + 2.,
             title("Pages".into(), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
@@ -3205,7 +3202,7 @@ impl Record {
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
         // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
-        let listed = hosted::drawer_bots(&self.hosted.books, &self.bot_rows);
+        let listed = hosted::drawer_bots(&self.hosted.books, &self.drawer.rows);
         let has_bots = !listed.is_empty();
         let on_bots = self.store.showing_bots(has_bots);
         let folded = self.store.books_folded;
@@ -3232,29 +3229,20 @@ impl Record {
         };
         let m = me.clone();
         let toggle = me.clone();
-        let action = say(if folded { "common.expand" } else { "common.collapse" }, &[]);
-        let arrow = div()
-            .id("fold-books")
-            .role(gpui::Role::Button)
-            .aria_label(action.clone())
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(action.clone()).build(window, cx))
-            .size(px(18.))
-            .flex().items_center().justify_center()
-            .cursor_pointer()
-            .child(gpui_kit::Icon::empty()
-                .path(if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" })
-                .size(px(12.)).text_color(ink.opacity(0.65)))
+        let arrow = tree::fold_button("fold-books", folded, ink)
+            .opacity(0.65)
             .on_click(move |_, _, cx| toggle.update(cx, |this, cx| {
                 this.store.toggle_books();
                 this.save_soon(cx);
                 cx.notify();
             }));
         let books_head = heading(
+            0.,
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(div().flex().items_center().gap(px(3.)).child(arrow).child(tab("books-tab", book(true), !on_bots)))
+                .child(div().flex().items_center().gap(px(2.)).child(arrow).child(tab("books-tab", book(true), !on_bots)))
                 .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots)))
                 .into_any_element(),
             (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
@@ -3315,7 +3303,7 @@ impl Record {
                 let top = r.depth == 0;
                 let height = if top { tree::BOT_ROW } else { tree::ROW };
                 let face =
-                    r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
+                    r.picture.as_ref().and_then(|stamp| self.drawer.faces.get(&(r.session.clone(), stamp.clone())).cloned());
                 let picked = current.as_deref() == Some(r.book.as_str());
                 let geometry = tree::Geometry::of_depths(&depths, i, anchor, half);
                 let (id, m) = (r.book.clone(), me.clone());

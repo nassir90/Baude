@@ -3,7 +3,32 @@
 //! then a corner across to it. Drawn in pieces, each row the part that crosses it.
 
 use client_core::desktop::SidebarRow;
-use gpui::{AnyElement, IntoElement, ParentElement, Div, Hsla, Styled, div, px};
+use gpui::{InteractiveElement, StatefulInteractiveElement, AnyElement, IntoElement, ParentElement, Div, Hsla, Styled, div, px};
+
+pub const FOLD_SIZE: f32 = 20.;
+
+/// Shared disclosure button for Baude’s group headings and Record’s drawer.
+/// GPUI activates focused click handlers with Space or Enter.
+pub fn fold_button(id: impl Into<gpui::ElementId>, folded: bool, ink: Hsla) -> gpui::Stateful<Div> {
+    let action = client_core::copy::say(if folded { "common.expand" } else { "common.collapse" }, &[]);
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(action.clone())
+        .tab_index(0)
+        .size(px(FOLD_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(ink.opacity(0.08)))
+        .focus(move |s| s.opacity(1.).bg(ink.opacity(0.14)))
+        .child(crate::ui::tinted(
+            if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" }, ink,
+        ))
+        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(action.clone()).build(window, cx))
+}
 
 /// A chat's row, inside its padding (rows.row 26, rows.pad 1 above and below).
 pub const ROW: f32 = 28.;

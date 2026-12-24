@@ -169,7 +169,7 @@ impl Record {
                 assert_eq!(caret, raw.find("| North |").unwrap());
                 if mode == "zoom" {
                     for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)] {
-                        let keystroke = gpui::Keystroke::parse(&format!("{}-{key}", if cfg!(target_os="macos") {"cmd"} else {"ctrl"})).unwrap();
+                        let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };
                         cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
                         frame(cx).await;
                         weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();

@@ -212,8 +212,10 @@ baude             # in the current folder
 record            # Record
 ```
 
-On macOS, notifications come from Script Editor for now: the notifier apps in `tools/notifier` (each app's own name and
-logo, an Open button, a Bot's picture) aren't built by the Rust apps yet.
+On macOS, Baude posts its notifications through a small notifier app of its own, with its name and logo, an Open button
+and a Bot's picture. It puts that app on your Mac when it first has something to say, and macOS then asks whether Baude
+may send notifications; until you allow it they come from Script Editor. You can have it signed with a certificate made
+on your Mac, or with your own Apple Developer ID: [docs/macos-signing.md](docs/macos-signing.md).
 
 ## Record
 

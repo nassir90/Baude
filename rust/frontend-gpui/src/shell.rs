@@ -51,6 +51,8 @@ mod chat_select;
 mod revert;
 mod desktop_tell;
 mod desktop_toast;
+#[cfg(target_os = "macos")]
+mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -1567,6 +1569,22 @@ impl Shell {
         // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
+            // (not a window made for one view moved out of another: a chat isn't its to open)
+            #[cfg(target_os = "macos")]
+            if launch.view_out.is_none() {
+                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                let (runtime, network) = (shell.runtime.clone(), shell.network.clone());
+                let another = move |chat: HostItem, cx: &mut App| {
+                    let package = match frontend_gpui::theme::load(None) {
+                        Ok(package) => package,
+                        Err(error) => return eprintln!("baude: the theme: {error}"),
+                    };
+                    let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(1250.), px(760.)), cx));
+                    let launch = Launch { chat: Some(chat.id), ..Launch::default() };
+                    open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
+                };
+                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
+            }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)

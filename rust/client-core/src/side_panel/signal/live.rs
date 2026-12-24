@@ -109,12 +109,27 @@ pub(super) struct Scan {
     pub(super) tables: Vec<Table>,
     pub(super) dbs: Vec<Database>,
     pub(super) problem: Option<String>,
+    errors: BTreeMap<Database, String>,
+}
+
+impl Scan {
+    pub(super) fn problem_for(&self, container: &str, database: &str) -> Option<String> {
+        if self.dbs.is_empty() || (container.is_empty() && database.is_empty()) {
+            return self.problem.clone();
+        }
+        let relevant: Vec<_> = self.errors.iter().filter(|((c, _, db), _)|
+            (container.is_empty() || c == container) && (database.is_empty() || db == database))
+            .map(|(_, reason)| reason.as_str()).collect();
+        (!relevant.is_empty()).then(|| relevant.join("\n"))
+    }
 }
 
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    host: Option<Host>,
+    jobs: Option<std::sync::mpsc::Sender<super::Job>>,
     pub(super) live: std::sync::Mutex<Live>,
     cache: std::sync::Mutex<Cache>,
     changed: std::sync::Condvar,
@@ -132,6 +147,12 @@ fn fresh<T>((at, reply): &(Instant, Result<T, String>)) -> bool {
 }
 
 impl Cache {
+    fn has_match(&self, wanted: impl Fn(&Table) -> bool) -> bool {
+        let Some((_, Ok(dbs))) = self.servers.as_ref().filter(|e| fresh(e)) else { return false };
+        dbs.iter().any(|key| self.schemas.get(key).filter(|e| fresh(e))
+            .is_some_and(|(_, r)| r.as_ref().is_ok_and(|ts| ts.iter().any(&wanted))))
+    }
+
     fn ready(&self) -> bool {
         match &self.servers {
             Some(entry) if fresh(entry) => match &entry.1 {
@@ -151,11 +172,13 @@ impl Cache {
                 result.dbs = dbs.clone();
                 let mut errors = Vec::new();
                 for key in dbs {
-                    match self.schemas.get(key).filter(|entry| fresh(entry)) {
-                        Some((_, Ok(tables))) => result.tables.extend_from_slice(tables),
-                        Some((_, Err(message))) => errors.push(message.clone()),
-                        None => errors.push(no_schema(key)),
-                    }
+                    let error = match self.schemas.get(key).filter(|entry| fresh(entry)) {
+                        Some((_, Ok(tables))) => { result.tables.extend_from_slice(tables); continue; }
+                        Some((_, Err(message))) => message.clone(),
+                        None => no_schema(key),
+                    };
+                    result.errors.insert(key.clone(), error.clone());
+                    errors.push(error);
                 }
                 result.problem = (!errors.is_empty()).then(|| errors.join("
 "));
@@ -185,15 +208,23 @@ impl Drop for Flight {
         let mut cache = self.0.cache.lock().unwrap();
         cache.started = None;
         self.0.publish(&cache);
+        drop(cache);
         self.0.changed.notify_all();
+        if let Some(jobs) = &self.0.jobs {
+            let _ = jobs.send(super::Job::Tables(std::sync::Arc::downgrade(&self.0)));
+        }
     }
 }
 
 impl Discovery {
+    pub(super) fn completed(&self) -> Scan {
+        self.cache.lock().unwrap().snapshot()
+    }
+
     // Only the calling worker waits. All picks share one deadline, and the
     // host runtime keeps completing requests after the first partial answer.
     fn read<F, Fut>(self: &std::sync::Arc<Self>, runtime: &tokio::runtime::Handle,
-        budget: Duration, request_limit: Duration, ask: F) -> Scan
+        budget: Duration, request_limit: Duration, wanted: impl Fn(&Table) -> bool, ask: F) -> Scan
     where
         F: Fn(Databases) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<DatabasesReply, String>> + Send + 'static,
@@ -212,7 +243,9 @@ impl Discovery {
         }
         if let Some(started) = cache.started {
             let left = budget.saturating_sub(started.elapsed());
-            cache = self.changed.wait_timeout_while(cache, left, |c| c.started == Some(started)).unwrap().0;
+            cache = self.changed.wait_timeout_while(cache, left, |c| {
+                c.started == Some(started) && !c.has_match(&wanted)
+            }).unwrap().0;
         }
         if cache.started.is_some() { self.publish(&cache) } else { cache.snapshot() }
     }
@@ -262,6 +295,7 @@ impl Discovery {
                 }).collect())
             });
             self.cache.lock().unwrap().schemas.insert(key, (Instant::now(), value));
+            self.changed.notify_all();
         }
     }
 }
@@ -307,14 +341,26 @@ impl Signal {
     /// The host this Signal's chats run on: what it asks about databases and the catalogue (the frontend sets it as a
     /// chat opens).
     pub fn set_host(&self, host: Option<Host>) {
-        *self.host.lock().unwrap() = host;
+        let mut active = self.discovery.lock().unwrap();
+        match (&active.host, &host) {
+            (None, None) => return,
+            (Some(old), Some(new)) if old.client.same_connection(&new.client) => return,
+            _ => {}
+        }
+        *active = std::sync::Arc::new(Discovery {
+            host, jobs: Some(self.jobs.lock().unwrap().clone()), ..Discovery::default()
+        });
+    }
+
+    pub(super) fn discovery(&self) -> std::sync::Arc<Discovery> {
+        self.discovery.lock().unwrap().clone()
     }
 
     fn ask_wire<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(
         &self,
         request: &Q,
     ) -> Option<R> {
-        let host = self.host.lock().unwrap().clone()?;
+        let host = self.discovery().host.clone()?;
         let client = host.client.clone();
         // (on Signal's worker, never the main loop: the reply waited for, a while at most)
         std::thread::scope(|s| {
@@ -338,8 +384,13 @@ impl Signal {
     }
 
     pub(super) fn read_databases(&self) -> Scan {
-        let Some(host) = self.host.lock().unwrap().clone() else {
-            let state = self.discovery.live.lock().unwrap();
+        self.read_matching(|_| false)
+    }
+
+    pub(super) fn read_matching(&self, wanted: impl Fn(&Table) -> bool) -> Scan {
+        let discovery = self.discovery();
+        let Some(host) = discovery.host.clone() else {
+            let state = discovery.live.lock().unwrap();
             let mut found = Scan { problem: state.problem.clone(), ..Default::default() };
             if let Some((at, tables, dbs)) = &state.databases && at.elapsed() < TTL {
                 found.tables = tables.clone();
@@ -347,15 +398,17 @@ impl Signal {
             }
             return found;
         };
-        self.discovery.read(&host.runtime, PICK_LIMIT, REQUEST_LIMIT, move |req| {
+        let result = discovery.read(&host.runtime, PICK_LIMIT, REQUEST_LIMIT, wanted, move |req| {
             let client = host.client.clone();
             async move { client.call::<_, DatabasesReply>(&req).await.map_err(|e| e.to_string()) }
-        })
+        });
+        if std::sync::Arc::ptr_eq(&discovery, &self.discovery()) { result }
+        else { Scan { problem: Some(crate::copy::say("references.no_server_list", &[])), ..Default::default() } }
     }
 
     pub(super) fn find_table(&self, table: Option<&str>, column: Option<&str>) -> Result<Option<Table>, String> {
         let target = Lookup { table, column };
-        let found = self.read_databases();
+        let found = self.read_matching(|t| target.matches(t));
         if let Some(t) = found.tables.into_iter().find(|t| target.matches(t)) {
             return Ok(Some(t));
         }
@@ -365,8 +418,8 @@ impl Signal {
 
     /// Where the running databases have a name written in a reply (db_named): a table or collection of that name (or
     /// an entity's e_<name>, a relation's r_<name>), else a database of that name: [(table, if it's one)], or none.
-    pub fn db_named(&self, surface: &str) -> Vec<(Option<Table>, (String, String, String))> {
-        let (tables, dbs) = self.databases();
+    fn db_named(found: Scan, surface: &str) -> Vec<(Option<Table>, Database)> {
+        let Scan { tables, dbs, .. } = found;
         for name in [
             surface.to_owned(),
             format!("e_{surface}"),
@@ -404,8 +457,19 @@ impl Signal {
 
     /// A Ref for a name no code defines that a running database has (_live_db_name): its table or collection, or its
     /// database. Clicked, it opens the database's diagram.
-    pub fn live_db_name(&self, surface: &str) -> Option<Ref> {
-        let hits = self.db_named(surface);
+    pub(super) fn live_db_name(&self, surface: &str) -> Result<Option<Ref>, ()> {
+        let scan = self.read_matching(|t| t.name == surface || ["e_", "r_"].iter().any(|p| t.name.strip_prefix(p) == Some(surface)));
+        Self::db_answer(scan, surface)
+    }
+
+    pub(super) fn db_answer(scan: Scan, surface: &str) -> Result<Option<Ref>, ()> {
+        let uncertain = scan.problem.is_some();
+        let hits = Self::db_named(scan, surface);
+        if hits.is_empty() && uncertain { return Err(()); }
+        Ok(Self::db_ref(surface, hits))
+    }
+
+    fn db_ref(surface: &str, hits: Vec<(Option<Table>, Database)>) -> Option<Ref> {
         let (table, (container, engine, database)) = hits.first()?.clone();
         let engine = if engine == "arango" {
             "ArangoDB"
@@ -460,7 +524,8 @@ impl Signal {
     /// The catalogue of the folder (lookup.items, made by the host: Catalogue): its names and where each is known from,
     /// and the running databases' tables. Asked again after TTL.
     pub fn catalogue(&self) -> BTreeMap<String, Entry> {
-        if let Some((at, cat)) = &self.discovery.live.lock().unwrap().catalogue
+        let discovery = self.discovery();
+        if let Some((at, cat)) = &discovery.live.lock().unwrap().catalogue
             && at.elapsed() < TTL
         {
             return cat.clone();
@@ -479,13 +544,14 @@ impl Signal {
         {
             cat = catalogue_entries(reply);
         }
-        self.publish_catalogue(cat)
+        self.publish_catalogue(&discovery, cat)
     }
 
-    fn publish_catalogue(&self, cat: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
-        self.discovery.live.lock().unwrap().catalogue = Some((Instant::now(), cat));
+    fn publish_catalogue(&self, discovery: &std::sync::Arc<Discovery>, cat: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+        if !std::sync::Arc::ptr_eq(discovery, &self.discovery()) { return BTreeMap::new(); }
+        discovery.live.lock().unwrap().catalogue = Some((Instant::now(), cat));
         let found = self.read_databases();
-        let mut state = self.discovery.live.lock().unwrap();
+        let mut state = discovery.live.lock().unwrap();
         let Some((_, entries)) = &mut state.catalogue else { return BTreeMap::new() };
         add_tables(entries, &found.tables);
         entries.clone()
@@ -494,7 +560,8 @@ impl Signal {
     /// Palette rows from the same cached snapshot used for picking. A running
     /// table needs its database coordinates as well as the catalogue entry.
     pub(crate) fn palette_refs(&self) -> Vec<Ref> {
-        let state = self.discovery.live.lock().unwrap();
+        let discovery = self.discovery();
+        let state = discovery.live.lock().unwrap();
         let Some((_, entries)) = &state.catalogue else { return Vec::new() };
         let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
         let by_name: BTreeMap<_, _> = tables.iter().rev().map(|t| (t.name.as_str(), t)).collect();
@@ -507,7 +574,7 @@ impl Signal {
 
     /// The catalogue as it was last read (nothing asked: the main loop's).
     pub fn catalogue_now(&self) -> BTreeMap<String, Entry> {
-        self.discovery.live
+        self.discovery().live
             .lock()
             .unwrap()
             .catalogue
@@ -752,61 +819,90 @@ mod scan_tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let discovery = Arc::new(Discovery::default());
         let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (started, requests) = std::sync::mpsc::channel();
         let ask = {
             let calls = calls.clone();
             let gate = gate.clone();
             move |req: Databases| {
                 let gate = gate.clone();
                 calls.fetch_add(1, Ordering::SeqCst);
+                let started = started.clone();
                 async move {
-                    match req.database.as_deref() {
-                        None => return Ok(servers()),
-                        Some("a") => gate.notified().await,
-                        Some("b" | "c") => return std::future::pending().await,
-                        _ => {}
-                    }
+                    let Some(db) = req.database else { return Ok(servers()) };
+                    started.send(db.clone()).unwrap();
+                    if db != "a" { gate.acquire().await.unwrap().forget(); }
                     serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).map_err(|e| e.to_string())
                 }
             }
         };
-        let pick = || discovery.read(rt.handle(), Duration::from_millis(100), Duration::from_millis(500), ask.clone());
-        std::thread::scope(|s| {
-            let first = s.spawn(pick);
-            let second = s.spawn(pick);
-            for answer in [first.join().unwrap(), second.join().unwrap()] {
-                assert!(answer.tables.is_empty());
-                assert!(answer.problem.unwrap().contains("alpha"));
-            }
-        });
-        assert_eq!(calls.load(Ordering::SeqCst),4);
-        gate.notify_one();
+        // A zero wait is a deterministic expired pick. No schema can
+        // finish except a until we release the gate.
+        let pick = || discovery.read(rt.handle(), Duration::ZERO, REQUEST_LIMIT, |_| false, ask.clone());
+        let _ = pick();
+        for _ in 0..4 { requests.recv_timeout(Duration::from_secs(10)).unwrap(); }
+        let partial = pick();
+        assert_eq!(partial.tables[0].database, "a");
+        assert!(partial.problem_for("alpha","a").is_none());
+        assert_eq!(partial.problem_for("other","e"), Some(no_schema(&partial.dbs[4])));
+        assert!(Signal::db_answer(partial, "late_table").is_err());
+        assert_eq!(calls.load(Ordering::SeqCst),5);
+        let hit = discovery.read(rt.handle(), PICK_LIMIT, REQUEST_LIMIT, |t| t.name == "user", ask.clone());
+        assert_eq!(hit.tables[0].database, "a");
+        gate.add_permits(4);
         let (cache, _) = discovery.changed.wait_timeout_while(discovery.cache.lock().unwrap(),
-            Duration::from_secs(3), |c| c.started.is_some()).unwrap();
+            Duration::from_secs(10), |c| c.started.is_some()).unwrap();
         assert!(cache.started.is_none());
         drop(cache);
         let later = pick();
-        assert_eq!(later.tables.iter().map(|t| t.database.as_str()).collect::<Vec<_>>(), ["a","d","e"]);
+        assert_eq!(later.tables.len(),5);
         assert_eq!(calls.load(Ordering::SeqCst),6);
     }
 
+    #[test]
+    fn host_change_isolates_a_late_flight_and_hover_never_calls_the_host() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let signal = Signal::for_folder(dir.path().to_str().unwrap(), true);
+        let (client, mut outgoing) = Client::counting_channel();
+        let host = Host { client, runtime: rt.handle().clone() };
+        signal.set_host(Some(host.clone()));
+        let old = signal.discovery();
+        signal.set_host(Some(host));
+        assert!(std::sync::Arc::ptr_eq(&old, &signal.discovery()));
+        let mut table = Ref::new("orders", "symbol", "resolved");
+        table.locations.push(super::super::Loc::new("table","schema.sql",Some(1)));
+        signal.update(|s| { s.refs.insert("orders".into(),table); });
+        let _ = super::super::page::hover(&signal, "orders");
+        assert!(outgoing.try_recv().is_err());
+        assert!(old.cache.lock().unwrap().started.is_none());
+        let flight = Flight(old.clone());
+        let (client, _receiver) = Client::counting_channel();
+        signal.set_host(Some(Host { client, runtime: rt.handle().clone() }));
+        old.cache.lock().unwrap().servers = Some((Instant::now(),Ok(database_order(servers()).unwrap())));
+        drop(flight);
+        assert!(old.live.lock().unwrap().databases.is_some());
+        assert!(signal.discovery().live.lock().unwrap().databases.is_none());
+        assert!(signal.discovery().cache.lock().unwrap().servers.is_none());
+    }
     #[test]
     fn catalogue_and_hover_work_without_a_database() {
         let dir = tempfile::tempdir().unwrap();
         let reader = Signal::for_folder(dir.path().to_str().unwrap(), true);
         {
-            let mut cache = reader.discovery.cache.lock().unwrap();
+            let discovery = reader.discovery();
+            let mut cache = discovery.cache.lock().unwrap();
             cache.servers = Some((Instant::now(), Err("no running databases".into())));
-            reader.discovery.publish(&cache);
+            discovery.publish(&cache);
         }
         let entries = ["k8s","branch","issue"].into_iter().map(|kind| {
             (kind.to_owned(), Entry { kind: kind.into(), ..Default::default() })
         }).collect();
-        reader.publish_catalogue(entries);
-        assert!(reader.discovery.live.lock().unwrap().databases.is_none());
+        reader.publish_catalogue(&reader.discovery(), entries);
+        assert!(reader.discovery().live.lock().unwrap().databases.is_none());
         assert_eq!(reader.palette_refs().len(),3);
         let _ = super::super::page::hover(&reader, "branch");
-        assert!(reader.discovery.cache.lock().unwrap().started.is_none());
+        assert!(reader.discovery().cache.lock().unwrap().started.is_none());
     }
 
 }

@@ -860,7 +860,8 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
     let mut namespace = None;
     let mut cluster_only = false;
     let live = signal.as_ref().and_then(|signal| {
-        let state = signal.discovery.live.lock().unwrap();
+        let discovery = signal.discovery();
+        let state = discovery.live.lock().unwrap();
         let entry = state.catalogue.as_ref()?.1.get(surface)?;
         if entry.kind == "k8s" {
             let mut running = entry.sources.iter().filter(|(what, _)| what.ends_with(" running"));
@@ -934,14 +935,15 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
             if r.data.db.is_some() {
                 let reader = signal.get_or_insert_with(|| Signal::for_place(folder, place, true));
                 if let Some(host) = host { reader.set_host(Some(host)); }
-                let found = reader.read_databases();
                 let present = |server: &str, db: &str| (target.container.is_empty() || server == target.container)
                     && (target.database.is_empty() || db == target.database);
-                let exists = found.tables.iter().any(|t| present(&t.container, &t.database)
-                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str)));
+                let matches = |t: &super::live::Table| present(&t.container, &t.database)
+                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str));
+                let found = reader.read_matching(matches);
+                let exists = found.tables.iter().any(matches);
                 if !exists && (found.problem.is_some() || !found.dbs.is_empty()) && (target.table.is_some() || !found.dbs.iter().any(|(s, _, db)| present(s, db))) {
                     let mut card = r;
-                    card.reason = found.problem.unwrap_or_else(|| crate::copy::say("databases.no_db_table",
+                    card.reason = found.problem_for(&target.container, &target.database).unwrap_or_else(|| crate::copy::say("databases.no_db_table",
                         &[("table", target.table.as_deref().unwrap_or(surface).into())]));
                     return Destination::Link(Click::Explain(card));
                 }
@@ -971,7 +973,8 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                 }
             }
             if let Some(reader) = signal {
-                let state = reader.discovery.live.lock().unwrap();
+                let discovery = reader.discovery();
+                let state = discovery.live.lock().unwrap();
                 if let Some((_, tables, _)) = &state.databases {
                     return table_choice(target, tables);
                 }
@@ -1274,7 +1277,7 @@ mod tests {
             kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster · shop".into())],
             ..Default::default()
         };
-        signal.discovery.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("queue-worker".into(), entry.clone()), ("batch".into(), entry)].into()));
+        signal.discovery().live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("queue-worker".into(), entry.clone()), ("batch".into(), entry)].into()));
         let rows = crate::ref_search::palette_names(folder, "local");
         assert!(rows.iter().any(|r| r.surface == "queue-worker"));
         assert_eq!(rows.iter().filter(|r| r.surface == "batch").count(), 1);
@@ -1340,7 +1343,7 @@ mod tests {
         let signal = Signal::for_folder(folder, true);
         let entry = Entry { kind: "k8s".into(), sources: ["studio · shop", "studio · archive"]
             .map(|at| ("Deployment running".into(), at.into())).into(), ..Default::default() };
-        signal.discovery.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("payments".into(), entry)].into()));
+        signal.discovery().live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("payments".into(), entry)].into()));
         assert!(matches!(destination(folder, "payments"), Destination::Kubernetes { context: None, namespace: None, .. }));
     }
 
@@ -1360,7 +1363,8 @@ mod tests {
         let signal = Signal::cached(&place(folder)).expect("cold palette lookup starts a halted reader");
         assert!(signal.halted());
         {
-            let mut state = signal.discovery.live.lock().unwrap();
+            let discovery = signal.discovery();
+            let mut state = discovery.live.lock().unwrap();
             state.problem = Some("No Postgres server is running".into());
             state.databases = Some((std::time::Instant::now(), vec![], vec![]));
         }
@@ -1370,7 +1374,7 @@ mod tests {
             if r.locations[0].role == "table"));
         let table = Table { container: "graph".into(), engine: "arango".into(), database: "shop".into(),
             schema: "".into(), name: "e_user".into(), columns: vec![] };
-        signal.discovery.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
+        signal.discovery().live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
         assert!(matches!(destination(folder, "user"), Destination::Database(t)
             if t.container == "graph" && t.table.as_deref() == Some("e_user")));
     }
@@ -1398,7 +1402,7 @@ mod tests {
             sources: vec![(crate::copy::say("lookup.kubeconfig_cluster", &[]), String::new())], ..Default::default() };
         let alias = Entry { kind: "k8s".into(), hint: Some("context".into()),
             sources: vec![("EKS".into(), "lab".into())], ..Default::default() };
-        signal.discovery.live.lock().unwrap().catalogue = Some((std::time::Instant::now(),
+        signal.discovery().live.lock().unwrap().catalogue = Some((std::time::Instant::now(),
             [("lab".into(), cluster), ("short".into(), alias)].into()));
         for name in ["lab", "short"] {
             assert!(matches!(destination(folder, name), Destination::Link(Click::Explain(r))
@@ -1420,7 +1424,8 @@ mod tests {
         let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
             schema: "sales".into(), name: "orders".into(), columns: vec!["id".into()] };
         {
-            let mut state = signal.discovery.live.lock().unwrap();
+            let discovery = signal.discovery();
+            let mut state = discovery.live.lock().unwrap();
             state.catalogue = Some((now, [("studio".into(), context), ("orders".into(), Entry {
                 kind: "symbol".into(), ..Default::default()
             })].into()));
@@ -1458,7 +1463,7 @@ mod tests {
         assert!(matches!(destination(folder, "orders"), Destination::Database(t)
             if t.container == "store" && t.database == "shop" && t.table.as_deref() == Some("orders")));
         let reader = Signal::for_folder(folder, true);
-        reader.discovery.live.lock().unwrap().problem = Some("store unavailable".into());
+        reader.discovery().live.lock().unwrap().problem = Some("store unavailable".into());
         let Destination::Link(Click::Explain(r)) = destination(folder, "orders") else { panic!("missing definition") };
         let card = card_of(&r, folder);
         assert_eq!(card.status_line.as_deref(), Some("store unavailable"));

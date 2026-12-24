@@ -2836,8 +2836,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // Scrolling up or incoming text consumes the remaining space.
         // GPUI skips painting if padding fills the viewport. Keep a pixel
         // free in addition to the list's eight pixels of top padding.
-        let padding = self.collapse_room.map_or(0., |(room, _)| room.min((seen - 9.).max(0.)));
-        if let Some((room, anchor)) = self.collapse_room {
+        let padding = self.collapse_room.map_or(0., |held| held.room.min((seen - 9.).max(0.)));
+        if let Some(held) = self.collapse_room {
             // GPUI may have resumed following the padded end. Let new text
             // fill the gap before following the actual last row again.
             self.list.pause_following_tail();
@@ -2845,7 +2845,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             window.defer(cx, move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
-                        if this.collapse_room != Some((room, anchor)) {
+                        if this.collapse_room != Some(held) {
                             return;
                         }
                         let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
@@ -2853,10 +2853,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         // gap instead, accounting for the eight-pixel top inset.
                         let gap = this.list.item_count().checked_sub(1)
                             .and_then(|last| this.list.bounds_for_item(last))
-                            .map_or(0., |last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
-                        let left = (gap - (top - anchor).max(0.)).min(padding);
-                        if top <= 0. || room - left >= 0.5 {
-                            this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
+                            .map(|last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
+                        let next = match held.next(top, gap) {
+                            super::wells::Held::Still(next) => Some(next),
+                            super::wells::Held::Follow => {
+                                this.list.scroll_to_end();
+                                None
+                            }
+                            super::wells::Held::Done => None,
+                        };
+                        if next != Some(held) {
+                            this.collapse_room = next;
                             cx.notify();
                         }
                     });
@@ -4175,21 +4182,13 @@ fn fold(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let open = disclosed.contains(&(key.clone(), false));
-    let (s, k) = (shell.clone(), (key.clone(), false));
-    let head = row()
-        .id(SharedString::from(format!("fold-head:{index}:{key}")))
-        .gap(px(6.))
-        .cursor_pointer()
-        .text_size(px(metrics.body * 0.85))
-        .child(
-            icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
-                .text_color(theme.foreground),
-        )
-        .child(div().opacity(0.6).child(heading))
-        .when_some(tip, |el, tip| {
-            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        })
-        .on_click(move |_, _, cx| super::tool_cards::toggle(&s, k.clone(), index, cx));
+    let head = super::tool_cards::disclosure_head(
+        format!("fold-head:{index}:{key}"), &key, open, theme.foreground, div().opacity(0.6).child(heading), shell, index,
+    )
+    .text_size(px(metrics.body * 0.85))
+    .when_some(tip, |el, tip| {
+        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    });
     // (quiet: all of it a note's size and grey, as GTK's .sysnote expander is; else only its heading)
     column()
         .w_full()

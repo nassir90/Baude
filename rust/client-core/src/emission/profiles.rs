@@ -225,7 +225,7 @@ pub fn unlock_profile(pid: &str) {
     }
 }
 
-/// The tabs a profile's browser had (urls, the one in front, why it closed: "idle", "moved"), written as they
+/// The tabs a profile's browser had (urls, the one in front, why it closed: "idle", "moved", "window_closed"), written as they
 /// change so the next browser on the profile opens them again.
 pub fn open_pages(pid: &str) -> (Vec<String>, usize, Option<String>) {
     let path = data_home().join("profiles").join(format!("{pid}.open"));
@@ -262,6 +262,42 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
+/// Shell windows in opening order. The first hosts native pages. The listener and
+/// its tasks live until the last shell closes, independently of other app windows.
+pub struct HostWindows<W, S> {
+    shells: Vec<W>,
+    service: Option<S>,
+}
+
+impl<W, S> HostWindows<W, S> {
+    pub const fn new() -> Self {
+        Self { shells: Vec::new(), service: None }
+    }
+
+    pub fn first(&self) -> Option<&W> {
+        self.shells.first()
+    }
+
+    pub fn register(&mut self, window: W, serve: impl FnOnce() -> Option<S>) {
+        if self.service.is_none() {
+            self.service = serve();
+        }
+        if self.service.is_some() {
+            self.shells.push(window);
+        }
+    }
+
+    /// True when the native views must be released, including on a handoff.
+    pub fn close(&mut self, closed: impl Fn(&W) -> bool) -> bool {
+        let Some(i) = self.shells.iter().position(closed) else { return false };
+        self.shells.remove(i);
+        if self.shells.is_empty() {
+            self.service = None;
+        }
+        i == 0
+    }
+}
+
 /// A native host can take over only an idle, unwatched agent browser.
 pub fn can_host(info: &super::protocol::InfoReply) -> Result<(), &'static str> {
     if !info.agent {
@@ -280,7 +316,7 @@ pub fn can_host(info: &super::protocol::InfoReply) -> Result<(), &'static str> {
 }
 
 /// What a Bot's told of its browser opened again (its tabs restored from their addresses), by why its last one went
-/// (keep_pages' why: "idle", "moved", else a restart); None if it had no pages or its owner closed it.
+/// (keep_pages' why: "idle", "moved", "window_closed", else a restart); None if it had no pages or its owner closed it.
 pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
     (!urls.is_empty() && why != Some("owner")).then(|| {
         let first: Vec<&str> = urls.iter().take(10).map(String::as_str).collect();
@@ -381,6 +417,26 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_host_hands_off_and_releases_the_last_listener() {
+        let listener = std::rc::Rc::new(());
+        let mut hosts = HostWindows::new();
+        hosts.register(1, || None);
+        assert_eq!(hosts.first(), None);
+        hosts.register(2, || Some(listener.clone()));
+        hosts.register(3, || panic!("duplicate listener"));
+        hosts.register(4, || panic!("duplicate listener"));
+        assert!(!hosts.close(|w| *w == 4));
+        assert!(hosts.close(|w| *w == 2));
+        assert_eq!(hosts.first(), Some(&3));
+        assert_eq!(std::rc::Rc::strong_count(&listener), 2);
+        assert!(hosts.close(|w| *w == 3));
+        assert_eq!(std::rc::Rc::strong_count(&listener), 1);
+        hosts.register(5, || Some(listener.clone()));
+        assert!(!hosts.close(|w| *w == 2));
+        assert_eq!(hosts.first(), Some(&5));
+    }
 
     #[test]
     fn native_hosting_respects_active_browsers_and_reports_window_loss() {

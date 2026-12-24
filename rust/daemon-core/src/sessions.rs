@@ -1428,7 +1428,11 @@ fn session_request(
             let same = |w: &crate::meta::WaitOn| {
                 w.session == on_session && w.host.as_deref() == on_host && w.key == key
             };
-            let asked = waits.iter().any(|w| same(w) && w.asked);
+            let previous = waits.iter().find(|w| same(w));
+            let asked = previous.is_some_and(|w| w.asked);
+            if let Some(old) = previous.filter(|_| waits_on.done == Some(true) || on.notify != Some(true)) {
+                crate::waits::cancel(&sid, old);
+            }
             waits.retain(|w| !same(w));
             if waits_on.done != Some(true) {
                 let notify = on.notify == Some(true);

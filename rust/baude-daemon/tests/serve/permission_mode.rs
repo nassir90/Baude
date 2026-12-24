@@ -1032,15 +1032,27 @@ fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
 
 #[test]
 fn wait_report_keeps_its_member_across_mode_change_and_restart() {
-    wait_report(false);
+    wait_report(Registration::Member);
 }
 
 #[test]
 fn replacing_a_members_wait_uses_the_owners_registration() {
-    wait_report(true);
+    wait_report(Registration::MemberThenOwner);
 }
 
-fn wait_report(replace: bool) {
+#[test]
+fn replacing_an_owners_wait_survives_its_deadline_and_checks_the_member() {
+    wait_report(Registration::OwnerThenMember);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Registration {
+    Member,
+    MemberThenOwner,
+    OwnerThenMember,
+}
+
+fn wait_report(registration: Registration) {
     let (home, caller) = restricted_writer();
     fixture_agent(home.path(), false);
     let cli = home.path().join("claude");
@@ -1067,14 +1079,28 @@ fn wait_report(replace: bool) {
     wait["on"]["until"] = json!(epoch() + 60.0);
     // This is the first turn and the source has no previous result to skip.
     wait["on"]["skip"] = json!(0);
-    allowed(&mut member, wait.clone());
+    if registration == Registration::OwnerThenMember {
+        let deadline = epoch() + 1.5;
+        let mut first = wait.clone();
+        first["on"]["until"] = json!(deadline);
+        first["on"]["skip"] = json!(1);
+        first["on"]["offset"] = json!(10000);
+        allowed(&mut owner, first);
+        std::thread::sleep(Duration::from_millis(250));
+        wait["on"]["title"] = json!("Latest registration");
+        allowed(&mut member, wait.clone());
+        // The first follow would throw away any result after this deadline.
+        std::thread::sleep(Duration::from_secs_f64((deadline - epoch()).max(0.0)));
+    } else {
+        allowed(&mut member, wait.clone());
+    }
     let file = path.join(format!("{sid}.json"));
     let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         disk()["waits_on"][0]["writer"]["Member"]["id"],
         "22222222-2222-4222-8222-222222222222"
     );
-    if replace {
+    if registration == Registration::MemberThenOwner {
         wait["on"]["title"] = json!("Latest registration");
         allowed(&mut owner, wait);
         assert_eq!(disk()["waits_on"][0]["writer"], "Host");
@@ -1084,7 +1110,7 @@ fn wait_report(replace: bool) {
     // Let the host attach to the source before it emits a reply.
     std::thread::sleep(Duration::from_millis(350));
     fs::write(release, "").unwrap();
-    if replace {
+    if registration == Registration::MemberThenOwner {
         let delivered = received(&log, &["wait-result"]);
         assert_eq!(delivered.matches("wait-result").count(), 1);
         assert!(owner.listing(&sid)["delivery_hold"].is_null());
@@ -1098,6 +1124,10 @@ fn wait_report(replace: bool) {
     }
     let saved = disk();
     assert_eq!(saved["reports"][0]["text"], "wait-result", "{saved}");
+    assert_eq!(saved["reports"].as_array().unwrap().len(), 1);
+    if registration == Registration::OwnerThenMember {
+        assert_eq!(saved["reports"][0]["sender"]["name"], "Latest registration");
+    }
     assert_eq!(
         saved["reports"][0]["writer"]["Member"]["id"],
         "22222222-2222-4222-8222-222222222222"

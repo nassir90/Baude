@@ -532,12 +532,13 @@ impl TextView {
         self
     }
 
-    /// Set the text view to be selectable, default is false.
+    /// Display retained passage ranges without taking over live selection.
     pub fn passage_marks(mut self, marks: Option<super::PassageMarks>) -> Self {
         self.passages = marks;
         self
     }
 
+    /// Set the text view to be selectable, default is false.
     pub fn selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
         self

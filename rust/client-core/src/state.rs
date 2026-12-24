@@ -9,6 +9,7 @@ use std::{
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
@@ -1072,6 +1073,9 @@ impl Settings {
 pub struct SettingsFile {
     path: PathBuf,
     current: Arc<watch::Sender<Settings>>,
+    /// Held while the file's read and what it says taken up, and while a change is made and saved: else what was read
+    /// just before a save was taken up after it, and undid it till the file was read again.
+    in_step: Arc<Mutex<()>>,
     _watcher: Debouncer<RecommendedWatcher>,
 }
 
@@ -1092,8 +1096,10 @@ impl SettingsFile {
             .unwrap_or(Path::new("."))
             .to_path_buf();
         fs::create_dir_all(&folder)?;
-        let (target, sender) = (path.clone(), Arc::clone(&current));
+        let in_step = Arc::new(Mutex::new(()));
+        let (target, sender, reading) = (path.clone(), Arc::clone(&current), Arc::clone(&in_step));
         let mut watcher = new_debouncer(Self::SETTLE, move |events: DebounceEventResult| {
+            let _in_step = reading.lock().unwrap_or_else(PoisonError::into_inner);
             if events.is_ok()
                 && let Ok(settings) = Settings::load(&target)
             {
@@ -1115,6 +1121,7 @@ impl SettingsFile {
         Ok(Self {
             path,
             current,
+            in_step,
             _watcher: watcher,
         })
     }
@@ -1131,6 +1138,7 @@ impl SettingsFile {
     /// Keeps changes over the settings now on disk. A file made new has full-width text on. The settings in
     /// memory take the changes even if the disk can't be written.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        let _in_step = self.in_step.lock().unwrap_or_else(PoisonError::into_inner);
         let mut settings = Settings::load(&self.path)?;
         change(&mut settings);
         self.current.send_replace(settings.clone());
@@ -1331,6 +1339,24 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), in_baude.wait_for(|s| *s == expected))
             .await.unwrap().unwrap();
         assert_eq!(baude.current().zoom(), 1.7);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_made_here_is_never_undone_by_an_older_read_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::open(dir.path().join("settings.json")).unwrap();
+        // (long enough for the watcher to read among the saves a few times)
+        let until = std::time::Instant::now() + Duration::from_millis(800);
+        let mut n = 0.;
+        while std::time::Instant::now() < until {
+            n += 1.;
+            file.update(|s| s.zoom = Some(n)).unwrap();
+            for _ in 0..20 {
+                assert_eq!(file.current().zoom, Some(n));
+                std::thread::yield_now();
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

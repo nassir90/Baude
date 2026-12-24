@@ -78,9 +78,30 @@ impl PassageMarks {
         Some(removed)
     }
 
-    pub fn keep(&self) {
+    pub fn keep(&self, sent: &str) {
         let mut state = self.0.borrow_mut();
-        if let Some(pick) = state.live.take() { state.saved.push(pick); }
+        let Some(mut pick) = state.live.take() else { return };
+        if let Some(first) = pick.pieces.first_mut() {
+            let trimmed = first.words.trim_start();
+            first.bytes.start += first.words.len() - trimmed.len();
+            first.words = trimmed.to_owned().into();
+        }
+        let mut rest = sent;
+        pick.pieces.retain_mut(|piece| {
+            if rest.is_empty() { return false; }
+            if let Some(start) = rest.find(piece.words.as_ref()) {
+                rest = &rest[start + piece.words.len()..];
+                return true;
+            }
+            // The final run may end partway through a character-limited quote.
+            let prefix = rest.trim_start_matches('\n');
+            rest = "";
+            if prefix.is_empty() || !piece.words.starts_with(prefix) { return false; }
+            piece.bytes.end = piece.bytes.start + prefix.len();
+            piece.words = prefix.to_owned().into();
+            true
+        });
+        state.saved.push(pick);
     }
 
     pub(super) fn reading(&self, view: String) -> Reading {
@@ -130,7 +151,7 @@ mod tests {
             });
             let removed = marks.replace_intersections(view, true).unwrap();
             if !removed.is_empty() { assert_eq!(removed, [0]); }
-            marks.keep();
+            marks.keep("sample");
         }
         let state = marks.0.borrow();
         assert_eq!(state.saved.len(), 3);

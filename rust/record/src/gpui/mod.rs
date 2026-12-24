@@ -1664,14 +1664,14 @@ impl Record {
             let state = input.read(cx);
             let range = state.selection_range();
             if range.is_empty() {
-                if last.take().is_some() && this.meta.passages.page.as_ref() == Some(&note.page) {
+                if last.take().is_some_and(|(_, len)| len != state.text().len()) && this.meta.passages.page.as_ref() == Some(&note.page) {
                     this.meta.passages = Default::default();
                     cx.notify();
                 }
                 return;
             }
-            if last.as_ref() == Some(&range) { return; }
-            last = Some(range.clone());
+            if last.as_ref() == Some(&(range.clone(), state.text().len())) { return; }
+            last = Some((range.clone(), state.text().len()));
             this.meta.marks.clear();
             this.meta.passages = client_core::record::meta::Passages::note(&note.page, &state.value(), range).unwrap_or_default();
             cx.notify();
@@ -3116,19 +3116,15 @@ impl Record {
                 *quote = Default::default();
                 self.meta.source_chat = chat.chat.path.clone();
             } else {
-                for index in removed { quote.picks.remove(index); }
+                for index in removed { quote.remove(index); }
             }
             let count = quote.picks.len();
             quote.pick(&words, true);
-            if quote.picks.len() > count { marks.keep(); }
+            if quote.picks.len() > count { marks.keep(&quote.picks[count]); }
         } else if add {
             if let Some(index) = marks.remove_at(ev.position) {
-                quote.picks.remove(index);
-                quote.limited = false;
+                quote.remove(index);
             }
-        } else {
-            marks.clear();
-            *quote = Default::default();
         }
         cx.notify();
     }
@@ -3439,6 +3435,7 @@ impl Record {
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                         this.meta.reading = true;
                         this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
+                        if !this.meta.adding { this.meta.marks.clear(); }
                     }))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))

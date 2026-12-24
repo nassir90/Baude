@@ -112,6 +112,7 @@ pub struct Passages {
     pub picks: Vec<String>,
     pub page: Option<String>,
     pub limited: bool,
+    truncated: Option<usize>,
 }
 
 impl Passages {
@@ -135,11 +136,22 @@ impl Passages {
     pub fn pick(&mut self, text: &str, add: bool) {
         if text.trim().chars().count() <= 2 { return; }
         if !add || self.page.is_some() { *self = Self::default(); }
-        if self.picks.iter().any(|p| p == text) { return; }
+        // Identical words at different positions are distinct. The reader resolves overlaps.
         let left = 6000usize.saturating_sub(self.picks.iter().map(|s| s.chars().count()).sum());
         let value: String = text.chars().take(left).collect();
-        self.limited = value.len() < text.len();
+        self.limited = self.truncated.is_some() || value.len() < text.len();
+        if !value.is_empty() && value.len() < text.len() { self.truncated = Some(self.picks.len()); }
         if !value.is_empty() { self.picks.push(value); }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        self.picks.remove(index);
+        self.truncated = self.truncated.and_then(|i| match i.cmp(&index) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        });
+        self.limited = self.truncated.is_some();
     }
 
     fn words(&self) -> String {
@@ -212,6 +224,12 @@ fn selected_passages_round_trip_as_one_quote() {
     assert_eq!(said_of("> typed\n\nhello"), "> typed\n\nhello");
     picks.pick("first", false);
     picks.pick("first", true);
+    assert_eq!(picks.label().unwrap(), "[1] first [2] first");
+    picks.pick(&"é".repeat(6000), true);
+    picks.remove(0);
+    assert!(picks.limited);
+    picks.remove(1);
+    assert!(!picks.limited);
     assert_eq!(said_of(&picks.message("", "", true, &[])), "> first\n\nWhat does this mean?");
     picks.pick("second\nline", true);
     assert_eq!(picks.label().unwrap(), "[1] first [2] second line");

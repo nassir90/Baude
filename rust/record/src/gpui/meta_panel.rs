@@ -56,7 +56,7 @@ pub(super) struct MetaPanel {
     pub(super) marks: gpui_kit::text::PassageMarks,
     pub(super) source_chat: String,
     pub(super) adding: bool,
-    failed: Vec<(Option<String>, record_meta::Passages, String)>,
+    failed: Vec<(Option<String>, record_meta::Passages, String, gpui_kit::text::PassageMarks, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
@@ -493,7 +493,9 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
-        self.meta.marks.clear();
+        let marks = std::mem::take(&mut self.meta.marks);
+        marks.begin_frame();
+        let source_chat = std::mem::take(&mut self.meta.source_chat);
         let passages = std::mem::take(&mut self.meta.passages);
         let source = self.current.clone();
         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -529,11 +531,12 @@ impl Record {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
                     if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
-                        this.meta.marks.clear();
+                        this.meta.marks = marks;
+                        this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| i.set_value(question, window, cx));
                     } else {
-                        this.meta.failed.push((source, passages, question));
+                        this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
                     this.meta.notebook = previous_notebook;
                 }
@@ -766,18 +769,19 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
-            .when_some(self.meta.failed.iter().rposition(|(id, p, _)| p.page.is_none() || *id == self.current), |el, ix| {
+            .when_some(self.meta.failed.iter().rposition(|(id, p, ..)| p.page.is_none() || *id == self.current), |el, ix| {
                 el.child(Button::new("recover-question").ghost().small()
                     .label(say("record_meta.restore_question", &[]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if ix >= this.meta.failed.len() { return; }
-                        let (_, passages, question) = this.meta.failed.remove(ix);
+                        let (_, passages, question, marks, source_chat) = this.meta.failed.remove(ix);
                         let input = this.meta.input.clone();
                         let draft = input.read(cx).value().to_string();
                         if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
-                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft));
+                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft, std::mem::take(&mut this.meta.marks), std::mem::take(&mut this.meta.source_chat)));
                         }
-                        this.meta.marks.clear();
+                        this.meta.marks = marks;
+                        this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
                         cx.notify();
@@ -789,7 +793,7 @@ impl Record {
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
                     .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l_3().border_color(theme.secondary_active)
+                        .child(div().flex_1().min_w_0().border_l_3().border_color(theme.secondary_active).bg(theme.foreground.opacity(0.06))
                             .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
                         .child(Button::new("remove-meta-passage").ghost().small()
                             .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))

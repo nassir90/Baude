@@ -453,26 +453,38 @@ impl Element for Inline {
 
         state.selection = selection;
         let mut labels = Vec::new();
+        let mut marked = Vec::new();
         if let Some(view) = GlobalState::global(cx).text_view_state()
             && let Some(reader) = &view.read(cx).reading
         {
             let selected = state.selection.map(|s| s.start..s.end);
             reader.line(&self.text, &text_layout, selected.clone(), |bytes, number| {
+                marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     Self::paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
                 }
                 if let Some(n) = number && let Some(at) = text_layout.position_for_index(bytes.start) {
-                    labels.push((n, at.y));
+                    labels.push((n, at));
                 }
             });
         }
-        for (n, y) in labels {
-            let label = format!("[{n}]");
+        for (n, at) in labels {
+            let label = n.to_string();
             let mut run = window.text_style().to_run(label.len());
-            run.color = cx.theme().primary;
+            run.color = cx.theme().primary_foreground;
+            run.font.weight = gpui::FontWeight::BOLD;
             let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
-            let pos = point(bounds.left() - line.width - px(3.), y);
-            let _ = line.paint(pos, text_layout.line_height(), gpui::TextAlign::Left, None, window, cx);
+            let h = px(13.);
+            let width = (line.width + px(5.)).max(h);
+            let clip = window.content_mask().bounds;
+            let x = (at.x - width.half()).max(clip.left()).min(clip.right() - width);
+            let y = (at.y - h.half()).max(clip.top());
+            window.paint_quad(quad(
+                Bounds::new(point(x, y), gpui::size(width, h)), h.half(), cx.theme().primary,
+                Edges::default(), gpui::transparent_black(), BorderStyle::default(),
+            ));
+            let pos = point(x + (width - line.width).half(), y);
+            let _ = line.paint(pos, h, gpui::TextAlign::Left, None, window, cx);
         }
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
         // (only a view under the shared selection: what it finds is what that selection shades)
@@ -577,6 +589,11 @@ impl Element for Inline {
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
+                        if (event.modifiers.platform || event.modifiers.control)
+                            && text_layout.index_for_position(event.position).is_ok_and(|i| marked.iter().any(|r| r.contains(&i)))
+                        {
+                            return;
+                        }
                         cx.stop_propagation();
                         // (the app's own links, a file's at its line, opened by it; anything else as an address)
                         if !super::hooks::open_link(&link.url, window, cx) {

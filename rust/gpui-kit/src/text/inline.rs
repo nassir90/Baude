@@ -38,6 +38,7 @@ pub(super) struct PictureProbe {
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
 pub(super) struct Inline {
+    cell: Option<(Range<usize>, super::TableCells)>,
     probes: Vec<PictureProbe>,
     id: ElementId,
     text: SharedString,
@@ -73,6 +74,20 @@ impl InlineState {
     }
 }
 
+pub(crate) struct TableCell {
+    pub range: Range<usize>,
+    pub text: gpui::SharedString,
+    pub layout: TextLayout,
+    links: Rc<Vec<(Range<usize>, LinkMark)>>,
+}
+
+impl TableCell {
+    pub(crate) fn follows(&self, position: Point<Pixels>) -> bool {
+        self.layout.bounds().contains(&position)
+            && Inline::link_for_position(&self.layout, &self.links, position).is_some()
+    }
+}
+
 impl Inline {
     pub(super) fn new(
         id: impl Into<ElementId>,
@@ -84,6 +99,7 @@ impl Inline {
         Self {
             id: id.into(),
             links: Rc::new(links),
+            cell: None,
             probes: Vec::new(),
             highlights,
             mono: Vec::new(),
@@ -92,6 +108,11 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
+        self.cell = cell;
+        self
     }
 
     pub(super) fn probes(mut self, probes: Vec<PictureProbe>) -> Self {
@@ -454,6 +475,12 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
+        if let Some((range, cells)) = &self.cell {
+            cells.borrow_mut().push(TableCell {
+                range: range.clone(), text: self.text.clone(),
+                layout: self.styled_text.layout().clone(), links: self.links.clone(),
+            });
+        }
         // A paragraph can contain dozens of separate picture lines. Test
         // the shaped position of each alternative, including soft wraps.
         for probe in self.probes.drain(..) {
@@ -609,7 +636,7 @@ impl Element for Inline {
                 let text_layout = text_layout.clone();
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
@@ -747,6 +774,34 @@ mod tests {
     use super::point_in_text_selection;
     use gpui::{point, px, size, Bounds};
 
+    #[gpui::test]
+    fn chat_link_opens_once_on_left_release_only(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, MouseButton, Render, Window};
+        struct Reply;
+        impl Render for Reply {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                crate::text::TextView::markdown("reply", "[North trail](https://example.org/map)", w, cx)
+                    .selectable(true).shared_selection(true)
+            }
+        }
+        cx.update(crate::init);
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let opened = calls.clone();
+        crate::text::set_link_opener(move |url, _, _| {
+            assert_eq!(url, "https://example.org/map");
+            opened.set(opened.get() + 1);
+            true
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Reply);
+        cx.run_until_parked();
+        for (button, expected) in [(MouseButton::Left, 1), (MouseButton::Right, 1)] {
+            let at = point(px(12.), px(9.));
+            cx.simulate_mouse_down(at, button, Default::default());
+            cx.simulate_mouse_up(at, button, Default::default());
+            cx.run_until_parked();
+            assert_eq!(calls.get(), expected);
+        }
+    }
     #[test]
     fn a_space_between_two_colours_is_no_run_of_its_own() {
         use gpui::{red, blue, FontWeight, HighlightStyle, TextStyle};

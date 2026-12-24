@@ -101,6 +101,10 @@ pub fn run(launch: Launch) -> ExitCode {
                 let opened = cx.open_window(
                     WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
+                        #[cfg(feature = "snapshot")]
+                        if launch.snapshot.is_some() && std::env::var("RECORD_ACT").as_deref()==Ok("page-check-wrap") {
+                            gpui_kit::text::set_tables_unwrapped(true);
+                        }
                         window.set_window_title("Record");
                         if !launch.dark && !light {
                             gpui_theme::follow_appearance(window);
@@ -202,6 +206,7 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
+    zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
@@ -439,6 +444,7 @@ impl Record {
             current: None,
             tabs: Vec::new(),
             note_scroll: gpui::ScrollHandle::new(),
+            zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
             project: Reading::default(),
@@ -854,6 +860,8 @@ impl Record {
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
@@ -2096,6 +2104,10 @@ impl Record {
     /// A link in a note followed: a [[page]] opens it (made if it isn't yet); a web address in the browser.
     fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::markdown_page::LinkTo;
+        #[cfg(feature="snapshot")]
+        if matches!(std::env::var("RECORD_ACT").as_deref(),Ok("page-check-web" | "page-check-mail" | "page-check-tel" | "page-check-rightlink")) && matches!(&to,LinkTo::Uri(_)) {
+            panic!("table URL reached the editor as well as the cell");
+        }
         let page = match to {
             LinkTo::Page(name) => match self.tabs.get(self.selected) {
                 Some(Tab::Note(n)) => {
@@ -2624,7 +2636,7 @@ impl Record {
         use frontend_gpui::ref_list::AtHost;
         let name = {
             let t = text.read(cx);
-            client_core::record::markdown::ref_at(t.value().as_ref(), t.index_for_mouse_position(at))
+            t.page_hit(at).and_then(|byte| client_core::record::markdown::ref_at(t.value().as_ref(), byte))
         };
         match name {
             Some(name) => {
@@ -2898,6 +2910,36 @@ impl Record {
                 }),
             )
         });
+    }
+
+    fn reading_shortcuts(&self, window: &Window, cx: &App) -> bool {
+        let meta = self.right_open && self.right_page == 0;
+        match self.tabs.get(self.selected) {
+            Some(Tab::Note(_) | Tab::Chat(_)) => true,
+            Some(Tab::Code(tab)) => meta && !gpui::Focusable::focus_handle(tab.view.read(cx), cx).contains_focused(window, cx),
+            _ => meta,
+        }
+    }
+
+    fn reading_zoom(&self) -> f32 {
+        self.store.reading_zoom(self.res_settings.zoom_default()) as f32
+    }
+
+    fn zoom_reading(&mut self, step: Option<f64>, cx: &mut Context<Self>) {
+        self.store.zoom_by(step, self.res_settings.zoom_default());
+        self.save_soon(cx);
+        // Keep a byte inside the first visible line in place across rewrapping.
+        if let Some(Tab::Note(note)) = self.tabs.get(self.selected) {
+            let scroll = self.note_scroll.clone();
+            let input = note.text.clone();
+            let top = scroll.bounds().top();
+            let text = input.read(cx);
+            let at = text.index_for_mouse_position(gpui::point(scroll.bounds().left(), top + px(1.)));
+            if scroll.offset().y < px(0.) && let Some(before) = text.bounds_for_offset(at) {
+                self.zoom_anchor = Some((input, at, before.top(), scroll.offset().y, 3));
+            }
+        }
+        cx.notify();
     }
 
     /// Recompute from the original base on both local and external writes.
@@ -3679,7 +3721,7 @@ impl Record {
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
                 let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
-                let body = page_editor::view("note-text", &text, self.body * self.res_settings.zoom_default() as f32, move |to, window, cx| {
+                let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
@@ -3769,8 +3811,7 @@ impl Record {
                                     let text = text.clone();
                                     move |_, window, cx| {
                                         text.update(cx, |t, cx| {
-                                            let end = t.value().len();
-                                            t.set_cursor(end, window, cx);
+                                            t.set_cursor(t.text().len(), window, cx);
                                             t.focus(window, cx);
                                         })
                                     }
@@ -3790,7 +3831,9 @@ impl Record {
                 .child(frontend_gpui::fixes_ui::view(self, window, cx))
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
-                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
+                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
+                let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
+                let quote_style = || gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() };
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -3811,7 +3854,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                            .selectable(true).passage_marks(marks.clone()),
+                                            .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3821,11 +3864,11 @@ impl Record {
                             let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .selectable(true).passage_marks(marks.clone())
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).style(quote_style()).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3835,7 +3878,7 @@ impl Record {
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .selectable(true).passage_marks(marks.clone()),
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -3923,6 +3966,31 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The input records its new line bounds in paint. Defer from this
+        // render rather than guessing when a display callback will run.
+        if let Some((input, at, before, expected, remaining)) = self.zoom_anchor.take() {
+            cx.defer_in(window, move |this, _, cx| {
+                if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
+                    && let Some(after) = input.read(cx).bounds_for_offset(at)
+                {
+                    let mut offset = this.note_scroll.offset();
+                    // Tables can change height after the first layout pass.
+                    // Stop correcting as soon as the reader scrolls independently.
+                    if (offset.y - expected).abs() > px(1.) || this.zoom_anchor.is_some() {
+                        return;
+                    }
+                    let shift = before - after.top();
+                    if shift.abs() > px(0.5) {
+                        offset.y += shift;
+                        this.note_scroll.set_offset(offset);
+                    }
+                    if remaining > 0 {
+                        this.zoom_anchor = Some((input, at, before, offset.y, remaining - 1));
+                    }
+                    if remaining > 0 || shift.abs() > px(0.5) { cx.notify(); }
+                }
+            });
+        }
         #[cfg(target_os = "linux")]
         {
             use client_core::prefs::GeneralSettings as _;
@@ -4285,13 +4353,16 @@ impl Render for Record {
             ),
             None => (theme.list, theme.border),
         };
+        let reading_visible = kube.is_none() && databases.is_none() && docker.is_none()
+            && settings.is_none() && app_dialog.is_none() && palette.is_none()
+            && feedback.is_none() && capture_bar.is_none() && main_menu.is_none();
         right_panel::rule_listeners(div().id("record-root"), cx)
             .size_full()
             .relative()
             .track_focus(&self.focus)
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
@@ -4337,6 +4408,16 @@ impl Render for Record {
                     return;
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
+                    ("=" | "+" | "-" | "_" | "0", _) if reading_visible
+                        && this.reading_shortcuts(window, cx)
+                        && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
+                        let step = match ev.keystroke.key.as_str() {
+                            "0" => None,
+                            "-" | "_" => Some(-client_core::prefs::ZOOM_STEP),
+                            _ => Some(client_core::prefs::ZOOM_STEP),
+                        };
+                        this.zoom_reading(step, cx);
+                    }
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),

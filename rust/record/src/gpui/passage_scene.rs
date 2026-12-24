@@ -140,3 +140,346 @@ impl Record {
         }).detach();
     }
 }
+
+impl Record {
+    pub(super) fn page_check(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!("no note") };
+        let input = note.text.clone();
+        let raw = input.read(cx).value();
+        if mode == "routing" {
+            let code = cx.new(|cx| frontend_gpui::code_view::CodeView::new(false, 1., window, cx));
+            self.tabs.push(Tab::Code(CodeTab { path:"sample.rs".into(), view:code.clone() }));
+            self.selected=self.tabs.len()-1;
+            self.right_page=0;
+            self.right_open=true;
+            cx.notify();
+            cx.spawn_in(window,async move |weak,cx| {
+                frame(cx).await;
+                let key = |cx: &mut gpui::AsyncWindowContext| {
+                    let keystroke=gpui::Keystroke{key:"=".into(),modifiers:gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
+                    cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                };
+                cx.update(|w,c|w.focus(&gpui::Focusable::focus_handle(code.read(c),c),c)).unwrap();
+                frame(cx).await;
+                key(cx);
+                frame(cx).await;
+                weak.update_in(cx,|this,w,c| {
+                    assert_eq!(this.reading_zoom(),1.3);
+                    this.meta.input.update(c,|i,c|i.focus(w,c));
+                }).unwrap();
+                frame(cx).await;
+                key(cx);
+                frame(cx).await;
+                weak.update_in(cx,|this,w,c| {
+                    assert_eq!(this.reading_zoom(),1.4);
+                    this.tabs.push(Tab::Fixes);
+                    this.selected=this.tabs.len()-1;
+                    this.right_open=false;
+                    w.focus(&this.focus,c);
+                    assert!(!this.reading_shortcuts(w,c));
+                    this.tabs.pop();
+                    this.tabs.pop();
+                    this.selected=0;
+                    c.notify();
+                }).unwrap();
+                eprintln!("Page check passed routing");
+            }).detach();
+            return;
+        }
+        if matches!(mode.as_str(), "after" | "trailing" | "restore") {
+            let at = raw.find("| Station |").unwrap();
+            let (table, _) = input.read(cx).table_layout_at(at).unwrap();
+            let position = gpui::point(table.left()+px(60.),table.bottom()+px(32.));
+            assert!(!self.saving);
+            cx.spawn_in(window, async move |weak,cx| {
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                ] {
+                    cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                weak.update(cx,|this,c| {
+                    let i=input.read(c);
+                    assert_eq!(i.cursor(),raw.len());
+                    assert!(!i.table_preview_at(at));
+                    assert_eq!(raw.ends_with('\n'),mode=="trailing");
+                    assert_eq!(i.value(),raw);
+                    assert_eq!(this.notebook().unwrap().pages["Home"],raw.as_ref());
+                    assert!(!this.saving);
+                }).unwrap();
+                if mode=="restore" {
+                    let position=cx.update(|_,c| input.read(c).bounds_for_offset(4).unwrap().center()).unwrap();
+                    for event in [
+                        E::MouseMove(gpui::MouseMoveEvent{position,..Default::default()}),
+                        E::MouseDown(gpui::MouseDownEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                        E::MouseUp(gpui::MouseUpEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                    ] {
+                        cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                        frame(cx).await;
+                    }
+                    weak.update(cx,|this,c| {
+                        assert!(input.read(c).table_preview_at(at));
+                        assert_eq!(input.read(c).value(),raw);
+                        assert!(!this.saving);
+                    }).unwrap();
+                }
+                eprintln!("Page check passed {mode}");
+            }).detach();
+            return;
+        }
+        if mode == "typing" {
+            let at = raw.len();
+            assert!(input.read(cx).table_preview_at(at-1));
+            input.update(cx, |i,c| { i.set_cursor(at,window,c); i.focus(window,c); });
+            cx.spawn_in(window, async move |_,cx| {
+                for part in ["", " |", "\n| ", "Lake", " | 4 |"] {
+                    if !part.is_empty() {
+                        input.update_in(cx,|i,w,c| { let n=i.value().len(); i.replace_range(n..n,part,w,c); }).unwrap();
+                    }
+                    frame(cx).await;
+                    cx.update(|_,c| {
+                        let i=input.read(c);
+                        assert_eq!(i.cursor(),i.value().len());
+                        assert!(!i.table_preview_at(i.cursor()-1),"last row hidden after {part}");
+                    }).unwrap();
+                }
+                eprintln!("Page check passed typing");
+            }).detach();
+            return;
+        }
+        if mode == "proposal" {
+            let start = raw.find("| North |").unwrap();
+            assert!(input.read(cx).table_preview_at(start));
+            *note.marks.borrow_mut() = vec![("North".into(), Some(start + 2))];
+            input.update(cx, |_, cx| cx.notify());
+            cx.spawn_in(window, async move |_, cx| {
+                for _ in 0..12 {
+                    frame(cx).await;
+                    let revealed = cx.update(|_, cx| !input.read(cx).table_preview_at(start)).unwrap();
+                    if revealed { break; }
+                }
+                assert!(!cx.update(|_, cx| input.read(cx).table_preview_at(start)).unwrap());
+                assert_eq!(cx.update(|_,cx| input.read(cx).value()).unwrap(), raw);
+                eprintln!("Page check passed proposal");
+            }).detach();
+            return;
+        }
+        let steps = std::env::var("RECORD_PAGE_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+        if mode == "anchor" {
+            let scroll = self.note_scroll.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                scroll.set_offset(gpui::point(px(0.), px(-1200.)));
+                frame(cx).await;
+                assert!(scroll.offset().y < px(-1000.));
+                let at = cx.update(|_, cx| {
+                    let p = scroll.bounds().origin + gpui::point(px(100.), px(1.));
+                    input.read(cx).index_for_mouse_position(p)
+                }).unwrap();
+                let top = |cx: &mut gpui::AsyncWindowContext| {
+                    cx.update(|_, cx| input.read(cx).bounds_for_offset(at).unwrap().top()).unwrap()
+                };
+                let before = top(cx);
+                assert!((before - scroll.bounds().top()).abs() < px(40.));
+                for (key, expected) in [("=", 1.4), ("=", 1.5), ("-", 1.4)].into_iter().take(steps) {
+                    let keystroke = gpui::Keystroke {
+                        key: key.into(),
+                        modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() },
+                        ..Default::default()
+                    };
+                    cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                    for _ in 0..12 {
+                        frame(cx).await;
+                        if weak.update(cx, |this, _| this.zoom_anchor.is_none()).unwrap() {
+                            frame(cx).await;
+                            break;
+                        }
+                    }
+                    weak.update(cx, |this, _| {
+                        assert_eq!(this.reading_zoom(), expected);
+                        assert!(this.zoom_anchor.is_none());
+                    }).unwrap();
+                    eprintln!("page anchor {at}: {before:?} -> {:?} after {key}", top(cx));
+                    assert!((top(cx) - before).abs() < px(2.));
+                }
+                assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
+                eprintln!("Page check passed anchor");
+            }).detach();
+            return;
+        }
+        let scroll = self.note_scroll.clone();
+        let start = raw.find("| Station |").unwrap();
+        cx.spawn_in(window, async move |weak, cx| {
+            let at = cx.update(|_, cx| input.read(cx).bounds_for_offset(start).unwrap()).unwrap();
+            let pos = at.origin + gpui::point(px(10.), at.size.height * 2.);
+            let (table,wrapped)=cx.update(|_, c| input.read(c).table_layout_at(start).unwrap()).unwrap();
+            let below=raw.find("Visit the two").unwrap();
+            let gap=cx.update(|_, c| input.read(c).bounds_for_offset(below).unwrap().top()).unwrap()-table.bottom();
+            eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
+            assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
+            if matches!(mode.as_str(), "web" | "mail" | "tel" | "rightlink") {
+                let position=table.origin+gpui::point(px(26.),px(47.));
+                let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
+                let calls=std::rc::Rc::new(std::cell::Cell::new(0));
+                let count=calls.clone();
+                let button=if mode=="rightlink" { B::Right } else { B::Left };
+                let expected=if mode=="tel" { "tel:+15550100" } else if mode=="mail" { "mailto:route@example.org" } else { "https://example.org/map" };
+                gpui_kit::text::set_link_opener(move |url,_,_| {
+                    assert_eq!(url,expected);
+                    count.set(count.get()+1);
+                    true
+                });
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,modifiers,button,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,modifiers,button,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                assert_eq!(calls.get(),usize::from(button==B::Left));
+                assert!(cx.update(|_,c|input.read(c).table_preview_at(start)).unwrap());
+            } else if mode=="links" {
+                let hit=|dy:f32, cx: &mut gpui::AsyncWindowContext| {
+                    let p=table.origin+gpui::point(px(26.),px(dy));
+                    cx.update(|_,c| input.read(c).index_for_mouse_position(p)).unwrap()
+                };
+                let padding=table.origin+gpui::point(px(2.),px(47.));
+                assert!(cx.update(|_,c| input.read(c).page_hit(padding).is_none()).unwrap());
+                let padding_hits = cx.update(|_,c| [17.,47.,78.].map(|dy| {
+                    input.read(c).index_for_mouse_position(table.origin + gpui::point(px(2.),px(dy)))
+                })).unwrap();
+                assert!(padding_hits.windows(2).all(|pair|pair[0]<pair[1]),"{padding_hits:?}");
+                let x=(8..240).find(|x| {
+                    let p=table.origin+gpui::point(px(*x as f32),px(47.));
+                    cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("Maps"))).unwrap()
+                }).expect("mixed-format Maps link");
+                let home=raw.find("Maps").unwrap();
+                let name=hit(78., cx);
+                eprintln!("cell offsets {home} {name}");
+                assert!(frontend_gpui::page_editor::link_at(&raw,home).is_some());
+                assert_eq!(client_core::record::markdown::ref_at(&raw,name).as_deref(),Some("Rain"));
+                let position=table.origin+gpui::point(px(x as f32),px(47.));
+                let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                weak.update(cx, |this,_|assert!(matches!(this.tabs.get(this.selected),Some(Tab::Note(n)) if n.page=="Maps"))).unwrap();
+            } else if mode=="reflow" {
+                let keystroke=gpui::Keystroke{key:"=".into(),modifiers:gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
+                cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                for _ in 0..5 { frame(cx).await; }
+                weak.update(cx, |this,_|assert_eq!(this.reading_zoom(),1.4)).unwrap();
+                cx.update(|_,c| {
+                    let state=input.read(c);
+                    let (table,_)=state.table_layout_at(start).unwrap();
+                    let gap=state.bounds_for_offset(below).unwrap().top()-table.bottom();
+                    let h=state.bounds_for_offset(start).unwrap().size.height;
+                    assert!((gap-h).abs()<px(1.),"gap {gap:?} line {h:?}");
+                }).unwrap();
+            } else if mode=="wheel" {
+                let old=scroll.offset().y;
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position:pos,..Default::default()}),
+                    E::Scroll(gpui::ScrollEvent{position:pos,delta:gpui::ScrollDelta::Pixels(gpui::point(px(0.),px(-90.))),..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                assert!(scroll.offset().y<old);
+            } else if mode=="wrap" {
+                let p=table.origin+gpui::point(table.size.width-px(17.),px(17.));
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position:p,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position:p,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position:p,button:B::Left,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                for _ in 0..4 { frame(cx).await; }
+                let (after,now) = cx.update(|_, c| input.read(c).table_layout_at(start).unwrap()).unwrap();
+                eprintln!("wrapped {wrapped} -> {now}, height {:?} -> {:?}",table.size.height, after.size.height);
+                assert!(!wrapped && now && after.size.height > table.size.height);
+                cx.update(|w,c| w.dispatch_event(E::MouseMove(gpui::MouseMoveEvent{position:table.origin,..Default::default()}),c)).unwrap();
+            } else if mode=="view" || mode=="dark" || mode=="long" {
+                assert!(table.contains(&pos));
+            } else if matches!(mode.as_str(), "drag" | "zoom" | "menu") {
+                let end = pos + gpui::point(px(50.), px(0.));
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
+                    E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                    E::MouseMove(gpui::MouseMoveEvent { position: end, pressed_button: Some(B::Left), ..Default::default() }),
+                    E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Left, click_count: 1, ..Default::default() }),
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                let selected = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(),c)).unwrap();
+                eprintln!("cell selection {selected:?}");
+                assert!(selected.as_ref().is_some_and(|(_, text)| text.contains("orth")));
+                if mode == "menu" {
+                    let before = cx.update(|_,c|input.read(c).cursor()).unwrap();
+                    for event in [
+                        E::MouseDown(gpui::MouseDownEvent { position: end, button: B::Right, click_count: 1, ..Default::default() }),
+                        E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Right, click_count: 1, ..Default::default() }),
+                    ] {
+                        cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                        frame(cx).await;
+                    }
+                    cx.update(|w,c| {
+                        assert_eq!(input.read(c).cursor(),before);
+                        assert!(input.read(c).table_preview_at(start));
+                        assert_eq!(gpui_kit::text::selected_text_view(w.window_handle().window_id(),c),selected);
+                    }).unwrap();
+                }
+                if mode == "zoom" {
+                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)].into_iter().take(steps) {
+                        let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };
+                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                        for _ in 0..4 { frame(cx).await; }
+                        assert!(cx.update(|_,c| input.read(c).table_preview_at(start)).unwrap());
+                        weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();
+                    }
+                }
+            } else if mode == "selection" {
+                let end = raw.find("bridge").unwrap() + 6;
+                input.update(cx, |i,c| i.restore_selection(2..end, false, c));
+                frame(cx).await;
+                assert_eq!(cx.update(|_,c| input.read(c).selection_range()).unwrap(), 2..end);
+            } else {
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
+                    E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                    E::MouseUp(gpui::MouseUpEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                let caret = cx.update(|_,c| input.read(c).cursor()).unwrap();
+                eprintln!("page click at {pos:?}, cursor {caret}");
+                assert_eq!(caret, raw.find("| North |").unwrap());
+                if mode == "change" {
+                    let ix = raw.find("12 |").unwrap();
+                    input.update_in(cx, |i,w,c| {
+                        i.replace_range(ix..ix+2, "17", w, c);
+                        i.set_cursor(raw.len(), w, c);
+                    }).unwrap();
+                    frame(cx).await;
+                    assert_eq!(cx.update(|_,c| input.read(c).value().to_string()).unwrap(), raw.replace("12 |", "17 |"));
+                    eprintln!("Page check passed change");
+                    return;
+                }
+
+            }
+            assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
+            eprintln!("Page check passed {mode}");
+        }).detach();
+    }
+}

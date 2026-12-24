@@ -255,6 +255,7 @@ pub(crate) struct TableRow {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableCell {
+    pub source: Range<usize>,
     pub children: Paragraph,
     pub width: Option<DefiniteLength>,
 }
@@ -644,6 +645,7 @@ impl Paragraph {
         &self,
         node_cx: &NodeContext,
         in_table: bool,
+        cell: Option<(Range<usize>, super::TableCells)>,
         _window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -880,7 +882,7 @@ impl Paragraph {
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
@@ -1210,6 +1212,7 @@ impl Node {
 
     fn render_table(
         item: &Node,
+        click: Option<super::TableClick>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -1253,12 +1256,17 @@ impl Node {
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }
         }
-        let widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
-        let least: Vec<f32> = if wrapped {
+        let mut widths: Vec<f32> = cols.iter().map(|&n| n as f32 * CHAR_REM + PAD_REM).collect();
+        let mut least: Vec<f32> = if wrapped {
             cols.iter().map(|&n| n.min(SQUEEZED) as f32 * CHAR_REM + PAD_REM).collect()
         } else {
             widths.clone()
         };
+        if click.is_some() && let (Some(width), Some(min)) = (widths.last_mut(), least.last_mut()) {
+            let button = 34. / f32::from(window.rem_size());
+            *width += button;
+            *min += button;
+        }
         let total_least: f32 = least.iter().sum();
         // (each table its own scroll, kept by where it is in its document: never another table's)
         let key = ElementId::Name(SharedString::from(format!("md-table-{:p}", table as *const Table)));
@@ -1268,6 +1276,7 @@ impl Node {
             .clone();
         let overflows = scroll.max_offset().x > px(0.);
         let theme = cx.theme().clone();
+        if let Some(c) = &click { c.cells.borrow_mut().clear(); c.wrapped.set(wrapped); }
         let last = table.children.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
@@ -1277,7 +1286,7 @@ impl Node {
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {
                 let align = table.column_align(ix);
-                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, window, cx));
+                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, click.as_ref().map(|c| (cell.source.clone(), c.cells.clone())), window, cx));
                 // (its own width, given up in proportion to it where the chat's narrower, down to its least; where it's
                 // wider, the room left shared out by how long the column's text is: the table always the chat's width)
                 let mut cell = div().flex_basis(rems(*width)).flex_shrink(1.).min_w(rems(least[ix]));
@@ -1287,6 +1296,10 @@ impl Node {
                         .overflow_hidden()
                         .px_2()
                         .py_1()
+                        // Hover styling only affects paint. Reserve space in layout
+                        // on the same frames that show the editor's wrap button.
+                        .when(header && ix + 1 == widths.len() && click.as_ref().is_some_and(|c| !wrapped || c.hovered),
+                            |c| c.pr(px(34.)))
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
                         .children(body.map(|b| {
@@ -1304,7 +1317,18 @@ impl Node {
                     })
                     .when(row_ix < last, |this| this.border_b_1())
                     .border_color(if header { theme.border } else { theme.border.opacity(0.5) })
-                    .children(cells),
+                    .children(cells)
+                    .map(|row| match click.clone() {
+                        None => row.into_any_element(),
+                        Some(edit) => row.id(("edit-row", row_ix)).on_click(move |ev, window, cx| {
+                            if let gpui::ClickEvent::Mouse(m) = ev
+                                && m.up.button == gpui::MouseButton::Left && !m.up.modifiers.platform && !m.up.modifiers.control
+                                && (m.up.position - m.down.position).magnitude() < 3.0
+                            {
+                                (edit.edit)(row_ix, window, cx);
+                            }
+                        }).into_any_element(),
+                    }),
             );
         }
         let boxed = div()
@@ -1347,11 +1371,12 @@ impl Node {
                     .text_color(if wrapped { theme.foreground.opacity(0.6) } else { theme.primary }),
             )
             .on_click(move |_, window, cx| {
+                cx.stop_propagation();
                 toggle.update(cx, |w, _| *w = !*w);
                 window.refresh();
             });
         div()
-            .pb(rems(1.))
+            .when(click.is_none(), |el| el.pb(rems(1.)))
             .w_full()
             .relative()
             .group(group)
@@ -1370,7 +1395,7 @@ impl Node {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(rems(1.))
+                    .bottom(rems(if click.is_some() { 0. } else { 1. }))
                     .h(px(10.))
                     .child(crate::scroll::Scrollbar::horizontal(&scroll).scrollbar_show(crate::scroll::ScrollbarShow::Always).id(ElementId::Name(SharedString::from(format!("md-table-bar-{:p}", table as *const Table))))),
             )
@@ -1381,6 +1406,7 @@ impl Node {
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
+        click: Option<super::TableClick>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -1390,6 +1416,12 @@ impl Node {
             ..Default::default()
         };
 
+        // The editor passes a single table. Keep its click action out of the shared parse cache.
+        if click.is_some() && let Node::Root { children } = self
+            && let [table @ Node::Table(_)] = children.as_slice()
+        {
+            return Self::render_table(table, click, node_cx, window, cx).into_any_element();
+        }
         let Some(list_state) = list_state else {
             return self
                 .render_block(options, node_cx, window, cx)
@@ -1447,7 +1479,7 @@ impl Node {
             Node::Paragraph(paragraph) => div()
                 .id("p")
                 .pb(mb)
-                .child(paragraph.render(node_cx, false, window, cx))
+                .child(paragraph.render(node_cx, false, None, window, cx))
                 .into_any_element(),
             Node::Heading { level, children } => {
                 let (text_size, font_weight) = match level {
@@ -1471,7 +1503,7 @@ impl Node {
                     .whitespace_normal()
                     .text_size(text_size)
                     .font_weight(font_weight)
-                    .child(children.render(node_cx, false, window, cx))
+                    .child(children.render(node_cx, false, None, window, cx))
                     .into_any_element()
             }
             Node::Blockquote { children } => div()
@@ -1482,9 +1514,11 @@ impl Node {
                         .id("blockquote")
                         .w_full()
                         .text_color(cx.theme().muted_foreground)
-                        .border_l_3()
-                        .border_color(node_cx.style.quote_rule.unwrap_or(cx.theme().secondary_active))
-                        .px_4()
+                        .map(|block| match node_cx.style.quote_rule {
+                            Some(rule) => block.border_l(px(cx.theme().quote_width)).border_color(rule)
+                                .pl(px(cx.theme().quote_padding)).pr_4(),
+                            None => block.border_l_3().border_color(cx.theme().secondary_active).px_4(),
+                        })
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {
@@ -1523,7 +1557,7 @@ impl Node {
                 })
                 .into_any_element(),
             Node::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
-            Node::Table { .. } => Self::render_table(self, node_cx, window, cx).into_any_element(),
+            Node::Table { .. } => Self::render_table(self, None, node_cx, window, cx).into_any_element(),
             Node::Divider => div()
                 .pb(mb)
                 .child(div().id("divider").bg(cx.theme().border).h(px(2.)))

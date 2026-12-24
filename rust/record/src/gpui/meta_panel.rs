@@ -50,7 +50,7 @@ impl Done {
 /// Meta's conversation in Record: its chat (the link's), what's shown of it, the box, this turn's changes.
 pub(super) struct MetaPanel {
     link: Rc<Link>,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
     pub(super) reading: Option<gpui::Point<gpui::Pixels>>,
     pub(super) marks: gpui_kit::text::PassageMarks,
@@ -674,7 +674,8 @@ impl Record {
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
-        let quote_rule = theme.muted_foreground.opacity(0.7);
+        let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
+        let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let shown: Vec<ChatBlock> = match &self.meta.first_said {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
@@ -727,6 +728,7 @@ impl Record {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .text_size(reading_size).line_height(reading_size * 1.4)
             .track_scroll(&self.meta.scroll)
             .px(px(12.))
             .py(px(8.))
@@ -802,12 +804,12 @@ impl Record {
             })
             .when(self.meta.passages.limited, |el| el.child(quiet(&theme, say("record_meta.quote_limit", &[]))))
             .child(div().flex_none().p(px(10.)).child(match self.meta.passages.label() {
-                None => Input::new(&self.meta.input).into_any_element(),
+                None => Input::new(&self.meta.input).text_size(reading_size).line_height(reading_size * 1.4).into_any_element(),
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
                     .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l_3().border_color(quote_rule)
-                            .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
+                        .child(div().flex_1().min_w_0().border_l(px(theme.quote_width)).border_color(quote_rule)
+                            .pl(px(theme.quote_padding)).text_size(reading_size).line_height(reading_size * 1.4).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
                         .child(Button::new("remove-meta-passage").ghost().small()
                             .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
                             .tooltip(say("record_meta.drop_quote", &[]))
@@ -817,7 +819,7 @@ impl Record {
                                 this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();
                             }))))
-                    .child(Input::new(&self.meta.input).appearance(false))
+                    .child(Input::new(&self.meta.input).text_size(reading_size).line_height(reading_size * 1.4).appearance(false))
                     .into_any_element(),
             }))
             .into_any_element()

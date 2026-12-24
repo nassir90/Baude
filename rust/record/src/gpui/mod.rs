@@ -370,6 +370,7 @@ pub struct Record {
     meta: meta_panel::MetaPanel,
     /// The edits waiting on the open notebook's pages (proposed by Meta, a Bot, an agent), as its host has them.
     edits: Vec<client_core::wire::types::Edit>,
+    review_at: Option<String>,
     /// The edits accepted or rejected here, not listed again till their host no longer lists them as waiting.
     decided: std::collections::HashSet<String>,
 }
@@ -572,6 +573,7 @@ impl Record {
             metrics: Metrics::of(package),
             meta: meta_panel::MetaPanel::new(window, cx),
             edits: Vec::new(),
+            review_at: None,
             decided: Default::default(),
         };
         me.meta_connect(cx);
@@ -1573,6 +1575,7 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            self.review_at = None;
             if self.meta.passages.page.is_some() {
                 self.meta.passages = Default::default();
             }
@@ -2034,6 +2037,7 @@ impl Record {
                 page_editor::set_text(&n.text, &text, window, cx);
             }
         }
+        self.move_edits(&moved);
         self.mark_edits();
         self.save_now();
         self.keep_open(cx);
@@ -3768,7 +3772,14 @@ impl Record {
                 // (Up on the text's first line: into the title, at the letter nearest straight above the caret (P93-1,
                 // P94-1); not with Shift (a selection's), nor while @, + or #'s list is up)
                 let (up_text, up_title, up_page) = (text.clone(), title.clone(), page.clone());
-                let body = div().capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
+                let body = div()
+                    .capture_action(cx.listener(|this, _: &gpui_kit::input::IndentInline, window, cx| {
+                        if this.review_key(true, window, cx) { cx.stop_propagation(); }
+                    }))
+                    .capture_action(cx.listener(|this, _: &gpui_kit::input::Escape, window, cx| {
+                        if this.review_key(false, window, cx) { cx.stop_propagation(); }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
                     if up_page == HOME || this.at_list.as_ref().is_some_and(|l| !l.shown.is_empty()) {
                         return;
                     }
@@ -3802,8 +3813,8 @@ impl Record {
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
                     .children(at_pop)
                     .into_any_element();
-                // (the edits waiting on it, over its text: what each would change, Accept and Reject)
-                let body = div().flex().flex_col().gap(px(8.)).children(self.edit_cards(&page, cx)).child(body);
+                let proposals = self.review_rows(&text, &page, window, cx);
+                let body = div().relative().w_full().child(body).children(proposals);
                 // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
                 let tint = self.page_marks().get(&page).map(|mark| page_tint(mark, cx));

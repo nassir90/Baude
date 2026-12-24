@@ -34,7 +34,7 @@ impl LineItem {
 
     /// Get the height of this line item with given line height.
     pub(super) fn height(&self, line_height: Pixels) -> Pixels {
-        self.preview.unwrap_or_else(|| self.lines_len() as f32 * line_height)
+        self.preview.unwrap_or_else(|| self.wrapped_lines.len() * line_height) + self.review_rows * line_height
     }
 }
 
@@ -56,6 +56,7 @@ pub(super) struct TextWrapper {
     text: Rope,
     /// Total wrapped lines (Inlucde the first line), value is start and end index of the line.
     soft_lines: usize,
+    pub(super) reviewing: bool,
     font: Font,
     font_size: Pixels,
     /// If is none, it means the text is not wrapped
@@ -85,6 +86,7 @@ impl TextWrapper {
             font_size,
             wrap_width,
             soft_lines: 0,
+            reviewing: false,
             longest_row: LongestRow::default(),
             lines: Vec::new(),
             corner: None,
@@ -107,19 +109,20 @@ impl TextWrapper {
 
     /// Reserve display rows below a source line. These have no byte ranges,
     /// so the caret, clipboard, search and undo only ever see the real text.
-    pub(super) fn review_space(&mut self, requests: &[(usize, usize)]) -> Vec<usize> {
-        let mut tops = vec![0; requests.len()];
-        let mut top = 0;
+    pub(super) fn review_space(&mut self, requests: &[(usize, usize)], height: Pixels) -> Vec<Pixels> {
+        self.reviewing = !requests.is_empty();
+        let mut tops = vec![px(0.); requests.len()];
+        let mut top = px(0.);
         let mut jobs = requests.iter().enumerate().peekable();
         for (row, line) in self.lines.iter_mut().enumerate() {
-            top += line.wrapped_lines.len();
             self.soft_lines -= line.review_rows;
             line.review_rows = 0;
+            top += line.height(height);
             while jobs.peek().is_some_and(|(_, (r, _))| *r == row) {
                 let (index, (_, count)) = jobs.next().unwrap();
                 tops[index] = top;
                 line.review_rows += count;
-                top += count;
+                top += *count * height;
             }
             self.soft_lines += line.review_rows;
         }
@@ -638,7 +641,7 @@ impl LineLayout {
     }
 
     pub(super) fn size(&self, line_height: Pixels) -> Size<Pixels> {
-        size(self.longest_width, self.preview.unwrap_or_else(|| (self.wrapped_lines.len() + self.review_rows) * line_height))
+        size(self.longest_width, self.preview.unwrap_or_else(|| self.wrapped_lines.len() * line_height) + self.review_rows * line_height)
     }
 
     pub(super) fn paint(
@@ -701,6 +704,24 @@ mod tests {
         }
         assert!(wrapper.footer);
         assert_eq!(wrapper.len(), 6);
+    }
+
+    #[test]
+    fn proposal_rows_respect_table_height_and_do_not_add_source_bytes() {
+        let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), None);
+        let text = Rope::from("first\nold\nlast");
+        wrapper._update(&text, &(0..0), &text, &mut |_, _| vec![]);
+        wrapper.lines[0].preview = Some(px(45.));
+        let height = px(20.);
+        assert_eq!(wrapper.review_space(&[(1, 2), (1, 1)], height), vec![px(65.), px(105.)]);
+        assert_eq!(wrapper.page_height(height), px(145.));
+        assert_eq!(wrapper.offset_to_display_point(9).row, 1);
+        assert_eq!(wrapper.offset_to_display_point(10).row, 5);
+        assert_eq!(wrapper.display_point_to_offset(DisplayPoint::new(5, 0, 0)), 10);
+        assert_eq!(wrapper.text, text);
+        wrapper.review_space(&[], height);
+        assert_eq!(wrapper.page_height(height), px(85.));
+        assert_eq!(wrapper.len(), 3);
     }
 
     #[test]

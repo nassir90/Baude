@@ -282,7 +282,9 @@ impl Record {
                 self.meta.actions += 1;
                 self.meta.undone = false;
                 let gone = gone_after(&change, |id, page| self.page_there(id, page));
-                self.meta_follow(&change.moved, &gone, cx);
+                if self.current.as_ref().is_some_and(|id| change.before.contains_key(id)) {
+                    self.meta_follow(&change.moved, &gone, cx);
+                }
                 self.meta.turn.push(Done::Pages { host, change });
                 self.pages_changed_by_meta(cx);
                 Ok(Ok(said))
@@ -383,6 +385,8 @@ impl Record {
                 n.page = now.clone();
             }
         }
+        self.move_edits(moved);
+        self.mark_edits();
         let open_pages: Vec<String> = self.notebook().map(|n| n.pages.keys().cloned().collect()).unwrap_or_default();
         self.tabs.retain(|t| !matches!(t, super::Tab::Deleted(name, _) if open_pages.contains(name)));
         self.tabs.retain(|t| !matches!(t, super::Tab::Note(n) if gone.contains(&n.page) && !open_pages.contains(&n.page)));
@@ -393,7 +397,7 @@ impl Record {
     }
 
     /// This turn's changes undone, newest first (all on the host picked: meta_undoable).
-    fn meta_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn meta_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.meta_undoable() {
             return;
         }
@@ -417,7 +421,9 @@ impl Record {
                         .filter(|(id, p)| !self.page_there(id, p))
                         .map(|(_, p)| p)
                         .collect();
-                    self.meta_follow(&back, &gone, cx);
+                    if self.current.as_ref().is_some_and(|id| change.before.contains_key(id)) {
+                        self.meta_follow(&back, &gone, cx);
+                    }
                 }
                 Done::Made { id, .. } => {
                     if self.current.as_deref() == Some(id.as_str()) {
@@ -650,17 +656,7 @@ impl Record {
         let mut header = div().flex().items_center().gap(px(4.)).px(px(8.)).py(px(5.))
             .child(div().flex_1().min_w_0().truncate().child(card.page));
         if let Some(edit) = self.edits.iter().find(|e| Some(&e.id) == card.pending.as_ref()) {
-            for accept in [true, false] {
-                if accept && edit.gone == Some(true) { continue; }
-                let edit = edit.clone();
-                header = header.child(Button::new(gpui::SharedString::from(format!("meta-edit-{}-{accept}", call.id)))
-                    .ghost().small().label(if accept { "Accept" } else { "Reject" })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.edits.contains(&edit) {
-                            this.decide_edit(&edit, accept, window, cx);
-                        }
-                    })));
-            }
+            header = header.child(self.decision_buttons(edit, &call.id, px(self.body * self.reading_zoom() * 1.55), cx));
         }
         let mut block = div().flex().flex_col().w_full().min_w_0().rounded(px(7.)).overflow_hidden()
             .border_1().border_color(theme.border).text_sm().child(header);
@@ -792,6 +788,22 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
+            .when(!self.edits.is_empty(), |el| {
+                let count = self.edits.len();
+                let label = if count == 1 { say("edit_review.one_pending",&[]) }
+                    else { say("edit_review.many_pending",&[("n",(count as i64).into())]) };
+                let mut bar = div().flex().flex_none().items_center().px(px(12.)).pt(px(4.))
+                    .child(div().flex_1().text_sm().text_color(theme.muted_foreground).child(label));
+                for (forward, tip, path) in [
+                    (false,"edit_review.previous","adwaita/go-up-symbolic.svg"),
+                    (true,"edit_review.next","adwaita/go-down-symbolic.svg"),
+                ] {
+                    bar = bar.child(Button::new(tip).ghost().small().rounded_full()
+                        .tooltip(say(tip,&[])).icon(gpui_kit::Icon::empty().path(path))
+                        .on_click(cx.listener(move |this,_,w,c| this.step_edit(forward,w,c))));
+                }
+                el.child(bar)
+            })
             .when_some(self.meta.failed.iter().rposition(|(id, p, ..)| p.page.is_none() || *id == self.current), |el, ix| {
                 el.child(Button::new("recover-question").ghost().small()
                     .label(say("record_meta.restore_question", &[]))
@@ -881,7 +893,31 @@ The ferry leaves at eight.".into());
             id: old.into(), notebook: id.clone(), page: "Route".into(), old: old.into(), new: new.into(),
             status: EditStatus::Pending, ..Default::default()
         }).collect();
+        let mode = std::env::var("REVIEW_CASE").unwrap_or_else(|_| "page".into());
+        if mode == "long" {
+            self.edits[0].new = "The later train crosses the river after the evening service. ".repeat(5);
+            self.edits[1].old = "no longer on this page".into();
+        }
+        if mode == "table" {
+            let value = "Readings\n\n| Site | Count |\n| --- | --- |\n| **Tuesday** | 4 |\n\nBring a map.";
+            self.notebook_mut().unwrap().pages.insert("Route".into(),value.into());
+            let Some(super::Tab::Note(n))=self.tabs.get(self.selected) else { panic!() };
+            super::page_editor::set_text(&n.text,value,window,cx);
+        }
+        if matches!(mode.as_str(), "meta" | "card") {
+            self.sample_edits();
+            self.edits[0].id = "e1".into();
+            self.edits[0].by = Some("Morgan".into());
+        }
         self.mark_edits();
+        if mode == "rename" {
+            let Some(super::Tab::Note(n)) = self.tabs.get(self.selected) else { panic!() };
+            let title = n.title.clone();
+            title.update(cx,|t,c|t.set_value("Walk",window,c));
+            self.rename_from_title("Route","Walk",title,window,cx);
+            assert!(self.edits.iter().all(|edit| edit.page=="Walk"));
+        }
+        self.check_decisions(mode,window,cx);
         cx.notify();
     }
 }

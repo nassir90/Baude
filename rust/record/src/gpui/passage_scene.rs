@@ -407,7 +407,11 @@ impl Record {
                 let (after,now) = cx.update(|_, c| input.read(c).table_layout_at(start).unwrap()).unwrap();
                 eprintln!("wrapped {wrapped} -> {now}, height {:?} -> {:?}",table.size.height, after.size.height);
                 assert!(!wrapped && now && after.size.height > table.size.height);
-                cx.update(|w,c| w.dispatch_event(E::MouseMove(gpui::MouseMoveEvent{position:table.origin,..Default::default()}),c)).unwrap();
+                cx.update(|w,c| w.dispatch_event(E::MouseMove(gpui::MouseMoveEvent{position:table.origin-gpui::point(px(1.),px(1.)),..Default::default()}),c)).unwrap();
+                frame(cx).await;
+                frame(cx).await;
+                let resting=cx.update(|_,c|input.read(c).table_layout_at(start).unwrap().0).unwrap();
+                assert_eq!(resting.size.height,after.size.height,"wrapped table jumped when hover ended");
             } else if mode=="view" || mode=="dark" || mode=="long" {
                 assert!(table.contains(&pos));
             } else if matches!(mode.as_str(), "drag" | "zoom" | "menu") {
@@ -480,6 +484,112 @@ impl Record {
             }
             assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
             eprintln!("Page check passed {mode}");
+        }).detach();
+    }
+}
+
+impl Record {
+    pub(super) fn check_decisions(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!() };
+        let page = note.page.clone();
+        let input = note.text.clone();
+        let original = input.read(cx).value();
+        self.save_now();
+        let id=self.current.clone().unwrap();
+        cx.spawn_in(window,async move |weak,cx|{
+            let mut ready = false;
+            for _ in 0..60 {
+                frame(cx).await;
+                ready=cx.update(|_,c| {
+                    let i=input.read(c);
+                    i.has_review_space() && i.bounds_for_offset(original.find("Bring").unwrap()).is_some()
+                }).unwrap();
+                if ready { break; }
+            }
+            assert!(ready,"no review rows in the input");
+            frame(cx).await;
+            weak.update(cx,|this,c| {
+                assert_eq!(input.read(c).value(),original);
+                assert_eq!(this.notebook().unwrap().pages[&page],original.as_ref());
+                assert_eq!(client_core::record::store::Store::open().find(&id).unwrap().pages[&page],original.as_ref());
+            }).unwrap();
+            let key=|key:&str,cx:&mut gpui::AsyncWindowContext|{
+                let keystroke=gpui::Keystroke{key:key.into(),modifiers:gpui::Modifiers{platform:key=="z" && cfg!(target_os="macos"),control:key=="z" && !cfg!(target_os="macos"),..Default::default()},..Default::default()};
+                cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+            };
+            if matches!(mode.as_str(),"delete"|"restore"|"accept"|"reject"|"card") {
+                // 1100 x 720 light fixture, in logical window points.
+                let (x,y) = match mode.as_str() {
+                    "card" => (1049.,201.),
+                    "accept" => (298.,154.),
+                    "reject" => (317.,154.),
+                    _ => (41.,125.),
+                };
+                let position=gpui::point(px(x),px(y));
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                ] {
+                    cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+            }
+            match mode.as_str() {
+                "delete"|"restore" => {
+                    weak.update_in(cx,|this,w,c| {
+                        assert!(matches!(this.tabs.get(this.selected),Some(Tab::Deleted(p,t)) if p=="Archive" && t.contains("old bridge")));
+                        assert!(!this.notebook().unwrap().pages.contains_key("Archive"));
+                        if mode=="restore" {
+                            this.meta_undo(w,c);
+                            assert!(this.notebook().unwrap().pages.contains_key("Archive"));
+                            assert!(!this.tabs.iter().any(|t|matches!(t,Tab::Deleted(..))));
+                        }
+                    }).unwrap();
+                }
+                "step" => {
+                    for (forward, word) in [(true, "Tuesday"), (true, "a map"), (true, "Tuesday"), (false,"a map")] {
+                        weak.update_in(cx,|this,w,c| this.step_edit(forward,w,c)).unwrap();
+                        frame(cx).await;
+                        cx.update(|_,c| assert_eq!(input.read(c).cursor(),original.find(word).unwrap()+word.len())).unwrap();
+                    }
+                }
+                "table" => {
+                    cx.update(|_,c| assert!(!input.read(c).table_preview_at(original.find("Tuesday").unwrap()))).unwrap();
+                }
+                "accept"|"reject"|"keys"|"rename"|"card" => {
+                    if mode=="keys" || mode=="rename" {
+                        input.update_in(cx,|i,w,c|{ i.set_cursor(original.find("Tuesday").unwrap()+1,w,c); i.focus(w,c); }).unwrap();
+                        frame(cx).await;
+                        key("tab",cx);
+                        frame(cx).await;
+                    }
+                    weak.update(cx,|this,c|{
+                        assert_eq!(this.edits.len(),1);
+                        let expected = if mode=="reject" { original.to_string() } else { original.replace("Tuesday","Wednesday") };
+                        assert_eq!(input.read(c).value().as_ref(),expected);
+                        assert_eq!(this.notebook().unwrap().pages[&page],expected);
+                    }).unwrap();
+                    if mode=="keys" {
+                        key("z",cx);
+                        frame(cx).await;
+                        input.update_in(cx,|i,w,c| {
+                            assert_eq!(i.value(),original);
+                            i.set_cursor(original.find("a map").unwrap()+1,w,c);
+                        }).unwrap();
+                        key("escape",cx);
+                        frame(cx).await;
+                        weak.update(cx,|this,c|{
+                            assert!(this.edits.is_empty());
+                            assert_eq!(input.read(c).value(),original);
+                            assert_eq!(this.notebook().unwrap().pages[&page],original.as_ref());
+                        }).unwrap();
+                    }
+                }
+                "page"|"long"|"meta" => (),
+                _ => panic!("unknown review case"),
+            }
+            eprintln!("Decision check passed {mode}");
         }).detach();
     }
 }

@@ -735,15 +735,23 @@ impl InputState {
     }
 
     /// Allocate non-editable rows after source lines, in source order.
-    pub fn review_space(&mut self, requests: &[(usize, usize)]) -> Vec<usize> {
-        let tops = self.text_wrapper.review_space(requests);
+    pub fn review_space(&mut self, requests: &[(usize, usize)], height: Pixels) -> Vec<Pixels> {
+        let tops = self.text_wrapper.review_space(requests, height);
         self.mode.update_auto_grow(&self.text_wrapper);
         tops
+    }
+
+    pub fn has_review_space(&self) -> bool {
+        self.text_wrapper.reviewing
     }
 
     pub fn review_metrics(&self) -> Option<(Pixels, Pixels)> {
         let layout = self.last_layout.as_ref()?;
         Some((layout.wrap_width?, layout.line_height))
+    }
+
+    pub fn reveal_cursor(&mut self, cx: &mut Context<Self>) {
+        self.scroll_to(self.cursor(), None, cx);
     }
 
     /// Apply a reviewed change separately from typing before and after it.

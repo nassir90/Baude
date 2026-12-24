@@ -1277,6 +1277,7 @@ impl Node {
         let overflows = scroll.max_offset().x > px(0.);
         let theme = cx.theme().clone();
         if let Some(c) = &click { c.cells.borrow_mut().clear(); c.wrapped.set(wrapped); }
+        let half_padding = px(17.) + window.rem_size() * 0.25;
         let last = table.children.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
@@ -1296,10 +1297,19 @@ impl Node {
                         .overflow_hidden()
                         .px_2()
                         .py_1()
-                        // Hover styling only affects paint. Reserve space in layout
-                        // on the same frames that show the editor's wrap button.
-                        .when(header && ix + 1 == widths.len() && click.as_ref().is_some_and(|c| !wrapped || c.hovered),
-                            |c| c.pr(px(34.)))
+                        // Keep the text width fixed on hover. When the control is hidden,
+                        // move the spare space across so numeric headers align with their cells.
+                        .when(header && ix + 1 == widths.len() && click.is_some(), |c| {
+                            if !wrapped || click.as_ref().is_some_and(|t| t.hovered) {
+                                c.pr(px(34.))
+                            } else if align == ColumnumnAlign::Right {
+                                c.pl(px(34.))
+                            } else if align == ColumnumnAlign::Center {
+                                c.px(half_padding)
+                            } else {
+                                c.pr(px(34.))
+                            }
+                        })
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
                         .children(body.map(|b| {

@@ -15,7 +15,7 @@ use std::{
 use client_core::{
     emission::{
         AGENT_IDLE_S,
-        profiles::{bot_profile, call, lock_profile, profile_socket, profiles, unlock_profile},
+        profiles::{bot_profile, can_host, call, lock_profile, profile_socket, profiles, unlock_profile},
         protocol::{InfoReply, OkReply},
     },
     lines::{self, Asked},
@@ -24,8 +24,6 @@ use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, Window, WindowId}
 
 use super::EmissionView;
 
-/// An Emission busy this recently isn't taken over (a Bot's tools at it).
-const IDLE_TAKE_S: f64 = 5.0;
 /// How long its lock's waited for, once it's been asked to go.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// A browser let go of, or that couldn't be taken, isn't asked for again for this long.
@@ -118,9 +116,14 @@ pub fn start(window: AnyWindowHandle, ours: impl Fn(&str) -> bool + 'static, cx:
             });
             if gone {
                 WINDOW.with_borrow_mut(|w| *w = None);
+                HOME.with_borrow_mut(Option::take);
+                OURS.with_borrow_mut(Option::take);
             }
             for here in idle {
-                cx.update(|cx| here.view.read(cx).let_go());
+                cx.update(|cx| here.view.read(cx).let_go(gone));
+            }
+            if gone {
+                break;
             }
         }
     })
@@ -216,19 +219,7 @@ async fn take_over(pid: &str, cx: &mut AsyncApp) -> Result<(), String> {
                 if info.pid == std::process::id() {
                     return Ok(()); // (it's this process's: taken already)
                 }
-                if !info.agent {
-                    return Err("someone's own Emission has the Bot's profile".to_owned());
-                }
-                if info.hosted {
-                    return Err("another app hosts the Bot's browser".to_owned());
-                }
-                // (watched from elsewhere (a Browser pane, the phone): drawn where it is, for them)
-                if info.watchers > 0 {
-                    return Err("someone's watching the Bot's browser".to_owned());
-                }
-                if info.idle_s < IDLE_TAKE_S {
-                    return Err("the Bot's browser is busy".to_owned());
-                }
+                can_host(&info).map_err(str::to_owned)?;
                 let _ = call::<_, OkReply>(&p, &serde_json::json!({"op": "quit", "from_pane": true}), Duration::from_secs(3));
             }
             let since = Instant::now();

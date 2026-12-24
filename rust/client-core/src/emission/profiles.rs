@@ -262,6 +262,23 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
+/// A native host can take over only an idle, unwatched agent browser.
+pub fn can_host(info: &super::protocol::InfoReply) -> Result<(), &'static str> {
+    if !info.agent {
+        return Err("someone's own Emission has the Bot's profile");
+    }
+    if info.hosted {
+        return Err("another app hosts the Bot's browser");
+    }
+    if info.watchers > 0 {
+        return Err("someone's watching the Bot's browser");
+    }
+    if !info.idle_s.is_finite() || info.idle_s < 5.0 {
+        return Err("the Bot's browser is busy");
+    }
+    Ok(())
+}
+
 /// What a Bot's told of its browser opened again (its tabs restored from their addresses), by why its last one went
 /// (keep_pages' why: "idle", "moved", else a restart); None if it had no pages or its owner closed it.
 pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
@@ -272,6 +289,7 @@ pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
              history, is gone): {}",
             match why {
                 Some("idle") => "This browser was closed after going unused for a while",
+                Some("window_closed") => "The Baude window hosting this browser closed",
                 Some("moved") => "This browser moved into Baude",
                 _ => "This browser was restarted (Baude or its host restarted)",
             },
@@ -363,6 +381,31 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_hosting_respects_active_browsers_and_reports_window_loss() {
+        let mut info = super::super::protocol::InfoReply {
+            agent: true, hosted: false, profile: "Example".into(), pid: 1,
+            tabs: 2, idle_s: 5., watchers: 0, commit: None,
+        };
+        assert!(can_host(&info).is_ok());
+        info.watchers = 1;
+        assert!(can_host(&info).is_err());
+        info.watchers = 0;
+        info.idle_s = 4.9;
+        assert!(can_host(&info).is_err());
+        info.idle_s = 60.;
+        info.hosted = true;
+        assert!(can_host(&info).is_err());
+        info.hosted = false;
+        info.agent = false;
+        assert!(can_host(&info).is_err());
+        let urls = ["https://example.invalid/".to_owned()];
+        let note = reopened_note(&urls, Some("window_closed")).unwrap();
+        assert!(note.contains("window") && note.contains(&urls[0]));
+        assert_ne!(Some(note), reopened_note(&urls, Some("idle")));
+        assert!(reopened_note(&urls, Some("owner")).is_none());
+    }
 
     #[test]
     fn ids_as_python_makes_them() {

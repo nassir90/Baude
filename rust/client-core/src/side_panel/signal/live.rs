@@ -736,6 +736,17 @@ mod scan_tests {
     }
 
     #[test]
+    fn untried_schemas_precede_failed_retries() {
+        let mut cache = Cache::default();
+        let dbs = database_order(servers()).unwrap();
+        cache.servers = Some((Instant::now(), Ok(dbs.clone())));
+        for db in &dbs[..3] {
+            cache.schemas.insert(db.clone(), (Instant::now() - FAILURE_TTL, Err(no_schema(db))));
+        }
+        assert_eq!(&cache.needed()[..2], &dbs[3..]);
+    }
+
+    #[test]
     fn overlapping_picks_share_work_and_late_schemas_survive_the_deadline() {
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         let rt = tokio::runtime::Runtime::new().unwrap();

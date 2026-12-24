@@ -180,17 +180,20 @@ pub fn ns_summary(shown: Option<&[String]>) -> String {
 
 /// A refresh must not pick a different cluster while the user is
 /// deciding what should replace the one that disappeared.
-pub fn keep_removed(asked: Option<&str>, removed: Option<&str>) -> bool {
-    asked.is_none() && removed.is_some()
+#[derive(Debug, PartialEq)]
+pub enum ContextIssue {
+    RemovedPicker(String),
+    Unavailable(String),
 }
 
-#[test]
-fn refresh_keeps_the_removed_picker_until_a_context_is_chosen() {
-    assert!(!keep_removed(None, None));
-    for _ in ["file absent", "file restored"] {
-        assert!(keep_removed(None, Some("lab")));
+pub fn context_issue(
+    contexts: &[KubeContext], asked: Option<&str>, removed: Option<&str>, place: &str,
+    rows: &mut std::collections::HashMap<String, KubeRow>,
+) -> Option<ContextIssue> {
+    if asked.is_none() && let Some(gone) = removed {
+        return Some(ContextIssue::RemovedPicker(say("kube.removed_status", &[("context", gone.into())])));
     }
-    assert!(!keep_removed(Some("studio"), Some("lab")));
+    unavailable_context(contexts, asked, place, rows).map(ContextIssue::Unavailable)
 }
 
 /// The ordinary empty view only has a status line. Explicit requests
@@ -201,7 +204,7 @@ pub fn context_heading(empty: bool, asked: bool, status: &str) -> Option<String>
 
 /// An unavailable target invalidates the old list, even if the entire
 /// kubeconfig disappeared. Keep the two explanations distinct.
-pub fn unavailable_context(
+fn unavailable_context(
     contexts: &[KubeContext], asked: Option<&str>, place: &str, rows: &mut std::collections::HashMap<String, KubeRow>,
 ) -> Option<String> {
     let reason = if contexts.is_empty() {
@@ -399,6 +402,18 @@ mod tests {
 
     fn ctx(name: &str, server: &str, current: bool) -> KubeContext {
         KubeContext { name: name.into(), server: Some(server.into()), current: Some(current), local: None }
+    }
+
+    #[test]
+    fn refresh_keeps_the_removed_picker_until_a_context_is_chosen() {
+        let restored = [ctx("studio", "localhost", true)];
+        let mut rows = std::collections::HashMap::new();
+        assert!(matches!(context_issue(&[], None, None, "", &mut rows), Some(ContextIssue::Unavailable(_))));
+        for contexts in [&[][..], &restored[..]] {
+            let issue = context_issue(contexts, None, Some("lab"), "", &mut rows);
+            assert!(matches!(issue, Some(ContextIssue::RemovedPicker(status)) if status.contains("lab")));
+        }
+        assert_eq!(context_issue(&restored, Some("studio"), Some("lab"), "", &mut rows), None);
     }
 
     #[test]

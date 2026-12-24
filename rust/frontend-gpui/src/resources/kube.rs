@@ -253,18 +253,20 @@ pub trait KubeOps: ResCore {
         if let Some(e) = error {
             return k.frame.say(format!("{}: {e}", k.host_name));
         }
-        if kube_view::keep_removed(asked.as_deref(), k.removed.as_deref()) {
-            k.frame.body = Body::Own("removed");
-            let gone = k.removed.as_deref().unwrap_or_default();
-            return k.frame.say(say("kube.removed_status", &[("context", gone.into())]));
-        }
-        if let Some(reason) = kube_view::unavailable_context(&k.contexts, asked.as_deref(), &place, &mut k.rows) {
-            k.scene = None;
-            if names == 0 && asked.is_none() && k.context.is_none() && k.removed.is_none() {
-                k.frame.body = Body::Empty;
-                return k.frame.say(reason);
+        match kube_view::context_issue(&k.contexts, asked.as_deref(), k.removed.as_deref(), &place, &mut k.rows) {
+            Some(kube_view::ContextIssue::RemovedPicker(status)) => {
+                k.frame.body = Body::Own("removed");
+                return k.frame.say(status);
             }
-            return self.kube_clear_context(asked, reason, cx);
+            Some(kube_view::ContextIssue::Unavailable(reason)) => {
+                k.scene = None;
+                if names == 0 && asked.is_none() && k.context.is_none() {
+                    k.frame.body = Body::Empty;
+                    return k.frame.say(reason);
+                }
+                return self.kube_clear_context(asked, reason, cx);
+            }
+            None => {}
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
         // (the context shown, if there is one and it's still there: kept)

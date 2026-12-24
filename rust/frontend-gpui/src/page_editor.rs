@@ -12,6 +12,18 @@ use gpui::{
 };
 use gpui_kit::input::{Enter, Input, InputState};
 
+fn page_layout(text: &str, cx: &App) -> Vec<gpui_kit::input::PageLine> {
+    use client_core::markdown_box::{block_looks, LineLook};
+    use gpui_kit::input::PageLine;
+    use gpui_kit::ActiveTheme;
+    let theme = cx.theme();
+    block_looks(text).into_iter().map(|look| match look {
+        Some(LineLook::Heading(level)) => PageLine::Heading(match level { 1 => 1.3, 2 => 1.2, _ => 1.1 }),
+        Some(LineLook::Quote) => PageLine::Quote(px(theme.quote_width + theme.quote_padding)),
+        _ => PageLine::Body,
+    }).collect()
+}
+
 /// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
 /// lists' bullets real ones (as a message box's; text_of gives Markdown back).
 /// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there).
@@ -23,6 +35,7 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
             // (⌘F / Ctrl+F in it: its find, matches lit, ↑ ↓ through them (diaryfind's bar on Record's pages))
             .searchable(true)
             .outer_scroll(scroll)
+            .page_layout(page_layout)
             .styled(crate::markdown_style::page_styler())
             .default_value(shown)
     })
@@ -31,6 +44,14 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
 /// The passages a page's box marks as a change waits on them (an edit proposed to the page: what it'd replace, struck
 /// through in red), set by its page as its edits come and go.
 pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>)>>>;
+
+fn changed_passages(text: &str, marks: &Marks) -> Vec<std::ops::Range<usize>> {
+    marks.borrow().iter().filter_map(|(passage, near)| {
+        let shown = client_core::markdown_box::with_bullets(passage);
+        let (at, found) = client_core::record::meta::place_near(text, &shown, *near)?;
+        Some(at..at + found.len())
+    }).collect()
+}
 
 /// A page's box (new_input's) that marks each passage near its proposed position, and draws empty's links (to
 /// pages with nothing on them) grey.
@@ -44,19 +65,17 @@ pub fn new_input_marked<T>(
 ) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
     let base = crate::markdown_style::page_styler_with(Some(empty));
+    let changes = marks.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
         let danger = gpui_kit::ActiveTheme::theme(cx).danger;
-        for (passage, near) in marks.borrow().iter() {
-            let shown = client_core::markdown_box::with_bullets(passage);
-            if let Some((at, found)) = client_core::record::meta::place_near(text, &shown, *near) {
-                let style = gpui::HighlightStyle {
-                    background_color: Some(danger.opacity(0.18)),
-                    strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
-                    ..Default::default()
-                };
-                out.push((at..at + found.len(), style));
-            }
+        for range in changed_passages(text, &marks) {
+            let style = gpui::HighlightStyle {
+                background_color: Some(danger.opacity(0.18)),
+                strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
+                ..Default::default()
+            };
+            out.push((range, style));
         }
         out
     });
@@ -65,6 +84,11 @@ pub fn new_input_marked<T>(
             .auto_grow(1, 1_000_000)
             .searchable(true)
             .outer_scroll(scroll)
+            .page_layout(page_layout)
+            .page_changes(move |input| {
+                if changes.borrow().is_empty() { Vec::new() }
+                else { changed_passages(&input.value(), &changes) }
+            })
             .styled(styler)
             .default_value(shown)
     })
@@ -282,14 +306,19 @@ pub fn view(
             }
             let (text, at) = {
                 let s = click_input.read(cx);
-                (s.value().to_string(), s.index_for_mouse_position(e.position))
+                let Some(at) = s.page_hit(e.position) else { return };
+                // The cell's own link hit test decides whether it handles mouse-up.
+                if s.cell_follows_link(e.position) {
+                    return;
+                }
+                (s.value().to_string(), at)
             };
             if let Some(to) = link_at(&text, at) {
                 cx.stop_propagation();
                 follow(to, window, cx);
             }
         })
-        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)))
+        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(px(size * 1.55)))
         .into_any_element()
 }
 

@@ -39,6 +39,7 @@ pub(crate) fn init(cx: &mut App) {
 
 #[derive(IntoElement, Clone)]
 struct TextViewElement {
+    table_click: Option<TableClick>,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
 }
@@ -51,6 +52,7 @@ impl RenderOnce for TextViewElement {
                 .map(|this| match &mut state.parsed_result {
                     Some(Ok(content)) => this.child(content.root_node.render_root(
                         self.list_state.clone(),
+                        self.table_click.clone(),
                         &content.node_cx,
                         window,
                         cx,
@@ -89,6 +91,7 @@ pub(crate) type CodeBlockActionsFn =
 /// See also [`MarkdownElement`], [`HtmlElement`]
 #[derive(Clone)]
 pub struct TextView {
+    table_click: Option<TableClick>,
     id: ElementId,
     init_state: Option<InitState>,
     raw: SharedString,
@@ -451,6 +454,7 @@ impl TextView {
             shared: false,
             selection_height: None,
             passages: None,
+            table_click: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -485,6 +489,7 @@ impl TextView {
             shared: false,
             selection_height: None,
             passages: None,
+            table_click: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -502,6 +507,11 @@ impl TextView {
             }
         }
         self.raw = raw;
+        self
+    }
+
+    pub(crate) fn edit_table(mut self, click: TableClick) -> Self {
+        self.table_click = Some(click);
         self
     }
 
@@ -691,6 +701,7 @@ impl Element for TextView {
                 }
             })
             .child(TextViewElement {
+                table_click: self.table_click.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {
@@ -766,6 +777,7 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            let editing_table = self.table_click.is_some();
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -776,6 +788,7 @@ impl Element for TextView {
                         return;
                     }
 
+                    if editing_table && event.button != gpui::MouseButton::Left { return; }
                     state.update(cx, |state, _| {
                         state.start_selection(event.position);
                     });
@@ -1038,3 +1051,12 @@ pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, S
     let text = state.selection_text()?.trim().to_owned();
     (!text.is_empty()).then_some((id, text))
 }
+
+#[derive(Clone)]
+pub(crate) struct TableClick {
+    pub hovered: bool,
+    pub edit: std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub cells: TableCells,
+    pub wrapped: std::rc::Rc<std::cell::Cell<bool>>,
+}
+pub(crate) type TableCells = std::rc::Rc<std::cell::RefCell<Vec<super::inline::TableCell>>>;

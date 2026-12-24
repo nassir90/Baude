@@ -11,6 +11,7 @@ mod mode;
 mod movement;
 mod number_input;
 mod otp_input;
+mod page_tables;
 pub(crate) mod popovers;
 mod rope_ext;
 mod search;

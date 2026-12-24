@@ -46,6 +46,7 @@ fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut 
         parse_paragraph(&mut paragraph, c, cx);
     });
     let table_cell = node::TableCell {
+        source: node.position.as_ref().map(|pos| pos.start.offset..pos.end.offset).unwrap_or_default(),
         children: paragraph,
         ..Default::default()
     };

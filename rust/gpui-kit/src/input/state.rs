@@ -342,12 +342,32 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) styler: Option<Styler>,
+    pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
 
 /// A text's styles, the app's theme at hand: (bytes, style), in any order, overlapping or not; what none covers is
 /// drawn plain.
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum PageLine {
+    #[default]
+    Body,
+    Heading(f32),
+    Quote(Pixels),
+}
+
+impl PageLine {
+    pub(super) fn scale(self) -> f32 {
+        if let Self::Heading(scale) = self { scale } else { 1. }
+    }
+
+    pub(super) fn inset(self) -> Pixels {
+        if let Self::Quote(inset) = self { inset } else { px(0.) }
+    }
+}
+
 
 impl EventEmitter<InputEvent> for InputState {}
 
@@ -430,6 +450,7 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             styler: None,
+            page_changes: None,
             format_paste: None,
         }
     }
@@ -438,6 +459,18 @@ impl InputState {
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Keep a rendered table from covering tracked changes in its source.
+    pub fn page_changes(mut self, ranges: impl Fn(&InputState) -> Vec<Range<usize>> + 'static) -> Self {
+        self.page_changes = Some(Rc::new(ranges));
+        self
+    }
+
+    /// Optional per-paragraph geometry shared by wrapping, shaping and hit testing.
+    pub fn page_layout(mut self, layout: fn(&str, &App) -> Vec<PageLine>) -> Self {
+        self.text_wrapper.page_layout = Some(layout);
         self
     }
 
@@ -1701,6 +1734,7 @@ impl InputState {
     }
 
     pub fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        if let Some(Some(offset)) = self.cell_offset(position, true) { return offset; }
         // If the text is empty, always return 0
         if self.text.len() == 0 {
             return 0;
@@ -2372,6 +2406,7 @@ impl Render for InputState {
             self._pending_update = false;
         }
 
+        let tables = self.page_tables(window, cx);
         div()
             .id("input-state")
             .flex_1()
@@ -2379,6 +2414,7 @@ impl Render for InputState {
             .flex_grow(1.)
             .overflow_x_hidden()
             .child(TextElement::new(cx.entity().clone()).placeholder(self.placeholder.clone()))
+            .children(tables)
             .children(self.diagnostic_popover.clone())
             .children(self.context_menu.as_ref().map(|menu| menu.render()))
             .children(self.hover_popover.clone())

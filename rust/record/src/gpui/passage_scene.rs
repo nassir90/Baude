@@ -11,9 +11,11 @@ impl Record {
         let mut records = Records::default();
         for i in 0..60 {
             let text = match (mode.as_str(), i) {
+                ("numbered", 30) => "1. Review the outline\n2. Share the draft".into(),
+                ("third", 30) => "```rust\nlet count = 2;\nlet next = count + 1;\nlet draft = outline;\n```".into(),
                 ("list", 30) => "- Review the outline\n- Review the outline".into(),
-                ("line", 30) => "Review the outline and send a draft to the team.".into(),
-                ("table", 30) => "| Task | Owner |\n| --- | --- |\n| Review the outline | Mira |".into(),
+                ("line" | "three", 30) => "Review the outline and send a draft to the team.".into(),
+                ("table" | "column", 30) => "| Task | Owner |\n| --- | --- |\n| Review the outline | Mira |".into(),
                 ("code", 30) => "```rust\nlet draft = outline;\n```".into(),
                 _ => format!("Day {i}   Review the outline and send a draft to the team. Check the revised milestones before publication."),
             };
@@ -30,19 +32,25 @@ impl Record {
             scroll.scroll_to_top_of_item(28);
             let _ = weak.update(cx, |_, cx| cx.notify());
             cx.background_executor().timer(pause).await;
-            let drags = match mode.as_str() {
+            let mut drags = match mode.as_str() {
+                "middle" => [(30, 75., 31., 83.), (32, 24., 10., 125.)],
+                "third" => [(30, 34., 58., 109.), (32, 24., 10., 125.)],
+                "column" => [(30, 398., 43., 50.), (32, 24., 10., 125.)],
+                "numbered" => [(30, 37., 14., 107.), (30, 37., 34., 105.)],
+                "three" => [(30, 24., 12., 50.), (30, 98., 12., 45.)],
                 "wrap" => [(30, 22., 31., 100.), (32, 24., 10., 125.)],
                 "list" => [(30, 26., 14., 118.), (30, 26., 38., 118.)],
                 "line" => [(30, 24., 12., 96.), (30, 170., 12., 99.)],
                 "table" => [(30, 33., 43., 109.), (32, 24., 10., 125.)],
                 "code" => [(30, 34., 21., 109.), (32, 24., 10., 125.)],
                 _ => [(30, 24., 10., 214.), (32, 24., 10., 214.)],
-            };
+            }.to_vec();
+            if mode == "three" { drags.push((30, 165., 12., 60.)); }
             for (step, (ix, x, y, width)) in drags.into_iter().enumerate() {
                 let b = scroll.bounds_for_item(ix).unwrap();
-                let pos = b.origin + scroll.offset() + gpui::point(px(x), px(y));
+                let pos = b.origin + scroll.offset() + gpui::point(px(x + 20.), px(y));
                 let end = pos + gpui::point(px(width), px(0.));
-                let modifiers = gpui::Modifiers { platform: step == 1, ..Default::default() };
+                let modifiers = gpui::Modifiers { platform: step > 0, ..Default::default() };
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent { position: pos, modifiers, ..Default::default() }),
                     E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, modifiers, ..Default::default() }),

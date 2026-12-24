@@ -13,6 +13,17 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
+/// A soft wrap has two caret positions. A range ending at the break uses
+/// the preceding line end. The first selected glyph belongs to the new line.
+pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
+    let pos = layout.position_for_index(offset)?;
+    let next = layout.position_for_index(offset + ch.len_utf8());
+    Some(match next {
+        Some(next) if next.y > pos.y && ch != '\n' => point(layout.bounds().left(), next.y),
+        _ => pos,
+    })
+}
+
 /// A inline element used to render a inline text and support selectable.
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
@@ -143,7 +154,7 @@ impl Inline {
             let mut offset = 0;
             for c in self.text.chars() {
                 let next = offset + c.len_utf8();
-                if let Some(pos) = text_layout.position_for_index(offset)
+                if let Some(pos) = glyph_start(text_layout, offset, c)
                     && pos.y + line_height > shown.top()
                     && pos.y < shown.bottom()
                 {
@@ -174,17 +185,13 @@ impl Inline {
         let mut offset = 0;
         let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let Some(mut pos) = text_layout.position_for_index(offset) else {
+            let Some(pos) = glyph_start(text_layout, offset, c) else {
                 offset += c.len_utf8();
                 continue;
             };
 
             let mut char_width = line_height.half();
             if let Some(next_pos) = text_layout.position_for_index(offset + c.len_utf8()) {
-                if text_view_state.reading.is_some() && next_pos.y > pos.y && c != '\n' {
-                    // GPUI returns the preceding line end at a soft wrap.
-                    pos = point(text_layout.bounds().left(), next_pos.y);
-                }
                 if next_pos.y == pos.y {
                     char_width = next_pos.x - pos.x;
                 }
@@ -207,17 +214,19 @@ impl Inline {
 
     /// Paint the selection background.
     fn paint_selection(
+        &self,
         selection: &Selection,
         text_layout: &TextLayout,
         bounds: &Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
+        self.paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
     }
 
     /// A stretch of the text (bytes start..end) shaded in colour, line by line as a selection is.
     fn paint_range(
+        &self,
         start: usize,
         end: usize,
         colour: gpui::Hsla,
@@ -230,7 +239,7 @@ impl Inline {
         if end < start {
             std::mem::swap(&mut start, &mut end);
         }
-        let Some(start_position) = text_layout.position_for_index(start) else {
+        let Some(start_position) = self.text.get(start..end).and_then(|s| s.chars().next()).and_then(|ch| glyph_start(text_layout, start, ch)) else {
             return;
         };
         let Some(end_position) = text_layout.position_for_index(end) else {
@@ -464,7 +473,7 @@ impl Element for Inline {
             reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
-                    Self::paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
+                    self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
                 }
             });
         }
@@ -511,11 +520,11 @@ impl Element for Inline {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
             for (start, end) in occurrences(&self.text, &marks.words) {
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
-                Self::paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+                self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
         }
         if let Some(selection) = &state.selection {
-            Self::paint_selection(selection, &text_layout, &bounds, window, cx);
+            self.paint_selection(selection, &text_layout, &bounds, window, cx);
         }
 
         // mouse move, update hovered link (only where there are links: a code box's every move would draw the chat again)

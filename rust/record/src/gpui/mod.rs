@@ -3469,7 +3469,14 @@ impl Record {
                     .pt(px(16.))
                     .pb(px(32.))
                     .gap(px(14.))
-                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
+                    .children(items.into_iter().map(|item| {
+                        let row = width(div(), 760.).relative().pr(px(20.)).child(item);
+                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
+                        row.pl(px(40.)).child(gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
+                    }))
                     .into_any_element()
             }
             None => div()

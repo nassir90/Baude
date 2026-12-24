@@ -21,7 +21,7 @@ struct Pick {
 #[derive(Default)]
 struct Marks {
     live: Option<Pick>,
-    labels: Vec<(usize, Point<Pixels>, bool)>,
+    labels: Vec<(Pixels, usize)>,
     saved: Vec<Pick>,
     hits: Vec<(usize, TextLayout, Range<usize>)>,
 }
@@ -43,23 +43,33 @@ impl PassageMarks {
         state.hits.clear();
     }
 
-    // With the view painted, child clips (cells, lists, code) have been popped.
-    // The reader clip still applies, so a scrolled-away pick stays offscreen.
-    pub(super) fn paint_labels(&self, window: &mut Window, cx: &mut App) {
-        for (number, at, left_edge) in self.0.borrow_mut().labels.drain(..) {
-            let label = number.to_string();
-            let mut run = window.text_style().to_run(label.len());
-            run.color = cx.theme().primary_foreground;
-            run.font.weight = gpui::FontWeight::BOLD;
-            let line = window.text_system().shape_line(label.into(), px(9.), &[run], None);
-            let h = px(11.);
-            let width = (line.width + px(4.)).max(h);
-            let x = at.x - width * 0.6;
-            let y = at.y - h;
-            let pos = if left_edge { point(at.x - width - px(1.), at.y - h.half()) } else { point(x, y) };
-            window.paint_quad(gpui::fill(gpui::Bounds::new(pos, gpui::size(width, h)), cx.theme().primary).corner_radii(h.half()));
-            let _ = line.paint(point(pos.x + (width - line.width).half(), pos.y), h, gpui::TextAlign::Left, None, window, cx);
+    /// Called by the message gutter after all its text views have painted.
+    /// The chat clip still applies, but no item clip can move a label into text.
+    pub fn paint_labels(&self, gutter: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let mut state = self.0.borrow_mut();
+        let labels = &mut state.labels;
+        labels.sort_unstable();
+        for row in labels.chunk_by(|a, b| a.0 == b.0) {
+            let count = row.len() as f32;
+            let digits = row.iter().map(|(_, n)| n.ilog10()).max().unwrap_or(0) as f32;
+            let width = (gutter.size.width / count).min(px(11. + 5. * digits));
+            let h = px(11.).min(width);
+            let gap = ((gutter.size.width - width * count) / (count - 1.).max(1.)).min(px(2.));
+            let mut x = gutter.right() - width * count - gap * (count - 1.);
+            for (middle, number) in row {
+                let label = number.to_string();
+                let mut run = window.text_style().to_run(label.len());
+                run.color = cx.theme().primary_foreground;
+                run.font.weight = gpui::FontWeight::BOLD;
+                let font = (width / (1.2 + 0.65 * digits)).min(px(9.));
+                let line = window.text_system().shape_line(label.into(), font, &[run], None);
+                let pos = point(x, *middle - h.half());
+                window.paint_quad(gpui::fill(gpui::Bounds::new(pos, gpui::size(width, h)), cx.theme().primary).corner_radii(h.half()));
+                let _ = line.paint(point(x + (width - line.width).half(), pos.y), h, gpui::TextAlign::Left, None, window, cx);
+                x += width + gap;
+            }
         }
+        labels.clear();
     }
 
     pub fn count(&self) -> usize {
@@ -151,16 +161,10 @@ impl Reading {
             if text.get(piece.bytes.clone()) != Some(piece.words.as_ref()) { continue; }
             hits.push((index, layout.clone(), piece.bytes.clone()));
             if saved.len() > 1 && pick.pieces.first() == Some(piece)
-                && let Some(mut at) = layout.position_for_index(piece.bytes.start)
+                && let Some(ch) = piece.words.chars().next()
+                && let Some(at) = super::inline::glyph_start(layout, piece.bytes.start, ch)
             {
-                let left = layout.bounds().left();
-                if let Some(ch) = piece.words.chars().next()
-                    && let Some(next) = layout.position_for_index(piece.bytes.start + ch.len_utf8())
-                    && next.y > at.y && ch != '\n'
-                {
-                    at = point(left, next.y);
-                }
-                labels.push((index + 1, at, at.x == left));
+                labels.push((at.y + layout.line_height().half(), index + 1));
             }
             shade(piece.bytes.clone());
         }

@@ -1613,15 +1613,15 @@ impl InputState {
 
     /// The clipboard and converted HTML use the same insertion path.
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let cleaned = clean_line_breaks(text, self.mode.is_single_line());
         if let Some(format) = self.format_paste {
-            let cleaned = clean_line_breaks(text, self.mode.is_single_line());
             let range = self.ime_marked_range.map(Into::into).unwrap_or_else(|| self.selection_range());
             let formatted = format(&self.text.to_string(), range, &cleaned);
             self.history.break_group();
             self.replace_text_in_range_silent(None, &formatted, window, cx);
             self.history.break_group();
         } else {
-            self.replace_text_in_range_silent(None, text, window, cx);
+            self.replace_text_in_range_silent(None, &cleaned, window, cx);
         }
         self.scroll_to(self.cursor(), None, cx);
     }

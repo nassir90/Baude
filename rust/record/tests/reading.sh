@@ -30,7 +30,6 @@ for folder,word in [('Studio','Lighthouse'),('Garden','Sunflower')]:
  (project/(word+'.md')).write_text("Notes for Friday")
  (project/'sample.jsonl').write_text(json.dumps(dict(type="user",cwd=str(project),message={"role":"user","content":"Review the "+folder+" notes for Friday."}))+'\n')
 PY
-for project in Studio Garden;do
 touch "$HOME/projects/.reading-fixture"
 RECORD_ACT=reading-folders "$1" --snapshot "$sandbox/check.png" --size 1100x720 --scene light >"$sandbox/check.log" 2>&1 || { tail "$sandbox/check.log"; exit 1; }
 grep "Reading check passed" "$sandbox/check.log" || { tail "$sandbox/check.log"; exit 1; }

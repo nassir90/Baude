@@ -92,6 +92,10 @@ impl Voice {
         }
     }
 
+    fn widget_can_send(&self) -> bool {
+        self.draft_target.is_none() && self.dictation.as_ref().is_some_and(|d| d.listening())
+    }
+
     fn clear_dictation(&mut self) {
         self.dictation = None;
         self.draft_target = None;
@@ -449,7 +453,8 @@ impl Shell {
                 if let Some(done) = old.poll() { break done; }
                 cx.background_executor().timer(Duration::from_millis(32)).await;
             };
-            let Ok(SpaceAction::Draft(text)) = result else { return };
+            // A switch during the final decode must never send into the newly selected chat.
+            let Ok(SpaceAction::Draft(text) | SpaceAction::Send(text)) = result else { return };
             if text == expected { return; }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
@@ -606,8 +611,10 @@ impl Shell {
                             return true;
                         };
                         // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
-                        let manual = this.voice.dictation.as_ref().is_some_and(|d| !d.is_hands_free());
-                        if !matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_))) {
+                        let manual = !d.is_hands_free();
+                        let keep_listening = d.listening()
+                            && matches!(result, Ok(SpaceAction::Send(_) | SpaceAction::SendNow(_)));
+                        if !keep_listening {
                             this.voice.clear_dictation();
                         }
                         let now = matches!(result, Ok(SpaceAction::SendNow(_)));
@@ -632,7 +639,7 @@ impl Shell {
                                     this.send(window, cx);
                                 }
                                 this.voice.dictated = false;
-                                return true;
+                                return keep_listening;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
                                 .update(cx, |i, cx| {
@@ -1555,6 +1562,7 @@ struct VoiceWidget {
 /// A button or picker from an earlier recording cannot act on a later one.
 struct WidgetActs {
     owner: gpui::WeakEntity<Shell>,
+    target: Option<HostItem>,
     epoch: u64,
 }
 
@@ -1582,6 +1590,18 @@ impl super::voice_widget::Act for WidgetActs {
             });
         });
         super::voice_widget::open_sessions(self.owner.clone(), epoch, pick, window, cx);
+    }
+
+    fn send(&self, cx: &mut App) {
+        let _ = self.owner.update(cx, |s, cx| {
+            if s.voice.widget_active(self.epoch) && s.voice.widget_can_send()
+                && s.voice.widget_target() == self.target.as_ref()
+                && let Some(d) = &mut s.voice.dictation
+            {
+                d.finish_and_send();
+                s.float_voice(false, cx);
+            }
+        });
     }
 
     fn end(&self, cx: &mut App) {
@@ -1685,6 +1705,7 @@ impl Shell {
             (name.clone(), name, None)
         });
         Some(super::voice_widget::Look {
+            can_send: self.voice.widget_can_send(),
             name, face, picture, paused, caption: caption.into(), radius: view::Metrics::of(&self.package).composer,
         })
     }
@@ -1692,23 +1713,30 @@ impl Shell {
 
 impl gpui::Render for VoiceWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self
-            .owner
-            .update(cx, |shell, _| {
-                (shell.voice.epoch == self.epoch && shell.voice.floating)
-                    .then(|| shell.widget_look())
-                    .flatten()
-            })
-            .ok()
-            .flatten();
-        let Some(look) = look else {
+        let state = self.owner.upgrade().and_then(|owner| {
+            let shell = owner.read(cx);
+            if !shell.voice.widget_active(self.epoch) { return None; }
+            Some((shell.widget_look()?, shell.voice.widget_target().cloned()))
+        });
+        let Some((look, target)) = state else {
             window.remove_window();
             return div().into_any_element();
         };
         // A final caption expires even while Baude's window is covered.
         if !look.caption.is_empty() { window.request_animation_frame(); }
-        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch });
-        super::voice_widget::card(look, cx.theme(), Some(acts))
+        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch, target });
+        // This panel has no gpui_kit::Root to set the composer's rem size. The
+        // window root stretches, so measure its natural-height child instead.
+        window.set_rem_size(cx.theme().font_size);
+        view::column().child(super::voice_widget::card(look, cx.theme(), Some(acts)))
+            .on_children_prepainted(|children, window, _| {
+                if let Some(card) = children.first() {
+                    let height = card.size.height.ceil();
+                    if height != window.viewport_size().height {
+                        window.resize(gpui::size(card.size.width, height));
+                    }
+                }
+            })
             .into_any_element()
     }
 }

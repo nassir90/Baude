@@ -341,6 +341,7 @@ pub struct InputState {
     pub(super) _context_menu_task: Task<Result<()>>,
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
+    pub(super) menu_prefix: Option<MenuPrefix>,
     pub(super) styler: Option<Styler>,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
@@ -348,6 +349,8 @@ pub struct InputState {
 
 /// A text's styles, the app's theme at hand: (bytes, style), in any order, overlapping or not; what none covers is
 /// drawn plain.
+pub type MenuPrefix = std::rc::Rc<dyn Fn(usize, &str, &gpui::App) -> Vec<crate::menu::PopupMenuItem>>;
+
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
 
 /// How a line of a page is drawn (InputState::page_layout): its default is a plain line, as any input's.
@@ -485,10 +488,22 @@ impl InputState {
             _context_menu_task: Task::ready(Ok(())),
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
+            menu_prefix: None,
             styler: None,
             page_changes: None,
             format_paste: None,
         }
+    }
+
+    /// Layer decorations and contextual actions over an existing styled input.
+    pub fn decorate(&mut self, extra: Styler, menu: MenuPrefix) {
+        let base = self.styler.take();
+        self.styler = Some(std::rc::Rc::new(move |text, cx| {
+            let mut styles = base.as_ref().map(|f| f(text, cx)).unwrap_or_default();
+            styles.extend(extra(text, cx));
+            styles
+        }));
+        self.menu_prefix = Some(menu);
     }
 
     /// The text styled as it's typed, by styler (a message box's Markdown, say): a plain input's, not a code

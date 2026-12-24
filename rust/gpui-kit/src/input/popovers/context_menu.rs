@@ -49,11 +49,18 @@ impl InputState {
         let is_selected = !self.selected_range.is_empty();
         let has_paste = is_enable && cx.read_from_clipboard().is_some();
 
+        let prefix = self.menu_prefix.as_ref().filter(|_| is_enable)
+            .map(|items| items(offset, &self.value(), cx)).unwrap_or_default();
         let action_context = self.focus_handle.clone();
         self.mouse_context_menu.update(cx, |this, cx| {
             this.mouse_position = event.position;
             this.menu.update(cx, |menu, cx| {
-                let new_menu = PopupMenu::new(cx)
+                let mut menu_start = PopupMenu::new(cx);
+                if !prefix.is_empty() {
+                    for item in prefix { menu_start = menu_start.item(item); }
+                    menu_start = menu_start.separator();
+                }
+                let new_menu = menu_start
                     .when(is_code_editor, |m| {
                         m.menu_with_enable(
                             t!("Input.Go to Definition"),

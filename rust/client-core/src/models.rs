@@ -19,6 +19,8 @@ pub struct RawModel {
     pub resolved_model: Option<String>,
     #[serde(default, rename = "displayName")]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default, rename = "supportsEffort")]
     pub supports_effort: Option<bool>,
     #[serde(default, rename = "supportedEffortLevels")]
@@ -42,6 +44,7 @@ impl From<&ListedModel> for RawModel {
             value: m.value.clone(),
             resolved_model: m.resolved_model.clone(),
             display_name: m.display_name.clone(),
+            description: m.description.clone(),
             supports_effort: m.supports_effort,
             supported_effort_levels: m.supported_effort_levels.clone(),
             default_effort: m.default_effort.clone().flatten(),
@@ -173,6 +176,43 @@ impl ModelChoice {
     }
 }
 
+/// Claude may list an alias in initialize and its dated ID in the host
+/// catalogue. Only accept a versioned name, never arbitrary description text.
+fn claude_version(value: &str) -> Option<String> {
+    static ID: OnceLock<Regex> = OnceLock::new();
+    let id = ID.get_or_init(|| Regex::new(
+        r"(?i)^(?:(?:[a-z]+\.)?anthropic[./])?claude[-_ ](opus|sonnet|haiku|fable)[-_ ]([0-9]{1,3}(?:[-_.][0-9]{1,3})*)(?:[-_@ ][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?(\[1m\])?$"
+    ).unwrap());
+    let m = id.captures(value)?;
+    let long = if m.get(3).is_some() { "[1m]" } else { "" };
+    Some(format!("{}-{}{}", m[1].to_ascii_lowercase(), m[2].replace(['.', '_'], "-"), long))
+}
+
+fn alias_version(model: &RawModel) -> Option<String> {
+    if model.value.len() > "sonnet[1m]".len() { return None; }
+    let lower = model.value.to_ascii_lowercase();
+    let alias = lower.trim_end_matches("[1m]");
+    if !matches!(alias, "opus" | "sonnet" | "haiku" | "fable") {
+        return None;
+    }
+    let mut version = if let Some(resolved) = model.resolved_model.as_deref().filter(|v| v.starts_with("claude-")) {
+        claude_version(resolved)?
+    } else {
+        static NAME: OnceLock<Regex> = OnceLock::new();
+        let name = NAME.get_or_init(|| Regex::new(r"(?i)^(opus|sonnet|haiku|fable) ([0-9]+(?:\.[0-9]+)*)( \(1m context\))?$").unwrap());
+        [model.description.as_deref(), model.display_name.as_deref()].into_iter().flatten().find_map(|text| {
+            let m = name.captures(text.split('·').next()?.trim())?;
+            if !alias.eq_ignore_ascii_case(&m[1]) { return None; }
+            let long = if m.get(3).is_some() { "[1m]" } else { "" };
+            Some(format!("{}-{}{}", alias, m[2].replace('.', "-"), long))
+        })?
+    };
+    if lower.ends_with("[1m]") && !version.ends_with("[1m]") {
+        version.push_str("[1m]");
+    }
+    Some(version)
+}
+
 /// The models a chat offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelChoices {
@@ -180,6 +220,7 @@ pub struct ModelChoices {
     pub models: Vec<ModelChoice>,
     /// The model claude's own default resolves to.
     pub default: Option<String>,
+    claude_rows: HashMap<String, usize>,
 }
 
 impl ModelChoices {
@@ -189,6 +230,15 @@ impl ModelChoices {
         // Keep catalogue order in the vector. Only compare rows sharing a
         // name, then reuse those groups when labelling distinct digests.
         let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+        // A preferred host comes first. Keep its actual runnable value and
+        // capabilities regardless of which spelling another host uses.
+        let mut aliases = HashMap::new();
+        for model in listed {
+            if let Some(version) = alias_version(model) {
+                aliases.entry(model.value.to_ascii_lowercase()).or_insert(version);
+            }
+        }
+        let versions: BTreeSet<_> = aliases.values().collect();
         for model in listed {
             let Some(choice) = ModelChoice::from_raw(model) else {
                 continue;
@@ -197,7 +247,17 @@ impl ModelChoices {
                 choices.default = choices.default.take().or(choice.resolved);
                 continue;
             }
-            let group = names.entry(choice.value.to_lowercase()).or_default();
+            let name = choice.value.to_lowercase();
+            if !aliases.is_empty() && runs_on(&name) == "claude" {
+                let identity = aliases.get(&name).cloned()
+                    .or_else(|| claude_version(&choice.value).filter(|id| versions.contains(id)));
+                if let Some(id) = identity {
+                    let row = *choices.claude_rows.entry(id).or_insert(choices.models.len());
+                    choices.claude_rows.insert(name.clone(), row);
+                    if row < choices.models.len() { continue; }
+                }
+            }
+            let group = names.entry(name).or_default();
             if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
                 let same = &mut choices.models[i];
                 // (the same model listed again: its digest learnt where the first didn't say it)
@@ -308,6 +368,12 @@ impl ModelChoices {
         self.models
             .iter()
             .find(|choice| choice.value.eq_ignore_ascii_case(model))
+            .or_else(|| {
+                if self.claude_rows.is_empty() { return None; }
+                let row = self.claude_rows.get(&model.to_ascii_lowercase())
+                    .or_else(|| self.claude_rows.get(&claude_version(model)?))?;
+                self.models.get(*row)
+            })
             .or_else(|| self.models.iter().find(|choice| choice.is(model)))
     }
 
@@ -574,6 +640,36 @@ mod tests {
         let unlisted = choices.shown(Some("claude-fable-5-2")).unwrap();
         assert_eq!(unlisted.label, "claude-fable-5-2");
         assert_eq!(choices.find(Some("claude-opus-5-5")).unwrap().value, "opus");
+    }
+
+    #[test]
+    fn aliases_match_dated_ids_without_merging_context_sizes_or_providers() {
+        let wire: Vec<ListedModel> = serde_json::from_str(r#"[
+            {"value":"opus","description":"Opus 5.5 · Advanced"},
+            {"value":"claude-opus-5-5-20261001"},
+            {"value":"opus[1m]","description":"Opus 5.5 (1M context) · Long"},
+            {"value":"claude-opus-5-5[1m]"},
+            {"value":"claude-opus-5-4"},
+            {"value":"codex/opus","displayName":"Opus 5.5"}
+        ]"#).unwrap();
+        let mut listed: Vec<_> = wire.iter().map(RawModel::from).collect();
+        let choices = ModelChoices::new(&listed);
+        assert_eq!(choices.models.len(), 4);
+        assert_eq!(choices.find(Some("claude-opus-5-5")).unwrap().value, "opus");
+        assert_eq!(choices.find(Some("claude-opus-5-5[1m]")).unwrap().value, "opus[1m]");
+        assert_eq!(choices.find(Some("claude-opus-5-4")).unwrap().value, "claude-opus-5-4");
+        listed.reverse();
+        let reversed = ModelChoices::new(&listed);
+        assert_eq!(reversed.find(Some("opus")).unwrap().value, "claude-opus-5-5-20261001");
+        assert_eq!(reversed.find(Some("opus[1m]")).unwrap().value, "claude-opus-5-5[1m]");
+        listed.insert(0, RawModel { value: "Opus".into(), ..RawModel::default() });
+        let mixed = ModelChoices::new(&listed);
+        assert_eq!(mixed.find(Some("claude-opus-5-5")).unwrap().value, "Opus");
+        let reloaded = ModelChoices::new(&[
+            ollama("ollama/qwen", Some("digest"), Some(32768)),
+            ollama("ollama/qwen", Some("digest"), Some(65536)),
+        ]);
+        assert_eq!(reloaded.models.len(), 1);
     }
 
     #[test]

@@ -1832,6 +1832,33 @@ mod tests {
     }
 
     #[test]
+    fn a_retina_watch_fills_the_pane_and_keeps_input_in_page_pixels() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        pane.read_only = true;
+        pane.set_picture(320., 240., 2.);
+        pane.fit_page();
+        assert_eq!(pane.sized_to, None);
+        pane.read_only = false;
+        for (w, h) in [(320, 240), (400, 640)] {
+            pane.set_picture(w as f64, h as f64, 2.);
+            pane.fit_page();
+            assert_eq!(pane.sized_to, Some((w as i64, h as i64)));
+            assert_eq!(pane.wanted_size(), (2 * w, 2 * h));
+            pane.got_frame(Frame {
+                seq: w as i64, w: 2 * w, h: 2 * h, jpeg: Default::default(), view: Some((w, h)),
+            });
+            assert_eq!(pane.frame_rect(), Some((0., 0., w as f64, h as f64, 1., 1.)));
+            assert_eq!(pane.to_page((123., 91.)), Some((123., 91.)));
+        }
+    }
+
+    #[test]
     fn the_frame_fits_the_picture_as_it_is_laid_out_now() {
         // (P543: a resize under way, the glow and pointer placed at the picture's new size, not its last)
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

@@ -480,6 +480,25 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[test]
+    fn changing_pages_keep_the_fast_cadence_and_input_wakes_a_still_page() {
+        let mut hub = WatchHub::new();
+        let fast = if cfg!(target_os = "macos") { 16 } else { 33 };
+        let pixel = |r| Picture { width: 1, height: 1, rgba: vec![r, 0, 0, 255] };
+        for r in 0..12 {
+            hub.push_frame(pixel(r), None);
+            assert_eq!(hub.pace_ms(), fast);
+        }
+        for _ in 0..SAME_FOR_MID {
+            hub.push_frame(pixel(11), None);
+        }
+        assert_eq!(hub.pace_ms(), MID_MS);
+        hub.fast_until = Instant::now();
+        assert_eq!(hub.pace_ms(), SLOW_MS);
+        hub.kick();
+        assert_eq!(hub.pace_ms(), fast);
+    }
+
+    #[test]
     fn a_watcher_not_reading_holds_only_the_newest_frame() {
         let newest = Newest::default();
         let frame = |crc| Arc::new(RawFrame { pic: Picture { width: 1, height: 1, rgba: vec![0; 4] }, view: None, crc });

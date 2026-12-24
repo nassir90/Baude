@@ -2496,7 +2496,7 @@ impl Shell {
             let opens = path.to_string_lossy().into_owned();
             row = row.child(
                 div().id(gpui::SharedString::from(format!("preview-{}-{k}", ask.ask.id))).relative().flex_shrink(1.)
-                    .w(px(width)).min_w(px(24.)).h(px(PREVIEW_TALL)).rounded(px(8.)).overflow_hidden()
+                    .w(px(width)).min_w(px(24.)).h(px(PREVIEW_TALL)).rounded(px(8.))
                     .bg(theme.foreground.opacity(0.06))
                     .child(thumb)
                     .when(here, |d| {
@@ -2553,7 +2553,7 @@ impl Shell {
         let opens = path.to_string_lossy().into_owned();
         div().flex().flex_col().gap(px(6.)).w(px(width))
             .child(
-                div().id(gpui::SharedString::from(format!("picture-{}-{name}", ask.ask.id))).w_full().h(px(tall)).rounded(px(10.)).overflow_hidden()
+                div().id(gpui::SharedString::from(format!("picture-{}-{name}", ask.ask.id))).w_full().h(px(tall)).rounded(px(10.))
                     .border_1().border_color(theme.border).bg(theme.foreground.opacity(0.06))
                     .flex().items_center().justify_center()
                     .child(thumb).when(here, |d| d.cursor_pointer()
@@ -2629,7 +2629,7 @@ impl Shell {
                     let opens = ask.item();
                     let shown = path.to_string_lossy().into_owned();
                     let pic = div().id(gpui::SharedString::from(format!("{id}-pic"))).w(px(tile_w)).h(px(tile_w * 10. / 16.)).mb(px(4.))
-                        .rounded(px(8.)).overflow_hidden().bg(theme.foreground.opacity(0.06))
+                        .rounded(px(8.)).bg(theme.foreground.opacity(0.06))
                         .flex().items_center().justify_center()
                         .child(thumb).when(here, |e| e.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {

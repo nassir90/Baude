@@ -991,7 +991,7 @@ fn gallery_view(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .overflow_hidden()
+                            .when(!tile.thumbnailed, |d| d.overflow_hidden())
                             .cursor_pointer()
                             .child(face)
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))

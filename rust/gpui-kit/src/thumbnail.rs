@@ -68,7 +68,11 @@ pub fn frame(id: WindowId, open: &[WindowId], cx: &mut App) {
 }
 
 fn slot<T>(view: &mut Visible, key: u64, bounds: Bounds<Pixels>, mut clip: Bounds<Pixels>, height: Pixels, draw: impl FnOnce(Visit) -> T) -> Option<T> {
-    let margin = height * 0.5;
+    // A clipped descendant below a scroller can have a zero-height mask
+    // whose origin is the descendant's own top. Expanding it would make
+    // every such tile eligible, however far away.
+    if clip.is_empty() || bounds.is_empty() { return None; }
+    let margin = height.min(clip.size.height) * 0.5;
     clip.origin.y -= margin;
     clip.size.height += margin * 2.;
     view.request(key, bounds, clip).map(draw)
@@ -179,6 +183,9 @@ mod tests {
             slot(&mut view, row, rect(row as i32*100,100), rect(1000,300), px(300.), |_| calls.push(row));
         }
         assert_eq!(calls, [8,9,10,11,12,13,14]);
+        let far = rect(25000, 100);
+        let clipped = far.intersect(&rect(1000,300));
+        assert!(slot(&mut view, 250, far, clipped, px(300.), |_| panic!("empty mask expanded")).is_none());
     }
 
     #[test]

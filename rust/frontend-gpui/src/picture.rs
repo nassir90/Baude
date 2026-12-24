@@ -531,17 +531,19 @@ mod tests {
     #[cfg(feature = "snapshot")]
     #[gpui::test]
     fn clipped_rows_do_not_start_asset_loads(cx: &mut gpui::TestAppContext) {
-        use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, px};
+        use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, px, prelude::FluentBuilder as _};
         use std::{cell::RefCell, rc::Rc};
         struct Rows(Rc<RefCell<std::collections::BTreeSet<u64>>>);
         impl gpui::Render for Rows {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 div().size_full().overflow_hidden().children((0..300).map(|row| {
                     let calls = self.0.clone();
-                    gpui_kit::thumbnail::visible(row, move |_, _, _| {
+                    div().absolute().top(px(row as f32 * 100.)).size(px(80.))
+                    .when(row % 2 == 1, |d| d.overflow_hidden())
+                    .child(gpui_kit::thumbnail::visible(row, move |_, _, _| {
                         calls.borrow_mut().insert(row);
                         div().into_any_element()
-                    }).absolute().top(px(row as f32 * 100.)).size(px(80.))
+                    }).size_full())
                 }))
             }
         }
@@ -549,7 +551,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Rows(calls.clone()));
         cx.run_until_parked();
         let bottom = cx.update(|window,_| f32::from(window.viewport_size().height) * 1.5);
-        let expected = (0..300).filter(|i| (*i as f32) * 100. < bottom).collect::<std::collections::BTreeSet<_>>();
+        let expected = (0..300).filter(|i| (*i as f32) * 100. < if i % 2 == 0 { bottom } else { bottom / 1.5 }).collect::<std::collections::BTreeSet<_>>();
         assert!(!expected.is_empty() && expected.len() < 300);
         assert_eq!(*calls.borrow(), expected);
     }

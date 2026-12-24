@@ -150,7 +150,21 @@ impl Record {
         cx.spawn_in(window, async move |weak, cx| {
             let at = cx.update(|_, cx| input.read(cx).bounds_for_offset(start).unwrap()).unwrap();
             let pos = at.origin + gpui::point(px(10.), at.size.height * 2.);
-            if mode == "selection" {
+            if mode == "drag" {
+                let end = pos + gpui::point(px(50.), px(0.));
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
+                    E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                    E::MouseMove(gpui::MouseMoveEvent { position: end, pressed_button: Some(B::Left), ..Default::default() }),
+                    E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Left, click_count: 1, ..Default::default() }),
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                let selected = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(),c)).unwrap();
+                eprintln!("cell selection {selected:?}");
+                assert!(selected.is_some_and(|(_, text)| text.contains("orth")));
+            } else if mode == "selection" {
                 let end = raw.find("bridge").unwrap() + 6;
                 input.update(cx, |i,c| i.restore_selection(2..end, false, c));
                 frame(cx).await;
@@ -167,6 +181,17 @@ impl Record {
                 let caret = cx.update(|_,c| input.read(c).cursor()).unwrap();
                 eprintln!("page click at {pos:?}, cursor {caret}");
                 assert_eq!(caret, raw.find("| North |").unwrap());
+                if mode == "change" {
+                    let ix = raw.find("12 |").unwrap();
+                    input.update_in(cx, |i,w,c| {
+                        i.replace_range(ix..ix+2, "17", w, c);
+                        i.set_cursor(raw.len(), w, c);
+                    }).unwrap();
+                    frame(cx).await;
+                    assert_eq!(cx.update(|_,c| input.read(c).value().to_string()).unwrap(), raw.replace("12 |", "17 |"));
+                    eprintln!("Page check passed change");
+                    return;
+                }
                 if mode == "zoom" {
                     for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)] {
                         let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };

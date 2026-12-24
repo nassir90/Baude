@@ -845,11 +845,41 @@ pub fn reply<H: SignalHost>(
                     b.0.push('\n');
                 }
             }
+            // (<module>, Vec<String>: seen as they are in the chat's Markdown)
+            Event::InlineHtml(t) | Event::Html(t) => {
+                let words = between_brackets(&t);
+                if !words.is_empty() {
+                    let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
+                    let at = b.0.len();
+                    b.0.push_str(words);
+                    let span = at..b.0.len();
+                    b.1.extend(styles.iter().map(|s| (span.clone(), *s)));
+                }
+            }
+            Event::End(TagEnd::HtmlBlock) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
             _ => {}
         }
     }
     flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
     Some(out.into_any_element())
+}
+
+/// What's drawn of what Markdown takes for a tag: as it's written where it isn't one of HTML's, a <br>'s new line.
+fn between_brackets(raw: &str) -> &str {
+    if !gpui_kit::text::is_html(raw) {
+        return raw;
+    }
+    let name = raw.trim_start_matches('<').trim_end_matches(['>', '/', ' ']);
+    if name.eq_ignore_ascii_case("br") { "\n" } else { "" }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    #[test]
+    fn only_tags_of_htmls_go_unseen() {
+        let shown = ["<T>", "<module>", "<path/to>", "<br>", "<br />", "<sub>", "</sub>", "<!-- note -->"].map(super::between_brackets);
+        assert_eq!(shown, ["<T>", "<module>", "<path/to>", "\n", "\n", "", "", ""]);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

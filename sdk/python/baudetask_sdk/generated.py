@@ -2025,7 +2025,7 @@ class TelemetryProfile(Obj):
         commit (string or None): The commit the process profiled runs (its first 12 characters), as it started.
         wire (integer or None): The wire's version the process profiled speaks.
         picked (array of TelemetryPick): What its counts picked it to profile over the stretch, each with the
-            count that picked it (none: named by telemetry_set, or the developers' pick).
+            count that picked it (none: named by telemetry_set).
     """
     _refs = {"lines": "TelemetryLine", "picked": "TelemetryPick"}
 
@@ -2036,9 +2036,8 @@ class TelemetryProfiling(Obj):
         app ('host' | 'baude' | 'record'): The process: the host's, Baude's or Record's.
         functions (array of string): What's profiled: functions (module.function, module.Class.method) and
             modules (every function in it): what telemetry_set named for it, else what its counts picked
-            (picked), else Baude's developers' pick (lineprofile.DEFAULTS) till there are counts.
-        default (boolean): Nothing's named for it by telemetry_set: what it profiles is picked by its counts (or
-            the developers' pick, before there are any).
+            (picked), none till there are counts.
+        default (boolean): Nothing's named for it by telemetry_set: what it profiles is picked by its counts (nothing, before there are any).
         error (string or None): Why it isn't profiling what it's told to (a name not found).
         picked (array of TelemetryPick): What its counts picked for it now, each with the count that picked it
             (none while something's named, or nothing's counted yet).
@@ -2115,7 +2114,8 @@ class TelemetryState(Obj):
     """A host's telemetry: on or off, line profiling on or off, and what each process on its machine profiles.
 
         on (boolean): Events kept and the machine sampled.
-        line_profiler (boolean): line_profiler is installed for the host's Python.
+        line_profiler (boolean): Kept for apps that read it: always true (the host samples its own code; nothing
+            to install).
         line_profiling (boolean): Line profiling on: each process profiles its functions while telemetry's on
             too (off unless switched on).
         trace_memory (boolean): Memory traced: each process's memory snapshots keep the lines that allocated
@@ -4209,7 +4209,7 @@ class Emission(Area):
 class Terminal(Area):
     """A Bot's terminal tools: an MCP server on stdin and stdout (as the browser tools are), run on the Bot's host.
     Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process
-    (wire's multiplex op): Multiplex's own (multiplex.py, started there for open if it isn't running) and the shells
+    (wire's multiplex op): Multiplex's own (started there for open if it isn't running) and the shells
     Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it.
     Each is called by the agent as mcp__multiplex__<tool>.
 
@@ -5704,8 +5704,8 @@ class Ops(Area):
                 Baude's or Record's (null: none).
             functions (array or None of string): What app's process profiles in place of its defaults: functions
                 and modules by their dotted names; empty: nothing (null: as it is).
-            default (boolean or None): True: what app's process profiles is its defaults again (Baude's own
-                pick, lineprofile.DEFAULTS), what was named in their place dropped.
+            default (boolean or None): True: what app's process profiles is picked by its counts again, what was
+                named for it dropped.
             machine (boolean): Sample the Machine switched on or off.
         """
         return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling,

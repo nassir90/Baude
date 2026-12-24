@@ -252,7 +252,7 @@ it on this machine. A package made for another Baude (its manifest's `baude`) ha
   desktop GLSL (its `#version` line, no precision statements), so hooks are written once.
 - **Behind the window**: the frame, the sidebar and the bar go see-through over the scene. The shot follows the window:
   `home` while the chat's empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside
-  on glass), `inbox` while the Inbox is open (on glass too: the skin's `glass.pane`). A shot is framed in the chat's
+  on glass). The desktop doesn't take the `inbox` shot. A shot is framed in the chat's
   area (a lens shift), not behind the sidebar. Record takes `home` while no notebook's open, `chat` otherwise.
 - **Its window's classes**: while the scene's drawn behind a window, the window has `scene-on` (taken off when it's
   taken away or can't be drawn; kept while paused), and `scene-home`, `scene-chat` or `scene-inbox` for the shot. A
@@ -261,13 +261,13 @@ it on this machine. A package made for another Baude (its manifest's `baude`) ha
 - **Presents**: the slot's chats are the sidebar's top-level chats (Bots first, as listed). A click on one, where
   nothing of the window's own is and the scene's clear (the stage, the Inbox), opens its chat; a drag pulls it on
   its string.
-- **Running**: it draws only while its window is shown, in front and not minimised (paused otherwise, its last
-  frame kept); 30 frames a second at rest, 60 while a present's held or falling; with animations off a still frame,
-  drawn again only when something changes.
-- **The skin** (`rust/theme/src/skin.rs`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
+- **Running**: at most 30 frames a second, a present held or not. In Baude's window, with the desktop's animations off
+  (GNOME's `enable-animations`), a still frame, drawn again only when something changes; Record's and Emission's
+  scenes keep moving.
+- **The skin** (`rust/frontend-gpui/src/skin.rs`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
   row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks on the `cards`' set (by their Bot), the
   side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
-  `address` and `tabs` art. One CSS provider over the theme's colours; the few small pictures it
+  `address` and `tabs` art. The few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
 - **Fonts**: every font in the package's `fonts/` can be named by its theme.css (`font-family: "DejaVu Sans"`) on a
   machine that doesn't have it.

@@ -1,6 +1,6 @@
 # Baude's MCP server and wire API
 
-What the tools' definitions (`rust/daemon-core/tools/mesh.json`) and `schema/` have. Changing either, change this page too.
+What the tools' definitions (`rust/daemon-core/tools/`: `mesh.json`, `notebooks.json` and the rest) and `schema/` have. Changing either, change this page too.
 
 ## baude-mcp
 
@@ -1624,7 +1624,7 @@ A host's telemetry switched on or off, its line profiling or memory tracing swit
 | `trace_memory` | boolean/null |  | Memory traced or not: the host's process, Baude's and Record's each keeping the lines that allocated most of what they hold in their memory snapshots, while telemetry's on too (it slows them; null: as it is). |
 | `app` | any |  | The process whose profiled functions are named or put back to its defaults: the host's, Baude's or Record's (null: none). |
 | `functions` | array/null of string |  | What app's process profiles in place of its defaults: functions and modules by their dotted names; empty: nothing (null: as it is). |
-| `default` | boolean/null |  | True: what app's process profiles is its defaults again (Baude's own pick, lineprofile.DEFAULTS), what was named in their place dropped. |
+| `default` | boolean/null |  | True: what app's process profiles is picked by its counts again, what was named for it dropped. |
 | `machine` | boolean |  | Sample the Machine switched on or off. |
 
 #### `terminal` (Terminal)
@@ -4819,7 +4819,7 @@ What the line profiler timed in a process over a stretch (saved every 30 seconds
 | `lines` | array of TelemetryLine | yes | Its lines that ran, the most time first (at most 200). |
 | `commit` | string/null |  | The commit the process profiled runs (its first 12 characters), as it started. |
 | `wire` | integer/null |  | The wire's version the process profiled speaks. |
-| `picked` | array of TelemetryPick |  | What its counts picked it to profile over the stretch, each with the count that picked it (none: named by telemetry_set, or the developers' pick). |
+| `picked` | array of TelemetryPick |  | What its counts picked it to profile over the stretch, each with the count that picked it (none: named by telemetry_set). |
 
 #### TelemetryProfiling
 
@@ -4828,8 +4828,8 @@ What a process profiles while line profiling's on.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `app` | `host` \| `baude` \| `record` | yes | The process: the host's, Baude's or Record's. |
-| `functions` | array of string | yes | What's profiled: functions (module.function, module.Class.method) and modules (every function in it): what telemetry_set named for it, else what its counts picked (picked), else Baude's developers' pick (lineprofile.DEFAULTS) till there are counts. |
-| `default` | boolean | yes | Nothing's named for it by telemetry_set: what it profiles is picked by its counts (or the developers' pick, before there are any). |
+| `functions` | array of string | yes | What's profiled: functions (module.function, module.Class.method) and modules (every function in it): what telemetry_set named for it, else what its counts picked (picked), none till there are counts. |
+| `default` | boolean | yes | Nothing's named for it by telemetry_set: what it profiles is picked by its counts (nothing, before there are any). |
 | `error` | string/null |  | Why it isn't profiling what it's told to (a name not found). |
 | `picked` | array of TelemetryPick |  | What its counts picked for it now, each with the count that picked it (none while something's named, or nothing's counted yet). |
 
@@ -4891,7 +4891,7 @@ A host's telemetry: on or off, line profiling on or off, and what each process o
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `on` | boolean | yes | Events kept and the machine sampled. |
-| `line_profiler` | boolean | yes | line_profiler is installed for the host's Python. |
+| `line_profiler` | boolean | yes | Kept for apps that read it: always true (the host samples its own code; nothing to install). |
 | `line_profiling` | boolean | yes | Line profiling on: each process profiles its functions while telemetry's on too (off unless switched on). |
 | `trace_memory` | boolean |  | Memory traced: each process's memory snapshots keep the lines that allocated most (off unless switched on; an older host says nothing). |
 | `profiling` | array of TelemetryProfiling | yes | Each process's: the host's, Baude's, Record's. |

@@ -104,6 +104,8 @@ draw() {
     cp "$sandbox/check.log" "$out/$case.log"
     echo "$case: drawn"
 }
+# (Record too: a host reads GitHub only for folders its chats are in)
+id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"totals":"([^"]+)".*/\1/')
 case $case in
     record*)
         theme=light
@@ -113,7 +115,6 @@ case $case in
         exit
         ;;
 esac
-id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"totals":"([^"]+)".*/\1/')
 set -- --session "$id" --snapshot "$sandbox/check.png"
 case $case in *dark) set -- "$@" --dark ;; *) set -- "$@" --light ;; esac
 case $case in

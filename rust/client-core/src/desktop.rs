@@ -537,7 +537,6 @@ pub fn sidebar_groups_at(
         host: &'a str,
         label: String,
         home: Option<&'a str>,
-        host_group: Option<&'a str>,
         own: bool,
         alive: bool,
         dead: bool,
@@ -557,7 +556,6 @@ pub fn sidebar_groups_at(
         }
         let dead = !remote.alive();
         let home = remote.info.as_ref().and_then(|info| info.home.as_deref());
-        let host_group = remote.info.as_ref().and_then(|info| info.group.as_deref());
         let label = remote.label().unwrap_or(key).to_owned();
         let own = remote.mine() || remote.is_local();
         let on_disk = remote
@@ -590,7 +588,6 @@ pub fn sidebar_groups_at(
                 host: key.as_str(),
                 label: label.clone(),
                 home,
-                host_group,
                 own,
                 alive: remote.alive(),
                 dead,
@@ -680,13 +677,7 @@ pub fn sidebar_groups_at(
         }
         let chat = entry.chat;
         // (the group it's been put in, else the one it was started in, else its host's)
-        let group = view
-            .chat_groups
-            .get(&chat.id)
-            .map(String::as_str)
-            .or(chat.group.as_ref().and_then(Option::as_deref))
-            .or(entry.host_group)
-            .unwrap_or("");
+        let group = group_of(app, view, entry.host, chat);
         // (a chat its host lists only, Claude Code's from a terminal or Claude Desktop: in the Desktop group, hidden
         // till that's picked in the groups filter)
         // (not the chat open, nor one a search finds)
@@ -940,6 +931,41 @@ mod tests {
         let mut view = ViewState::default();
         put_in(&mut view, "Home");
         assert!(view.sidebar_groups.is_empty(), "none picked: all are listed already");
+    }
+
+    #[test]
+    fn unsaved_open_chat_follows_an_explicit_move_then_its_original_group() {
+        let mut app = AppState::default();
+        let mut remote = crate::hosts::Remote::new(
+            0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local,
+        );
+        remote.chats.push(Session {
+            id: "draft".into(),
+            group: Some(Some("Work".into())),
+            cwd: Some(Some("/p".into())),
+            draft: Some(true),
+            state: Some(crate::wire::types::SessionState::Working),
+            ..Default::default()
+        });
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState {
+            selected_chat: Some(HostItem { host: "local".into(), id: "draft".into() }),
+            sidebar_groups: ["Work".to_owned(), "Other".to_owned()].into(),
+            ..Default::default()
+        };
+        let check = |view: &ViewState, expected: &str| {
+            let listed = sidebar_groups_at(&app, view, None, &[], 1.0);
+            let visible = listed.iter().flat_map(|g| &g.rows).any(|r| r.unsaved && r.chat.id == "draft");
+            assert_eq!(visible, !expected.is_empty());
+            assert_eq!(new_chat_group(&app, view, &listed), expected);
+        };
+        check(&view, "Work");
+        view.chat_groups.insert("draft".into(), "Home".into());
+        check(&view, "");
+        view.sidebar_groups.insert("Home".into());
+        check(&view, "Home");
+        view.chat_groups.remove("draft");
+        check(&view, "Work");
     }
 
     #[test]

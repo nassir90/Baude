@@ -422,7 +422,15 @@ fn queue_rechecks_the_original_member_after_restart() {
     let socket = home.path().join("run/host.sock");
     let cli = home.path().join("claude");
     // Keep a Manual turn open so the restricted writer can enqueue.
-    fs::write(&cli, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *control_request*)
+        id=$(echo "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+        printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
     let state = home.path().join("state/sessions");
     let _daemon = serve(home, &socket);
     let mut owner = Head::new(&socket, None);
@@ -432,6 +440,10 @@ fn queue_rechecks_the_original_member_after_restart() {
     let queued = writer.ask(queued_request(sid));
     assert_eq!(queued["queue"]["turns"][0]["id"], TURN, "{queued}");
     assert!(queued["queue"].get("queue_writers").is_none());
+    // A restart attempts delivery immediately. Change mode while the
+    // original agent is still busy, before taking its saved state.
+    owner.choose(sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
     let saved = fs::read(state.join(format!("{sid}.json"))).unwrap();
     let (next, _) = restricted_writer();
     let sock = next.path().join("run/host.sock");
@@ -442,8 +454,9 @@ fn queue_rechecks_the_original_member_after_restart() {
     .unwrap();
     let _restarted = serve(next, &sock);
     let mut local = Head::new(&sock, None);
-    local.choose(sid, "bypassPermissions");
-    assert_eq!(local.reply("bypassPermissions")["subtype"], "success");
+    let after = local.ask(json!({"op":"attach","session":sid,"live":true}));
+    assert_eq!(after["session"]["mode"], "bypassPermissions", "{after}");
+    assert_eq!(after["queue"]["turns"][0]["id"], TURN, "{after}");
     let reply = local.ask(json!({"op":"queue","session":sid,"upto":TURN}));
     assert!(
         reply["error"]
@@ -454,4 +467,41 @@ fn queue_rechecks_the_original_member_after_restart() {
     );
     let kept = local.ask(json!({"op":"attach","session":sid,"live":true}));
     assert_eq!(kept["queue"]["turns"][0]["id"], TURN, "{kept}");
+}
+
+#[test]
+fn paused_held_and_ordinary_messages_keep_their_member() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let sid = "44444444-4444-4444-8444-444444444444";
+    let path = home.path().join(format!("state/sessions/{sid}.json"));
+    fs::write(
+        &path,
+        json!({"id":sid,"mode":"default","cwd":home.path(),
+        "held":[{"id":"note","text":"first"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    let off =
+        local.ask(json!({"op":"accounts","what":"disable","id":"","provider":"claude","on":true}));
+    assert_ne!(off["op"], "error", "{off}");
+    let mut writer = Head::new(&socket, Some(caller));
+    let held = writer.ask(json!({"op":"held","session":sid,"id":"note","send":true}));
+    assert_eq!(held["op"], "held", "{held}");
+    let accepted = writer.ask(ordinary_request(sid));
+    assert_eq!(accepted["op"], "accepted", "{accepted}");
+    let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["queue_paused"], true, "{state}");
+    let turns = state["queue"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["text"], "first");
+    for turn in turns {
+        let id = turn["id"].as_str().unwrap();
+        assert_eq!(
+            state["queue_writers"][id]["Member"]["id"],
+            "22222222-2222-4222-8222-222222222222"
+        );
+    }
 }

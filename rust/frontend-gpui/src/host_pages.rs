@@ -161,12 +161,22 @@ pub struct AccountForm {
     pub source: Source,
     pub name: Entity<InputState>,
     pub text: Entity<InputState>,
+    pub folder: Entity<InputState>,
     pub status: Option<String>,
     pub busy: bool,
     pub card: Option<SignInCard>,
     pub sign_in: Option<Arc<tokio::sync::Mutex<SignIn>>>,
     pub code: Entity<InputState>,
     pub account: Option<Account>,
+}
+
+impl AccountForm {
+    fn source_field(&self) -> &Entity<InputState> {
+        match self.source {
+            Source::Folder => &self.folder,
+            Source::Token | Source::Login => &self.text,
+        }
+    }
 }
 
 /// OpenRouter added (or its key replaced or removed) on a host (BaudeInternal#655).
@@ -840,7 +850,8 @@ pub trait HostPagesOps: HostPagesHost {
             FormKind::Token => say("subscriptions.token_hint", &[]),
             _ => words.token_hint.clone(),
         };
-        let text = input(&hint, "", window, cx);
+        let text = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
+        let folder = input(&words.folder_hint, "", window, cx);
         let code = input(&say("sign_in.code_hint", &[]), "", window, cx);
         // (the first box focused as it opens: the name, or the token where there's no name)
         match kind {
@@ -864,6 +875,7 @@ pub trait HostPagesOps: HostPagesHost {
             },
             name,
             text,
+            folder,
             status: None,
             busy: false,
             card: None,
@@ -970,7 +982,7 @@ pub trait HostPagesOps: HostPagesHost {
         if (form.kind == FormKind::Add && form.source != Source::Login)
             || form.kind == FormKind::Token
         {
-            extra = extra.child(Input::new(&form.text).tab_index(2));
+            extra = extra.child(Input::new(form.source_field()).tab_index(2));
         }
         let (card, code, status, busy) = (
             form.card.clone(),
@@ -1163,7 +1175,11 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let name = form.name.read(cx).value().trim().to_owned();
-        let text = form.text.read(cx).value().trim().to_owned();
+        let text = if form.source == Source::Login {
+            String::new()
+        } else {
+            form.source_field().read(cx).value().trim().to_owned()
+        };
         let (kind, provider, source, account, host) = (
             form.kind,
             form.provider.clone(),

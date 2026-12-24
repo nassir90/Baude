@@ -1827,6 +1827,24 @@ mod tests {
     }
 
     #[test]
+    fn account_sources_send_only_their_own_fields() {
+        for provider in ["claude", "codex"] {
+            let words = add_words(provider, true);
+            assert_eq!(words.sources, [Source::Login, Source::Token, Source::Folder]);
+            assert_ne!(words.folder_hint, words.token_hint);
+            let login = add_msg(provider, Source::Login, "Test", "ignored");
+            assert!(login.token.is_none() && login.folder.is_none() && login.home.is_none());
+            let token = add_msg(provider, Source::Token, "Test", "sample");
+            assert_eq!(token.token.as_deref(), Some("sample"));
+            assert!(token.folder.is_none() && token.home.is_none());
+            let folder = add_msg(provider, Source::Folder, "Test", "/sample");
+            assert!(folder.token.is_none());
+            assert_eq!(folder.folder.as_deref(), (provider == "claude").then_some("/sample"));
+            assert_eq!(folder.home.as_deref(), (provider == "codex").then_some("/sample"));
+        }
+    }
+
+    #[test]
     fn cards_follow_the_host() {
         let s = section();
         let cards = s.cards();

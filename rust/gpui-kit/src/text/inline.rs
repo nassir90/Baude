@@ -28,10 +28,17 @@ fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pix
     }, next))
 }
 
+pub(super) struct PictureProbe {
+    pub byte: usize,
+    pub key: u64,
+    pub show: Box<dyn FnOnce(crate::thumbnail::Visit, &mut Window, &mut App)>,
+}
+
 /// A inline element used to render a inline text and support selectable.
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
 pub(super) struct Inline {
+    probes: Vec<PictureProbe>,
     id: ElementId,
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
@@ -77,6 +84,7 @@ impl Inline {
         Self {
             id: id.into(),
             links: Rc::new(links),
+            probes: Vec::new(),
             highlights,
             mono: Vec::new(),
             in_table: false,
@@ -84,6 +92,11 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    pub(super) fn probes(mut self, probes: Vec<PictureProbe>) -> Self {
+        self.probes = probes;
+        self
     }
 
     pub(super) fn table_cell(mut self, in_table: bool) -> Self {
@@ -441,6 +454,19 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
+        // A paragraph can contain dozens of separate picture lines. Test
+        // the shaped position of each alternative, including soft wraps.
+        for probe in self.probes.drain(..) {
+            let layout = self.styled_text.layout();
+            let at = self.text.get(probe.byte..).and_then(|tail| tail.chars().next())
+                .and_then(|ch| glyph_start(layout, probe.byte, ch))
+                .or_else(|| layout.position_for_index(probe.byte))
+                .unwrap_or(bounds.origin);
+            let area = Bounds::new(at, gpui::size(px(1.), layout.line_height()));
+            if let Some(ticket) = crate::thumbnail::visit(probe.key, area, window) {
+                (probe.show)(ticket, window, cx);
+            }
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         hitbox
     }

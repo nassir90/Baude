@@ -15,8 +15,11 @@ with tempfile.TemporaryDirectory() as root:
         folder.mkdir()
         env[key] = str(folder)
     env.update(BAUDE_SNAPSHOT_RENDER="1", BAUDE_UPDATE="0", BAUDE_SSH="false",
-               BAUDE_MENU_BAR="0", RECORD_ACT="passages:remove")
-    shot = Path(root, "removed.png")
-    result = subprocess.run([sys.argv[1], "--snapshot", shot, "--scene", "light", "--size", "1100x720"],
-                            env=env, capture_output=True, timeout=60, text=True, check=True)
-    assert shot.is_file() and "Record passage removal passed" in result.stderr, result.stderr
+               BAUDE_MENU_BAR="0")
+    for mode, expected in (("remove", "Record passage removal passed"), ("shared", "Ordinary chat selection ")):
+        env["RECORD_ACT"] = "passages:" + mode
+        shot = Path(root, mode + ".png")
+        result = subprocess.run([sys.argv[1], "--snapshot", shot, "--scene", "light", "--size", "1100x720"],
+                                env=env, capture_output=True, timeout=60, text=True, check=True)
+        if not shot.is_file() or expected not in result.stderr:
+            raise AssertionError(f"{mode}: {result.stderr}")

@@ -55,12 +55,15 @@ impl Record {
                     gpui_kit::text::set_chat_selection(window.window_handle().window_id(), Some((start, start + gpui::point(px(100.), px(0.)))));
                     cx.notify();
                 });
-                frame(cx).await;
-                let _ = weak.update_in(cx, |_, window, _| {
-                    let pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
-                    eprintln!("Ordinary chat selection {pieces:?}");
-                });
-                return;
+                for _ in 0..60 {
+                    frame(cx).await;
+                    let pieces = cx.update(|w, _| gpui_kit::text::shared_pieces(w.window_handle().window_id())).unwrap();
+                    if pieces.iter().any(|(_, text, _)| !text.trim().is_empty()) {
+                        eprintln!("Ordinary chat selection {pieces:?}");
+                        return;
+                    }
+                }
+                panic!("no ordinary chat selection appeared");
             }
             let mut drags = match mode.as_str() {
                 "middle" => [(30, 75., 31., 83.), (32, 24., 10., 125.)],
@@ -89,11 +92,13 @@ impl Record {
                     E::MouseMove(gpui::MouseMoveEvent { position: end + gpui::point(px(41.), px(50.)), ..Default::default() }),
                 ] {
                     if matches!(&event, E::MouseUp(_)) {
+                        let mut ready = false;
                         for _ in 0..60 {
-                            let ready = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(), c).is_some()).unwrap();
+                            ready = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(), c).is_some()).unwrap();
                             if ready { break; }
                             frame(cx).await;
                         }
+                        assert!(ready, "no live selection before release on drag {step}");
                     }
                     let _ = cx.update(|w,c| { w.dispatch_event(event,c); });
                     frame(cx).await;

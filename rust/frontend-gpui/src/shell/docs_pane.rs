@@ -124,6 +124,8 @@ pub struct DocsPane {
     pub glass: Option<(Hsla, f32)>,
     /// What the scenes ask of it (pages, pick:PAGE, crumb-menu:N), each done once its data's in.
     scene: Vec<String>,
+    /// One of them is waiting its moment: the next is after it.
+    scene_waits: bool,
     focus: FocusHandle,
 }
 
@@ -188,6 +190,7 @@ impl DocsPane {
             full_width: true,
             glass: None,
             scene: Vec::new(),
+            scene_waits: false,
             focus: cx.focus_handle(),
         }
     }
@@ -304,7 +307,7 @@ impl DocsPane {
             self.say(toast, cx);
         }
         self.arm(cx);
-        if self.core.listed() && self.core.sensitive && !self.scene.is_empty() {
+        if self.core.listed() && (self.core.sensitive || self.core.saving()) && !self.scene.is_empty() && !self.scene_waits {
             let ask = self.scene.remove(0);
             if let Some(rest) = ask.strip_prefix("hold:") {
                 // (hold:accept:0.5: Accept held halfway, once there are changes to decide)
@@ -340,11 +343,13 @@ impl DocsPane {
     /// The scenes' decide:accept, decide:reject (:all: every one), step:N and type:LINE:TEXT (written at a line's end as
     /// a hand would, the box focused), done a moment after the page is drawn with its changes.
     fn scene_changes(&mut self, ask: String, cx: &mut Context<Self>) {
+        self.scene_waits = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let Some(window) = cx.update(|cx| cx.windows().first().copied()) else { return };
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |pane, cx| {
+                    pane.scene_waits = false;
                     if let Some(which) = ask.strip_prefix("decide:") {
                         pane.decide(which.starts_with("accept"), which.ends_with(":all"), cx);
                     } else if let Some(n) = ask.strip_prefix("step:") {

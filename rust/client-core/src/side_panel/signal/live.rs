@@ -144,24 +144,26 @@ impl Discovery {
             Ok(dbs) => result.dbs = dbs.clone(),
         }
         self.schemas.retain(|key, entry| fresh(entry) && result.dbs.contains(key));
-        let needed: Vec<_> = result.dbs.iter().filter(|key| !self.schemas.contains_key(*key)).collect();
-        let requests = stream::iter(needed).map(|key| {
-            let req = ask(crate::db_view::schema(&key.0, &key.2));
-            async move { (key, req.await) }
-        }).buffer_unordered(3);
-        futures_util::pin_mut!(requests);
-        while let Ok(Some((key, reply))) = timeout_at(deadline, requests.next()).await {
-            let value = reply.ok_or_else(|| no_schema(key)).and_then(|schema| {
-                if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
-                    return Err(format!("{}/{}: {reason}", key.0, key.2));
-                }
-                Ok(schema.tables.unwrap_or_default().into_iter().map(|t| Table {
-                    container: key.0.clone(), engine: key.1.clone(), database: key.2.clone(),
-                    schema: t.schema, name: t.name,
-                    columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
-                }).collect())
-            });
-            self.schemas.insert(key.clone(), (Instant::now(), value));
+        {
+            let needed: Vec<_> = result.dbs.iter().filter(|key| !self.schemas.contains_key(*key)).collect();
+            let requests = stream::iter(needed).map(|key| {
+                let req = ask(crate::db_view::schema(&key.0, &key.2));
+                async move { (key, req.await) }
+            }).buffer_unordered(3);
+            futures_util::pin_mut!(requests);
+            while let Ok(Some((key, reply))) = timeout_at(deadline, requests.next()).await {
+                let value = reply.ok_or_else(|| no_schema(key)).and_then(|schema| {
+                    if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
+                        return Err(format!("{}/{}: {reason}", key.0, key.2));
+                    }
+                    Ok(schema.tables.unwrap_or_default().into_iter().map(|t| Table {
+                        container: key.0.clone(), engine: key.1.clone(), database: key.2.clone(),
+                        schema: t.schema, name: t.name,
+                        columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
+                    }).collect())
+                });
+                self.schemas.insert(key.clone(), (Instant::now(), value));
+            }
         }
         // Completion order is irrelevant, including when a previous failure is retried.
         let mut errors = Vec::new();
@@ -243,6 +245,7 @@ impl Signal {
             }
         }
         let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
+        let discovery = &mut *discovery;
         let found = std::thread::scope(|s| {
             s.spawn(|| {
                 let client = &host.client;

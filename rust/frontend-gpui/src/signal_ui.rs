@@ -1210,7 +1210,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());
     let name = surface.to_owned();
-    let _ = shell;
+    let id = shell.signal_state().picks.begin();
     cx.spawn(async move |weak, cx| {
         let s2 = signal.clone();
         let found = cx
@@ -1220,6 +1220,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
             )
             .await;
         let _ = weak.update(cx, |this, cx| {
+            if !this.signal_state().picks.finish(id) { return; }
             let opened = found.is_some_and(|(t, c)| {
                 this.signal_open_database(
                     &t.container,

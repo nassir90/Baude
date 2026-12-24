@@ -45,6 +45,7 @@ use gpui::{
     Subscription, Window, WindowOptions, div, prelude::*,
     px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{
     ActiveTheme, Root, Selectable, Sizable, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
@@ -343,8 +344,8 @@ pub struct Record {
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
-    /// A link right-clicked: what its menu copies, and where it is.
-    link_menu: Option<(client_core::links::Copied, gpui::Point<gpui::Pixels>)>,
+    /// A link right-clicked: its menu.
+    link_menu: Option<gpui_kit::menu::MenuAt>,
     /// The host picked's notebooks read at least once since it was picked; its first notebook to be opened once they
     /// are (picked from the dropdown), and now (they're in).
     read_once: bool,
@@ -4147,20 +4148,7 @@ impl Render for Record {
             .name_card
             .as_ref()
             .map(|(item, at)| frontend_gpui::ref_list::card(&frontend_gpui::ref_list::Row { item: item.clone(), face: None }, *at, cx));
-        // (a link in a chat right-clicked: what it copies, and Copy where a passage is selected)
-        let link_menu = self.link_menu.clone().map(|(copied, at)| {
-            use frontend_gpui::ui::{press_item, press_menu};
-            let put = |text: String| move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                this.link_menu = None;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                cx.notify();
-            };
-            let mut items = vec![press_item("link-copy", copied.label(), cx, put(copied.text().to_owned()))];
-            if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
-                items.push(press_item("sel-copy", say("common.copy", &[]), cx, put(picked)));
-            }
-            press_menu(at, 180., |this: &mut Self| this.link_menu = None, items, cx)
-        });
+        let link_menu = self.link_menu.as_ref().map(gpui_kit::menu::MenuAt::view);
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
@@ -4409,7 +4397,7 @@ impl Render for Record {
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .selected(self.menu_open)
-            .on_click(move |_, _, cx| {
+            .opens_on_press(self.menu_open, move |_, _, cx| {
                 menu_me.update(cx, |this, cx| {
                     // (a press that shut it, as it went down outside: not opened again)
                     let just_shut = this.menu_shut.is_some_and(|at| at.elapsed() < Duration::from_millis(250));
@@ -4488,12 +4476,6 @@ impl Render for Record {
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
             .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-                // (Esc: a link's menu closed, before anything else)
-                if ev.keystroke.key == "escape" && this.link_menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
@@ -4646,6 +4628,25 @@ impl Render for Record {
 }
 
 impl Record {
+    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::menu::{MenuAt, PopupMenu, PopupMenuItem};
+        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
+            items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
+            }));
+        }
+        self.link_menu = Some(MenuAt::open(
+            at,
+            None,
+            window,
+            cx,
+            |menu, _, _| items.into_iter().fold(menu, PopupMenu::item),
+            |this: &mut Self| this.link_menu = None,
+        ));
+    }
+
     /// The chat read beside the notes: the tab shown if it's a chat, else the one read last.
     fn chat_read(&self) -> Option<&OpenChat> {
         match self.tabs.get(self.selected) {
@@ -5603,14 +5604,13 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         }
     }
 
-    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut App) {
+    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
         let copied = match link {
             frontend_gpui::signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
             frontend_gpui::signal_ui::LinkAt::Name(copied) => copied,
         };
         let _ = this.update(cx, |this, cx| {
-            this.link_menu = Some((copied, at));
-            cx.notify();
+            this.show_link_menu(copied, at, window, cx);
         });
     }
 }
@@ -5630,8 +5630,7 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
         in_window.window_handle().window_id() == window
             && me
                 .update(cx, |this, cx| {
-                    this.link_menu = Some((client_core::links::Copied::Link(url.to_owned()), at));
-                    cx.notify();
+                    this.show_link_menu(client_core::links::Copied::Link(url.to_owned()), at, in_window, cx);
                 })
                 .is_ok()
     });

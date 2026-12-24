@@ -132,3 +132,9 @@ fn shown(pill: pull_links::Pill, cx: &App) -> Pill {
         },
     }
 }
+
+/// A right-clicked link's menu item: what it goes to, copied.
+pub fn copy_item(copied: client_core::links::Copied) -> gpui_kit::menu::PopupMenuItem {
+    gpui_kit::menu::PopupMenuItem::new(copied.label())
+        .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.text().to_owned())))
+}

@@ -1101,7 +1101,7 @@ impl Shell {
                 // (a file's once the chat's folder is known)
                 let ready = matches!(menu, md_links::Menu::File(_)) || path.contains("://");
                 if ready {
-                    self.link_menu = Some((menu, gpui::point(px(620.), px(420.)), window.window_handle()));
+                    self.link_menu(menu, gpui::point(px(620.), px(420.)), window, cx);
                 }
                 ready
             } else {

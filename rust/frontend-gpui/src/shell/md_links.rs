@@ -162,7 +162,7 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
         let here = window.window_handle();
         shell_of(here.window_id()).is_some_and(|shell| {
             pressed_chat(&shell, cx);
-            show_menu(&shell, Menu::of(url), at, here, cx)
+            show_menu(&shell, Menu::of(url), at, window, cx)
         })
     });
 }
@@ -180,23 +180,18 @@ impl Menu {
     }
 }
 
-pub(super) fn show_menu(shell: &gpui::WeakEntity<super::Shell>, menu: Menu, at: gpui::Point<gpui::Pixels>, over: gpui::AnyWindowHandle, cx: &mut App) -> bool {
-    shell
-        .update(cx, |this, cx| {
-            this.link_menu = Some((menu, at, over));
-            cx.notify();
-        })
-        .is_ok()
+pub(super) fn show_menu(shell: &gpui::WeakEntity<super::Shell>, menu: Menu, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    shell.update(cx, |this, cx| this.link_menu(menu, at, window, cx)).is_ok()
 }
 
 /// A link of Signal's reply right-clicked (signal_ui): an address as any other, a name what it copies.
-pub(super) fn signal_menu(shell: &gpui::WeakEntity<super::Shell>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, over: gpui::AnyWindowHandle, cx: &mut App) {
+pub(super) fn signal_menu(shell: &gpui::WeakEntity<super::Shell>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
     pressed_chat(shell, cx);
     let menu = match link {
         frontend_gpui::signal_ui::LinkAt::Url(url) => Menu::of(&url),
         frontend_gpui::signal_ui::LinkAt::Name(copied) => Menu::Copy(copied),
     };
-    show_menu(shell, menu, at, over, cx);
+    show_menu(shell, menu, at, window, cx);
 }
 
 /// A window whose links open through shell, over it: each Baude window's its own (⌘N's too), a frame's the one it's of.
@@ -538,31 +533,35 @@ impl super::Shell {
         }
     }
 
-    /// A file link's right-click menu (GTK's html_links popup): what it is opened (a folder in Files, or the file
-    /// manager; a picture, a video, a sound or a PDF large, or in its own app; any other file as a page, in the person's
-    /// browser or Emission, a host's served through it), Open in Files, Copy Path. Taken on the press, gone on a press
-    /// anywhere else.
-    pub(super) fn link_menu_view(&self, window: &Window, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
-        use frontend_gpui::ui::{press_item, press_menu};
-        let (menu, at, from) = self.link_menu.clone().filter(|(.., over)| *over == window.window_handle())?;
+    /// A link's right-click menu: a file's, or what any other copies; with a passage selected, its own Copy (and
+    /// Bookmark…) after the link's.
+    fn link_menu_items(&self, menu: Menu, from: gpui::AnyWindowHandle, cx: &mut gpui::Context<Self>) -> Vec<gpui_kit::menu::PopupMenuItem> {
         let mut items = match menu {
             Menu::File(linked) => self.file_items(linked, from, cx),
-            Menu::Copy(copied) => vec![press_item("link-copy", copied.label(), cx, move |this: &mut Self, _, cx| {
-                this.link_menu = None;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.text().to_owned()));
-                cx.notify();
-            })],
+            Menu::Copy(copied) => vec![frontend_gpui::link_pills::copy_item(copied)],
         };
-        // (a passage selected: its own Copy after the link's)
         if self.chat_sel_text().is_some() {
             items.extend(self.selection_items(from, cx));
         }
-        Some(press_menu(at, 200., |this| this.link_menu = None, items, cx))
+        items
     }
 
-    fn file_items(&self, linked: Linked, from: gpui::AnyWindowHandle, cx: &mut gpui::Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+    pub(super) fn link_menu(&mut self, menu: Menu, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let items = self.link_menu_items(menu, window.window_handle(), cx);
+        self.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, gpui_kit::menu::PopupMenu::item));
+    }
+
+    /// A file link's right-click menu (GTK's html_links popup): what it is opened (a folder in Files, or the file
+    /// manager; a picture, a video, a sound or a PDF large, or in its own app; any other file as a page, in the person's
+    /// browser or Emission, a host's served through it), Open in Files, Copy Path.
+    fn file_items(&self, linked: Linked, from: gpui::AnyWindowHandle, cx: &mut gpui::Context<Self>) -> Vec<gpui_kit::menu::PopupMenuItem> {
         use client_core::linked_media::Kind;
-        use frontend_gpui::ui::press_item;
+        use gpui_kit::menu::PopupMenuItem;
+        let shell = cx.entity();
+        let item = |label: String, act: Box<dyn Fn(&mut Self, &mut gpui::Context<Self>)>| {
+            let shell = shell.clone();
+            PopupMenuItem::new(label).on_click(move |_, _, cx| shell.update(cx, |this, cx| act(this, cx)))
+        };
         let path = linked.path().clone();
         let folder = match &linked {
             Linked::Here { path, .. } => path.is_dir(),
@@ -573,41 +572,35 @@ impl super::Shell {
         if let Some(kind) = Kind::of(&path).filter(|_| !folder) {
             let word = if matches!(kind, Kind::Video | Kind::Audio) { say("linked_media.play", &[]) } else { say("common.view", &[]) };
             let (l1, l2) = (linked.clone(), linked.clone());
-            items.push(press_item("link-view", word, cx, move |this, _, cx| {
-                this.link_menu = None;
+            items.push(item(word, Box::new(move |this, cx| {
                 this.open_media(l1.clone(), false, from, cx);
-            }));
-            items.push(press_item("link-outside", say("images.open_with_default_app", &[]), cx, move |this, _, cx| {
-                this.link_menu = None;
+            })));
+            items.push(item(say("images.open_with_default_app", &[]), Box::new(move |this, cx| {
                 this.open_media(l2.clone(), true, from, cx);
-            }));
+            })));
         } else if !folder {
-            for (id, word, how) in [
-                ("link-open-yours", "html_links.open_in_your_browser", In::Yours),
-                ("link-open-internal", "html_links.open_in_internal_browser", In::Internal),
+            for (word, how) in [
+                ("html_links.open_in_your_browser", In::Yours),
+                ("html_links.open_in_internal_browser", In::Internal),
             ] {
                 let linked = linked.clone();
-                items.push(press_item(id, say(word, &[]), cx, move |this, _, cx| {
-                    this.link_menu = None;
+                items.push(item(say(word, &[]), Box::new(move |this, cx| {
                     open_page(this, linked.clone(), how, cx);
-                }));
+                })));
             }
         }
         let p = path.clone();
-        items.push(press_item("link-files", say("linked_media.open_in_files", &[]), cx, move |this, _, cx| {
-            this.link_menu = None;
+        items.push(item(say("linked_media.open_in_files", &[]), Box::new(move |this, cx| {
             this.open_in_files(&p, folder, cx);
             this.main_in_front(Some(from), cx);
-        }));
+        })));
         if folder && here {
-            items.push(press_item("link-manager", say("linked_media.open_folder_outside", &[]), cx, move |this, _, cx| {
-                this.link_menu = None;
+            items.push(item(say("linked_media.open_folder_outside", &[]), Box::new(move |this, cx| {
                 client_core::side_panel::files::launch(&path.to_string_lossy(), true);
                 cx.notify();
-            }));
+            })));
         }
-        items.push(press_item("link-copy-path", say("code_view.copy_path", &[]), cx, move |this, _, cx| {
-            this.link_menu = None;
+        items.push(item(say("code_view.copy_path", &[]), Box::new(move |this, cx| {
             let line = match &linked {
                 Linked::Here { line, .. } => *line,
                 Linked::Remote { .. } => None,
@@ -615,7 +608,7 @@ impl super::Shell {
             let text = client_core::links::path_at_line(linked.path(), line);
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             cx.notify();
-        }));
+        })));
         items
     }
 }

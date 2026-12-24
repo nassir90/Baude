@@ -5,11 +5,10 @@
 use client_core::{copy::say, record::bookmarks::Source, state::HostItem};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_kit::input::{Input, InputState};
+use gpui_kit::{input::{Input, InputState}, menu::{PopupMenu, PopupMenuItem}};
 
-use frontend_gpui::ui::{press_item, press_menu};
 use super::{
     Shell,
     area::Overlay,
@@ -46,38 +45,30 @@ pub(super) struct Bookmarking {
 impl Shell {
     /// A right-click in the chat: with a passage selected, its menu (Copy, and Bookmark… in a Bot's chats) where the
     /// pointer is. Nothing selected: left to what's under it.
-    pub(super) fn chat_sel_menu_at(&mut self, at: Point<Pixels>, window: &gpui::Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn chat_sel_menu_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.chat_sel_text().is_none() {
             return false;
         }
-        self.sel_menu = Some((at, window.window_handle()));
-        cx.notify();
+        let items = self.selection_items(window.window_handle(), cx);
+        self.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, PopupMenu::item));
         true
     }
 
-    /// The selection's menu: Copy; Bookmark… where the chat's a Bot's (taken on the press, gone on one elsewhere).
-    pub(super) fn sel_menu_view(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (at, from) = self.sel_menu.filter(|(_, over)| *over == window.window_handle())?;
-        Some(press_menu(at, 180., |this| this.sel_menu = None, self.selection_items(from, cx), cx))
-    }
-
     /// What a selected passage's right-click offers in a window (from): Copy, and Bookmark… in a Bot's chats.
-    pub(super) fn selection_items(&self, from: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
-        let mut items = vec![press_item("sel-copy", say("common.copy", &[]), cx, |this: &mut Self, _, cx| {
-            this.sel_menu = None;
-            this.link_menu = None;
-            this.chat_sel_copy(cx);
-            cx.notify();
+    pub(super) fn selection_items(&self, from: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> Vec<PopupMenuItem> {
+        let (copy, mark) = (cx.entity(), cx.entity());
+        let mut items = vec![PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
+            copy.update(cx, |this, cx| this.chat_sel_copy(cx));
         })];
         if target(self).is_some() {
-            items.push(press_item("sel-bookmark", say("bookmarks.bookmark", &[]), cx, move |this, _, cx| {
-                this.sel_menu = None;
-                this.link_menu = None;
-                // (its box is the Baude window's, wherever the passage was)
-                this.main_in_front(Some(from), cx);
-                let (weak, main) = (cx.entity().downgrade(), this.window);
-                cx.defer(move |cx| {
-                    let _ = main.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.ask_bookmark(window, cx)));
+            items.push(PopupMenuItem::new(say("bookmarks.bookmark", &[])).on_click(move |_, _, cx| {
+                mark.update(cx, |this, cx| {
+                    // (its box is the Baude window's, wherever the passage was)
+                    this.main_in_front(Some(from), cx);
+                    let (weak, main) = (cx.entity().downgrade(), this.window);
+                    cx.defer(move |cx| {
+                        let _ = main.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.ask_bookmark(window, cx)));
+                    });
                 });
             }));
         }

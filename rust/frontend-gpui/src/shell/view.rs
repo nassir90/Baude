@@ -1742,7 +1742,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .as_ref()
             .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
-            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
+            // (one not reached now, by its name still)
+            .or_else(|| new_key.as_ref().filter(|k| self.frame.local.as_ref() != Some(k)).map(|k| self.new_host_name(k)))
             .unwrap_or_else(|| say("senders.local", &[])) };
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
         // quietly)
@@ -2505,7 +2506,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.pick_new_host(key),
+                        Menu::Host => this.pick_new_host(key, cx),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => {
                             desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
@@ -3284,7 +3285,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let dots = dots_row(shown, cx);
         let mut details = self.mode_notices();
         if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
-            details.insert(0, (error, true));
+            // (a start on the host picked that failed: said quietly, as a host's state is)
+            details.insert(0, (error, !self.pick_failed()));
         }
         let status = row()
             .min_h(px(26.))

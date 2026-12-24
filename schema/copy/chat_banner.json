@@ -3,6 +3,9 @@
   "messages": {
     "missing": "{$name} no longer has this chat",
     "missing_because": "{$name} couldn't take this chat up again: {$reason}",
+    "refused": "{$name} wouldn't open this chat: {$why}",
+    "unread": "Couldn't read this chat from {$name}: {$why}",
+    "dropped": "Lost the connection to {$host}",
     "new_chat": "New chat",
     "api_status": "The API returned {$status}",
     "api_silent": "The API didn't answer",

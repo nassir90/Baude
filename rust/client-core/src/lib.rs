@@ -28,6 +28,12 @@ pub mod botmemory;
 pub mod boxdraft;
 pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod chat_line;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod code_apart;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wedged;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod code_context;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;

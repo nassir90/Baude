@@ -935,23 +935,9 @@ impl Books {
 /// looked for still, or out of reach (and why it was, as the last try said); None while it's there. name: what the
 /// window calls it.
 pub fn host_said(remote: Option<&crate::hosts::Remote>, name: &str) -> Option<String> {
-    use crate::{copy::say, state::LinkState};
-    let host = [("host", name.into())];
-    let Some(r) = remote else { return Some(say("hosts.looking", &host)) };
-    if r.deactivated || r.link == LinkState::Deactivated {
-        return Some(say("hosts.deactivated", &host));
-    }
-    // (stopping or restarting: said as it goes (P253-1))
-    if let Some(said) = r.said_stopping(name) {
-        return Some(said);
-    }
-    match &r.link {
-        LinkState::Connected => None,
-        LinkState::Connecting => Some(say("hosts.looking", &host)),
-        LinkState::Disconnected(why) if !why.trim().is_empty() => {
-            Some(say("hosts.down_because", &[("host", name.into()), ("why", why.as_str().into())]))
-        }
-        _ => Some(say("hosts.down", &host)),
+    match remote {
+        Some(r) => r.in_the_way(name),
+        None => Some(crate::copy::say("hosts.looking", &[("host", name.into())])),
     }
 }
 

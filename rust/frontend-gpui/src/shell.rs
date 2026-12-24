@@ -1808,28 +1808,13 @@ impl Shell {
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }
-                    let link = if stopping.is_some() { stopping } else { match &remote.link {
-                        LinkState::Connecting => {
-                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                    let link = stopping.or_else(|| {
+                        let said = remote.in_the_way(&label)?;
+                        if matches!(remote.link, LinkState::Disconnected(_)) && (!remote.mine() || remote.chats.is_empty()) {
+                            problems.push(said.clone());
                         }
-                        LinkState::Connected => None,
-                        LinkState::Disconnected(reason) => {
-                            let line = say(
-                                "hosts.down_because",
-                                &[
-                                    ("host", label.as_str().into()),
-                                    ("why", reason.to_string().into()),
-                                ],
-                            );
-                            if !remote.mine() || remote.chats.is_empty() {
-                                problems.push(line.clone());
-                            }
-                            Some(line)
-                        }
-                        LinkState::Deactivated => {
-                            Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
-                        }
-                    } };
+                        Some(said)
+                    });
                     // (a subscription out on it, once however many of its chats run on it (P765): the status light's)
                     let outs: std::collections::BTreeSet<String> = remote
                         .chats

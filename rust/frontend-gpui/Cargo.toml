@@ -51,6 +51,7 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "f
 hayro = { version = "0.10", optional = true }
 
 [dev-dependencies]
+baude-bundled-themes = { path = "../bundled-themes" }
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]

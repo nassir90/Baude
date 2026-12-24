@@ -379,6 +379,55 @@ fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> V
 mod tests {
     use super::add_each;
 
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn appearance_changes_survive_a_light_only_theme(cx: &mut gpui::TestAppContext) {
+        use super::{Theme, ThemeMode, apply, asked_mode, follow_appearance, load};
+        use gpui::WindowAppearance;
+
+        let root = tempfile::tempdir().unwrap();
+        let package = |name| {
+            let path = baude_bundled_themes::package(root.path(), name).unwrap();
+            load(Some(&path)).unwrap()
+        };
+        let xp = package("XP");
+        let ice = package("IceWM");
+        cx.update(|cx| {
+            gpui_kit::theme::init(cx);
+            apply(&xp, ThemeMode::Light, None, cx).unwrap();
+        });
+        let handle = cx.add_window(|window, _| {
+            follow_appearance(window);
+            gpui::EmptyView
+        });
+        let system = cx.test_window(handle.into());
+        let change = |cx: &gpui::TestAppContext, appearance| {
+            cx.update(|_| system.simulate_appearance_change(appearance));
+            cx.run_until_parked();
+        };
+        change(cx, WindowAppearance::Light);
+        change(cx, WindowAppearance::Dark);
+        handle.update(cx, |_, window, cx| {
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_eq!(asked_mode(cx), ThemeMode::Dark);
+            // Settings uses the requested mode even when XP could only show light.
+            apply(&ice, asked_mode(cx), Some(window), cx).unwrap();
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+        }).unwrap();
+        // Both Baude and standalone Emission use this appearance observer.
+        let dark = cx.update(|cx| Theme::global(cx).background);
+        change(cx, WindowAppearance::Light);
+        cx.update(|cx| {
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_ne!(Theme::global(cx).background, dark);
+        });
+        change(cx, WindowAppearance::Dark);
+        cx.update(|cx| {
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+            assert_eq!(Theme::global(cx).background, dark);
+        });
+    }
+
     #[test]
     fn a_length_is_read_from_the_tokens() {
         assert_eq!((super::px("gap.inside"), super::px("no.such")), (6., 0.));

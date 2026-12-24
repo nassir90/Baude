@@ -1078,13 +1078,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
         // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
-        let ink = if skin.scened() {
-            skin.header_ink()
-                .or(header_css.color.map(hsla))
-                .unwrap_or(theme.foreground)
-        } else {
-            header_css.color.map(hsla).unwrap_or(theme.foreground)
-        };
+        let header_ink = skin.header_ink().filter(|_| skin.scened()).or(header_css.color.map(hsla));
+        let ink = header_ink.unwrap_or(theme.foreground);
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
@@ -1450,7 +1445,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(self, cx))
+            .child(super::side_panel::signal::header_button(header_ink, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1999,6 +1994,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
                 let in_pane = !active && in_panes.contains(chat);
+                const SELECTED: &[&str] = &["selected"];
+                let list = Node::new("list", &["navigation-sidebar"]);
+                let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
                 let title = desktop::chat_title(&chat_row.chat);
                 let depth = chat_row.depth;
                 let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
@@ -2062,6 +2060,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     || (chat_row.chat.archived == Some(true) && group.key != "archived"),
                                 |el| el.text_color(dim),
                             )
+                            // XP sets the selection background on the row and its ink on the child label.
+                            .when(active && !dressed, |el| {
+                                let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
+                                el.when_some(label.color, |el, color| el.text_color(hsla(color)))
+                            })
                             // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
@@ -2263,13 +2266,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 rows = rows.child({
                     // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
                     // paints one: IceWM's navy selection; else the tokens' shade)
-                    const SELECTED: &[&str] = &["selected"];
-                    let css = skin.look(&[
-                        FRAME,
-                        SIDEBAR,
-                        Node::new("list", &["navigation-sidebar"]),
-                        Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] }),
-                    ]);
+                    let css = skin.look(&[FRAME, SIDEBAR, list, chat_node]);
                     let inner = div()
                         .id(id)
                         .h(px(height))

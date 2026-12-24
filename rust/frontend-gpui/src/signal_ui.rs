@@ -478,18 +478,19 @@ fn watch<H: SignalHost>(signal: &Arc<Signal>, cx: &mut Context<H>) {
 
 /// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
 /// of this chat's two switches (signal_menu).
-pub fn header_button<H: SignalHost>(shell: &H, cx: &mut Context<H>) -> AnyElement {
+pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Context<H>) -> AnyElement {
     let theme = cx.theme().clone();
     let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
     let (tip, css) = core::button_state(signal.as_deref(), on, links);
-    let ink = if css.contains(&"ref-on") {
-        theme.primary
+    // Signal sits directly on the title bar, outside the raised button faces.
+    let running = css.contains(&"ref-on");
+    let ink = if running {
+        header_ink.unwrap_or(theme.primary)
     } else if css.contains(&"ref-links") {
-        theme.primary.opacity(0.5)
+        header_ink.map_or_else(|| theme.primary.opacity(0.5), |ink| ink.opacity(0.85))
     } else {
-        theme.foreground
+        header_ink.unwrap_or(theme.foreground)
     };
-    let _ = shell;
     let button = flat("signal-button")
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
@@ -575,6 +576,10 @@ pub fn header_button<H: SignalHost>(shell: &H, cx: &mut Context<H>) -> AnyElemen
     div()
         .relative()
         .child(button)
+        // Keep the running state distinct when the header supplies a single ink.
+        .when(running && header_ink.is_some(), |el| {
+            el.child(div().absolute().bottom(px(2.)).left(px(8.)).right(px(8.)).h(px(2.)).bg(ink))
+        })
         .children(menu)
         .into_any_element()
 }

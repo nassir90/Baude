@@ -935,7 +935,6 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                     reader.set_host(Some(host));
                 }
                 let found = reader.find_table(target.table.as_deref(), target.column.as_deref());
-                if let Err(reason) = found { return Destination::Problem(reason); }
                 if let Ok(Some(table)) = found {
                     target.container = table.container;
                     target.database = table.database;
@@ -948,6 +947,7 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
                             return Destination::Link(Click::Open { path, line });
                         }
                     }
+                    if r.locations.is_empty() && let Err(reason) = found { return Destination::Problem(reason); }
                     return Destination::Link(Click::Explain(r));
                 }
             } else if let Some(signal) = signal {
@@ -1322,6 +1322,12 @@ mod tests {
         assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
         let signal = Signal::cached(&place(folder)).expect("cold palette lookup starts a halted reader");
         assert!(signal.halted());
+        {
+            let mut state = signal.live.lock().unwrap();
+            state.problem = Some("No Postgres server is running".into());
+            state.databases = Some((std::time::Instant::now(), vec![], vec![]));
+        }
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
         std::fs::remove_file(dir.path().join("schema.sql")).unwrap();
         assert!(matches!(destination(folder, "user"), Destination::Link(Click::Explain(r))
             if r.locations[0].role == "table"));

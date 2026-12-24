@@ -2124,6 +2124,7 @@ impl Record {
     /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if self.store.reading.is_some() {
             self.project.pending = Some(name.to_owned());
             if !self.project.loading { self.reload_project(cx); }
@@ -4434,7 +4435,7 @@ impl Record {
             metrics,
             window,
             cx,
-            |this, index, _| this.right_page = index,
+            |this, index, cx| { frontend_gpui::signal_ui::cancel_pick(this, cx); this.right_page = index; },
         );
         if shown == 0 {
             let body = self.meta_view(window, cx);
@@ -5215,6 +5216,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if open { self.reload_project(cx); }
     }
 

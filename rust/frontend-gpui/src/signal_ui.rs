@@ -295,13 +295,10 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
                     }
                     found
                 } else if let Some(name) = ask.strip_prefix("signal-hover:") {
-                    // (the pointer on a name's link: its Git row lit, its database looked for)
+                    // Hover only reads cached references.
                     if let Some(sig) = current()
                         && sig.with(|st| st.refs.get(name).is_some_and(|r| r.found()))
                     {
-                        if page::db_target(&sig, name, None).is_some() {
-                            sig.prefetch_db();
-                        }
                         let lit = page::hover(&sig, name);
                         if let Some(git) = shell.signal_git() {
                             git.update(cx, |git, cx| git.hover(lit, cx));
@@ -1084,12 +1081,6 @@ fn paragraph<H: SignalHost>(
                     return;
                 }
                 with(|w| w.hovered = uri.clone());
-                // (a table or column: its running database looked for now, so a click opens it at once)
-                if let (Some(s), Some(sig)) = (&uri, current())
-                    && page::db_target(&sig, s, with(|w| w.message.clone()).as_deref()).is_some()
-                {
-                    sig.prefetch_db();
-                }
                 let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
                 let _ = weak.update(cx, |this, cx| {
                     if let Some(git) = this.signal_git() {
@@ -1158,6 +1149,7 @@ fn paragraph<H: SignalHost>(
 
 /// A Signal link clicked (open_ref).
 fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: &mut Context<H>) {
+    cancel_pick(shell, cx);
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     match page::click_in(&signal, surface, message.as_deref()) {
@@ -1213,6 +1205,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
 /// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
 /// (or the database), its popover.
 fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: &mut Context<H>) {
+    cancel_pick(shell, cx);
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());

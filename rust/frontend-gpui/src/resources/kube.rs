@@ -402,7 +402,7 @@ pub trait KubeOps: ResCore {
         k.namespaces.clear();
         let previous = k.context.take().or_else(|| name.clone());
         let heading = kube_view::context_heading(k.none_yet, name.is_some(), &reason);
-        k.removed = name.filter(|_| !k.none_yet);
+        k.removed = name.or_else(|| previous.clone()).or_else(|| k.removed.clone());
         k.server.clear();
         k.sections.clear();
         k.generation += 1;

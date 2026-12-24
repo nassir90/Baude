@@ -127,6 +127,7 @@ pub struct Signal {
     /// The host its chats run on (what it asks about databases and the catalogue), and what it said.
     host: Mutex<Option<live::Host>>,
     live: Mutex<live::Live>,
+    discovery: Mutex<live::Discovery>,
     /// The language servers (lsp.rs), started as code names need them.
     code: Mutex<lsp::Code>,
 }
@@ -184,6 +185,7 @@ impl Signal {
             tools_socket: Mutex::new(None),
             host: Mutex::new(None),
             live: Mutex::new(live::Live::default()),
+            discovery: Mutex::default(),
             code: Mutex::new(lsp::Code::default()),
         });
         let worker = Arc::downgrade(&signal);

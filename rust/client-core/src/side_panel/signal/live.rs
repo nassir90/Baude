@@ -83,6 +83,7 @@ struct RawCatalogueEntry {
 #[derive(Default)]
 pub struct Live {
     pub databases: Option<(Instant, Vec<Table>, Vec<(String, String, String)>)>,
+    pub problem: Option<String>,
     pub catalogue: Option<(Instant, BTreeMap<String, Entry>)>,
 }
 
@@ -107,77 +108,94 @@ impl Lookup<'_> {
 struct Scan {
     tables: Vec<Table>,
     dbs: Vec<Database>,
-    complete: bool,
     problem: Option<String>,
 }
 
-async fn scan<F, Fut>(target: Option<Lookup<'_>>, budget: Duration, ask: F) -> Scan
-where
-    F: Fn(Databases) -> Fut,
-    Fut: std::future::Future<Output = Option<DatabasesReply>>,
-{
-    use futures_util::{stream, StreamExt};
-    use tokio::time::{Instant, timeout_at};
-    let deadline = Instant::now() + budget;
-    let mut result = Scan::default();
-    let Ok(Some(servers)) = timeout_at(deadline, ask(crate::db_view::servers())).await else {
-        result.problem = Some(crate::copy::say("references.no_server_list", &[]));
-        return result;
-    };
-    if let Some(reason) = servers.error.filter(|e| !e.is_empty()) {
-        result.problem = Some(reason);
-        return result;
-    }
-    let engines: BTreeMap<_, _> = servers.servers.unwrap_or_default().into_iter()
-        .map(|s| (s.container, s.engine.unwrap_or_else(|| "postgres".into()))).collect();
-    for (container, names) in servers.databases.unwrap_or_default() {
-        let engine = engines.get(&container).map_or("postgres", String::as_str);
-        for database in names {
-            result.dbs.push((container.clone(), engine.to_owned(), database));
-        }
-    }
-    let mut missing = std::collections::BTreeSet::new();
-    {
-        let requests = stream::iter(result.dbs.iter().enumerate()).map(|(i, (server, _, db))| {
-            let request = ask(crate::db_view::schema(server, db));
-            async move { (i, request.await) }
-        }).buffer_unordered(3);
-        futures_util::pin_mut!(requests);
-        let mut pending: std::collections::BTreeSet<_> = (0..result.dbs.len()).collect();
-        while !pending.is_empty() {
-            let Ok(Some((i, reply))) = timeout_at(deadline, requests.next()).await else { break };
-            pending.remove(&i);
-            let (container, engine, database) = &result.dbs[i];
-            let Some(schema) = reply.filter(|s| s.error.as_deref().is_none_or(str::is_empty)) else {
-                missing.insert(container.clone());
-                continue;
-            };
-            for t in schema.tables.unwrap_or_default() {
-                let table = Table {
-                    container: container.clone(), engine: engine.clone(), database: database.clone(),
-                    schema: t.schema, name: t.name,
-                    columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
-                };
-                if let Some(target) = target {
-                    if target.matches(&table) {
-                        return Scan { tables: vec![table], ..Default::default() };
-                    }
-                } else {
-                    result.tables.push(table);
-                }
-            }
-        }
-        missing.extend(pending.into_iter().map(|i| result.dbs[i].0.clone()));
-    }
-    if !missing.is_empty() {
-        let names = missing.into_iter().collect::<Vec<_>>().join(", ");
-        result.problem = Some(crate::copy::say("references.no_schema", &[("servers", names.into())]));
-    } else if target.is_none() {
-        result.complete = true;
-    }
-    result
+const FAILURE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    servers: Option<(Instant, Result<Vec<Database>, String>)>,
+    schemas: BTreeMap<Database, (Instant, Result<Vec<Table>, String>)>,
 }
 
+fn fresh<T>((at, reply): &(Instant, Result<T, String>)) -> bool {
+    at.elapsed() < if reply.is_ok() { TTL } else { FAILURE_TTL }
+}
+
+impl Discovery {
+    async fn scan<F, Fut>(&mut self, budget: Duration, ask: F) -> Scan
+    where
+        F: Fn(Databases) -> Fut,
+        Fut: std::future::Future<Output = Option<DatabasesReply>>,
+    {
+        use futures_util::{stream, StreamExt};
+        use tokio::time::timeout_at;
+        let deadline = tokio::time::Instant::now() + budget;
+        if !self.servers.as_ref().is_some_and(fresh) {
+            let reply = timeout_at(deadline, ask(crate::db_view::servers())).await.ok().flatten()
+                .ok_or_else(|| crate::copy::say("references.no_server_list", &[]))
+                .and_then(database_order);
+            self.servers = Some((Instant::now(), reply));
+        }
+        let mut result = Scan::default();
+        match &self.servers.as_ref().unwrap().1 {
+            Err(reason) => return Scan { problem: Some(reason.clone()), ..result },
+            Ok(dbs) => result.dbs = dbs.clone(),
+        }
+        self.schemas.retain(|key, entry| fresh(entry) && result.dbs.contains(key));
+        let needed: Vec<_> = result.dbs.iter().filter(|key| !self.schemas.contains_key(*key)).collect();
+        let requests = stream::iter(needed).map(|key| {
+            let req = ask(crate::db_view::schema(&key.0, &key.2));
+            async move { (key, req.await) }
+        }).buffer_unordered(3);
+        futures_util::pin_mut!(requests);
+        while let Ok(Some((key, reply))) = timeout_at(deadline, requests.next()).await {
+            let value = reply.ok_or_else(|| no_schema(key)).and_then(|schema| {
+                if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
+                    return Err(format!("{}/{}: {reason}", key.0, key.2));
+                }
+                Ok(schema.tables.unwrap_or_default().into_iter().map(|t| Table {
+                    container: key.0.clone(), engine: key.1.clone(), database: key.2.clone(),
+                    schema: t.schema, name: t.name,
+                    columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
+                }).collect())
+            });
+            self.schemas.insert(key.clone(), (Instant::now(), value));
+        }
+        // Completion order is irrelevant, including when a previous failure is retried.
+        let mut errors = Vec::new();
+        for key in &result.dbs {
+            let (_, reply) = self.schemas.entry(key.clone()).or_insert_with(|| (Instant::now(), Err(no_schema(key))));
+            match reply {
+                Ok(tables) => result.tables.extend_from_slice(tables),
+                Err(message) => errors.push(message.clone()),
+            }
+        }
+        result.problem = (!errors.is_empty()).then(|| errors.join("\n"));
+        result
+    }
+}
+
+fn no_schema(key: &Database) -> String {
+    crate::copy::say("references.no_schema", &[("servers", format!("{}/{}",key.0,key.2).into())])
+}
+
+fn database_order(reply: DatabasesReply) -> Result<Vec<Database>, String> {
+    if let Some(reason) = reply.error.filter(|e| !e.is_empty()) { return Err(reason) }
+    let servers = reply.servers.unwrap_or_default();
+    let mut dbs = Vec::new();
+    for (container, mut names) in reply.databases.unwrap_or_default() {
+        let engine = servers.iter().find(|s| s.container == container)
+            .and_then(|s| s.engine.as_deref()).unwrap_or("postgres");
+        names.sort();
+        for database in names {
+            dbs.push((container.clone(), engine.to_owned(), database));
+        }
+    }
+    dbs.sort_by_cached_key(|key| (servers.iter().position(|s| s.container == key.0).unwrap_or(usize::MAX), key.0.clone(), key.2.clone()));
+    Ok(dbs)
+}
 impl Signal {
     /// The host this Signal's chats run on: what it asks about databases and the catalogue (the frontend sets it as a
     /// chat opens).
@@ -208,36 +226,40 @@ impl Signal {
     }
 
     pub fn databases(&self) -> (Vec<Table>, Vec<Database>) {
-        let found = self.read_databases(None);
+        let found = self.read_databases();
         (found.tables, found.dbs)
     }
 
-    /// The catalogue needs the full list. A click needs only the first matching
-    /// table. Never publish an incomplete scan as the folder's catalogue.
-    fn read_databases(&self, target: Option<Lookup<'_>>) -> Scan {
-        if let Some((at, tables, dbs)) = &self.live.lock().unwrap().databases
-            && at.elapsed() < TTL
+    // Only workers take this lock. Concurrent callers share the scan and
+    // recheck its snapshot without holding the render-facing live lock.
+    fn read_databases(&self) -> Scan {
+        let mut discovery = self.discovery.lock().unwrap();
         {
-            return Scan { tables: tables.clone(), dbs: dbs.clone(), ..Default::default() };
+            let state = self.live.lock().unwrap();
+            if let Some((at, tables, dbs)) = &state.databases
+                && at.elapsed() < if state.problem.is_some() { FAILURE_TTL } else { TTL }
+            {
+                return Scan { tables: tables.clone(), dbs: dbs.clone(), problem: state.problem.clone() };
+            }
         }
         let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
         let found = std::thread::scope(|s| {
-            let client = &host.client;
-            s.spawn(move || {
-                host.runtime.block_on(scan(target, Duration::from_secs(10), |req| async move {
+            s.spawn(|| {
+                let client = &host.client;
+                host.runtime.block_on(discovery.scan(Duration::from_secs(10), |req| async move {
                     client.call::<_, DatabasesReply>(&req).await.ok()
                 }))
-            }).join().unwrap_or_default()
+            }).join().expect("database discovery worker")
         });
-        if found.complete {
-            self.live.lock().unwrap().databases = Some((Instant::now(), found.tables.clone(), found.dbs.clone()));
-        }
+        let mut state = self.live.lock().unwrap();
+        state.problem = found.problem.clone();
+        state.databases = Some((Instant::now(), found.tables.clone(), found.dbs.clone()));
         found
     }
 
     pub(super) fn find_table(&self, table: Option<&str>, column: Option<&str>) -> Result<Option<Table>, String> {
         let target = Lookup { table, column };
-        let found = self.read_databases(Some(target));
+        let found = self.read_databases();
         if let Some(t) = found.tables.into_iter().find(|t| target.matches(t)) {
             return Ok(Some(t));
         }
@@ -275,21 +297,13 @@ impl Signal {
     }
 
     /// The running database table a click on a table or column would open (db_locate): (table, the column if one's
-    /// asked for). Looked up now (the hover's prefetch fills it ahead).
+    /// asked for). Looked up on click.
     pub fn locate_db(
         &self,
         table: Option<&str>,
         column: Option<&str>,
     ) -> Option<(Table, Option<String>)> {
         self.find_table(table, column).ok().flatten().map(|t| (t, column.map(str::to_owned)))
-    }
-
-    /// A table or column hovered: its running database looked for now, so a click opens it at once (db_prefetch).
-    pub fn prefetch_db(self: &std::sync::Arc<Self>) {
-        let me = self.clone();
-        std::thread::spawn(move || {
-            me.databases();
-        });
     }
 
     /// A Ref for a name no code defines that a running database has (_live_db_name): its table or collection, or its
@@ -369,6 +383,11 @@ impl Signal {
         {
             cat = catalogue_entries(reply);
         }
+        self.publish_catalogue(cat)
+    }
+
+    fn publish_catalogue(&self, mut cat: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+        self.live.lock().unwrap().catalogue = Some((Instant::now(), cat.clone()));
         for t in self.databases().0 {
             let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
                 kind: "symbol".into(),
@@ -386,9 +405,7 @@ impl Signal {
             }
         }
         let mut state = self.live.lock().unwrap();
-        if state.databases.as_ref().is_some_and(|(at, ..)| at.elapsed() < TTL) {
-            state.catalogue = Some((Instant::now(), cat.clone()));
-        }
+        state.catalogue = Some((Instant::now(), cat.clone()));
         cat
     }
 
@@ -588,37 +605,75 @@ mod scan_tests {
     }
 
     #[tokio::test]
-    async fn lookup_stops_at_a_match_with_at_most_three_outstanding() {
-        let issued = Cell::new(0);
-        let hit = scan(Some(Lookup { table: Some("user"), column: None }), Duration::from_secs(1), |req| {
-            let count = &issued;
+    async fn database_order_survives_reversed_replies_and_partial_retry() {
+        let mut cache = Discovery::default();
+        let calls = Cell::new(0);
+        let schema = |req: Databases| {
+            let count = &calls;
             async move {
                 let Some(db) = req.database else { return Some(servers()) };
-                count.set(count.get() + 1);
-                if db != "c" { return std::future::pending().await }
-                serde_json::from_str(r#"{"op":"databases","tables":[{"name":"e_user","schema":"sales"}]}"#).ok()
+                count.set(count.get()+1);
+                if db == "a" { tokio::time::sleep(Duration::from_millis(5)).await; }
+                if db == "e" {
+                    return serde_json::from_str(r#"{"op":"databases","error":"permission denied"}"#).ok();
+                }
+                serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).ok()
             }
-        }).await;
-        assert_eq!(issued.get(), 3);
-        assert_eq!(hit.tables[0].name, "e_user");
-        assert!(!hit.complete);
+        };
+        for _ in 0..2 {
+            let found = cache.scan(Duration::from_secs(1), schema).await;
+            assert_eq!(found.tables[0].database, "a");
+            assert!(found.problem.unwrap().contains("permission denied"));
+        }
+        assert_eq!(calls.get(), 5);
+        for (at, result) in cache.schemas.values_mut() {
+            if result.is_err() { *at -= FAILURE_TTL; }
+        }
+        cache.scan(Duration::from_secs(1), schema).await;
+        assert_eq!(calls.get(), 6);
     }
 
     #[tokio::test]
-    async fn database_deadline_and_failure_never_publish_an_empty_catalogue() {
-        let timeout = scan(None, Duration::from_millis(25), |req| async move {
-            if req.database.is_some() { std::future::pending().await } else { Some(servers()) }
+    async fn failed_server_list_expires_without_publishing_an_empty_success() {
+        let mut cache = Discovery::default();
+        for _ in 0..2 {
+            let failure = cache.scan(Duration::from_secs(1), |_| async {
+                serde_json::from_str(r#"{"op":"databases","error":"no running databases"}"#).ok()
+            }).await;
+            assert_eq!(failure.problem.as_deref(), Some("no running databases"));
+            cache.scan(Duration::from_secs(1), |_| async { panic!("retried while failure fresh") }).await;
+            cache.servers.as_mut().unwrap().0 -= FAILURE_TTL;
+        }
+        let count = Cell::new(0);
+        let timeout = cache.scan(Duration::from_millis(25), |req| {
+            let issued = &count;
+            async move {
+                if req.database.is_none() { return Some(servers()) }
+                issued.set(issued.get()+1);
+                std::future::pending().await
+            }
         }).await;
-        assert!(!timeout.complete);
-        let text = timeout.problem.unwrap();
-        assert!(text.contains("alpha") && text.contains("other"));
-        let failed = scan(None, Duration::from_secs(1), |req| async move {
-            req.database.is_none().then(servers)
-        }).await;
-        assert!(!failed.complete && failed.problem.is_some());
-        let again = scan(None, Duration::from_secs(1), |req| async move {
-            if req.database.is_none() { Some(servers()) } else { serde_json::from_str(r#"{"op":"databases"}"#).ok() }
-        }).await;
-        assert!(again.complete);
+        assert_eq!(count.get(),3);
+        let message = timeout.problem.unwrap();
+        assert!(message.contains("alpha") && message.contains("other"));
     }
+
+    #[test]
+    fn catalogue_and_hover_work_without_a_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = Signal::for_folder(dir.path().to_str().unwrap(), true);
+        {
+            let mut state = reader.live.lock().unwrap();
+            state.problem = Some("no running databases".into());
+            state.databases = Some((Instant::now(), vec![], vec![]));
+        }
+        let entries = ["k8s","branch","issue"].into_iter().map(|kind| {
+            (kind.to_owned(), Entry { kind: kind.into(), ..Default::default() })
+        }).collect();
+        reader.publish_catalogue(entries);
+        assert_eq!(reader.palette_refs().len(),3);
+        let _ = super::super::page::hover(&reader, "branch");
+        assert!(reader.discovery.lock().unwrap().servers.is_none());
+    }
+
 }

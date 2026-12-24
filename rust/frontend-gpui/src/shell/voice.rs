@@ -434,7 +434,8 @@ impl Shell {
             Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
                 .any(|e| e.entity_id() == id && focused(e)),
             None if self.voice.dictating_meta => focused(&self.meta.input),
-            None => self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
+            // (a frame's box is there whatever the Baude window shows)
+            None => (self.active_frame.is_some() || (self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()))
                 && self.voice.dictation_owner == self.box_key() && focused(&self.composer),
         }
     }
@@ -925,7 +926,7 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                if !weak
+                let more = weak
                     .update_in(cx, |this, window, cx| {
                         let Some(active) = this.voice.dictation.as_ref().filter(|d| this.voice.epoch == epoch && d.started() == started) else {
                             return false;
@@ -1034,14 +1035,34 @@ impl Shell {
                             _ => {}
                         }
                         false
-                    })
-                    .unwrap_or(false)
-                {
-                    break;
+                    });
+                match more {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    // (its window's closed, a frame's: the Baude window's to go on with, never left listening unwatched)
+                    Err(_) => {
+                        let app: &mut gpui::AsyncApp = cx;
+                        let _ = weak.update(app, |this, cx| this.watch_from_main(started, composer, cx));
+                        break;
+                    }
                 }
             }
         })
         .detach();
+    }
+
+    /// A dictation begun in a window that's closed since, watched from the Baude window.
+    fn watch_from_main(&mut self, started: std::time::Instant, composer: Entity<InputState>, cx: &mut Context<Self>) {
+        let (weak, main) = (cx.entity().downgrade(), self.window);
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                weak.update(cx, |this, cx| {
+                    if this.voice.dictation.as_ref().is_some_and(|d| d.started() == started) {
+                        this.watch_dictation(composer, window, cx);
+                    }
+                })
+            });
+        });
     }
 
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {

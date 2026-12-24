@@ -476,6 +476,8 @@ pub(crate) struct NodeContext {
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: TextViewStyle,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    /// (Baude) TextView::red_words of the view drawing it now: not part of what was parsed.
+    pub(crate) red_words: Option<super::hooks::WordFinder>,
 }
 
 impl NodeContext {
@@ -735,6 +737,7 @@ impl Paragraph {
                     continue;
                 };
                 if text.len() > 0 {
+                    highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
                     inline_node
                         .state
                         .lock()
@@ -886,6 +889,7 @@ impl Paragraph {
 
         // Add the last text node
         if text.len() > 0 {
+            highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
                 .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
@@ -894,6 +898,48 @@ impl Paragraph {
         let empty = child_nodes.is_empty() && !probes.is_empty();
         flush_empty_probes(&mut child_nodes, &mut probes);
         div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
+    }
+}
+
+/// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
+fn red_words(
+    text: &str,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    code: &[Range<usize>],
+    links: &[(Range<usize>, LinkMark)],
+    node_cx: &NodeContext,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(find) = &node_cx.red_words else { return highlights };
+    let over = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+    let red = HighlightStyle { color: Some(cx.theme().danger), ..Default::default() };
+    let found: Vec<_> = find(text)
+        .into_iter()
+        .filter(|r| !code.iter().chain(links.iter().map(|(l, _)| l)).any(|taken| over(taken, r)))
+        .map(|r| (r, red))
+        .collect();
+    if found.is_empty() { highlights } else { gpui::combine_highlights(highlights, found).collect() }
+}
+
+#[cfg(test)]
+mod red_word_tests {
+    use super::*;
+
+    /// Red across a word that's bold, which stays bold; none over code or a link.
+    #[gpui::test]
+    fn prose_alone_is_red(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            let text = "the job the job the job";
+            let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
+            let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
+            let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
+            let red = Some(cx.theme().danger);
+            assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);
+            assert_eq!(red_words(text, vec![(4..7, bold)], &[], &[], &NodeContext::default(), cx), [(4..7, bold)]);
+        });
     }
 }
 

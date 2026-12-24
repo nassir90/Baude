@@ -2500,6 +2500,7 @@ impl Shell {
                 self.disclosed.insert((client_core::tool_view::run_key(run), false));
                 self.list.remeasure_items(at..at + 1);
             }
+            self.collapse_room = None;
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(at);
         }
@@ -3773,6 +3774,7 @@ impl Shell {
         // (what's typed and sent shown at the end, the reply followed as it comes; a voice call's turns leave the
         // conversation where it's scrolled to: owner, 2026-12-13; so do dictation's sends, owner 2026-12-15)
         if !self.composer.read(cx).value().trim().is_empty() && !self.voice.dictated {
+            self.collapse_room = None;
             self.list.set_follow_mode(gpui::FollowMode::Tail);
             self.list.scroll_to_end();
         }

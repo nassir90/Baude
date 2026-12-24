@@ -451,7 +451,9 @@ pub(super) const MIN_WIDTH: f32 = 116.;
 pub(super) struct CollapseRoom {
     /// Padding kept under the last row, a whole number of px once measured (never less than what's needed).
     pub room: f32,
-    /// How far the chat was scrolled.
+    /// How far the chat was scrolled as it closed: a reader above it since has left the end.
+    pub from: f32,
+    /// How far it's been scrolled since, the furthest up.
     pub anchor: f32,
     /// Measured since something last opened or closed: what grows from here on is new text.
     pub settled: bool,
@@ -470,13 +472,19 @@ impl CollapseRoom {
     /// top: how far it's scrolled now. gap: from the last row's foot to the window's, less the list's own inset (None:
     /// the last row isn't laid out).
     pub fn next(self, top: f32, gap: Option<f32>) -> Held {
-        let Some(gap) = gap.filter(|_| top > 0.) else { return Held::Done };
+        if top <= 0. {
+            return Held::Done;
+        }
+        // (a px down at most: the room's rounding up)
+        let grown = if self.settled && top > self.from - 0.5 { Held::Follow } else { Held::Done };
+        // (the last row pushed out of sight: more than the window's worth came)
+        let Some(gap) = gap else { return grown };
         let left = gap - (top - self.anchor).max(0.);
         // (within a px of the end still counts as at it, as GPUI has it: let go there, GPUI would snap to the end)
         if left > -1. {
-            return Held::Still(Self { room: left.max(0.).ceil(), anchor: top.min(self.anchor), settled: true });
+            return Held::Still(Self { room: left.max(0.).ceil(), anchor: top.min(self.anchor), settled: true, ..self });
         }
-        if self.settled && (top - self.anchor).abs() < 0.5 { Held::Follow } else { Held::Done }
+        grown
     }
 }
 
@@ -486,25 +494,33 @@ mod room_tests {
 
     #[test]
     fn a_part_of_a_px_at_the_end_is_held_till_text_comes() {
-        let closed = CollapseRoom { room: 200., anchor: 500., settled: false };
+        let closed = CollapseRoom { room: 200., from: 500., anchor: 500., settled: false };
         for gap in [0.3, 0.7, -0.6, 40.2] {
             let Held::Still(held) = closed.next(500., Some(gap)) else { panic!("let go with {gap} left") };
             assert!(held.room >= gap && held.room.fract() == 0.);
             // (and stays as it is, frame after frame)
             assert_eq!(held.next(500., Some(gap)), Held::Still(held));
             assert_eq!(held.next(500., Some(gap - 60.)), Held::Follow);
+            // (scrolled down into the rounding; more than a window's worth come at once)
+            assert_eq!(held.next(500.9, Some(gap - 60.)), Held::Follow);
+            assert_eq!(held.next(500., None), Held::Follow);
         }
     }
 
     #[test]
     fn a_reader_elsewhere_is_left_alone() {
-        let closed = CollapseRoom { room: 200., anchor: 500., settled: false };
+        let closed = CollapseRoom { room: 200., from: 500., anchor: 500., settled: false };
         // (closed far from the end; scrolled up from it; something opened since; the last row out of sight)
         assert_eq!(closed.next(500., Some(-300.)), Held::Done);
         let held = CollapseRoom { room: 1., settled: true, ..closed };
+        // (scrolled up a part of the space under it: held there, then left there as text comes)
+        let Held::Still(up) = closed.next(500., Some(200.)) else { panic!("let go") };
+        let Held::Still(up) = up.next(470., Some(170.)) else { panic!("let go as it's scrolled") };
+        assert_eq!(up.next(470., Some(-130.)), Held::Done);
+        assert_eq!(up.next(470., None), Held::Done);
         assert_eq!(held.next(470., Some(-29.7)), Held::Done);
         assert_eq!(CollapseRoom { settled: false, ..held }.next(500., Some(-60.)), Held::Done);
-        assert_eq!(held.next(500., None), Held::Done);
+        assert_eq!(closed.next(500., None), Held::Done);
         assert_eq!(held.next(0., Some(3.)), Held::Done);
     }
 }

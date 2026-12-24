@@ -241,8 +241,9 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
                 let needed = f32::from(bounds.size.height);
                 if offset > 0. && needed > 0. {
                     list.pause_following_tail();
-                    let previous = this.collapse_room.map_or(0., |held| held.room);
-                    this.collapse_room = Some(super::wells::CollapseRoom { room: previous + needed, anchor: offset, settled: false });
+                    // (one closed after another: a reader scrolled up since the first still has)
+                    let (previous, from) = this.collapse_room.map_or((0., offset), |held| (held.room, held.from.max(offset)));
+                    this.collapse_room = Some(super::wells::CollapseRoom { room: previous + needed, from, anchor: offset, settled: false });
                 }
             }
             list.remeasure_items(index..index + 1);
@@ -1493,6 +1494,10 @@ pub(super) fn message_body(
                         let shell = measure_shell.clone();
                         cx.defer(move |cx| {
                             let _ = shell.update(cx, |this, cx| {
+                                // (its Show more isn't new text, to be followed)
+                                if let Some(held) = &mut this.collapse_room {
+                                    held.settled = false;
+                                }
                                 if measure_index < this.list.item_count() {
                                     this.list.remeasure_items(measure_index..measure_index + 1);
                                 }

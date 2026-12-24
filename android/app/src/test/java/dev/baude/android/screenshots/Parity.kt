@@ -66,7 +66,8 @@ import java.time.Duration
  * tests/parity/out/phone/<scene>.json, in the shape tests/parity/dump.py writes for Baude (the text, buttons, inputs,
  * switches and images a user sees, top to bottom; read from Compose's semantics). A scene the phone has no screen for
  * is written {"missing": …}. A menu or dialog in a window of its own is in the dump but not in the picture (Roborazzi's
- * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig, not a test: nothing's checked. In android/:
+ * screen capture leaves those windows out here, and drawing one by hand comes out empty). A render rig: a scene that can't be
+ * drawn fails (those known not to be, NOT_DRAWN, are skipped), but what's drawn isn't checked. In android/:
  *     ./gradlew --offline testDebugUnitTest --tests '*Parity*' */
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
@@ -364,11 +365,13 @@ abstract class Parity(private val theme: String, private val scene: String) {
     @Test fun draw() {
         val sc = scenes().first { it.getString("name") == scene }
         val made = runCatching { draw(sc) }
-        if (made.isFailure) {
-            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
-                .put("missing", "failed: ${made.exceptionOrNull()}"))
-            return
+        val known = NOT_DRAWN[scene]
+        made.exceptionOrNull()?.let { e ->
+            if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone").put("missing", "failed: $e"))
+            org.junit.Assume.assumeTrue("not drawn: $known", known == null) // (skipped, saying why; any other fails)
+            throw e
         }
+        if (known != null) org.junit.Assert.fail("$scene is drawn again: take it out of NOT_DRAWN ($known)")
         if (made.getOrNull() == false) {
             if (theme == "light") write(scene, JSONObject().put("scene", scene).put("app", "phone")
                 .put("missing", "no phone screen"))
@@ -902,12 +905,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
 
     /** What the host answered is told to the composition, and drawn. */
     private fun flush(frame: Boolean = false) {
-        if (frame) { // (a picture taken draws a frame, which is what lays out a list's rows)
-            val scratch = File(out, "scratch.png")
-            out.mkdirs()
-            captureScreenRoboImage(scratch.path)
-            scratch.delete()
-        }
+        if (frame) drawn() // (what lays out a list's rows)
         repeat(3) {
             Thread.sleep(100) // (the fixture host answers on a thread of its own)
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -987,12 +985,18 @@ abstract class Parity(private val theme: String, private val scene: String) {
         settle()
     }
 
+    /** A frame of each window, popups' too. (Not by a picture taken of the screen, thrown away: Roborazzi's waits on
+     * Espresso, which in some scenes waits on this thread for good, and no scene after it is drawn.) */
+    private fun drawn() {
+        for (v in windows()) if (v.width > 0 && v.height > 0)
+            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+    }
+
     /** Each window drawn (what lays it out here), and what that changed composed again. */
     private fun laidOut() = repeat(3) {
         val screen = activity.window.decorView
         for (v in windows()) if (v !== screen) Measure.dialogWidth(v)
-        for (v in windows()) if (v.width > 0 && v.height > 0)
-            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+        drawn()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         settle()
         pinDialogs()
@@ -1204,6 +1208,29 @@ abstract class Parity(private val theme: String, private val scene: String) {
         File(out, "$name.json").writeText(o.toString(1))
     }
 }
+
+/** The scenes that can't be drawn now, and why (BaudeInternal#713): skipped. One that's drawn again fails till it's taken out. */
+private val NOT_DRAWN: Map<String, String> = listOf(
+    "kubernetes", "kubernetes-column-filter", "kubernetes-shell", "kubernetes-dock", "kubernetes-contexts",
+    "kubernetes-removed", "pop-kube-categories", "pop-kube-context", "pop-kube-namespaces",
+    "pop-kube-column-filter", "pop-kube-pod-menu", "pop-kube-delete-dialog", "pop-kube-logs-container"
+).associateWith { "nothing labelled \"CPU\" on its pods page" } + mapOf(
+    "docker-column-filter" to "nothing labelled \"All\" on the Docker page",
+    "pop-docker-column-filter" to "nothing labelled \"All\" on the Docker page",
+    "panel-files-menu" to "no \"tests\" folder in the Files panel to hold",
+    "pop-files-row-menu" to "no \"tests\" folder in the Files panel to hold",
+    "pop-host-command-dialog" to "the host's menu has no \"Host Command…\" any more",
+    "pop-group-name-dialog" to "its step asks for \"New Group…\", and the menu says \"New Group\"",
+    "pop-rename-session" to "its step asks for \"Rename…\", and the menu says \"Rename\"",
+    "pop-move-to-trash" to "its step asks for \"Move to Trash…\", and the menu says \"Move to Trash\"",
+    "pop-make-bot" to "its step asks for \"Promote…\", and the menu says \"Promote\"",
+    "pop-meta-trash-confirm" to "its step asks for \"Move to Trash…\", and the menu says \"Move to Trash\"",
+    "pop-mesh-rename" to "its step asks for \"Rename…\", and the menu says \"Rename\"",
+    "pop-mesh-remove" to "its step asks for \"Remove…\", and the menu says \"Remove\"",
+    "pop-phone-trash" to "its step asks for \"Move to Trash…\", and the button says \"Move to Trash\"",
+    "pop-fixes-merge" to "no issue listed on the Ongoing page, so no \"Merge\"",
+    "pop-fixes-discard" to "no issue listed on the Ongoing page, so no \"Discard\"",
+)
 
 /** tests/parity/scenes.json's scenes, then popups.json's (every popup, menu and dialog opened: "pop-…"). */
 private val sceneFiles = listOf("scenes.json", "popups.json").map { File("../../tests/parity/$it") }
